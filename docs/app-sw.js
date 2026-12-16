@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'myscoutee-runtime';
-const CACHE_VERSION = "build-d4759e452cdf-20261029024204";
-const BUILD_ID = "d4759e452cdf-20261029024204";
+const CACHE_VERSION = "build-5666a076e6a1-20261216103957";
+const BUILD_ID = "5666a076e6a1-20261216103957";
 const APP_CACHE = `${CACHE_PREFIX}-app-${CACHE_VERSION}`;
 const API_CACHE = `${CACHE_PREFIX}-api-${CACHE_VERSION}`;
 const MEDIA_CACHE = `${CACHE_PREFIX}-media-${CACHE_VERSION}`;
@@ -23,8 +23,8 @@ const PRECACHE_CORE_URLS = [
   './assets/idea/article-fallback.svg'
 ];
 const PRECACHE_BUILD_URLS = [
-  "./chunk-375f64dc.js",
-  "./main-5a765513.js",
+  "./chunk-a32ef19b.js",
+  "./main-bb3192e8.js",
   "./styles-WI3ZKQKX.css"
 ];
 const PRECACHE_URLS = [...PRECACHE_CORE_URLS, ...PRECACHE_BUILD_URLS];
