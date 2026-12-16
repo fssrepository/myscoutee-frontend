@@ -10,6 +10,7 @@ import { I18nService } from '../localization/i18n.service';
 
 export interface ExplanationGuideOptions {
   storageKey?: string;
+  adaptFields?: (fields: GuideField[]) => GuideField[];
   dismissalScope?: 'context' | 'visit';
   isExplainableContext: (contextKey: string) => boolean;
   /** Visible overlays retain ownership when a background route mounts later. */
@@ -57,7 +58,10 @@ export class ExplanationGuideService {
   readonly loadError = this.loadErrorRef.asReadonly();
   readonly noGuide = this.noGuideRef.asReadonly();
   readonly visibleRevision = this.visibleRevisionRef.asReadonly();
-  readonly visibleGuideFields = this.visibleGuideFieldsRef.asReadonly();
+  readonly visibleGuideFields = computed(() => {
+    const fields = this.visibleGuideFieldsRef();
+    return this.options.adaptFields?.(fields) ?? fields;
+  });
   readonly hasVisiblePopup = computed(() => this.popupOpenRef() && !this.loadingRef()
     && (this.noGuideRef() || this.loadErrorRef() || (this.popupModeRef() === 'document'
       ? Boolean(this.visibleRevisionRef()) : this.tourVisibleRef())));
@@ -72,7 +76,7 @@ export class ExplanationGuideService {
 
   private readonly dialogFields = computed<TourDialogStep[]>(() => {
     this.i18n.revision();
-    return this.visibleGuideFieldsRef().map(field => ({
+    return this.visibleGuideFields().map(field => ({
       id: field.id, group: field.group, order: field.order,
       label: this.i18n.translate(`${field.i18nKey}.label`),
       description: this.i18n.translate(`${field.i18nKey}.description`)

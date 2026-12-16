@@ -14,6 +14,7 @@ import type { BootstrapProcessState } from '../../../../base/services/platform/b
 import type {
   ProfileExtDto,
   ProfileExtByIdQueryResponse,
+  InterfaceMode,
   UserDto,
   UserByIdQueryResponse,
   UserDeleteRequestDto,
@@ -443,6 +444,13 @@ export class LocalUsersService extends LocalRouteDelayService implements UserSer
     );
     await this.usersRepository.flushToIndexedDb();
     await this.waitForRouteDelay(LocalUsersService.USER_FILTER_PREFERENCES_ROUTE);
+  }
+
+  async saveInterfaceMode(id: string, interfaceMode: InterfaceMode): Promise<void> {
+    await this.withRouteDelay(LocalUsersService.USER_BY_ID_ROUTE, async () => {
+      this.usersRepository.updateInterfaceMode(id, interfaceMode);
+      await this.usersRepository.flushToIndexedDb();
+    });
   }
 
   async saveUserProfile(user: UserDto, _requestTimeoutMs?: number): Promise<UserDto | null> {
@@ -918,7 +926,8 @@ export class LocalUsersService extends LocalRouteDelayService implements UserSer
     const activities = user.activities;
     const profile = this.usersRepository.queryUserById(user.id);
     const accountId = profile?.accountUserId;
-    const notificationActivities = accountId ? this.usersRepository.queryUserById(accountId)?.activities : activities;
+    const account = accountId ? this.usersRepository.queryUserById(accountId) : null;
+    const notificationActivities = accountId ? account?.activities : activities;
     const events = normalizeCounter(activities?.events);
     const invitations = normalizeCounter(activities?.invitations);
     const hosting = normalizeCounter(activities?.hosting);
@@ -931,10 +940,22 @@ export class LocalUsersService extends LocalRouteDelayService implements UserSer
     const event = activities?.event;
     const asset = notificationActivities?.asset;
     const feedbackCounts = activities?.feedbackCounts;
+    const game = normalizeCounter(activities?.game);
+    const chats = normalizeCounter(activities?.chats);
+    const paymentRefundsPending = normalizeCounter(activities?.paymentRefundsPending);
+    const contactRequestsPending = normalizeCounter(notificationActivities?.contactRequestsPending);
+    const eventTotal = normalizeCounter(event?.all ?? events + invitations + hosting);
+    const menuCounters = { ...account?.menuCounters, ...profile?.menuCounters };
+    const feed = Object.values(profile?.feedCounters?.counts ?? {}).reduce<number>((sum, count) => sum + normalizeCounter(count), 0);
+    const datingAdvanced = game + Math.max(0, chats - normalizeCounter(chat?.event)) + eventTotal
+      + cars + accommodation + supplies + tickets + paymentRefundsPending
+      + normalizeCounter(menuCounters['groups_hosting']) + normalizeCounter(menuCounters['groups_participation'])
+      + normalizeCounter(profile?.following?.eventCount) + feed
+      + (feedbackCounts ? normalizeCounter(feedbackCounts.pending) + normalizeCounter(feedbackCounts.ownEvents) : feedback);
 
     return {
-      game: normalizeCounter(activities?.game),
-      chats: normalizeCounter(activities?.chats),
+      game,
+      chats,
       invitations,
       events,
       hosting,
@@ -945,9 +966,9 @@ export class LocalUsersService extends LocalRouteDelayService implements UserSer
       contacts: normalizeCounter(notificationActivities?.contacts),
       feedback,
       notifications: normalizeCounter(notificationActivities?.notifications),
-      menuCounters: { ...(accountId ? this.usersRepository.queryUserById(accountId)?.menuCounters : {}), ...profile?.menuCounters },
-      paymentRefundsPending: normalizeCounter(activities?.paymentRefundsPending),
-      contactRequestsPending: normalizeCounter(notificationActivities?.contactRequestsPending),
+      menuCounters: { ...menuCounters, datingAdvanced: Math.min(2147483647, datingAdvanced) },
+      paymentRefundsPending,
+      contactRequestsPending,
       chat: {
         all: normalizeCounter(chat?.all ?? activities?.chats),
         event: normalizeCounter(chat?.event),
@@ -961,7 +982,7 @@ export class LocalUsersService extends LocalRouteDelayService implements UserSer
         groupSupport: normalizeCounter(chat?.groupSupport)
       },
       event: {
-        all: normalizeCounter(event?.all ?? events + invitations + hosting),
+        all: eventTotal,
         active: normalizeCounter(event?.active ?? events),
         pending: normalizeCounter(event?.pending),
         invitations: normalizeCounter(event?.invitations ?? invitations),

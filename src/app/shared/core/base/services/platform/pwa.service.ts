@@ -5,6 +5,7 @@ import { environment } from '../../../../../../environments/environment';
 import { version as packageVersion } from '../../../../../../../package.json';
 import { APP_CACHE_KEYS, APP_STORAGE_KEYS } from '../../../common/storage-scope';
 import { pwaNotificationRegistrationEnabled } from '../../../common/pwa-runtime-policy';
+import { isIOSNativeContainer, isNativeMobileContainer } from '../../../common/native-container';
 
 interface BeforeInstallPromptChoice {
   outcome: 'accepted' | 'dismissed';
@@ -40,7 +41,8 @@ export class PwaService {
   private readonly installPromptPendingRef = signal(false);
   private readonly installBusyRef = signal(false);
   private installCompleted = false;
-  readonly installed = signal(this.isStandalone());
+  readonly nativeContainer = isNativeMobileContainer();
+  readonly installed = signal(this.isStandalone() || this.nativeContainer);
   private readonly installDismissedRef = signal(this.loadInstallDismissed());
   private readonly registrationRef = signal<ServiceWorkerRegistration | null>(null);
   private readonly appVersionLabelRef = signal('');
@@ -73,7 +75,8 @@ export class PwaService {
 
   readonly installBusy = this.installBusyRef.asReadonly();
   readonly installActionPending = computed(() => this.installPromptPendingRef() || this.installBusyRef());
-  readonly installAvailable = computed(() => this.installPromptRef() !== null && !this.isStandalone());
+  readonly installAvailable = computed(() => !this.nativeContainer
+    && this.installPromptRef() !== null && !this.isStandalone());
   readonly installPromptVisible = computed(() =>
     this.installAvailable() && !this.installDismissedRef() && !this.isStandalone()
   );
@@ -87,6 +90,7 @@ export class PwaService {
     const displayMode = window.matchMedia('(display-mode: standalone)');
     displayMode.addEventListener('change', () => this.installed.set(this.isStandalone() || this.installCompleted));
     this.loadAppVersionLabel();
+    if (isIOSNativeContainer()) return;
     window.addEventListener('beforeinstallprompt', this.onBeforeInstallPrompt);
     window.addEventListener('appinstalled', this.onAppInstalled);
 
@@ -241,7 +245,7 @@ export class PwaService {
   }
 
   private shouldEnableNotificationRegistration(): boolean {
-    return pwaNotificationRegistrationEnabled({
+    return !this.nativeContainer && pwaNotificationRegistrationEnabled({
       activitiesDataSource: environment.activitiesDataSource,
       firebaseMessagingEnabled: environment.firebaseMessagingEnabled,
       serviceWorkerEnabled: environment.serviceWorkerEnabled

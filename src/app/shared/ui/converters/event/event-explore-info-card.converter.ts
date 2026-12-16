@@ -68,7 +68,7 @@ export class EventExploreInfoCardConverter {
         ariaLabel: `View ${record.creatorName || 'organizer'} profile`,
         leadingAccessory: {
           label: this.creatorInitials(record),
-          tone: this.creatorAvatarOverlayTone(record)
+          tone: 'default'
         }
       },
       mediaEnd: {
@@ -129,13 +129,6 @@ export class EventExploreInfoCardConverter {
       && record.checkoutResultState != null
       && record.checkoutResultState !== 'deleted'
       && !(record.slotsEnabled === true && this.isFull(record));
-  }
-
-  private static creatorAvatarOverlayTone(
-    record: ActivityEventRecord
-  ): 'tone-1' | 'tone-2' | 'tone-3' | 'tone-4' | 'tone-5' | 'tone-6' | 'tone-7' | 'tone-8' {
-    const toneIndex = (AppUtils.hashText(`${record.type}:${record.id}:${this.creatorInitials(record)}`) % 8) + 1;
-    return `tone-${toneIndex}` as 'tone-1' | 'tone-2' | 'tone-3' | 'tone-4' | 'tone-5' | 'tone-6' | 'tone-7' | 'tone-8';
   }
 
   private static visibilityTone(record: ActivityEventRecord): 'public' | 'friends' | 'invitation' {

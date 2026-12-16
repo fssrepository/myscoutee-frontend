@@ -15,15 +15,17 @@
                   [model]="profileHeaderCardModel()"
                   (edit)="openImageEditor()"
                 ></app-header-card>
-                <app-menu
-                  class="profile-api-integration-action"
-                  data-guide-field="profile-shortcuts"
-                  kind="inline"
-                  layout="row"
-                  [model]="profileHeaderActionMenuModel"
-                  [items]="profileApiIntegrationActions()"
-                  (itemSelect)="onProfileApiIntegrationAction($event)"
-                ></app-menu>
+                @if (!datingLite()) {
+                  <app-menu
+                    class="profile-api-integration-action"
+                    data-guide-field="profile-shortcuts"
+                    kind="inline"
+                    layout="row"
+                    [model]="profileHeaderActionMenuModel"
+                    [items]="profileApiIntegrationActions()"
+                    (itemSelect)="onProfileApiIntegrationAction($event)"
+                  ></app-menu>
+                }
               </div>
               <div class="profile-editor-scroll-area">
                 <div class="profile-editor-flow-area">

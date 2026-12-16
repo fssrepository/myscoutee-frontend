@@ -240,7 +240,9 @@ export class ActivitiesPopupStore {
   readonly activitiesPrimaryFilter = computed(() => this._uiState().primaryFilter);
   readonly activitiesEventScope = computed(() => this._uiState().eventScope);
   readonly activitiesSecondaryFilter = computed(() => this._uiState().secondaryFilter);
-  readonly activitiesChatContextFilter = computed(() => this._uiState().chatContextFilter);
+  readonly liteEventChats = computed(() => this._uiState().primaryFilter === 'chats'
+    && !this._uiState().adminServiceOnly && this.userProfileStore.datingLite());
+  readonly activitiesChatContextFilter = computed(() => this.liteEventChats() ? 'event' : this._uiState().chatContextFilter);
   readonly activitiesSupportCaseFilter = computed(() => this._uiState().supportCaseFilter);
   readonly activitiesHostingPublicationFilter = computed(() => this._uiState().hostingPublicationFilter);
   readonly activitiesRateFilter = computed(() => this._uiState().rateFilter);

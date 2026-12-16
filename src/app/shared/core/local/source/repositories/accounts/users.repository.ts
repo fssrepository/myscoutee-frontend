@@ -141,11 +141,23 @@ export class LocalUsersRepository {
     }
   }
 
+  updateInterfaceMode(id: string, interfaceMode: NonNullable<UserRecord['interfaceMode']>): void {
+    this.memoryDb.write(state => {
+      const table = state[USERS_TABLE_NAME];
+      const profile = table.byId[id];
+      if (!profile) throw new Error('Profile not found.');
+      return { ...state, [USERS_TABLE_NAME]: {
+        ...table, byId: { ...table.byId, [id]: { ...profile, interfaceMode } }
+      } };
+    });
+  }
+
   upsertUser(user: UserRecord): UserRecord {
     this.memoryDb.write(state => {
       const usersTable = state[USERS_TABLE_NAME];
       const exists = Object.prototype.hasOwnProperty.call(usersTable.byId, user.id);
       const previous = usersTable.byId[user.id];
+      user = { ...user, interfaceMode: previous?.interfaceMode ?? 'lite' };
       const account = user.accountUserId ? usersTable.byId[user.accountUserId] : null;
       const partitionKey = previous?.partitionKey || account?.partitionKey || user.partitionKey;
       if (partitionKey) {

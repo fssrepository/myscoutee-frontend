@@ -1,4 +1,3 @@
-import { AppUtils } from '../../../../../shared/core/base/app-utils';
 import type { ActivityRateDTO } from '../../../../../shared/core/contracts/common/activity.interface';
 import type * as ContractTypes from '../../../../../shared/core/contracts';
 import type { ImageCardData } from '@fssrepository/myscoutee-components';
@@ -79,48 +78,9 @@ export function activitiesRateHasOwnRating(
   return Number.isFinite(item.scoreGiven) && item.scoreGiven > 0;
 }
 
-export function activitiesPairReceivedAverageScore(
-  item: ActivityRateDTO,
-  rateItems: readonly ActivityRateDTO[]
-): number {
-  const matching = rateItems.filter(candidate =>
-    candidate.mode === 'pair'
-    && sameActivitiesRatePairUsers(candidate, item)
-    && candidate.direction === 'received'
-    && Number.isFinite(candidate.scoreReceived)
-    && candidate.scoreReceived > 0
-  );
-  if (matching.length === 0) {
-    return 0;
-  }
-  const total = matching.reduce((sum, candidate) => sum + candidate.scoreReceived, 0);
-  return normalizeActivitiesRateScore(total / matching.length);
-}
-
-export function isActivitiesPairReceivedRateItem(
-  item: ActivityRateDTO
-): boolean {
-  return item.mode === 'pair' && item.direction === 'received';
-}
-
-export function activitiesRateOwnRatingValue(
-  item: ActivityRateDTO | null,
-  rateItems: readonly ActivityRateDTO[]
-): number {
-  if (!item) {
-    return 0;
-  }
-  if (!activitiesRateHasOwnRating(item)) {
-    if (item.direction === 'received' && item.mode === 'pair') {
-      return activitiesPairReceivedAverageScore(item, rateItems);
-    }
-    return 0;
-  }
-  return activitiesRateOwnScore(item);
-}
-
-function sameActivitiesRatePairUsers(left: ActivityRateDTO, right: ActivityRateDTO): boolean {
-  const leftIds = [left.userId, left.secondaryUserId ?? ''].filter(id => id.trim().length > 0).sort(AppUtils.compareCodeUnits);
-  const rightIds = [right.userId, right.secondaryUserId ?? ''].filter(id => id.trim().length > 0).sort(AppUtils.compareCodeUnits);
-  return leftIds.length === rightIds.length && leftIds.every((id, index) => id === rightIds[index]);
+export function activitiesRateOwnRatingValue(item: ActivityRateDTO | null): number {
+  if (!item) return 0;
+  if (activitiesRateHasOwnRating(item)) return activitiesRateOwnScore(item);
+  return item.mode === 'pair' && item.direction === 'received' && item.scoreReceived > 0
+    ? normalizeActivitiesRateScore(item.scoreReceived) : 0;
 }

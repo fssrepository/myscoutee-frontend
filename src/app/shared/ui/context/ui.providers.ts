@@ -10,7 +10,8 @@ import { OverlayNavigationStore, FORM_FLOW_CONTROLS, UI_BRANDING, UI_IMAGE_DETAI
 import { I18nService } from '../../core/base/services/localization/i18n.service';
 import { HelpCenterService } from '../../core/base/services/help/help-center.service';
 import { APP_STORAGE_KEYS } from '../../core/common/storage-scope';
-import { myScouteeGuideOptions } from '../components/explanation-popup/guide-options';
+import { UserProfileStore } from './stores/profile/user-profile.store';
+import { datingGuideFields, myScouteeGuideOptions } from '../components/explanation-popup/guide-options';
 import { MYSCOUTEE_IMAGE_URLS } from '../../core/common/image-urls';
 import { ROUTE_CONFIG } from '../../core/base/config';
 
@@ -34,7 +35,9 @@ export const MYSCOUTEE_UI_PROVIDERS = [
     provide: EXPLANATION_GUIDE_OPTIONS,
     useFactory: () => {
       const help = inject(HelpCenterService);
+      const profile = inject(UserProfileStore);
       return myScouteeGuideOptions({
+        adaptFields: fields => profile.datingModeAvailable() ? datingGuideFields(fields, profile.datingLite()) : fields,
         storageKey: APP_STORAGE_KEYS.explanationGuideEnabled,
         loadState: (context, language) => help.loadExplanationState(context, language)
       });

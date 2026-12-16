@@ -219,10 +219,10 @@ export class LocalRatesRepository {
     const state = this.memoryDb.read();
     const workspaceId = state.users.byId[normalizedUserId]?.workspaceGroupId;
     const groupType = workspaceId ? state.communityGroups.byId[workspaceId]?.groupType : 'dating';
-    const items = [...source, ...summaries]
+    const items: ActivityRateDTO[] = [...source, ...summaries]
       .filter((record): record is UserRateRecord => Boolean(record))
       .flatMap(record => this.buildDynamicRateItemsForUser(record, normalizedUserId).map(item => ({ ...item,
-        ratingDomain: record.ratingDomain ?? (record.campaignId ? 'campaign' : (groupType === 'work' ? 'work' : groupType === 'community' ? 'service-interest' : record.mode === 'pair' ? 'dating-pair' : 'dating')) as RatingDomain })))
+        ratingDomain: item.ratingSnapshot?.profileType === 'dating-pair' ? 'dating-pair' : record.ratingDomain ?? (record.campaignId ? 'campaign' : (groupType === 'work' ? 'work' : groupType === 'community' ? 'service-interest' : record.mode === 'pair' ? 'dating-pair' : 'dating')) as RatingDomain })))
       .map(item => people.has(item.userId) && item.mode === 'individual' ? { ...item, id: `game-card:${normalizedUserId}:${item.userId}` } : item)
       .filter(item => this.activityRateItemUsersAreVisible(item, normalizedUserId, usersById));
     return (campaignId ? aggregateCampaignRatings(items, normalizedUserId, campaignId) : items)
@@ -346,91 +346,38 @@ export class LocalRatesRepository {
   private buildDynamicPairRateItemsForUser(record: UserRateRecord, normalizedUserId: string): ActivityRateDTO[] {
     const ownerUserId = record.ownerUserId?.trim() ?? '';
     const pairUserIds = this.resolvePairUserIdsFromRecord(record);
-    if (!ownerUserId || pairUserIds === null) {
-      return [];
+    if (!pairUserIds) return [];
+    if (record.aggregated) {
+      if (!pairUserIds.includes(normalizedUserId) || record.ratedUserIds?.includes(normalizedUserId)) return [];
+      const other = pairUserIds[0] === normalizedUserId ? pairUserIds[1] : pairUserIds[0];
+      return [{
+        id: `pair-received:${normalizedUserId}:${other}`, userId: other, mode: 'pair', direction: 'received',
+        ratingSnapshot: record.ratingSnapshot, scoreGiven: 0, scoreReceived: record.scoreReceived ?? record.rate,
+        socialContext: record.socialContext, bridgeUserId: record.bridgeUserId, bridgeCount: record.bridgeCount,
+        eventName: 'Pair rate', happenedAt: record.happenedAtIso || record.createdAtIso,
+        distanceMetersExact: record.distanceMetersExact
+      }];
     }
-
-    const items: ActivityRateDTO[] = [];
+    if (ownerUserId !== normalizedUserId || this.dynamicScoreGiven(record) <= 0) return [];
     const pairSocialContext = this.resolveStoredPairSocialContext(record)
       ?? this.resolveDynamicPairSocialContext(ownerUserId, pairUserIds[0], pairUserIds[1]);
-
-    const scoreGiven = this.dynamicScoreGiven(record);
-    const scoreReceived = this.dynamicScoreReceived(record);
-    const isParticipant = pairUserIds.includes(normalizedUserId);
-
-    if (ownerUserId === normalizedUserId) {
-      if (isParticipant && scoreGiven <= 0 && scoreReceived > 0) {
-        const receivedItem = this.buildDynamicReceivedPairItem(record, normalizedUserId, ownerUserId, pairUserIds, pairSocialContext);
-        return receivedItem ? [receivedItem] : [];
-      }
-      if (scoreGiven > 0 || scoreReceived > 0) {
-        items.push({
-          id: record.displayId?.trim() || record.id,
-        campaignId: record.campaignId ?? null,
-          ratingSnapshot: record.ratingSnapshots?.[normalizedUserId] ?? (record.ownerUserId === normalizedUserId ? record.ratingSnapshot : undefined),
-          userId: pairUserIds[0],
-          secondaryUserId: pairUserIds[1],
-          mode: 'pair',
-          direction: 'given',
-          ...(pairSocialContext ? { socialContext: pairSocialContext } : {}),
-          bridgeUserId: pairSocialContext ? ownerUserId : undefined,
-          bridgeCount: pairSocialContext === 'separated-friends' ? 2 : undefined,
-          scoreGiven,
-          scoreReceived,
-          eventName: record.eventName?.trim() || 'Pair rate',
-          happenedAt: record.happenedAtIso?.trim() || record.updatedAtIso,
-          distanceMetersExact: this.dynamicDistanceMetersExact(record)
-        });
-      }
-      return items;
-    }
-
-    const receivedItem = this.buildDynamicReceivedPairItem(record, normalizedUserId, ownerUserId, pairUserIds, pairSocialContext);
-    return receivedItem ? [receivedItem] : [];
-  }
-
-  private buildDynamicReceivedPairItem(
-    record: UserRateRecord,
-    normalizedUserId: string,
-    ownerUserId: string,
-    pairUserIds: [string, string],
-    socialContext: ActivityRateDTO['socialContext'] | null
-  ): ActivityRateDTO | null {
-    const [firstUserId, secondUserId] = pairUserIds;
-    if (
-      firstUserId !== normalizedUserId
-      && secondUserId !== normalizedUserId
-    ) {
-      return null;
-    }
-
-    const otherUserId = firstUserId === normalizedUserId ? secondUserId : firstUserId;
-    const scoreReceived = this.normalizeDynamicRateScore(
-      Number.isFinite(Number(record.scoreGiven)) && Number(record.scoreGiven) > 0
-        ? Number(record.scoreGiven)
-        : Number.isFinite(Number(record.scoreReceived)) && Number(record.scoreReceived) > 0
-          ? Number(record.scoreReceived)
-        : record.rate
-    );
-    if (scoreReceived <= 0) {
-      return null;
-    }
-
-    return {
-      id: `${record.id}:received:${normalizedUserId}`,
-      userId: otherUserId,
-      secondaryUserId: normalizedUserId,
+    return [{
+      id: record.displayId?.trim() || record.id,
+      campaignId: record.campaignId ?? null,
+      ratingSnapshot: record.ratingSnapshots?.[normalizedUserId] ?? record.ratingSnapshot,
+      userId: pairUserIds[0],
+      secondaryUserId: pairUserIds[1],
       mode: 'pair',
-      direction: 'received',
-      ...(socialContext ? { socialContext } : {}),
-      bridgeUserId: socialContext ? ownerUserId : undefined,
-      bridgeCount: socialContext === 'separated-friends' ? 2 : undefined,
-      scoreGiven: 0,
-      scoreReceived,
+      direction: 'given',
+      ...(pairSocialContext ? { socialContext: pairSocialContext } : {}),
+      bridgeUserId: pairSocialContext ? ownerUserId : undefined,
+      bridgeCount: pairSocialContext === 'separated-friends' ? 2 : undefined,
+      scoreGiven: this.dynamicScoreGiven(record),
+      scoreReceived: this.dynamicScoreReceived(record),
       eventName: record.eventName?.trim() || 'Pair rate',
       happenedAt: record.happenedAtIso?.trim() || record.updatedAtIso,
       distanceMetersExact: this.dynamicDistanceMetersExact(record)
-    };
+    }];
   }
 
   private resolveSingleRelatedUserId(record: UserRateRecord, ownerUserId: string): string | null {
@@ -701,6 +648,7 @@ export class LocalRatesRepository {
     const state = this.memoryDb.read();
     const normalizedRecords = records
       .filter(record => {
+        if (record.aggregated) return false;
         if (!record.campaignId) return true;
         const campaign = state[CAMPAIGNS_TABLE_NAME].byId[record.campaignId];
         const actor = state[USERS_TABLE_NAME].byId[record.ownerUserId ?? ''];

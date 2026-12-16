@@ -29,13 +29,13 @@ The site uses `/myscoutee-frontend/`, including deep-link redirects.
 
 ## 📥 Downloads
 
-### Installer
+### Production image
 
-The current frontend and installer release is **1.5.0**. It includes the Debian
-installer, client tools, container references, checksums and signed release
-metadata: [download v1.5.0](https://github.com/fssrepository/myscoutee-frontend/releases/tag/v1.5.0).
-See the [installation guide](https://github.com/fssrepository/myscoutee-backend/blob/master/guides/development/reference/packaging.md)
-and [1.5.0 release record](https://github.com/fssrepository/myscoutee-backend/blob/master/guides/development/releases/v1.5.0.md).
+[Web image 1.5.1 on GHCR](https://github.com/users/fssrepository/packages/container/myscoutee-nginx)
+runs as `ghcr.io/fssrepository/myscoutee-nginx:1.5.1-prod`. This version updates
+Android sign-in, Explore badges and touch controls on rating cards. The mobile bridge
+registers push notifications for Google Play, Huawei AppGallery and iOS. Browser
+notifications continue to use Firebase Web Push.
 
 ### Official manuals
 
@@ -48,8 +48,7 @@ and [1.5.0 release record](https://github.com/fssrepository/myscoutee-backend/bl
 | MCP User Guide | 1.4.1 | MyScoutee 1.4.1 / client 1.6.0 | [PDF](https://raw.githubusercontent.com/fssrepository/myscoutee-frontend/master/guides/manuals/MyScoutee_MCP_User_Guide_EN.pdf) |
 | Microservices Guide | 1.4.1 | KVM laboratory / eight-service assemblies | [PDF](https://raw.githubusercontent.com/fssrepository/myscoutee-frontend/master/guides/manuals/MyScoutee_Microservices_Guide_EN.pdf) |
 
-These PDFs are document version 1.4.1 and cover MyScoutee 1.4.1; they have not
-been republished for the 1.5.0 installer. The API/MCP guides distinguish verified
+These manuals cover MyScoutee 1.4.1. The API and MCP guides distinguish verified
 development behavior from external-host qualification.
 
 ### Presentations

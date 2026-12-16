@@ -5,6 +5,7 @@ import { SERVICE_OFFERINGS_TABLE_NAME, SERVICE_PROVIDER_CALENDARS_TABLE_NAME } f
 import { COMMUNITY_ANNOUNCEMENTS_TABLE_NAME } from '../local/source/entity/community/community-announcement.entity';
 import { COMMUNITY_CASES_TABLE_NAME, COMMUNITY_TASKS_TABLE_NAME } from '../local/source/entity/community/community-case.entity';
 import { CAMPAIGNS_TABLE_NAME } from '../local/source/entity/campaigns/campaign.entity';
+import { projectPairRateRecords } from '../base/pair-rate-aggregation';
 import { projectCampaignRateRecords } from '../base/campaign-rate-aggregation';
 import { COMMUNITY_GROUPS_TABLE_NAME } from '../local/source/entity/groups/community-group.entity';
 import { CONTENT_MODERATION_TABLE_NAME, emptyContentModeration } from '../local/source/entity/content/content-moderation.entity';
@@ -143,12 +144,11 @@ export class AppMemoryDb {
 
   write(updater: (current: AppMemorySchema) => AppMemorySchema): void {
     const previous = this._tables();
-    let updated = maintainFollowingState(previous, maintainContentModeration(previous, updater(previous)));
-    if (updated[USER_RATES_TABLE_NAME] !== previous[USER_RATES_TABLE_NAME]
-      || updated[USER_RATES_OUTBOX_TABLE_NAME] !== previous[USER_RATES_OUTBOX_TABLE_NAME]) {
-      updated = { ...updated, [USER_RATES_TABLE_NAME]: { ...updated[USER_RATES_TABLE_NAME], campaignProjection: undefined } };
-    }
-    const next = this.normalizeState(updated);
+    const updated = maintainFollowingState(previous, maintainContentModeration(previous, updater(previous)));
+    const ratesChanged = updated[USER_RATES_TABLE_NAME] !== previous[USER_RATES_TABLE_NAME]
+      || updated[USER_RATES_OUTBOX_TABLE_NAME] !== previous[USER_RATES_OUTBOX_TABLE_NAME]
+      || updated[ACTIVITY_MEMBERS_TABLE_NAME] !== previous[ACTIVITY_MEMBERS_TABLE_NAME];
+    const next = this.normalizeState(updated, undefined, ratesChanged);
     this._tables.set(next);
     if (!this.hydrationComplete || !this.storageEnabled) {
       return;
@@ -953,6 +953,22 @@ export class AppMemoryDb {
       outboxSource?.byId,
       fallback[USER_RATES_OUTBOX_TABLE_NAME].byId
     );
+    const byId = this.normalizeUserRatesById(ratesSource?.byId, fallback[USER_RATES_TABLE_NAME].byId);
+    let ids = this.normalizeIdList(ratesSource?.ids, fallback[USER_RATES_TABLE_NAME].ids);
+    let campaignProjection = ratesSource?.campaignProjection;
+    if (rebuildProjections || !campaignProjection) {
+      ids = ids.filter(id => !byId[id]?.aggregated);
+      for (const [id, row] of Object.entries(byId)) if (row.aggregated) delete byId[id];
+      const records = Object.values({
+        ...byId,
+        ...Object.fromEntries(Object.values(userRatesOutboxById).filter(row => row.status === 'pending').map(row => [row.payload.id, row.payload]))
+      });
+      campaignProjection = projectCampaignRateRecords(records);
+      for (const summary of projectPairRateRecords(records, Object.values(activityMembersSource?.byId ?? {}))) {
+        byId[summary.id] = summary;
+        ids.push(summary.id);
+      }
+    }
     const contactsByOwnerUserId = this.normalizeContactsByOwnerUserId(
       contactsSource?.byOwnerUserId,
       fallback[CONTACTS_TABLE_NAME].byOwnerUserId
@@ -1025,15 +1041,8 @@ export class AppMemoryDb {
           : [...fallback[USERS_TABLE_NAME].ids]
       },
       [USER_RATES_TABLE_NAME]: {
-        campaignProjection: (!rebuildProjections && ratesSource?.campaignProjection) || projectCampaignRateRecords(Object.values({
-          ...(ratesSource?.byId ?? fallback[USER_RATES_TABLE_NAME].byId),
-          ...Object.fromEntries(Object.values(userRatesOutboxById).filter(row => row.status === 'pending').map(row => [row.payload.id, row.payload]))
-        })),
-        byId: this.normalizeUserRatesById(ratesSource?.byId, fallback[USER_RATES_TABLE_NAME].byId),
-        ids: Array.isArray(ratesSource?.ids)
-          ? ratesSource.ids.map(id => String(id))
-          : [...fallback[USER_RATES_TABLE_NAME].ids],
-        idsByRelevantUserId: this.normalizeUserRatesIdsByRelevantUserId(ratesSource)
+        campaignProjection, byId, ids,
+        idsByRelevantUserId: this.normalizeUserRatesIdsByRelevantUserId(byId, ids)
       },
       [USER_RATES_OUTBOX_TABLE_NAME]: {
         byId: userRatesOutboxById,
@@ -1366,6 +1375,12 @@ export class AppMemoryDb {
     if (source.met === true) {
       normalized.met = true;
     }
+    if (source.aggregated === true) {
+      normalized.aggregated = true;
+      normalized.ratedUserIds = this.normalizeIdList(source.ratedUserIds, []);
+      normalized.voteCount = source.voteCount;
+      normalized.detailedVoteCount = source.detailedVoteCount;
+    }
     if (source.ratingSnapshot) normalized.ratingSnapshot = source.ratingSnapshot;
     if (source.ratingSnapshots) normalized.ratingSnapshots = source.ratingSnapshots;
     return normalized;
@@ -1567,24 +1582,9 @@ export class AppMemoryDb {
   }
 
   private normalizeUserRatesIdsByRelevantUserId(
-    source: Partial<AppMemorySchema[typeof USER_RATES_TABLE_NAME]> | undefined
+    normalizedById: Record<string, UserRateRecord>, normalizedIds: string[]
   ): Record<string, string[]> {
-    const normalizedById = this.normalizeUserRatesById(source?.byId, {});
-    const normalizedIds = this.normalizeIdList(source?.ids, []);
     const next: Record<string, string[]> = {};
-
-    const rawIndex = source?.idsByRelevantUserId;
-    if (rawIndex && typeof rawIndex === 'object') {
-      for (const [userId, ids] of Object.entries(rawIndex)) {
-        if (!Array.isArray(ids) || !userId.trim()) {
-          continue;
-        }
-        next[userId] = ids
-          .map(id => String(id))
-          .filter(id => Boolean(normalizedById[id]));
-      }
-    }
-
     for (const id of normalizedIds) {
       const record = normalizedById[id];
       if (!record) {
@@ -1597,11 +1597,8 @@ export class AppMemoryDb {
       );
 
       for (const userId of relevantUserIds) {
-        const bucket = next[userId] ?? [];
-        if (!bucket.includes(id)) {
-          bucket.push(id);
-        }
-        next[userId] = bucket;
+        if (record.aggregated && record.ratedUserIds?.includes(userId)) continue;
+        (next[userId] ??= []).push(id);
       }
     }
 

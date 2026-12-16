@@ -131,6 +131,7 @@ export class ProfileEditorComponent implements OnDestroy {
   private explanationContextActive = false;
 
   protected readonly isOpen = this.profileStore.profileEditorOpen;
+  protected readonly datingLite = this.userProfileStore.datingLite;
   protected readonly activeUserIsAdmin = this.userProfileStore.activeUserIsAdmin;
   protected readonly activeUserIsOperator = this.userProfileStore.activeUserIsOperator;
   protected readonly activeUserUsesCompactProfile = computed(() =>

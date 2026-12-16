@@ -35,7 +35,7 @@ export class LocalAdminAffinityGraphRepository {
 
     for (const id of ratesTable.ids) {
       const record = ratesTable.byId[id];
-      if (record) {
+      if (record && !record.aggregated) {
         this.addRateEdge(edgesByKey, nodeIds, record);
       }
     }

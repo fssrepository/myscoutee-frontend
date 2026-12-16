@@ -25,6 +25,7 @@ export class ActivityRateImageCardConverter {
     options: ActivityRateImageCardConverterOptions
   ): ImageCardData {
     const direction = dto.direction;
+    const pairCard = dto.mode === 'pair' && direction !== 'received';
     const primaryUser = this.resolvePrimaryUser(dto, options);
     const ownScore = this.rateOwnScore(dto);
     const distanceMetersExact = this.exactDistanceMeters(dto);
@@ -52,13 +53,13 @@ export class ActivityRateImageCardConverter {
       eventName: dto.eventName,
       happenedOnLabel: this.formatMonthDayLabel(dto.happenedAt),
       primaryUser: primaryUser ? this.toImageCardPerson(primaryUser) : null,
-      pairUsers: this.buildPairUsers(dto, options),
+      pairUsers: pairCard ? this.buildPairUsers(dto, options) : [],
       availableUsers: this.buildAvailableUsers(options),
       singleImageUrls: this.buildSingleImageUrls(dto, primaryUser),
-      pairSlots: this.buildPairSlots(dto, options),
+      pairSlots: pairCard ? this.buildPairSlots(dto, options) : [],
       contextBadge: this.buildContextBadge(dto, options),
       stackClasses: [
-        dto.mode === 'pair' ? 'activities-rate-profile-stack-pair' : 'activities-rate-profile-stack-single',
+        pairCard ? 'activities-rate-profile-stack-pair' : 'activities-rate-profile-stack-single',
         `activities-rate-profile-stack-${direction}`
       ],
       userId: dto.userId,
@@ -177,7 +178,9 @@ export class ActivityRateImageCardConverter {
     dto: ActivityRateDTO,
     options: ActivityRateImageCardConverterOptions
   ): CardContextBadgeConfig | null {
-    if (dto.mode !== 'individual' || dto.socialContext !== 'friends-in-common') {
+    const social = dto.mode === 'individual' ? dto.socialContext === 'friends-in-common'
+      : dto.direction === 'received' && dto.socialContext === 'separated-friends';
+    if (!social) {
       return null;
     }
     const bridgeUser = this.resolveRatedUserById(dto.bridgeUserId, options);

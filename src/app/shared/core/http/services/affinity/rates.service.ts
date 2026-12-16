@@ -20,6 +20,7 @@ import type { IRatesService } from '../../../contracts/common/activity.interface
 import type { UserDto } from '../../../contracts/accounts/user.interface';
 import { compareActivityRateItems, resolveActivityRateOrder } from '../../../base/activity-rate-order';
 import { BaseUserRatesMapper } from '../../../base/mappers';
+import type { UserRateRecord } from '../../../local/source/entity/affinity/rate.entity';
 import { RateOutboxRepository } from '../../../base/repositories/affinity/rate-outbox.repository';
 
 @Injectable({
@@ -93,6 +94,19 @@ export class HttpRatesService implements IRatesService {
       }
     }
     const syncResult = await this.syncUserRatesBatch(payloadRates, invalidRateIds, sourceRateIds);
+    // Keep acknowledged single votes visible when the delayed outbox drops them, until the next server read.
+    const synced = new Set(syncResult.syncedRateIds);
+    const byOwner = new Map<string, UserRateRecord[]>();
+    for (const { payload } of batch) {
+      const owner = payload.ownerUserId;
+      if (!owner || payload.campaignId || payload.mode !== 'single' || !synced.has(payload.id) || !this.cachedRatesByUserId[owner]) continue;
+      const records = byOwner.get(owner) ?? [];
+      records.push(payload);
+      byOwner.set(owner, records);
+    }
+    for (const [owner, records] of byOwner) {
+      this.cachedRatesByUserId[owner] = this.mergePendingOutboxRateItems(owner, this.cachedRatesByUserId[owner], null, records);
+    }
     this.rateOutboxRepository.applyUserRatesSyncResult(batch, syncResult);
   }
 
@@ -199,7 +213,8 @@ export class HttpRatesService implements IRatesService {
     return campaignId ? `${userId}:campaign:${campaignId}` : userId;
   }
 
-  private mergePendingOutboxRateItems(userId: string, items: readonly ActivityRateDTO[], campaignId?: string | null): ActivityRateDTO[] {
+  private mergePendingOutboxRateItems(userId: string, items: readonly ActivityRateDTO[], campaignId?: string | null,
+    records = this.rateOutboxRepository.queryPendingUserRateRecords()): ActivityRateDTO[] {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return [];
@@ -212,7 +227,8 @@ export class HttpRatesService implements IRatesService {
       }
       itemsById.set(normalizedId, { ...item });
     }
-    for (const record of this.rateOutboxRepository.queryPendingUserRateRecords()) {
+    const rated = new Set<string>();
+    for (const record of records) {
       if (record.ownerUserId?.trim() !== normalizedUserId || (record.campaignId ?? null) !== (campaignId ?? null)) {
         continue;
       }
@@ -220,9 +236,11 @@ export class HttpRatesService implements IRatesService {
       if (!item?.id?.trim()) {
         continue;
       }
+      if (item.mode === 'individual' && item.scoreGiven > 0) rated.add(item.userId);
       itemsById.set(item.id.trim(), { ...item });
     }
     return [...itemsById.values()]
+      .filter(item => item.mode !== 'pair' || item.direction !== 'received' || !rated.has(item.userId))
       .sort((left, right) => right.happenedAt.localeCompare(left.happenedAt) || left.id.localeCompare(right.id));
   }
 

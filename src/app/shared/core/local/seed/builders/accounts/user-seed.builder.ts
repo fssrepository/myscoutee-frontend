@@ -396,6 +396,7 @@ export class SeedUserBuilder {
 
     return usersWithGallerySizes.map(user => ({
       ...user,
+      interfaceMode: 'lite',
       images: (user.images ?? []).map(imageUrl => {
         const normalizedImageUrl = imageUrl.trim();
         if (!normalizedImageUrl || !usedPortraitUrls.has(normalizedImageUrl)) {

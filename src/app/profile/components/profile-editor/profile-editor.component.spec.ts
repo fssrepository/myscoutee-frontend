@@ -26,13 +26,15 @@ describe('profile editor prepared state', () => {
     return value;
   }
   const id = signal('a');
+  const datingLite = signal(false);
   const current = signal<ProfileExtDto | null>(null);
   const save = vi.fn();
   beforeEach(() => {
+    datingLite.set(false);
     id.set('a'); current.set(profile('a')); save.mockReset();
     TestBed.configureTestingModule({ imports: [ProfileEditorComponent], providers: [
       { provide: UserProfileStore, useValue: {
-        activeUserId: id, activeUserProfileExt: current,
+        activeUserId: id, activeUserProfileExt: current, datingLite,
         activeUserIsAdmin: () => false, activeUserIsOperator: () => false
       } },
       { provide: UsersService, useValue: { saveUserProfileExt: save } },
@@ -83,13 +85,37 @@ describe('profile editor prepared state', () => {
     expect(editor.profileEditorData.profile.name).toBe('Bela');
   });
 
-  it('keeps the same form, draft and scroll position across the image editor', async () => {
-    // Use the real parent template: state-only tests cannot detect @if teardown.
+  function useEditorTemplate() {
+    // Keep the real parent template so the tests can observe structural changes.
     TestBed.overrideComponent(ProfileEditorComponent, { set: {
       imports: [FormsModule, FormFlowComponent, ImageEditorStub],
       schemas: [NO_ERRORS_SCHEMA]
     } });
     TestBed.overrideComponent(FormFlowComponent, { set: { template: '', imports: [] } });
+  }
+
+  it('hides Calendar and Affiliate in Lite without changing profile visibility choices', () => {
+    useEditorTemplate();
+    datingLite.set(true);
+    const { f } = fixture(false);
+    const shortcuts = () => f.nativeElement.querySelector('[data-guide-field="profile-shortcuts"]');
+    const statuses = () => f.nativeElement.querySelector('app-popup').model.headerControls
+      .find((control: { id: string }) => control.id === 'profile-status').items
+      .map((item: { value: string }) => item.value);
+    expect(shortcuts()).toBeNull();
+    expect(statuses()).toEqual(['public', 'friends only', 'host only', 'inactive']);
+    datingLite.set(false);
+    f.detectChanges();
+    expect(shortcuts().items.map((item: { id: string }) => item.id))
+      .toEqual(['profile-calendar-export', 'profile-api-integration']);
+    datingLite.set(true);
+    f.detectChanges();
+    expect(shortcuts()).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same form, draft and scroll position across the image editor', async () => {
+    useEditorTemplate();
     const { f, editor } = fixture(false);
     const form = f.debugElement.query(By.directive(FormFlowComponent)).componentInstance;
     const area = f.nativeElement.querySelector('.profile-editor-scroll-area');

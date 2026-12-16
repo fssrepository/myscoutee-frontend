@@ -8,7 +8,6 @@ interface ActivitiesRateEditorPresenterDeps {
   isEditorOpen: () => boolean;
   getRatingScale: () => readonly number[];
   getOwnRatingValue: (row: ImageCardData) => number;
-  isPairReceivedRateRow: (row: ImageCardData) => boolean;
 }
 
 export class ActivitiesRateEditorPresenter {
@@ -22,7 +21,7 @@ export class ActivitiesRateEditorPresenter {
   barConfig(): AppMenuRateConfig {
     return {
       scale: this.deps.getRatingScale(),
-      readonly: this.isSelectedReadOnly(),
+      readonly: false,
       label: this.selectedBarLabel(),
       actionLabel: 'save',
       guideFields: { slider: 'rating-input', action: 'rating-save' },
@@ -42,10 +41,5 @@ export class ActivitiesRateEditorPresenter {
       return null;
     }
     return this.deps.getRatingLabel();
-  }
-
-  private isSelectedReadOnly(): boolean {
-    const row = this.deps.getFocusedRow();
-    return !!row && this.deps.isPairReceivedRateRow(row);
   }
 }

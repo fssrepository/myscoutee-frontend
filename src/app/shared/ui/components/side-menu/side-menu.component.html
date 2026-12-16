@@ -62,19 +62,46 @@
     }
     <aside
       class="user-menu-panel"
+      [class.is-lite]="datingLite()"
       [attr.data-guide-surface]="ui.open ? navigationGuideContext() : null"
       [class.open]="ui.open"
     >
       <div class="navigator-menu-header">
-        <app-header-card
-          class="navigator-menu-header-card"
-          editGuideField="navigation-profile"
-          [model]="navigatorHeaderCardModel(user)"
-          (edit)="openNavigatorHeaderProfile($event)"
-        ></app-header-card>
+        <div class="navigator-identity">
+          <app-header-card
+            class="navigator-menu-header-card"
+            [class.has-interface-mode]="datingModeAvailable()"
+            editGuideField="navigation-profile"
+            [model]="navigatorHeaderCardModel(user)"
+            (edit)="openNavigatorHeaderProfile($event)"
+          ></app-header-card>
+          @if (datingModeAvailable()) {
+            <label class="interface-mode" data-guide-field="interface-mode" [class.is-advanced]="!datingLite()">
+              <input #mode type="range" min="0" max="1" step="1"
+                [value]="datingLite() ? 0 : 1"
+                [disabled]="modeDisabled()"
+                [attr.aria-label]="'interface.mode' | i18n"
+                [attr.aria-valuetext]="(datingLite() ? 'interface.mode.lite' : 'interface.mode.advanced') | i18n"
+                [attr.aria-describedby]="advancedBadgeCount() > 0 ? 'advanced-attention' : null"
+                (change)="changeInterfaceMode(mode.valueAsNumber)">
+              <span>{{ 'interface.mode.lite' | i18n }}</span>
+              <span>
+                {{ 'interface.mode.advanced' | i18n }}
+                @if (advancedBadgeCount() > 0) {
+                  <strong id="advanced-attention" [attr.aria-label]="('interface.mode.advanced' | i18n) + ' ' + advancedBadgeCount()">
+                    {{ advancedBadgeCount() }}
+                  </strong>
+                }
+              </span>
+            </label>
+          }
+        </div>
+        @if (modeSaveFailed() && datingModeAvailable()) {
+          <p role="alert">{{ 'profile.save.failed.title' | i18n }}</p>
+        }
         @if (groupWorkspaces.error()) { <p role="alert">{{ groupWorkspaces.error() | i18n }}</p> }
         <div class="navigator-header-toolbar">
-          @if (!isOperatorMode()) {
+          @if (!isOperatorMode() && !datingLite()) {
             <app-menu data-guide-field="navigation-workspace" class="navigator-workspace-selector" kind="select" panelAlign="start"
               [model]="{ density: 'compact' }"
               [trigger]="workspaceTrigger()" [items]="workspaceItems()"
@@ -98,32 +125,34 @@
           </div>
         </div>
       </div>
-      <div class="user-menu-content">
-        @if (isAdminMode()) {
-          <app-menu
-            kind="inline"
-            layout="grid"
-            [model]="adminNavigatorMenuModel()"
-            [value]="adminNavigatorMenuValues()"
-            (itemSelect)="onAdminNavigatorMenuSelect($event)"
-          ></app-menu>
-        } @else if (!isOperatorMode()) {
-          <app-menu
-            kind="inline"
-            layout="grid"
-            [style.--app-menu-grid-columns]="navigatorCommunityColumnCount()"
-            [model]="navigatorCommunityMenuModel()"
-            (itemSelect)="onNavigatorCommunityMenuSelect($event)"
-          ></app-menu>
-          <app-menu
-            kind="inline"
-            layout="grid"
-            [model]="navigatorMenuModel()"
-            [value]="navigatorMenuValues()"
-            (itemSelect)="onNavigatorMenuSelect($event)"
-          ></app-menu>
-        }
-      </div>
+      @if (!datingLite()) {
+        <div class="user-menu-content">
+          @if (isAdminMode()) {
+            <app-menu
+              kind="inline"
+              layout="grid"
+              [model]="adminNavigatorMenuModel()"
+              [value]="adminNavigatorMenuValues()"
+              (itemSelect)="onAdminNavigatorMenuSelect($event)"
+            ></app-menu>
+          } @else if (!isOperatorMode()) {
+            <app-menu
+              kind="inline"
+              layout="grid"
+              [style.--app-menu-grid-columns]="navigatorCommunityColumnCount()"
+              [model]="navigatorCommunityMenuModel()"
+              (itemSelect)="onNavigatorCommunityMenuSelect($event)"
+            ></app-menu>
+            <app-menu
+              kind="inline"
+              layout="grid"
+              [model]="navigatorMenuModel()"
+              [value]="navigatorMenuValues()"
+              (itemSelect)="onNavigatorMenuSelect($event)"
+            ></app-menu>
+          }
+        </div>
+      }
     </aside>
   }
 }

@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import {
   FacebookAuthProvider,
   GoogleAuthProvider,
+  OAuthProvider,
   browserLocalPersistence,
   browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
@@ -11,6 +12,7 @@ import {
   onAuthStateChanged,
   sendEmailVerification,
   signInWithEmailAndPassword,
+  signInWithCredential,
   signInWithPopup,
   signOut as firebaseSignOut,
   type ActionCodeSettings,
@@ -28,7 +30,33 @@ import type {
 } from '../../../contracts/accounts/user.interface';
 import { APP_STORAGE_KEYS } from '../../../common/storage-scope';
 import { isFirebaseLoginEnabled } from '../../../common/firebase-login-mode';
+import { isNativeMobileContainer } from '../../../common/native-container';
+import { secureRandomUuid } from '../../../common/secure-random';
 import { FirebaseAppService } from './firebase-app.service';
+
+interface NativeAuthBridge {
+  checkAppUpdate?(): void;
+  signIn(provider: string, configJson: string, requestId: string): void;
+  signOut(): void;
+  logAuthStage(stage: string): void;
+  getNotificationPermission(requestId: string): void;
+  requestNotificationPermission(requestId: string): void;
+  getPushProvider?(): 'firebase' | 'huawei';
+  isPushConfigured?(): boolean;
+  getMessagingToken(requestId: string): void;
+}
+
+interface NativeAuthResult {
+  requestId: string;
+  credential?: { providerId: string; idToken?: string; accessToken?: string; rawNonce?: string; secret?: string };
+  error?: string;
+}
+
+declare global {
+  interface Window {
+    MyScouteeNativeAuth?: NativeAuthBridge;
+  }
+}
 
 export interface FirebaseAuthSignInResult {
   profile: AccountAuthProfileDto | null;
@@ -111,6 +139,9 @@ export class FirebaseAuthService {
       return { profile: this.toFirebaseAuthProfile(result.user) };
     } catch (error) {
       const debugCode = this.firebaseErrorCode(error);
+      if (request.provider === 'google' && isNativeMobileContainer()) {
+        this.logNativeAuthStage('firebase-flow-failed');
+      }
       markLandingDebug(debugCode === 'auth/popup-closed-by-user' || debugCode === 'auth/cancelled-popup-request'
         ? 'auth.cancelled' : debugCode === 'auth/popup-blocked' ? 'auth.blocked'
           : debugCode === 'auth/network-request-failed' ? 'auth.network' : 'auth.failed');
@@ -194,14 +225,18 @@ export class FirebaseAuthService {
   async signOut(): Promise<void> {
     this.cancelAccountLink();
     this.clearStoredProfile();
-    const auth = await this.ensureFirebaseAuth();
-    if (!auth) {
-      return;
-    }
     try {
-      await firebaseSignOut(auth);
+      const auth = await this.ensureFirebaseAuth();
+      if (auth) await firebaseSignOut(auth);
     } catch {
       // Keep logout resilient even if Firebase session teardown fails locally.
+    }
+    if (isNativeMobileContainer()) {
+      try {
+        window.MyScouteeNativeAuth?.signOut();
+      } catch {
+        // A native sign-out failure must not block the app session logout.
+      }
     }
   }
 
@@ -285,6 +320,10 @@ export class FirebaseAuthService {
       const provider = new FacebookAuthProvider();
       provider.addScope('email');
       provider.setCustomParameters({ display: 'popup' });
+      if (isNativeMobileContainer()) {
+        const credential = await this.nativeProviderCredential('facebook');
+        return signInWithCredential(auth, credential);
+      }
       markLandingDebug('auth.popup.request');
       return signInWithPopup(auth, provider, browserPopupRedirectResolver);
     }
@@ -303,8 +342,80 @@ export class FirebaseAuthService {
     }
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
+    if (isNativeMobileContainer()) {
+      const credential = await this.nativeProviderCredential('google');
+      this.logNativeAuthStage('web-sign-in-started');
+      const result = await signInWithCredential(auth, credential);
+      this.logNativeAuthStage('web-sign-in-succeeded');
+      return result;
+    }
     markLandingDebug('auth.popup.request');
     return signInWithPopup(auth, provider, browserPopupRedirectResolver);
+  }
+
+  private async nativeProviderCredential(provider: 'google' | 'facebook'): Promise<OAuthCredential> {
+    const bridge = typeof window === 'undefined' ? undefined : window.MyScouteeNativeAuth;
+    if (!bridge) {
+      throw new FirebaseError('auth/native-auth-unavailable', 'Native sign-in is unavailable.');
+    }
+    const runtime = await this.firebaseAppService.ensureFirebaseRuntime();
+    if (!runtime) {
+      throw new FirebaseError('auth/network-request-failed', 'Firebase configuration is unavailable.');
+    }
+    const requestId = secureRandomUuid();
+    const response = await new Promise<NativeAuthResult>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        window.removeEventListener('myscoutee-native-auth-result', onResult);
+        reject(new FirebaseError('auth/native-auth-timeout', 'Native sign-in did not return a result.'));
+      }, 120_000);
+      const onResult = (event: Event): void => {
+        const result = (event as CustomEvent<NativeAuthResult>).detail;
+        if (result?.requestId !== requestId) return;
+        window.clearTimeout(timeout);
+        window.removeEventListener('myscoutee-native-auth-result', onResult);
+        resolve(result);
+      };
+      window.addEventListener('myscoutee-native-auth-result', onResult);
+      try {
+        bridge.signIn(provider, JSON.stringify(runtime.config), requestId);
+      } catch (error) {
+        window.clearTimeout(timeout);
+        window.removeEventListener('myscoutee-native-auth-result', onResult);
+        reject(error);
+      }
+    });
+    if (response.error) {
+      const code = response.error === 'ERROR_WEB_CONTEXT_CANCELED'
+        ? 'popup-closed-by-user' : 'native-auth-failed';
+      throw new FirebaseError(`auth/${code}`, `Native provider sign-in failed (${response.error}).`);
+    }
+    const credential = response.credential;
+    if (!credential || credential.providerId !== `${provider}.com`) {
+      throw new FirebaseError('auth/invalid-credential', 'Native provider credential is missing or invalid.');
+    }
+    if (provider === 'google' && !credential.idToken) {
+      throw new FirebaseError('auth/invalid-credential', 'Google sign-in did not return an ID token.');
+    }
+    if (provider === 'facebook' && credential.idToken && credential.rawNonce) {
+      // Facebook Limited Login on iOS returns a nonce-bound OpenID token.
+      return new OAuthProvider('facebook.com').credential({
+        idToken: credential.idToken, rawNonce: credential.rawNonce
+      });
+    }
+    if (provider === 'facebook' && !credential.accessToken) {
+      throw new FirebaseError('auth/invalid-credential', 'Facebook sign-in did not return an access token.');
+    }
+    return provider === 'google'
+      ? GoogleAuthProvider.credential(credential.idToken!, credential.accessToken ?? null)
+      : FacebookAuthProvider.credential(credential.accessToken!);
+  }
+
+  private logNativeAuthStage(stage: string): void {
+    try {
+      window.MyScouteeNativeAuth?.logAuthStage(stage);
+    } catch {
+      // Diagnostics must not affect authentication.
+    }
   }
 
   private async runEmailAuthRequest(

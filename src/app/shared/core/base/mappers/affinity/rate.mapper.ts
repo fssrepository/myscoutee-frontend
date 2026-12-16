@@ -297,6 +297,19 @@ export class BaseUserRatesMapper {
     if (!normalizedOwnerUserId || !normalizedUserId) {
       return null;
     }
+    if (input.item.mode === 'pair' && input.item.direction === 'received') {
+      // The suggestion belongs to its authors. Save only the viewer's own vote for the other person.
+      return this.toGameCardRateRecord({
+        kind: 'game-card',
+        raterUserId: normalizedOwnerUserId,
+        ratedUserId: normalizedUserId,
+        rating: input.rating,
+        ratingSnapshot: input.ratingSnapshot,
+        socialContext: input.item.socialContext === 'separated-friends' ? 'friends-in-common' : undefined,
+        bridgeUserId: input.item.bridgeUserId,
+        bridgeCount: input.item.bridgeCount
+      });
+    }
     const nextDirection = this.normalizeRateDirection(input.direction ?? input.item.direction);
     if (!nextDirection) {
       return null;
@@ -370,6 +383,7 @@ export class BaseUserRatesMapper {
   }
 
   static toSyncPayload(record: UserRateRecord): UserRateSyncPayloadDTO | null {
+    if (record.aggregated) return null;
     const id = record.id?.trim() ?? '';
     const fromUserId = record.fromUserId?.trim() ?? '';
     const toUserId = record.toUserId?.trim() ?? '';

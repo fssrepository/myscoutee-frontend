@@ -96,6 +96,7 @@ export interface UserFeedbackCountersRecord {
 }
 
 export interface UserRecord {
+  interfaceMode?: import('../../../../contracts/accounts/user.interface').InterfaceMode;
   menuCounters?: Record<string, number>;
   activeWorkspaceGroupId?: string | null;
   workspaceGroupId?: string;

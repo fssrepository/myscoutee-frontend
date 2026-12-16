@@ -841,7 +841,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
     if (selectedUser && this.requiresProfileOnboarding(selectedUser)) {
       this.pendingDemoSessionUserId = normalizedUserId;
-      this.openOnboardingGate(selectedUser, this.memberRedirectUrl());
+      await this.openOnboardingGate(selectedUser, this.memberRedirectUrl());
       selection.complete();
       return;
     }
@@ -874,7 +874,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   protected async onDemoNewProfileRequested(request: EntryDemoNewProfileRequestEvent): Promise<void> {
     const user = this.buildDemoRegistrationUser();
     this.pendingDemoSessionUserId = user.id;
-    this.openOnboardingGate(
+    await this.openOnboardingGate(
       user,
       this.memberRedirectUrl(),
       {
@@ -943,10 +943,12 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
 
   protected async onFirebaseAuthRequested(request: FirebaseAuthRequestDto): Promise<void> {
     this.firebaseEntryTransitionBusy = true;
+    this.logNativeAuthStage('entry-auth-started');
     try {
       const entryCoordinates = this.pendingFirebaseEntryCoordinates;
       const entryAccessApproved = this.firebaseEntryAccessApproved;
       const session = await this.sessionService.startAuthSession(request);
+      this.logNativeAuthStage(session ? 'entry-session-returned' : 'entry-session-empty');
       if (!session) {
         return;
       }
@@ -955,9 +957,21 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       }
       this.pendingFirebaseEntryCoordinates = null;
       this.firebaseEntryAccessApproved = false;
+      this.logNativeAuthStage('entry-post-gate-started');
       await this.runPostSessionGate(session, this.redirectUrl(), undefined, entryAccessApproved);
+      this.logNativeAuthStage('entry-post-gate-finished');
     } finally {
       this.firebaseEntryTransitionBusy = false;
+      this.logNativeAuthStage('entry-auth-finished');
+    }
+  }
+
+  private logNativeAuthStage(stage: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.MyScouteeNativeAuth?.logAuthStage(stage);
+    } catch {
+      // Diagnostics must not affect authentication.
     }
   }
 
@@ -1096,7 +1110,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       return;
     }
     if (!user && session.kind === 'authenticated') {
-      this.openOnboardingGate(
+      await this.openOnboardingGate(
         this.buildFirebaseRegistrationUser(session.profile),
         redirectUrl,
         {
@@ -1131,7 +1145,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       await this.router.navigateByUrl(redirectUrl);
       return;
     }
-    this.openOnboardingGate(
+    await this.openOnboardingGate(
       user,
       redirectUrl,
       user.profileStatus === 'onboarding'
@@ -1182,12 +1196,15 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     });
   }
 
-  private openOnboardingGate(
+  private async openOnboardingGate(
     user: UserDto,
     redirectUrl: string,
     copy?: { title: string; message?: string }
-  ): void {
+  ): Promise<void> {
     copy ??= { title: 'profile.setup' };
+    // Keep the auth popup open (and its busy state bound) until the onboarding
+    // component is ready, then switch surfaces in one change-detection turn.
+    await this.ensureOnboardingPopupLoaded();
     this.ngZone.run(() => {
       this.pendingRedirectAfterOnboarding = redirectUrl;
       this.onboardingUser = user;
@@ -1195,7 +1212,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       this.onboardingMessage = copy.message ?? '';
       this.showFirebaseAuthPopup = false;
       this.onboardingOpen = true;
-      void this.ensureOnboardingPopupLoaded();
       this.changeDetectorRef.detectChanges();
     });
   }

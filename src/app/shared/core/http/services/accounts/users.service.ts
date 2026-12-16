@@ -27,6 +27,7 @@ import type {
   UserSelectorRole,
   UserService,
   UserSubmitActionResponseDto,
+  InterfaceMode,
   UserDto
 } from '../../../contracts/accounts/user.interface';
 import type { EventExploreFilterPreferences, UserGameFilterPreferencesDto } from '../../../contracts/common/activity.interface';
@@ -391,6 +392,14 @@ export class HttpUsersService implements UserService {
     } catch {
       // Keep UI state optimistic if backend endpoint is unavailable.
     }
+  }
+
+  async saveInterfaceMode(id: string, interfaceMode: InterfaceMode): Promise<void> {
+    await this.routeDelay.withRequestTimeout(
+      HttpUsersService.USER_BY_ID_ROUTE,
+      this.http.patch<void>(`${this.apiBaseUrl}/auth/me/profile`, { id, interfaceMode }).toPromise(),
+      'Profile save request timeout.'
+    );
   }
 
   async saveUserProfile(user: UserDto, requestTimeoutMs?: number): Promise<UserDto | null> {

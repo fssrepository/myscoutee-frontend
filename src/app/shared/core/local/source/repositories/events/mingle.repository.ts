@@ -106,7 +106,7 @@ export class LocalMingleRepository {
       const summaries = Object.values(rates.campaignProjection ?? {}).flat();
       const summarizedPairs = new Set(summaries.map(rate => [rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n')));
       const evidence = event.campaignId ? Object.values(rates.byId).filter(rate => rate.campaignId === event.campaignId)
-        : [...Object.values(rates.byId).filter(rate => rate.mode !== 'single' || !summarizedPairs.has([rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n'))), ...summaries];
+        : [...Object.values(rates.byId).filter(rate => !rate.aggregated && (rate.mode !== 'single' || !summarizedPairs.has([rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n')))), ...summaries];
       for (const rate of priorityEnabled?evidence:[]) {
         const key = [rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n');
         scores.set(key, Math.max(scores.get(key) ?? 0, LocalUserRatesMapper.affinityWeight(rate)));

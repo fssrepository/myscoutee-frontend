@@ -66,6 +66,7 @@ export class LocalUsersMapper {
   private static cloneUser(user: UserDto | UserRecord): UserDto {
     return {
       ...user,
+      interfaceMode: user.interfaceMode ?? 'lite',
       locationCoordinates: user.locationCoordinates
         ? {
           latitude: user.locationCoordinates.latitude,

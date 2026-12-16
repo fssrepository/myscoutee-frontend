@@ -26,6 +26,7 @@ import type {
   UserFeedbackSubmitRequestDto,
   UserLocationEligibilityResponseDto,
   UserDto,
+  InterfaceMode,
   UserMenuCounterDeltasDto,
   UserMenuCountersDto,
   UserLogoutRequestDto,
@@ -351,6 +352,26 @@ export class UsersService extends BaseRouteModeService {
     }
     this.userProfileStore.setUserFilterPreferences(normalizedUserId, preferences);
     await this.userService.saveUserFilterPreferences(normalizedUserId, preferences);
+  }
+
+  readonly savingInterfaceMode = signal(false);
+
+  async saveInterfaceMode(interfaceMode: InterfaceMode): Promise<boolean> {
+    const profile = this.userProfileStore.activeUserProfile();
+    if (!profile || !this.userProfileStore.datingModeAvailable() || this.savingInterfaceMode()) return false;
+    const previous = profile.interfaceMode ?? 'lite';
+    if (previous === interfaceMode) return true;
+    this.savingInterfaceMode.set(true);
+    this.userProfileStore.patchProfilePreference(profile.id, { interfaceMode });
+    try {
+      await this.userService.saveInterfaceMode(profile.id, interfaceMode);
+      return true;
+    } catch {
+      this.userProfileStore.patchProfilePreference(profile.id, { interfaceMode: previous });
+      return false;
+    } finally {
+      this.savingInterfaceMode.set(false);
+    }
   }
 
   async saveUserProfile(user: UserDto): Promise<UserDto | null> {

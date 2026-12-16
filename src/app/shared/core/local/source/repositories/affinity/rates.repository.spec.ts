@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { LocalMemoryDb } from '../../../../common/app.db';
 import { RateOutboxRepository } from '../../../../base/repositories/affinity/rate-outbox.repository';
@@ -87,6 +88,78 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
           mode: 'single', displayDirection: direction, sort: 'happenedAt', limit: 10 });
         expect(page.total).toBe(direction === 'met' ? 1 : 0);
       }
+    }
+  });
+
+  it('projects individual pair votes at write time, and hides the suggestion only for the responding viewer', async () => {
+    const users = ['a', 'b', 'x', 'y', 'z'];
+    db.write(state => ({ ...state,
+      users: { ids: users, byId: Object.fromEntries(users.map(id => [id, { id, profileStatus: 'public' } as UserDto])) },
+      userRates: { ids: [], byId: {}, idsByRelevantUserId: {} }
+    }));
+    const vote = (voter: string, average: number, detailed = true) => BaseUserRatesMapper.toRecord({
+      kind: 'game-card-pair', raterUserId: voter, firstRatedUserId: 'b', secondRatedUserId: 'a',
+      rating: average, socialContext: 'separated-friends',
+      ratingSnapshot: detailed ? { version: 1, profileType: 'dating-pair', average,
+        criteria: { chemistry: average - 2, interests: average + 2, values: average, compatibility: average } } : undefined
+    })!;
+    repository.upsertGameCardRatings([vote('x', 6), vote('y', 8)]);
+    const before = item('a');
+    const storage = db as unknown as {
+      openIndexedDb(): Promise<IDBDatabase>;
+      putIndexedDbEntry(db: IDBDatabase, key: string, value: unknown): Promise<void>;
+      deleteIndexedDbEntry(db: IDBDatabase, key: string): Promise<void>;
+    };
+    vi.spyOn(storage, 'openIndexedDb').mockResolvedValue({} as IDBDatabase);
+    const put = vi.spyOn(storage, 'putIndexedDbEntry').mockResolvedValue();
+    vi.spyOn(storage, 'deleteIndexedDbEntry').mockResolvedValue();
+    await db.flushToIndexedDb();
+    const writes = put.mock.calls.filter(([, key]) => key === USER_RATES_TABLE_NAME);
+    expect(writes).toHaveLength(1);
+    expect(writes[0][2]).toMatchObject({ byId: {
+      'game-card-pair:x:a:b': { scoreGiven: 6 },
+      'game-card-pair:y:a:b': { scoreGiven: 8 },
+      'pair-average:a:b': { aggregated: true, scoreReceived: 7, voteCount: 2, ratedUserIds: [] }
+    } });
+    vi.restoreAllMocks();
+    expect(before).toMatchObject({ userId: 'b', scoreReceived: 7, bridgeCount: 2, bridgeUserId: 'x',
+      ratingSnapshot: { criteria: { chemistry: 5, interests: 9, values: 7, compatibility: 7 } } });
+    repository.upsertGameCardRatings([vote('z', 10, false)]);
+    expect(item('a')).toMatchObject({ id: before.id, scoreReceived: 8, ratingSnapshot: before.ratingSnapshot });
+    repository.upsertGameCardRatings([vote('x', 3), vote('x', 3)]);
+    expect(item('a')).toMatchObject({ scoreReceived: 7, ratingSnapshot: { average: 5.5 } });
+    const suggestion = item('a');
+    const reply = BaseUserRatesMapper.toRecord({ kind: 'activity-rate', ownerUserId: 'a', item: suggestion,
+      rating: 8, ratingSnapshot: vote('x', 8).ratingSnapshot, direction: 'given' })!;
+    expect(reply.id).toBe('game-card:a:b');
+    repository.upsertGameCardRatings([reply]);
+    const stored = JSON.parse(JSON.stringify(db.read().userRates));
+    expect(stored.ids).toHaveLength(5);
+    expect(stored.byId['pair-average:a:b']).toMatchObject({ aggregated: true, ratedUserIds: ['a'], scoreReceived: 7 });
+    expect(BaseUserRatesMapper.toSyncPayload(stored.byId['pair-average:a:b'])).toBeNull();
+    await db.resetStoragePreservingTables(['users']);
+    db.write(state => ({ ...state, userRates: stored }));
+    expect(item('a')).toMatchObject({ mode: 'individual', direction: 'given', scoreGiven: 8, scoreReceived: 0,
+      socialContext: 'friends-in-common', bridgeCount: 3, ratingDomain: 'dating-pair', ratingSnapshot: reply.ratingSnapshot });
+    expect(repository.peekRateItemsByUserId('b')).toContainEqual(expect.objectContaining({ mode: 'pair', scoreReceived: 7 }));
+    expect(item('x')).toMatchObject({ mode: 'pair', direction: 'given', scoreGiven: 3 });
+  });
+
+  it('remembers a single vote made before the first recommendation, also after further votes', () => {
+    const users = ['a', 'b', 'x', 'y'];
+    db.write(state => ({ ...state,
+      users: { ids: users, byId: Object.fromEntries(users.map(id => [id, { id, profileStatus: 'public' } as UserDto])) },
+      userRates: { ids: [], byId: {}, idsByRelevantUserId: {} }
+    }));
+    const given = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: 'a', ratedUserId: 'b', rating: 5 })!;
+    repository.upsertGameCardRatings([given]);
+    for (const voter of ['x', 'y']) {
+      const pair = BaseUserRatesMapper.toRecord({ kind: 'game-card-pair', raterUserId: voter,
+        firstRatedUserId: 'a', secondRatedUserId: 'b', rating: 8 })!;
+      repository.upsertGameCardRatings([pair]);
+      expect(item('a')).toMatchObject({ mode: 'individual', direction: 'given', scoreGiven: 5 });
+      expect(db.read().userRates.byId['pair-average:a:b'].ratedUserIds).toEqual(['a']);
+      expect(repository.peekRateItemsByUserId('b')).toContainEqual(expect.objectContaining({ mode: 'pair', scoreReceived: 8 }));
     }
   });
 });

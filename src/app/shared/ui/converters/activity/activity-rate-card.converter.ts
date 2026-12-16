@@ -4,7 +4,6 @@ import {
   type CardBadgeConfig,
   type ImageCardData,
   type ImageCardDirection,
-  type ImageCardMode,
   type PairCardData,
   type RateCardPerson,
   type SingleCardData
@@ -21,7 +20,7 @@ export interface ActivityRateCardConverterOptions {
 }
 
 export function isActivityRatePairCardRow(row: ImageCardData): boolean {
-  return row.mode === 'pair';
+  return row.mode === 'pair' && row.direction !== 'received';
 }
 
 export class ActivityRateSingleCardConverter {
@@ -48,7 +47,7 @@ function activityRateCardInput(
   options: ActivityRateCardConverterOptions
 ) {
   const presentation = options.presentation ?? 'list';
-  const mode = normalizeRateCardMode(row.mode);
+  const mode: ActivityRateDTO['mode'] = isActivityRatePairCardRow(row) ? 'pair' : 'individual';
   const direction = normalizeRateCardDirection(options.displayedDirection ?? row.displayedDirection ?? row.direction);
 
   return {
@@ -147,10 +146,6 @@ function toActivityRateCardPerson(user: ImageCardData['primaryUser'] | null | un
     gender: user.gender,
     profile: 'profile' in user ? user.profile : null
   };
-}
-
-function normalizeRateCardMode(value: ImageCardMode | null | undefined): ActivityRateDTO['mode'] {
-  return value === 'pair' ? 'pair' : 'individual';
 }
 
 function normalizeRateCardDirection(value: ImageCardDirection | null | undefined): ActivityRateDTO['direction'] {

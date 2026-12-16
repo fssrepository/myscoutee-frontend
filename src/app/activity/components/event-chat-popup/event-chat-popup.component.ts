@@ -749,6 +749,7 @@ export class EventChatPopupComponent implements OnDestroy {
       ? [this.chatHeaderHistoryControl()]
       : [];
     const controls: PopupControl<ChatMenuContext>[] = [...supportHistoryControls];
+    if (this.userProfileStore.datingLite() && !this.isAppSupportChat()) return controls;
     if ((this.isAppSupportChat() && !this.canShareWorkspaceWithSupport())
       || this.session()?.item.channelType === 'groupSupport'
       || this.session()?.item.channelType === 'contact'
@@ -1276,14 +1277,23 @@ export class EventChatPopupComponent implements OnDestroy {
     };
   }
 
-  protected readonly composerMenuItems = computed<readonly AppMenuItem<string, ChatMenuContext>[]>(() => [
+  protected readonly composerMenuItems = computed(() => this.buildComposerMenuItems());
+
+  private buildComposerMenuItems(): readonly AppMenuItem<string, ChatMenuContext>[] {
+    const items: AppMenuItem<string, ChatMenuContext>[] = [
       ...(this.session()?.item.channelType === 'case' ? [{id:'case-recommend',label:'case.action.recommend',icon:'person_add',palette:'violet' as const,surface:'tinted' as const,context:{menu:'composer' as const,action:'recommend' as const}}] : []),
       { id: 'chat-composer-image', label: 'upload.image', icon: 'image', palette: 'sky', surface: 'tinted', context: { menu: 'composer', action: 'image' } },
       { id: 'chat-composer-voice', label: 'chat.voice.send.aria', icon: 'mic', palette: 'violet', surface: 'tinted', context: { menu: 'composer', action: 'voice' } },
-      { id: 'chat-composer-poll', label: 'chat.poll.create.aria', icon: 'poll', palette: 'green', surface: 'tinted', context: { menu: 'composer', action: 'poll' } },
-      { id: 'chat-composer-event', label: 'chat.event.share.action', icon: 'event', palette: 'blue', surface: 'tinted', context: { menu: 'composer', action: 'event' } },
-      { id: 'chat-composer-asset', label: 'share.asset.label', icon: 'inventory_2', palette: 'brown', surface: 'tinted', context: { menu: 'composer', action: 'asset' } }
-    ]);
+      { id: 'chat-composer-poll', label: 'chat.poll.create.aria', icon: 'poll', palette: 'green', surface: 'tinted', context: { menu: 'composer', action: 'poll' } }
+    ];
+    if (!this.userProfileStore.datingLite()) {
+      items.push(
+        { id: 'chat-composer-event', label: 'chat.event.share.action', icon: 'event', palette: 'blue', surface: 'tinted', context: { menu: 'composer', action: 'event' } },
+        { id: 'chat-composer-asset', label: 'share.asset.label', icon: 'inventory_2', palette: 'brown', surface: 'tinted', context: { menu: 'composer', action: 'asset' } }
+      );
+    }
+    return items;
+  }
 
   protected onInlineChatMenuSelect(event: AppMenuItemSelectEvent<string, ChatMenuContext>): void {
     const context = event.context;

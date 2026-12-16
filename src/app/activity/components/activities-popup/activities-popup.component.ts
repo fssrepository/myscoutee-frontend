@@ -248,7 +248,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     },
     getActiveUserGender: () => this.activeUser.gender,
     getActivitiesPrimaryFilter: () => this.activitiesPrimaryFilter,
-    getActivitiesRateFilter: () => this.activitiesRateFilter,
     getActivitiesRateSocialBadgeEnabled: () => this.activitiesRateSocialBadgeEnabled,
     getActivitiesRateSocialBadgeEnabledForFilter: filter => filter.startsWith('pair')
       ? this.activitiesPairRateSocialBadgeEnabled
@@ -440,7 +439,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
         if (!this.shouldShowRatesFullscreenToggle()) {
           return 'scroll';
         }
-        return this.activitiesRateFilter === 'pair-received' ? 'arrows' : 'rating-stars';
+        return 'rating-stars';
       },
       ratingBarConfig: row => row ? this.activitiesRates.ratingBarConfig() : null,
       ratingBarValue: () => this.activitiesRates.ratingBarValue(),
@@ -1246,18 +1245,19 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   protected activitiesPopupModel(): PopupModel<ActivitiesPopupMenuContext> {
+    const liteChats = this.activitiesStore.liteEventChats();
     return {
-      title: 'activities',
-      subtitle: this.activitiesHeaderLineTwo() || this.activitiesHeaderLineOne(),
+      title: liteChats ? 'chats' : 'activities',
+      subtitle: liteChats ? this.activitiesChatContextFilterLabel() : this.activitiesHeaderLineTwo() || this.activitiesHeaderLineOne(),
       secondarySubtitle: this.activitiesHeaderLineTwo() ? this.activitiesHeaderLineOne() : '',
-      ariaLabel: 'activities',
+      ariaLabel: liteChats ? 'chats' : 'activities',
       closeAriaLabel: 'activity.popup.close.aria',
       size: 'wide',
       height: 'full',
       headerTone: 'accent',
       bodyLayout: 'fill',
-      headerControls: this.activitiesPopupHeaderControls(),
-      toolbarControls: this.activitiesPopupToolbarControls(),
+      headerControls: liteChats ? [] : this.activitiesPopupHeaderControls(),
+      toolbarControls: liteChats ? [] : this.activitiesPopupToolbarControls(),
       onClose: () => this.closeActivitiesPopup(),
       onAction: event => this.onActivitiesPopupAction(event),
       onMenuSelect: event => this.onActivitiesPopupMenuSelect(event)

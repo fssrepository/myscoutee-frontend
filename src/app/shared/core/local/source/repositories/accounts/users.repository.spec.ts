@@ -25,6 +25,15 @@ describe('LocalUsersRepository demo selector', () => {
     TestBed.resetTestingModule();
   });
 
+  it('starts in Lite and preserves a mode change across a stale profile save', async () => {
+    const original = repository.upsertUser(user('new-member', 'New member', {}));
+    expect(original.interfaceMode).toBe('lite');
+    repository.updateInterfaceMode(original.id, 'advanced');
+    await repository.flushToIndexedDb();
+    expect(repository.upsertUser({ ...original, name: 'Updated' }).interfaceMode).toBe('advanced');
+    expect(repository.queryUserById(original.id)?.interfaceMode).toBe('advanced');
+  });
+
   it('preserves the stored partition when another save omits it', async () => {
     const saved = repository.upsertUser(user('new-local-account', 'New account', {
       city: 'Madrid', partitionKey: 'country:es', locationCoordinates: { latitude: 40.4168, longitude: -3.7038 }

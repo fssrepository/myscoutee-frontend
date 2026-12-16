@@ -26,6 +26,7 @@ import {
   APP_STORAGE_KEYS
 } from '../../../common/storage-scope';
 import { pwaNotificationRegistrationEnabled } from '../../../common/pwa-runtime-policy';
+import { isIOSNativeContainer, isNativeMobileContainer } from '../../../common/native-container';
 import {
   FirebaseAppService,
   type FirebaseAppRuntime,
@@ -36,6 +37,13 @@ import { SessionService } from '../accounts/session.service';
 import { DeviceRegistrationsService } from '../accounts/device-registrations.service';
 import { DeploymentConfigurationService } from '../platform/deployment-configuration.service';
 import { I18nService } from '../localization/i18n.service';
+
+interface NativeNotificationResult {
+  requestId: string;
+  permission?: NotificationPermission;
+  token?: string;
+  error?: string;
+}
 
 export interface FirebaseMessagingReadinessProof {
   token: string;
@@ -114,7 +122,7 @@ export class FirebaseMessagingService {
   }
 
   private readonly notificationPermissionRef = signal<NotificationPermission | null>(
-    typeof Notification === 'undefined' ? null : Notification.permission
+    isNativeMobileContainer() || typeof Notification === 'undefined' ? null : Notification.permission
   );
   readonly notificationPermission = this.notificationPermissionRef.asReadonly();
   private foregroundListenerApp: FirebaseApp | null = null;
@@ -138,6 +146,12 @@ export class FirebaseMessagingService {
         document.removeEventListener('visibilitychange', refresh);
         permissionStatus?.removeEventListener('change', refresh);
       });
+      if (isNativeMobileContainer()) {
+        this.refreshNotificationPermission();
+        const renew = () => { void this.requestAndRegisterForActiveUser().catch(() => undefined); };
+        window.addEventListener('myscoutee-native-token-changed', renew);
+        this.destroyRef.onDestroy(() => window.removeEventListener('myscoutee-native-token-changed', renew));
+      }
     }
     if (this.deviceRegistrations.isLocal) {
       this.initialize();
@@ -145,6 +159,13 @@ export class FirebaseMessagingService {
   }
 
   refreshNotificationPermission(): void {
+    if (isNativeMobileContainer()) {
+      if (!this.notificationsConfigured) return this.notificationPermissionRef.set(null);
+      void this.nativeNotificationRequest('getNotificationPermission')
+        .then(result => this.applyNotificationPermission(result.permission ?? null))
+        .catch(() => this.notificationPermissionRef.set(null));
+      return;
+    }
     this.notificationPermissionRef.set(typeof Notification === 'undefined' ? null : Notification.permission);
     if (this.notificationPermission() === 'denied') {
       void this.persistNativeDenial().catch(() => undefined);
@@ -152,6 +173,13 @@ export class FirebaseMessagingService {
   }
 
   get notificationsConfigured(): boolean {
+    if (isNativeMobileContainer()) {
+      const bridge = typeof window === 'undefined' ? undefined : window.MyScouteeNativeAuth;
+      return environment.firebaseMessagingEnabled
+        && typeof bridge?.requestNotificationPermission === 'function'
+        && typeof bridge.getMessagingToken === 'function'
+        && bridge.isPushConfigured?.() !== false;
+    }
     return this.deploymentConfiguration.firebaseMessagingConfigured()
       && typeof Notification !== 'undefined';
   }
@@ -194,17 +222,19 @@ export class FirebaseMessagingService {
           untracked(() => { void this.unregisterStoredDevice().catch(() => undefined); });
           return;
         }
-        const runtime = this.firebaseAppService.activeRuntime();
+        const nativeContainer = isNativeMobileContainer();
+        const runtime = nativeContainer ? null : this.firebaseAppService.activeRuntime();
         if (
-          !runtime
+          (!nativeContainer && !runtime)
           || !userId
           || !this.enabled
-          || typeof Notification === 'undefined'
+          || (!nativeContainer && typeof Notification === 'undefined')
           || permission !== 'granted'
         ) {
           this.unbindForegroundMessages();
           if (
-            !runtime
+            !nativeContainer
+            && !runtime
             && userId
             && this.enabled
             && typeof Notification !== 'undefined'
@@ -214,7 +244,11 @@ export class FirebaseMessagingService {
           }
           return;
         }
-        untracked(() => { if (this.deviceEnabled()) void this.registerActiveDevice(runtime).catch(() => undefined); });
+        untracked(() => {
+          if (!this.deviceEnabled()) return;
+          if (nativeContainer) void this.registerNativeActiveDevice().catch(() => undefined);
+          else if (runtime) void this.registerActiveDevice(runtime).catch(() => undefined);
+        });
       },
       { injector: this.injector }
     );
@@ -226,15 +260,21 @@ export class FirebaseMessagingService {
     }
     // Native permission belongs to the explicit settings/login click only.
     // A background retry must never prompt on its own.
-    if (Notification.permission !== 'granted') {
-      if (Notification.permission === 'denied') await this.unregisterStoredDevice();
+    const nativeContainer = isNativeMobileContainer();
+    const permission = nativeContainer
+      ? this.notificationPermission()
+      : typeof Notification === 'undefined' ? null : Notification.permission;
+    if (permission !== 'granted') {
+      if (permission === 'denied') await this.unregisterStoredDevice();
       return;
     }
     if (this.deviceRegistrations.isLocal) {
       await this.updateLocalDevice(true);
       return;
     }
-    const registered = await this.registerActiveDevice();
+    const registered = nativeContainer
+      ? await this.registerNativeActiveDevice()
+      : await this.registerActiveDevice();
     if (requireRegistration && this.activeDeviceUserId && !registered) {
       throw new Error(this.i18n.translate('entry.permissions.notifications.failed'));
     }
@@ -242,11 +282,20 @@ export class FirebaseMessagingService {
 
   get entryPermissionPending(): boolean {
     this.notificationPermissionRef();
-    return this.notificationsConfigured && Notification.permission !== 'granted';
+    return this.notificationsConfigured && this.notificationPermission() !== 'granted';
   }
 
   requestEntryPermission(): Promise<NotificationPermission | null> {
     if (!this.notificationsConfigured) return Promise.resolve(null);
+    if (isNativeMobileContainer()) {
+      return this.nativeNotificationRequest('requestNotificationPermission')
+        .then(result => {
+          const permission = result.permission ?? null;
+          this.applyNotificationPermission(permission);
+          return permission;
+        })
+        .catch(() => null);
+    }
     // Call synchronously from the confirmation gesture, before location or
     // network awaits consume the browser's transient user activation.
     const decision = typeof Notification === 'undefined'
@@ -406,7 +455,7 @@ export class FirebaseMessagingService {
       await this.deviceRegistrations.upsert({
           userId,
           deviceId: this.resolveDeviceId(),
-          platform: this.isStandalone() ? 'web-pwa' : 'web-browser',
+          platform: this.notificationPlatform(),
           firebaseToken,
           notificationsEnabled: true
       });
@@ -426,6 +475,73 @@ export class FirebaseMessagingService {
       // Explicit Save reports failure; startup registration stays best-effort.
       return false;
     }
+  }
+
+  private async registerNativeActiveDevice(): Promise<boolean> {
+    if (!this.notificationsConfigured || !this.enabled || !this.deviceEnabled()
+      || this.notificationPermission() !== 'granted') return false;
+    const revision = this.deviceOperationRevision;
+    const userId = this.activeDeviceUserId;
+    if (!userId) return false;
+    const previousUserId = localStorage.getItem(FirebaseMessagingService.TOKEN_USER_ID_STORAGE_KEY)?.trim() ?? '';
+    const previousToken = localStorage.getItem(FirebaseMessagingService.TOKEN_STORAGE_KEY)?.trim() ?? '';
+    if (previousUserId && previousUserId !== userId && previousToken) {
+      await this.deleteDeviceRegistration(previousUserId, previousToken);
+    }
+    const result = await this.nativeNotificationRequest('getMessagingToken');
+    const token = result.token?.trim() ?? '';
+    if (!token) return false;
+    if (!this.notificationsConfigured || revision !== this.deviceOperationRevision || !this.deviceEnabled()
+      || this.activeDeviceUserId !== userId || this.notificationPermission() !== 'granted') return false;
+    await this.deviceRegistrations.upsert({
+      userId,
+      deviceId: this.resolveDeviceId(),
+      platform: this.notificationPlatform(),
+      ...this.tokenFields(token),
+      notificationsEnabled: true
+    });
+    if (!this.notificationsConfigured || revision !== this.deviceOperationRevision || !this.deviceEnabled()
+      || this.activeDeviceUserId !== userId || this.notificationPermission() !== 'granted') {
+      await this.deleteDeviceRegistration(userId, token);
+      return false;
+    }
+    this.storeToken(token, userId);
+    return true;
+  }
+
+  private nativeNotificationRequest(
+    method: 'getNotificationPermission' | 'requestNotificationPermission' | 'getMessagingToken'
+  ): Promise<NativeNotificationResult> {
+    const bridge = typeof window === 'undefined' ? undefined : window.MyScouteeNativeAuth;
+    if (!bridge || typeof bridge[method] !== 'function') return Promise.reject(new Error('Native notifications unavailable'));
+    const requestId = secureRandomUuid();
+    return new Promise<NativeNotificationResult>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        window.removeEventListener('myscoutee-native-notification-result', onResult);
+        reject(new Error('Native notification request timed out'));
+      }, FirebaseMessagingService.TOKEN_TIMEOUT_MS);
+      const onResult = (event: Event): void => {
+        const result = (event as CustomEvent<NativeNotificationResult>).detail;
+        if (result?.requestId !== requestId) return;
+        window.clearTimeout(timeout);
+        window.removeEventListener('myscoutee-native-notification-result', onResult);
+        if (result.error) reject(new Error('Native notification request failed'));
+        else resolve(result);
+      };
+      window.addEventListener('myscoutee-native-notification-result', onResult);
+      try {
+        bridge[method](requestId);
+      } catch (error) {
+        window.clearTimeout(timeout);
+        window.removeEventListener('myscoutee-native-notification-result', onResult);
+        reject(error);
+      }
+    });
+  }
+
+  private applyNotificationPermission(permission: NotificationPermission | null): void {
+    this.notificationPermissionRef.set(permission);
+    if (permission === 'denied') void this.persistNativeDenial().catch(() => undefined);
   }
 
   private async withTokenTimeout<T>(operation: Promise<T>): Promise<T> {
@@ -502,17 +618,17 @@ export class FirebaseMessagingService {
       return;
     }
     const userId = localStorage.getItem(FirebaseMessagingService.TOKEN_USER_ID_STORAGE_KEY)?.trim() ?? '';
-    const firebaseToken = localStorage.getItem(FirebaseMessagingService.TOKEN_STORAGE_KEY)?.trim() ?? '';
-    if (!userId || !firebaseToken || this.activeDeviceUserId !== userId) {
+    const token = localStorage.getItem(FirebaseMessagingService.TOKEN_STORAGE_KEY)?.trim() ?? '';
+    if (!userId || !token || this.activeDeviceUserId !== userId) {
       return;
     }
 
     // Explicit OFF and the session effect can observe the same preference
     // change. Share that owner's backend deletion rather than send it twice.
     let operation = this.deviceRemovalOperation;
-    if (!operation || operation.userId !== userId || operation.token !== firebaseToken) {
-      operation = { userId, token: firebaseToken, result: this.deviceRegistrations.remove({
-        userId, deviceId: this.resolveDeviceId(), firebaseToken
+    if (!operation || operation.userId !== userId || operation.token !== token) {
+      operation = { userId, token, result: this.deviceRegistrations.remove({
+        userId, deviceId: this.resolveDeviceId(), ...this.tokenFields(token)
       }) };
       this.deviceRemovalOperation = operation;
     }
@@ -525,7 +641,7 @@ export class FirebaseMessagingService {
     } finally {
       if (this.deviceRemovalOperation === operation) this.deviceRemovalOperation = null;
     }
-    if (localStorage.getItem(FirebaseMessagingService.TOKEN_STORAGE_KEY) === firebaseToken
+    if (localStorage.getItem(FirebaseMessagingService.TOKEN_STORAGE_KEY) === token
       && localStorage.getItem(FirebaseMessagingService.TOKEN_USER_ID_STORAGE_KEY) === userId) {
       localStorage.removeItem(FirebaseMessagingService.TOKEN_STORAGE_KEY);
       localStorage.removeItem(FirebaseMessagingService.TOKEN_USER_ID_STORAGE_KEY);
@@ -539,12 +655,12 @@ export class FirebaseMessagingService {
     if (!userId || !deviceId || this.notificationPermission() !== 'denied'
       || !this.userProfileStore.activeNotificationDevices().some(device =>
         device.deviceId === deviceId && device.notificationsEnabled)) return Promise.resolve();
-    const firebaseToken = localStorage.getItem(FirebaseMessagingService.TOKEN_STORAGE_KEY)?.trim() ?? '';
+    const token = localStorage.getItem(FirebaseMessagingService.TOKEN_STORAGE_KEY)?.trim() ?? '';
     const tokenUserId = localStorage.getItem(FirebaseMessagingService.TOKEN_USER_ID_STORAGE_KEY)?.trim() ?? '';
-    if (!this.deviceRegistrations.isLocal && (!firebaseToken || tokenUserId !== userId)) return Promise.resolve();
+    if (!this.deviceRegistrations.isLocal && (!token || tokenUserId !== userId)) return Promise.resolve();
     this.nativeDenialOperation = this.deviceRegistrations.upsert({
-      userId, deviceId, platform: this.isStandalone() ? 'web-pwa' : 'web-browser',
-      ...(firebaseToken ? { firebaseToken } : {}), notificationsEnabled: false
+      userId, deviceId, platform: this.notificationPlatform(),
+      ...(token ? this.tokenFields(token) : {}), notificationsEnabled: false
     }).finally(() => { this.nativeDenialOperation = null; });
     return this.nativeDenialOperation;
   }
@@ -583,8 +699,8 @@ export class FirebaseMessagingService {
     return next;
   }
 
-  private storeToken(firebaseToken: string, userId: string): void {
-    localStorage.setItem(FirebaseMessagingService.TOKEN_STORAGE_KEY, firebaseToken);
+  private storeToken(token: string, userId: string): void {
+    localStorage.setItem(FirebaseMessagingService.TOKEN_STORAGE_KEY, token);
     localStorage.setItem(FirebaseMessagingService.TOKEN_USER_ID_STORAGE_KEY, userId);
   }
 
@@ -638,15 +754,27 @@ export class FirebaseMessagingService {
       || ((window.navigator as Navigator & { standalone?: boolean }).standalone === true);
   }
 
-  private async deleteDeviceRegistration(userId: string, firebaseToken: string): Promise<void> {
+  private tokenFields(token: string): { firebaseToken: string } | { huaweiToken: string } {
+    return this.notificationPlatform() === 'huawei-native' ? { huaweiToken: token } : { firebaseToken: token };
+  }
+
+  private notificationPlatform(): 'web-pwa' | 'web-browser' | 'android-native' | 'huawei-native' | 'ios-native' {
+    if (isIOSNativeContainer()) return 'ios-native';
+    if (isNativeMobileContainer()) {
+      return window.MyScouteeNativeAuth?.getPushProvider?.() === 'huawei' ? 'huawei-native' : 'android-native';
+    }
+    return this.isStandalone() ? 'web-pwa' : 'web-browser';
+  }
+
+  private async deleteDeviceRegistration(userId: string, token: string): Promise<void> {
     if (!this.enabled || this.activeDeviceUserId !== userId) {
       return;
     }
     try {
       await this.deviceRegistrations.remove({
-          userId,
-          deviceId: this.resolveDeviceId(),
-          firebaseToken
+        userId,
+        deviceId: this.resolveDeviceId(),
+        ...this.tokenFields(token)
       });
     } catch {
       // Ignore backend cleanup failures and keep the next registration attempt moving.
@@ -656,6 +784,9 @@ export class FirebaseMessagingService {
   private get enabled(): boolean {
     if (typeof window === 'undefined') {
       return false;
+    }
+    if (isNativeMobileContainer()) {
+      return environment.activitiesDataSource === 'http' && environment.firebaseMessagingEnabled;
     }
     return pwaNotificationRegistrationEnabled({
       activitiesDataSource: environment.activitiesDataSource,

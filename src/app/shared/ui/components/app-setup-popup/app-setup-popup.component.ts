@@ -48,7 +48,7 @@ export class AppSetupPopupComponent {
     headerTone: 'accent', headerPalette: 'blue', showClose: true,
     backdropTone: 'dim'
   };
-  readonly helpSections = [
+  private readonly allHelpSections = [
     { id: 'location', icon: 'location_on', tone: 'blue' },
     { id: 'notifications', icon: 'notifications', tone: 'violet' },
     { id: 'install', icon: 'install_mobile', tone: 'green' },
@@ -56,16 +56,19 @@ export class AppSetupPopupComponent {
     { id: 'android', icon: 'android', tone: 'teal' },
     { id: 'ios', icon: 'phone_iphone', tone: 'orange' }
   ] as const;
-  readonly toggles = computed<AppMenuItem[]>(() => [
-    { id: 'location', kind: 'toggle', layout: 'pill', icon: 'location_on',
+  readonly helpSections = computed(() => this.store.pwa.nativeContainer
+    ? this.allHelpSections.filter(section => section.id !== 'install')
+    : this.allHelpSections);
+  readonly toggles = computed<AppMenuItem[]>(() => {
+    const items: AppMenuItem[] = [{ id: 'location', kind: 'toggle', layout: 'pill', icon: 'location_on',
       label: 'app.setup.location',
       palette: 'blue',
       togglePalette: this.store.locationSelected() && this.store.locationAvailable() ? 'green' : this.store.locationPermission() === 'denied' ? 'red' : this.store.locationSelected() ? 'blue' : 'slate',
       checked: this.store.locationSelected(),
       showToggleIndicator: true,
       progress: this.controlProgress('location'),
-      disabled: this.store.actionPending() || this.store.locationPermissionPending() },
-    { id: 'notifications', kind: 'toggle', layout: 'pill', icon: 'notifications',
+      disabled: this.store.actionPending() || this.store.locationPermissionPending() }];
+    items.push({ id: 'notifications', kind: 'toggle', layout: 'pill', icon: 'notifications',
       label: 'app.setup.notifications',
       palette: 'violet',
       togglePalette: this.store.notificationsSelected() && this.store.messaging.notificationPermission() === 'granted' ? 'green' : this.store.messaging.notificationPermission() === 'denied' ? 'red' : this.store.notificationsSelected() ? 'blue' : 'slate',
@@ -73,8 +76,9 @@ export class AppSetupPopupComponent {
       showToggleIndicator: true,
       progress: this.controlProgress('notifications'),
       disabled: this.store.actionPending()
-        || this.store.notificationConfigurationPending() || !this.store.messaging.notificationsConfigured }
-  ]);
+        || this.store.notificationConfigurationPending() || !this.store.messaging.notificationsConfigured });
+    return items;
+  });
   readonly installActions = computed<AppMenuItem[]>(() => [
     { id: 'install', icon: 'install_desktop',
       layout: 'pill' as const, label: 'install.app', palette: 'violet' as const,
@@ -83,7 +87,7 @@ export class AppSetupPopupComponent {
   ]);
   private controlProgress(control: 'location' | 'notifications'): AppMenuItem['progress'] {
     const active = this.store.activeControl() === control;
-    if (active && this.store.busy()) {
+    if (active && this.store.actionPending()) {
       return { state: 'loading', shape: 'button', perimeter: 100,
         ...(this.store.busy() ? { durationMs: APP_SETUP_CONFIG.locationRequestTimeoutMs } : {}) };
     }

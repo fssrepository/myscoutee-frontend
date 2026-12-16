@@ -332,7 +332,27 @@ export class SideMenuComponent implements OnDestroy {
       layout: 'pill', disabled: ['idle', 'loading'].includes(this.activeUserLoadState().status) };
   });
   protected readonly workspaceItems = computed(() => this.groupWorkspaces.menuItems(this.groupWorkspaces.context.active()?.groupId ?? 'main'));
+  protected readonly datingModeAvailable = this.userProfileStore.datingModeAvailable;
+  protected readonly datingLite = this.userProfileStore.datingLite;
+  protected readonly advancedBadgeCount = computed(() => {
+    // Seen state for these indicators exists only in this session.
+    const user = this.menuUser();
+    return this.userProfileStore.advancedBadgeCount() + (user ? this.impressionShortcutBadgeCount(user) : 0)
+      + Number(this.mingleStore.attention());
+  });
+  protected readonly modeDisabled = computed(() => this.usersService.savingInterfaceMode()
+    || this.serverActionsUnavailable() || this.isBlockedUser());
+  protected readonly modeSaveFailed = signal(false);
+
+  protected async changeInterfaceMode(value: number): Promise<void> {
+    if (this.modeDisabled()) return;
+    this.modeSaveFailed.set(false);
+    const saved = await this.usersService.saveInterfaceMode(value === 1 ? 'advanced' : 'lite');
+    this.modeSaveFailed.set(!saved);
+  }
+
   protected selectWorkspace(event: AppMenuItemSelectEvent): void {
+    this.modeSaveFailed.set(false);
     void this.groupWorkspaces.select(event.id === 'main' ? null : event.id);
   }
   protected readonly notificationCenterStore = inject(NotificationCenterStore);
@@ -1511,6 +1531,11 @@ export class SideMenuComponent implements OnDestroy {
     const url = new URL(baseHref, window.location.origin).toString();
     const title = this.deploymentBranding().productName;
     const text = 'Connect with people through shared activities and experiences.';
+
+    if (window.MyScouteeNativeShare) {
+      window.MyScouteeNativeShare.share(title, text, url);
+      return;
+    }
 
     if (navigator.share) {
       void navigator.share({ title, text, url });

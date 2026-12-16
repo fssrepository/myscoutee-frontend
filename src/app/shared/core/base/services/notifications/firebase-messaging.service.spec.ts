@@ -108,6 +108,42 @@ describe('Notification preference and background registration', () => {
     vi.useRealTimers();
   });
 
+  it('does not request permission or fall back to Firebase in an unconfigured Huawei debug build', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'MyScouteeMobile/Android' });
+    const bridge = {
+      getPushProvider: () => 'huawei', isPushConfigured: () => false,
+      requestNotificationPermission: vi.fn(), getMessagingToken: vi.fn()
+    };
+    vi.stubGlobal('MyScouteeNativeAuth', bridge);
+    const service = TestBed.inject(FirebaseMessagingService);
+    service.refreshNotificationPermission();
+    expect(service.notificationsConfigured).toBe(false);
+    await service.setDeviceNotificationsEnabled(true);
+    expect(bridge.requestNotificationPermission).not.toHaveBeenCalled();
+    expect(bridge.getMessagingToken).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(getToken).not.toHaveBeenCalled();
+  });
+
+  it.each(['huawei', 'firebase', 'legacy', 'ios'] as const)('uses the %s native token for registration and removal', async provider => {
+    vi.stubGlobal('navigator', { userAgent: provider === 'ios' ? 'MyScouteeMobile/iOS' : 'MyScouteeMobile/Android' });
+    vi.stubGlobal('MyScouteeNativeAuth', {
+      ...(provider === 'legacy' ? {} : { getPushProvider: () => provider === 'ios' ? 'firebase' : provider, isPushConfigured: () => true }),
+      requestNotificationPermission: vi.fn(),
+      getMessagingToken: (requestId: string) => window.dispatchEvent(new CustomEvent(
+        'myscoutee-native-notification-result', { detail: { requestId, token: 'native-token' } }))
+    });
+    const service = TestBed.inject(FirebaseMessagingService);
+    await service.setDeviceNotificationsEnabled(true);
+    const token = provider === 'huawei' ? { huaweiToken: 'native-token' } : { firebaseToken: 'native-token' };
+    const device = { userId: 'user-1', deviceId: expect.any(String), ...token };
+    expect(upsert).toHaveBeenCalledWith({ ...device, notificationsEnabled: true,
+      platform: provider === 'ios' ? 'ios-native' : provider === 'huawei' ? 'huawei-native' : 'android-native' });
+    await service.setDeviceNotificationsEnabled(false);
+    expect(remove).toHaveBeenCalledWith(device);
+    expect(getToken).not.toHaveBeenCalled();
+  });
+
   it.each(['granted', 'prompt'] as const)('opens immediately while the initial %s location permission loads', async state => {
     setup.close();
     let resolvePermission!: (permission: PermissionStatus) => void;
@@ -502,8 +538,9 @@ describe('Notification preference and background registration', () => {
     fixture.detectChanges();
     const button = fixture.nativeElement.querySelector('button[aria-label="app.setup.notifications"]') as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-    expect(button.classList.contains('app-menu__button-row-item--progress')).toBe(false);
-    expect(button.querySelector('app-indicator')).toBeNull();
+    expect(button.classList.contains('app-menu__button-row-item--progress-loading')).toBe(true);
+    expect(button.querySelector('app-indicator')).not.toBeNull();
+    expect(setup.busy()).toBe(false);
     await setup.allow();
     expect(requestPermission).toHaveBeenCalledOnce();
     notification.permission = 'granted';
@@ -528,7 +565,7 @@ describe('Notification preference and background registration', () => {
     expect(setup.locationSelected()).toBe(false);
   });
 
-  it('starts the location control ring at native grant and keeps it while acquiring coordinates', async () => {
+  it('shows pending location immediately and starts the acquisition timer only at native grant', async () => {
     locationMissing.set(true);
     const permission = { state: 'prompt', onchange: null } as unknown as PermissionStatus;
     vi.mocked(navigator.permissions.query).mockResolvedValue(permission);
@@ -545,7 +582,11 @@ describe('Notification preference and background registration', () => {
     fixture.detectChanges();
     expect(TestBed.inject(AppLocationService).requestCurrentCoordinates).toHaveBeenCalledOnce();
     expect(button.disabled).toBe(true);
-    expect(button.querySelector('app-indicator')).toBeNull();
+    expect(setup.nativePending()).toBe(true);
+    expect(setup.busy()).toBe(false);
+    expect(button.classList.contains('app-menu__button-row-item--progress-loading')).toBe(true);
+    expect(button.querySelector('app-indicator')).not.toBeNull();
+    expect(fixture.componentInstance.toggles().find(item => item.id === 'location')?.progress?.durationMs).toBeUndefined();
     Object.assign(permission, { state: 'granted' });
     permission.onchange?.call(permission, new Event('change'));
     fixture.detectChanges();

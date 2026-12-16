@@ -37,3 +37,35 @@ describe('HTTP campaign rating context', () => {
     expect(BaseUserRatesMapper.toSyncPayload(reply!)?.campaignId).toBe('idea-one');
   });
 });
+
+describe('received pair outbox', () => {
+  afterEach(() => TestBed.resetTestingModule());
+  it('shows the single vote before and after the batch acknowledgement without posting the suggestion', async () => {
+    const pair: ActivityRateDTO = { id: 'pair-received:a:b', userId: 'b', mode: 'pair', direction: 'received',
+      ratingDomain: 'dating-pair', scoreGiven: 0, scoreReceived: 7.5, happenedAt: '2026-01-01', eventName: 'Pair rate' };
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'activity-rate', ownerUserId: 'a', item: pair, rating: 9 })!;
+    const post = vi.fn(() => of({ syncedRateIds: [vote.id], failedRateIds: [] }));
+    let pending = false;
+    TestBed.configureTestingModule({ providers: [
+      { provide: HttpClient, useValue: { get: () => of([pair]), post } },
+      { provide: RateOutboxRepository, useValue: {
+        queryPendingUserRatesOutbox: () => pending ? [{ payload: vote }] : [],
+        queryPendingUserRateRecords: () => pending ? [vote] : [],
+        applyUserRatesSyncResult: () => { pending = false; }
+      } }
+    ] });
+    const rates = TestBed.inject(HttpRatesService);
+    await rates.queryRateItemsByUser('a');
+    pending = true;
+    const expected = [expect.objectContaining({ id: 'game-card:a:b', mode: 'individual', direction: 'given',
+      scoreGiven: 9, scoreReceived: 0 })];
+    expect(rates.peekRateItemsByUser('a')).toEqual(expected);
+    expect(post).not.toHaveBeenCalled();
+    await rates.flushPendingUserRatesOutboxBatch();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(expect.stringContaining('/user-rates/sync'), {
+      rates: [expect.objectContaining({ id: 'game-card:a:b', mode: 'single', fromUserId: 'a', toUserId: 'b' })]
+    });
+    expect(rates.peekRateItemsByUser('a')).toEqual(expected);
+  });
+});

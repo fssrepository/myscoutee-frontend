@@ -1,3 +1,4 @@
+import { GroupWorkspaceContextService } from '../../../../core/base/services/groups/group-workspace-context.service';
 import { SessionService } from '../../../../core/base/services/accounts/session.service';
 import {
   Injectable,
@@ -111,6 +112,7 @@ export class UserProfileStore {
   }
 
   private readonly activityStore = inject(ActivityStore);
+  private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly _userProfilesByUserId = signal<Record<string, UserDto>>({});
   private readonly _profileExtByUserId = signal<Record<string, ProfileExtDto>>({});
   private readonly _filterCountByUserId = signal<Record<string, number>>({});
@@ -192,6 +194,16 @@ export class UserProfileStore {
   readonly activeUserIsOperator = computed(() =>
     hasOperatorRole(this.activeUserProfile())
   );
+  readonly datingModeAvailable = computed(() => this.workspace.groupType() === 'dating'
+    && !!this.activeUserProfile() && this.activeUserProfile()?.profileStatus !== 'blocked'
+    && !this.activeUserIsAdmin() && !this.activeUserIsOperator());
+  readonly datingLite = computed(() => this.datingModeAvailable() && this.activeUserProfile()?.interfaceMode !== 'advanced');
+  readonly advancedBadgeCount = computed(() => {
+    const user = this.activeUserProfile();
+    if (!user || !this.datingModeAvailable()) return 0;
+    return this.activityStore.getUserCounterOverrides(user.id).menuCounters?.['datingAdvanced']
+      ?? user.activities?.menuCounters?.['datingAdvanced'] ?? 0;
+  });
   readonly activeUserLocationMissing = computed(() => {
     const user = this.activeUserProfile();
     if (!user || this.activeUserIsAdmin() || this.activeUserIsOperator()) return false;
@@ -360,6 +372,10 @@ export class UserProfileStore {
   }
 
   patchUserNotificationPreferences(userId: string, muted: boolean): UserDto | null {
+    return this.patchProfilePreference(userId, { notificationPreferences: { muted: muted === true } });
+  }
+
+  patchProfilePreference(userId: string, patch: Partial<Pick<UserDto, 'notificationPreferences' | 'interfaceMode'>>): UserDto | null {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return null;
@@ -370,10 +386,10 @@ export class UserProfileStore {
     }
     const nextUser = cloneUserProfile({
       ...currentUser,
-      notificationPreferences: {
-        ...currentUser.notificationPreferences,
-        muted: muted === true
-      }
+      ...patch,
+      notificationPreferences: patch.notificationPreferences
+        ? { ...currentUser.notificationPreferences, ...patch.notificationPreferences }
+        : currentUser.notificationPreferences
     });
     this._userProfilesByUserId.update(state => ({
       ...state,

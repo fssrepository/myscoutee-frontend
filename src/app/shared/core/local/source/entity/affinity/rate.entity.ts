@@ -9,6 +9,10 @@ export const USER_RATES_OUTBOX_TABLE_NAME = APP_INDEXED_DB_KEYS.userRatesOutbox;
 export const USER_FILTER_PREFERENCES_TABLE_NAME = APP_INDEXED_DB_KEYS.userFilterPreferences;
 
 export interface UserRateRecord {
+  aggregated?: boolean;
+  ratedUserIds?: string[];
+  voteCount?: number;
+  detailedVoteCount?: number;
   ratingDomain?: RatingDomain;
   campaignId?: string | null;
   ratingSnapshot?: RatingSnapshot;

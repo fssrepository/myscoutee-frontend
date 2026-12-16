@@ -133,6 +133,8 @@ interface HomeModeOption {
 type HomeHeaderMenuContext =
   | { action: 'mode'; mode: UserGameMode }
   | { action: 'filter' }
+  | { action: 'chat' }
+  | { action: 'contacts' }
   | { action: 'history' };
 
 const PROFILE_DETAIL_LABEL_KEYS: Record<string, string> = {
@@ -442,8 +444,7 @@ export class HomeComponent implements OnDestroy {
       && this.memberActionsAvailable
       && this.isAvatarProfileSettled
       && !this.isBlockedUser
-      && !this.isGameVisibilityPaused
-      && this.homeSmartListQueryReady;
+      && (this.userProfileStore.datingLite() || (!this.isGameVisibilityPaused && this.homeSmartListQueryReady));
   }
 
   protected get canOpenHistory(): boolean {
@@ -713,8 +714,10 @@ export class HomeComponent implements OnDestroy {
   }
 
   protected homeHeaderMenuItems(): readonly AppMenuItem<string, HomeHeaderMenuContext>[] {
-    return [
-      {
+    const items: AppMenuItem<string, HomeHeaderMenuContext>[] = [];
+    const lite = this.userProfileStore.datingLite();
+    if (!lite) {
+      items.push({
         id: 'home-mode',
         label: this.selectedHomeModeLabel(),
         icon: this.selectedHomeModeIcon(),
@@ -734,8 +737,10 @@ export class HomeComponent implements OnDestroy {
           surface: 'tinted',
           context: { action: 'mode', mode: option.key }
         }))
-      },
-      {
+      });
+    }
+    if (!this.isGameVisibilityPaused && this.homeSmartListQueryReady) {
+      items.push({
         id: 'home-filter', label: 'home.filters', layout: 'pill', counterTone: 'alert',
         icon: 'filter_alt',
         kind: 'action',
@@ -744,8 +749,10 @@ export class HomeComponent implements OnDestroy {
         counter: this.filterBadgeCount > 0 ? { value: this.filterBadgeCount, max: 99 } : null,
         ariaLabel: 'open.profile.filters',
         context: { action: 'filter' }
-      },
-      {
+      });
+    }
+    if (!lite) {
+      items.push({
         id: 'home-history', label: 'ratings', layout: 'pill', counterTone: 'alert',
         icon: 'history',
         kind: 'action',
@@ -754,8 +761,32 @@ export class HomeComponent implements OnDestroy {
         counter: this.historyBadgeCount > 0 ? { value: this.historyBadgeCount, max: 99 } : null,
         ariaLabel: 'open.game.history',
         context: { action: 'history' }
-      }
-    ];
+      });
+    }
+    // Chat and Contacts remain available when discovery is paused.
+    if (lite) {
+      const counters = this.activityStore.getUserCounterOverrides(this.activeUserId);
+      const activities = this.avatarLoadedUser?.activities;
+      const count = counters.chat?.event ?? activities?.chat?.event ?? 0;
+      const pending = counters.contactRequestsPending ?? activities?.contactRequestsPending ?? 0;
+      const disabled = !this.homeHeaderControlsReady;
+      items.push({
+        id: 'home-chat', label: 'chats', layout: 'pill', counterTone: 'alert',
+        icon: 'chat', kind: 'action', palette: 'blue',
+        disabled,
+        counter: count > 0 ? { value: count, max: 99 } : null,
+        ariaLabel: 'open.chat',
+        context: { action: 'chat' }
+      }, {
+        id: 'home-contacts', label: 'contacts', layout: 'pill', counterTone: 'alert',
+        icon: 'contacts', kind: 'action', palette: 'teal',
+        disabled,
+        counter: pending > 0 ? { value: pending, max: 99 } : null,
+        ariaLabel: 'contacts',
+        context: { action: 'contacts' }
+      });
+    }
+    return items;
   }
 
   protected onHomeHeaderMenuSelect(event: AppMenuItemSelectEvent<string, HomeHeaderMenuContext>): void {
@@ -769,6 +800,12 @@ export class HomeComponent implements OnDestroy {
         return;
       case 'filter':
         this.openFilter();
+        return;
+      case 'chat':
+        if (this.memberActionsAvailable && !this.isBlockedUser) this.activitiesStore.openActivities('chats');
+        return;
+      case 'contacts':
+        if (this.homeHeaderControlsReady) this.profileStore.openContactsPopup();
         return;
       case 'history':
         this.openHistory();

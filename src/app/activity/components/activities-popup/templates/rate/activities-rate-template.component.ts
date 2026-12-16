@@ -46,11 +46,8 @@ import {
   animateActivitiesRateEditorScrollTo
 } from './activities-rate-motion.presenter';
 import {
-  activitiesPairReceivedAverageScore,
   activitiesRateHasOwnRating,
   activitiesRateOwnRatingValue,
-  activitiesRateOwnScore,
-  isActivitiesPairReceivedRateItem,
   matchesActivitiesRateFilter,
   normalizeActivitiesRateScore,
   pendingActivitiesRateDirectionAfterRating,
@@ -58,14 +55,12 @@ import {
 } from './activities-rate-state.presenter';
 export interface ActivitiesRateTemplateContext {
   getActiveUserGender: () => 'woman' | 'man';
-  getRateItemById: (itemId: string) => ActivityRateDTO | null;
+  getRateItem: (row: ImageCardData) => ActivityRateDTO | null;
   getDisplayedDirection: (item: ActivityRateDTO) => ActivityRateDTO['direction'];
   isSelectedActivityRateRow: (row: ImageCardData) => boolean;
   isActivityRateBlinking: (row: ImageCardData) => boolean;
   normalizeRateScore: (value: number) => number;
   hasOwnRating: (item: ActivityRateDTO) => boolean;
-  pairReceivedAverageScore: (item: ActivityRateDTO) => number;
-  rateOwnScore: (item: ActivityRateDTO) => number;
   getActivityRateMenuItems: (row: ImageCardData) => readonly AppMenuItem<string, unknown>[];
   isFullscreenPaginationAnimating: () => boolean;
 }
@@ -151,7 +146,7 @@ export class ActivitiesRateTemplateComponent implements OnChanges {
 
     // One current DTO snapshot per card; badge helpers must not repeatedly
     // clone/project the entire user rating collection.
-    const item = context.getRateItemById(row.id);
+    const item = context.getRateItem(row);
     const sharedOptions = {
       groupLabel: this.groupLabel,
       presentation: this.presentation,
@@ -184,14 +179,6 @@ export class ActivitiesRateTemplateComponent implements OnChanges {
     this.pairCard = null;
   }
 
-  private isPairReceivedRateRow(row: ImageCardData, context: ActivitiesRateTemplateContext, item: ActivityRateDTO | null): boolean {
-    const rate = item;
-    if (rate) {
-      return rate.mode === 'pair' && context.getDisplayedDirection(rate) === 'received';
-    }
-    return row.mode === 'pair' && this.displayedDirectionForRow(row, context, item) === 'received';
-  }
-
   private activityRateBadgeConfig(
     row: ImageCardData,
     context: ActivitiesRateTemplateContext,
@@ -202,57 +189,21 @@ export class ActivitiesRateTemplateComponent implements OnChanges {
       forceActive?: boolean;
     }
   ): CardBadgeConfig {
+    const pending = !!item && !context.hasOwnRating(item);
+    const value = item ? activitiesRateOwnRatingValue(item)
+      : Number.isFinite(row.scoreGiven) && Number(row.scoreGiven) > 0 ? context.normalizeRateScore(Number(row.scoreGiven)) : 0;
+    const label = value > 0 ? String(Math.round(value * 100) / 100) : '';
+    const rate = this.i18n.translate('profile.impressions.rate.label');
     return {
-      label: this.activityRateBadgeLabel(row, context, item),
-      ariaLabel: this.activityRateBadgeAriaLabel(row, context, item),
+      label: pending && label ? `${rate} ${label}` : label || rate,
+      ariaLabel: this.i18n.translate(pending ? 'rating.add' : 'rating.edit'),
       active: options?.forceActive ? true : context.isSelectedActivityRateRow(row),
-      pending: this.isActivityRatePending(row, context, item),
-      disabled: this.isPairReceivedRateRow(row, context, item),
+      pending,
       blink: context.isActivityRateBlinking(row),
       interactive: options?.interactive ?? true,
       menuRequest: options?.interactive ?? true,
       layout: options?.layout ?? 'floating'
     };
-  }
-
-  private activityOwnRatingValue(row: ImageCardData, context: ActivitiesRateTemplateContext, item: ActivityRateDTO | null): number {
-    if (!item) {
-      return Number.isFinite(row.scoreGiven) ? context.normalizeRateScore(Number(row.scoreGiven)) : 0;
-    }
-    if (!context.hasOwnRating(item)) {
-      if (context.getDisplayedDirection(item) === 'received' && item.mode === 'pair') {
-        return context.pairReceivedAverageScore(item);
-      }
-      return 0;
-    }
-    return context.rateOwnScore(item);
-  }
-
-  private activityOwnRatingLabel(row: ImageCardData, context: ActivitiesRateTemplateContext, item: ActivityRateDTO | null): string {
-    const value = this.activityOwnRatingValue(row, context, item);
-    return value > 0 ? `${Math.round(value * 100) / 100}` : '';
-  }
-
-  private isActivityRatePending(row: ImageCardData, context: ActivitiesRateTemplateContext, item: ActivityRateDTO | null): boolean {
-    if (!item) {
-      return false;
-    }
-    if (!context.hasOwnRating(item) && context.getDisplayedDirection(item) === 'received' && item.mode === 'pair') {
-      return context.pairReceivedAverageScore(item) <= 0;
-    }
-    return !context.hasOwnRating(item);
-  }
-
-  private activityRateBadgeLabel(row: ImageCardData, context: ActivitiesRateTemplateContext, item: ActivityRateDTO | null): string {
-    const ownLabel = this.activityOwnRatingLabel(row, context, item);
-    return ownLabel ? ownLabel : this.i18n.translate('profile.impressions.rate.label');
-  }
-
-  private activityRateBadgeAriaLabel(row: ImageCardData, context: ActivitiesRateTemplateContext, item: ActivityRateDTO | null): string {
-    if (this.isPairReceivedRateRow(row, context, item)) {
-      return 'Received pair rating';
-    }
-    return this.isActivityRatePending(row, context, item) ? 'Add your rating' : 'Edit your rating';
   }
 
   private displayedDirectionForRow(
@@ -278,7 +229,6 @@ interface ActivitiesRatesControllerDeps {
   campaignMenuItems?: (row: ActivityRateDTO | null) => readonly AppMenuItem<string, unknown>[];
   getActiveUserGender: () => 'woman' | 'man';
   getActivitiesPrimaryFilter: () => ContractTypes.ActivitiesPrimaryFilter;
-  getActivitiesRateFilter: () => ContractTypes.RateFilterKey;
   getActivitiesRateSocialBadgeEnabled: () => boolean;
   getActivitiesRateSocialBadgeEnabledForFilter: (filter: ContractTypes.RateFilterKey) => boolean;
   getFilteredActivityRows: () => readonly ImageCardData[];
@@ -329,14 +279,12 @@ export class ActivitiesRatesController {
 
   readonly templateContext: ActivitiesRateTemplateContext = {
     getActiveUserGender: () => this.deps.getActiveUserGender(),
-    getRateItemById: itemId => this.rateItemById(itemId),
+    getRateItem: row => this.rateItemForRow(row),
     getDisplayedDirection: item => this.displayedDirection(item),
     isSelectedActivityRateRow: row => this.isSelectedRow(row),
     isActivityRateBlinking: row => this.isBlinking(row),
     normalizeRateScore: value => this.normalizeScore(value),
     hasOwnRating: item => this.hasOwnRating(item),
-    pairReceivedAverageScore: item => this.pairReceivedAverageScore(item),
-    rateOwnScore: item => this.rateOwnScore(item),
     getActivityRateMenuItems: row => this.activityRateMenuItems(row),
     isFullscreenPaginationAnimating: () => this.deps.isFullscreenPaginationAnimating()
   };
@@ -357,8 +305,7 @@ export class ActivitiesRatesController {
       isEditorClosing: () => this.isEditorClosing(),
       isEditorOpen: () => this.isEditorOpen(),
       getRatingScale: () => this.deps.getRatingScale(),
-      getOwnRatingValue: row => this.ownRatingValue(row),
-      isPairReceivedRateRow: row => this.isPairReceivedRow(row)
+      getOwnRatingValue: row => this.ownRatingValue(row)
     });
   }
 
@@ -382,7 +329,7 @@ export class ActivitiesRatesController {
       scale: this.deps.getRatingScale(),
       value: this.ownRatingValue(row),
       guideFields: { slider: 'rating-input', action: 'rating-save' },
-      readonly: this.isPairReceivedRow(row),
+      readonly: false,
       label: this.deps.isWork?.() ? 'campaign.interest' : 'affinity',
       actionLabel: 'save',
       blinkOnSelect: false,
@@ -392,9 +339,6 @@ export class ActivitiesRatesController {
   }
 
   activityRateMenuItems(row: ImageCardData): readonly AppMenuItem<string, unknown>[] {
-    if (this.isPairReceivedRow(row)) {
-      return [];
-    }
     return [...ActivityRateMenuConverter.convert({
       menu: 'activity-rate-card',
       id: row.id,
@@ -418,9 +362,6 @@ export class ActivitiesRatesController {
 
   openEditor(row: ImageCardData, event?: Event): void {
     event?.stopPropagation();
-    if (this.isPairReceivedRow(row)) {
-      return;
-    }
     this.cancelEditorCloseTransition();
     this.cancelDockVisibilityHold();
     const wasOpen = this.isEditorOpen();
@@ -460,9 +401,6 @@ export class ActivitiesRatesController {
 
   isEditorDockVisible(): boolean {
     if (this.isFullscreenModeActive()) {
-      if (this.isFullscreenReadOnlyNavigation()) {
-        return false;
-      }
       return this.currentFullscreenRow() !== null;
     }
     return this.deps.getActivitiesPrimaryFilter() === 'rates'
@@ -475,9 +413,6 @@ export class ActivitiesRatesController {
     }
     if (!this.isFullscreenModeActive()) {
       return true;
-    }
-    if (this.isFullscreenReadOnlyNavigation()) {
-      return false;
     }
     return this.currentFullscreenRow() !== null;
   }
@@ -544,9 +479,6 @@ export class ActivitiesRatesController {
     syncSelectedEditor: boolean,
     snapshot?: RatingSnapshot
   ): void {
-    if (this.isPairReceivedRow(row)) {
-      return;
-    }
     const rateItem = this.rateItemForRow(row);
     if (!rateItem) {
       return;
@@ -563,13 +495,15 @@ export class ActivitiesRatesController {
       nextDirection ?? rateItem.direction,
       snapshot
     );
-    const syncedRateItem = this.rateItemById(rateItem.id) ?? {
-      ...rateItem,
-      direction: nextDirection ?? rateItem.direction,
-      scoreGiven: normalized,
-      ratingSnapshot: snapshot
-    };
-    this.deps.syncVisibleRateItem(syncedRateItem);
+    // Keep the suggestion's visible card and cursor until the next query. Its badge now reads the single vote.
+    if (row.mode !== 'pair' || row.direction !== 'received') {
+      this.deps.syncVisibleRateItem(this.rateItemForRow(row) ?? {
+        ...rateItem,
+        direction: nextDirection ?? rateItem.direction,
+        scoreGiven: normalized,
+        ratingSnapshot: snapshot
+      });
+    }
     this.refreshRateCards(row.id);
     this.triggerRatingBarBlink();
     this.triggerBlinks(row.id);
@@ -632,10 +566,6 @@ export class ActivitiesRatesController {
 
   isBlinking(row: ImageCardData): boolean {
     return isActivitiesRateBlinking(row, this.deps.getActivityRateBlinkUntilByRowId());
-  }
-
-  isFullscreenReadOnlyNavigation(): boolean {
-    return this.isFullscreenModeActive() && this.deps.getActivitiesRateFilter() === 'pair-received';
   }
 
   currentFullscreenRow(): ImageCardData | null {
@@ -718,31 +648,12 @@ export class ActivitiesRatesController {
     return normalizeActivitiesRateScore(value);
   }
 
-  rateOwnScore(item: ActivityRateDTO): number {
-    return activitiesRateOwnScore(item);
-  }
-
   hasOwnRating(item: ActivityRateDTO): boolean {
     return activitiesRateHasOwnRating(item);
   }
 
-  pairReceivedAverageScore(item: ActivityRateDTO): number {
-    return activitiesPairReceivedAverageScore(
-      item,
-      this.deps.getRateItems()
-    );
-  }
-
-  isPairReceivedRow(row: ImageCardData): boolean {
-    const item = this.rateItemForRow(row);
-    return item ? isActivitiesPairReceivedRateItem(item) : false;
-  }
-
   ownRatingValue(row: ImageCardData): number {
-    return activitiesRateOwnRatingValue(
-      this.rateItemForRow(row),
-      this.deps.getRateItems()
-    );
+    return activitiesRateOwnRatingValue(this.rateItemForRow(row));
   }
 
   isFullscreenModeActive(): boolean {
@@ -912,15 +823,13 @@ export class ActivitiesRatesController {
   }
 
   private rateItemForRow(row: ImageCardData): ActivityRateDTO | null {
-    return this.rateItemById(row.id);
-  }
-
-  private rateItemById(itemId: string): ActivityRateDTO | null {
-    const normalizedId = itemId.trim();
-    if (!normalizedId) {
-      return null;
+    const items = this.deps.getRateItems();
+    const item = items.find(candidate => candidate.id === row.id);
+    if (!item && row.mode === 'pair' && row.direction === 'received') {
+      return items.find(candidate => candidate.mode === 'individual' && candidate.userId === row.userId
+        && candidate.scoreGiven > 0) ?? null;
     }
-    return this.deps.getRateItems().find(item => item.id === normalizedId) ?? null;
+    return item ?? null;
   }
 
   private setFullscreenMode(value: boolean): void {

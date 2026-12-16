@@ -301,7 +301,10 @@ export interface UserSelectorListItemDto {
 
 export type UserSelectorRole = 'member' | 'operator' | 'admin';
 
+export type InterfaceMode = 'lite' | 'advanced';
+
 export class UserDto {
+  interfaceMode?: InterfaceMode;
   id = '';
   name = '';
   age = 0;
@@ -438,6 +441,7 @@ export interface UserService {
   loadProfileExtById(userId?: string, requestTimeoutMs?: number, groupId?: string | null, location?: LocationCoordinates): Promise<ProfileExtByIdQueryResponse>;
   queryUserRealtimeLongPoll(userId: string, cursor?: string | null, requestTimeoutMs?: number): Promise<UserRealtimeLongPollResponseDto | null>;
   saveUserFilterPreferences(userId: string, preferences: ActivityContracts.UserGameFilterPreferencesDto): Promise<void>;
+  saveInterfaceMode(id: string, interfaceMode: InterfaceMode): Promise<void>;
   saveUserProfile(user: UserDto, requestTimeoutMs?: number): Promise<UserDto | null>;
   saveUserProfileExt(request: ProfileExtDto, requestTimeoutMs?: number): Promise<UserDto | null>;
   submitUserFeedback(request: UserFeedbackSubmitRequestDto, signal?: AbortSignal, requestTimeoutMs?: number): Promise<UserSubmitActionResponseDto>;

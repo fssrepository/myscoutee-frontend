@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { FacebookAuthProvider, GoogleAuthProvider, browserLocalPersistence, browserPopupRedirectResolver, initializeAuth, linkWithCredential, signInWithPopup,
+import { FacebookAuthProvider, GoogleAuthProvider, browserLocalPersistence, browserPopupRedirectResolver, initializeAuth, linkWithCredential, signInWithCredential, signInWithPopup,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
   sendEmailVerification,
   type Auth, type User, type UserCredential } from 'firebase/auth';
@@ -9,7 +9,7 @@ import { APP_STORAGE_KEYS } from '../../../common/storage-scope';
 
 vi.mock('firebase/auth', async importOriginal => Object.assign(
   {}, await importOriginal<typeof import('firebase/auth')>(), {
-  initializeAuth: vi.fn(), linkWithCredential: vi.fn(), signInWithPopup: vi.fn(),
+  initializeAuth: vi.fn(), linkWithCredential: vi.fn(), signInWithCredential: vi.fn(), signInWithPopup: vi.fn(),
   signInWithEmailAndPassword: vi.fn(), createUserWithEmailAndPassword: vi.fn(),
   signOut: vi.fn(), sendEmailVerification: vi.fn()
 }));
@@ -50,6 +50,27 @@ describe('FirebaseAuthService provider linking', () => {
     expect(linkWithCredential).not.toHaveBeenCalled();
     expect(localStorage.length).toBe(0);
   }
+
+  it.each(['google', 'facebook'] as const)('uses the iOS %s credential without opening a web popup', async provider => {
+    vi.stubGlobal('navigator', { userAgent: 'MyScouteeMobile/iOS' });
+    Object.assign(TestBed.inject(FirebaseAppService), {
+      ensureFirebaseRuntime: async () => ({ config: { projectId: 'native-test' } })
+    });
+    const signIn = vi.fn((name: string, _config: string, requestId: string) => {
+      const credential = { providerId: name + '.com', idToken: 'test-token', rawNonce: 'test-nonce' };
+      window.dispatchEvent(new CustomEvent('myscoutee-native-auth-result', { detail: { requestId, credential } }));
+    });
+    vi.stubGlobal('MyScouteeNativeAuth', { signIn });
+    vi.mocked(signInWithCredential).mockResolvedValueOnce({ user } as UserCredential);
+    try {
+      expect((await service.signIn({ provider })).profile?.id).toBe('existing-user');
+      expect(signIn).toHaveBeenCalledWith(provider, '{"projectId":"native-test"}', expect.any(String));
+      expect(signInWithCredential).toHaveBeenCalledWith(auth, expect.objectContaining({ providerId: provider + '.com' }));
+      expect(signInWithPopup).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('signs in an already linked social account directly', async () => {
     localStorage.setItem(APP_STORAGE_KEYS.firebaseAuthProfile, 'obsolete profile');

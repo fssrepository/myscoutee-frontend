@@ -105,7 +105,7 @@ export class AppSetupStore implements OnDestroy {
     this.notificationsSelected.set(this.messaging.deviceNotificationsEnabled());
     // Show the popup immediately; only the controls that need async state wait.
     const generation = this.generation;
-    this.notificationConfigurationPending.set(true);
+    this.notificationConfigurationPending.set(!this.pwa.nativeContainer);
     this.locationPermissionPending.set(true);
     this.isOpen.set(true);
     void this.location.loadSavedCoordinates().then(() => {
@@ -114,11 +114,13 @@ export class AppSetupStore implements OnDestroy {
       }
     });
     void this.refreshPermissions();
-    void this.messaging.prepareNotificationConfiguration().catch(() => undefined).then(() => {
-      if (generation !== this.generation) return;
-      this.notificationConfigurationPending.set(false);
-      if (!this.notificationsEdited()) this.notificationsSelected.set(this.messaging.deviceNotificationsEnabled());
-    });
+    if (!this.pwa.nativeContainer) {
+      void this.messaging.prepareNotificationConfiguration().catch(() => undefined).then(() => {
+        if (generation !== this.generation) return;
+        this.notificationConfigurationPending.set(false);
+        if (!this.notificationsEdited()) this.notificationsSelected.set(this.messaging.deviceNotificationsEnabled());
+      });
+    }
   }
 
   requestForLogin(checkLocation: ((coordinates: LocationCoordinates) => Promise<boolean>) | null = null): Promise<boolean> {

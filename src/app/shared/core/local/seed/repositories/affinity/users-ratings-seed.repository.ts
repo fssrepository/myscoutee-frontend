@@ -11,7 +11,6 @@ import type { UserRateRecord } from '../../../source/entity/affinity/rate.entity
 
 import { UserProfileState } from '../../../../common/user-profile-state';
 import { SeedUserBuilder, SeedUserRatesBuilder } from '../../builders';
-import { LocalUserRatesMapper } from '../../../source/mappers';
 
 @Injectable({
   providedIn: 'root'
@@ -58,7 +57,7 @@ export class SeedUsersRatingsRepository {
           : SeedUsersRatingsRepository.DEFAULT_DEMO_ACTIVITY_RATE_EXTRA_SINGLE_GIVEN_COUNT,
         userCoverageRatio: SeedUsersRatingsRepository.DEMO_ACTIVITY_RATE_SEED_COVERAGE_RATIO
       })
-        .map(item => LocalUserRatesMapper.toRecord(ownerUserId, item));
+        .map(item => SeedUserRatesBuilder.toSeedRecord(ownerUserId, item));
       if (records.length + ownerRecords.length > remainingBootstrapSlots) {
         break;
       }

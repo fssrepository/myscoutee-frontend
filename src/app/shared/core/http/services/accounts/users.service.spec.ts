@@ -12,6 +12,7 @@ import { HttpUsersService } from './users.service';
 describe('HttpUsersService demo authority boundary', () => {
   const get = vi.fn();
   const post = vi.fn();
+  const patch = vi.fn();
   const readUser = vi.fn();
   const writeUser = vi.fn();
   const setSessionAvatarPreview = vi.fn();
@@ -23,6 +24,7 @@ describe('HttpUsersService demo authority boundary', () => {
     currentSession = { kind: 'demo', userId: 'demo-user' };
     get.mockReset();
     post.mockReset();
+    patch.mockReset();
     readUser.mockReset();
     writeUser.mockReset();
     setSessionAvatarPreview.mockReset();
@@ -33,7 +35,7 @@ describe('HttpUsersService demo authority boundary', () => {
     TestBed.configureTestingModule({
       providers: [
         HttpUsersService,
-        { provide: HttpClient, useValue: { get, post } },
+        { provide: HttpClient, useValue: { get, post, patch } },
         { provide: OfflineCacheService, useValue: { readUser, writeUser } },
         { provide: RouteDelayService, useValue: { withRequestTimeout } },
         {
@@ -55,6 +57,16 @@ describe('HttpUsersService demo authority boundary', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
+  });
+
+  it('saves only the interface mode on the profile route without reloading the avatar', async () => {
+    patch.mockReturnValue(of(null));
+    await TestBed.inject(HttpUsersService).saveInterfaceMode('demo-user', 'advanced');
+    expect(patch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/auth\/me\/profile$/), {
+      id: 'demo-user', interfaceMode: 'advanced'
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('preserves separate account counters in the existing group-profile realtime response', async () => {

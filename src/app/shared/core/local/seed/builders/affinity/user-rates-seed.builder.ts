@@ -66,7 +66,9 @@ export class SeedUserRatesBuilder {
           laneIndex,
           userIndex,
           0,
-          secondaryUserId
+          secondaryUserId,
+          undefined,
+          lane.mode === 'pair' && lane.direction === 'received' ? this.selectSocialBridgeUserId(otherUsers, user.id, userIndex) : undefined
         )
       );
     });
@@ -130,7 +132,7 @@ export class SeedUserRatesBuilder {
   ): UserRateRecord[] {
     return users.flatMap(user =>
       this.buildGeneratedRateItemsForUser(users, user.id, options)
-        .map(item => LocalUserRatesMapper.toRecord(user.id, item))
+        .map(item => this.toSeedRecord(user.id, item))
     );
   }
 
@@ -188,7 +190,8 @@ export class SeedUserRatesBuilder {
       mode,
       direction,
       ...(socialContext ? { socialContext } : {}),
-      ...(bridgeUserId ? { bridgeUserId } : {}),
+      ...(socialContext && bridgeUserId ? { bridgeUserId } : {}),
+      ...(mode === 'pair' || scoreGiven > 0 ? { ratingSnapshot: this.seedSnapshot(mode, scoreGiven || scoreReceived, seed) } : {}),
       ...(Number.isFinite(bridgeCount) ? { bridgeCount: Math.max(1, Math.trunc(Number(bridgeCount))) } : {}),
       scoreGiven,
       scoreReceived,
@@ -199,6 +202,26 @@ export class SeedUserRatesBuilder {
       distanceMetersExact,
       met: direction === 'met'
     };
+  }
+
+  static toSeedRecord(ownerId: string, item: ActivityRateDTO): UserRateRecord {
+    const record = LocalUserRatesMapper.toRecord(ownerId, item);
+    const snapshots: NonNullable<UserRateRecord['ratingSnapshots']> = {};
+    if (item.ratingSnapshot) snapshots[ownerId] = item.ratingSnapshot;
+    if (item.mode === 'individual' && item.scoreReceived > 0) {
+      snapshots[item.userId] = this.seedSnapshot('individual', item.scoreReceived, AppUtils.hashText(item.userId));
+    }
+    if (Object.keys(snapshots).length) record.ratingSnapshots = snapshots;
+    return record;
+  }
+
+  private static seedSnapshot(mode: ActivityRateDTO['mode'], average: number, seed: number) {
+    const delta = Math.min(average - 1, 10 - average, 1 + seed % 3);
+    const offset = seed % 2 ? delta : -delta;
+    const criteria: Record<string, number> = mode === 'pair'
+      ? { chemistry: average + offset, interests: average - offset, values: average, compatibility: average }
+      : { attraction: average + offset, personality: average - offset, interests: average, values: average };
+    return { version: 1 as const, profileType: mode === 'pair' ? 'dating-pair' : 'dating', average, criteria };
   }
 
   private static createRateId(): string {

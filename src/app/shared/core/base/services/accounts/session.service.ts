@@ -404,13 +404,16 @@ export class SessionService {
     session: Extract<AppSession, { kind: 'authenticated' }>,
     provider: string
   ): Promise<boolean> {
+    this.logNativeAuthStage('backend-session-started');
     const token = await (await this.firebaseAuthService()).getIdToken();
     if (!token) {
+      this.logNativeAuthStage('backend-token-missing');
       this.authNoticeRef.set('auth.session.registration.failed');
       await (await this.firebaseAuthService()).signOut();
       return false;
     }
     try {
+      this.logNativeAuthStage('backend-request-started');
       const response = await (await this.sessionRegistryService()).registerLogin(
         session.sessionId,
         token,
@@ -419,6 +422,8 @@ export class SessionService {
           provider
         }
       );
+      this.logNativeAuthStage(response.accepted
+        ? 'backend-response-accepted' : 'backend-response-rejected');
       if (response.accepted) {
         const authenticated = this.sessionFromResponse(response);
         if (authenticated) {
@@ -429,6 +434,7 @@ export class SessionService {
       }
       this.authNoticeRef.set('auth.session.limit.reached');
     } catch (error) {
+      this.logNativeAuthStage('backend-request-failed');
       this.authNoticeRef.set(
         this.httpErrorStatus(error) === 409
           ? 'auth.session.limit.reached'
@@ -437,6 +443,15 @@ export class SessionService {
     }
     await (await this.firebaseAuthService()).signOut();
     return false;
+  }
+
+  private logNativeAuthStage(stage: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.MyScouteeNativeAuth?.logAuthStage(stage);
+    } catch {
+      // Diagnostics must not affect authentication.
+    }
   }
 
   private persistSession(session: AppSession): void {
