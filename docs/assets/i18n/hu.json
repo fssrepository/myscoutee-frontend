@@ -1,6 +1,6 @@
 {
   "lang": "hu",
-  "version": "2026.10.25.2",
+  "version": "2026.12.16.2",
   "messages": {
     "admin.jobs.rule.affinity-admin-signals": "Affinitásstatisztika küldése",
     "admin.jobs.rule.events-admin-signals": "Eseménystatisztika küldése",
@@ -9175,6 +9175,19 @@
     "profile.children.preference.none": "Nem szeretne gyereket",
     "profile.preference.unspecified": "Nem szeretné megadni",
     "profile.religion.spiritual.label": "Spirituális, de nem vallásos",
-    "report.label": "Jelentés"
+    "report.label": "Jelentés",
+    "interface.mode": "Felület módja",
+    "interface.mode.lite": "Lite",
+    "interface.mode.advanced": "Advanced",
+    "guide.dating.mode.label": "Nézetváltás",
+    "guide.dating.mode.description": "Lite módban a főoldalon a szűrők és az eseménybeszélgetések érhetők el. Advanced módban minden funkció látható, és csoportot is válthatsz. A piros szám az Advanced funkciókhoz tartozó függő tételeket jelzi.",
+    "guide.dating.lite.home.label": "Főoldali gombok",
+    "guide.dating.lite.home.description": "Szűrd a megjelenő profilokat, vagy nyisd meg az eseményekhez tartozó beszélgetéseket.",
+    "guide.dating.lite.chat.label": "Beszélgetések",
+    "guide.dating.lite.chat.description": "Itt nyithatod meg az eseménybeszélgetéseket. A jelvény az ezekhez tartozó aktivitást mutatja.",
+    "guide.dating.lite.conversations.label": "Eseménybeszélgetések",
+    "guide.dating.lite.conversations.description": "Válassz egy eseményt az üzenetek elolvasásához és a válaszadáshoz.",
+    "guide.dating.lite.attachments.label": "Csatolmányok",
+    "guide.dating.lite.attachments.description": "A plusz gombbal fotót, hangüzenetet vagy szavazást küldhetsz."
   }
 }

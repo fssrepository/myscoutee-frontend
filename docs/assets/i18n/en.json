@@ -1,6 +1,6 @@
 {
   "lang": "en",
-  "version": "2026.10.25.2",
+  "version": "2026.12.16.2",
   "messages": {
     "admin.jobs.rule.affinity-admin-signals": "Affinity statistics delivery",
     "admin.jobs.rule.events-admin-signals": "Event statistics delivery",
@@ -9175,6 +9175,19 @@
     "profile.children.preference.none": "Does not want children",
     "profile.preference.unspecified": "Prefer not to say",
     "profile.religion.spiritual.label": "Spiritual but not religious",
-    "report.label": "Report"
+    "report.label": "Report",
+    "interface.mode": "Interface mode",
+    "interface.mode.lite": "Lite",
+    "interface.mode.advanced": "Advanced",
+    "guide.dating.mode.label": "Choose your view",
+    "guide.dating.mode.description": "Lite keeps filters and event chats on Home. Choose Advanced to see all tools and switch groups. The red number shows pending items in Advanced.",
+    "guide.dating.lite.home.label": "Home shortcuts",
+    "guide.dating.lite.home.description": "Filter the profiles you see or open your event chats.",
+    "guide.dating.lite.chat.label": "Chats",
+    "guide.dating.lite.chat.description": "Open your event conversations. The badge shows activity in those chats.",
+    "guide.dating.lite.conversations.label": "Event chats",
+    "guide.dating.lite.conversations.description": "Choose an event to read its messages and reply.",
+    "guide.dating.lite.attachments.label": "Attachments",
+    "guide.dating.lite.attachments.description": "Tap the plus button to send a photo, a voice message or a poll."
   }
 }

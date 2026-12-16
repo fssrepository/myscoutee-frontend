@@ -1,1 +1,0 @@
-import{cp as n,ci as c}from"./main-ad538182.js";function l(e,r,o,i){if(e.isOpen(r)){e.close(r);return}e.open(n(c({id:r,kind:"select"},i()),{triggerRect:o.triggerRect,openUp:o.openUp,panelAlign:"auto",closeOnSelect:!0,onClose:o.closeTrigger}),null)}export{l as r};

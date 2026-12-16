@@ -1,6 +1,6 @@
 {
   "lang": "de",
-  "version": "2026.10.25.2",
+  "version": "2026.12.16.2",
   "messages": {
     "#Activism": "#Aktivismus",
     "#Anime": "#Anime",
@@ -9175,6 +9175,19 @@
     "profile.children.preference.none": "Möchte keine Kinder",
     "profile.preference.unspecified": "Lieber nicht sagen",
     "profile.religion.spiritual.label": "Spirituell, aber nicht religiös",
-    "report.label": "Meldung"
+    "report.label": "Meldung",
+    "interface.mode": "Ansichtsmodus",
+    "interface.mode.lite": "Lite",
+    "interface.mode.advanced": "Advanced",
+    "guide.dating.mode.label": "Ansicht wählen",
+    "guide.dating.mode.description": "In Lite findest du Filter und Event-Chats auf der Startseite. Mit Advanced siehst du alle Funktionen und kannst die Gruppe wechseln. Die rote Zahl zeigt offene Einträge in Advanced an.",
+    "guide.dating.lite.home.label": "Schnellzugriff",
+    "guide.dating.lite.home.description": "Filtere die angezeigten Profile oder öffne deine Event-Chats.",
+    "guide.dating.lite.chat.label": "Chats",
+    "guide.dating.lite.chat.description": "Hier öffnest du deine Event-Chats. Die Zahl zeigt die Aktivität in diesen Chats an.",
+    "guide.dating.lite.conversations.label": "Event-Chats",
+    "guide.dating.lite.conversations.description": "Wähle ein Event aus, um Nachrichten zu lesen und zu antworten.",
+    "guide.dating.lite.attachments.label": "Anhänge",
+    "guide.dating.lite.attachments.description": "Über das Plus kannst du ein Foto, eine Sprachnachricht oder eine Umfrage senden."
   }
 }

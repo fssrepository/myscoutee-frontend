@@ -1,6 +1,6 @@
 {
   "lang": "es",
-  "version": "2026.10.25.2",
+  "version": "2026.12.16.2",
   "messages": {
     "guide.app.setup.launcher.label": "Permisos e icono",
     "guide.landing.home.setup-launcher.label": "Permisos e icono",
@@ -9175,6 +9175,19 @@
     "profile.children.preference.none": "No quiere tener hijos",
     "profile.preference.unspecified": "Prefiero no decirlo",
     "profile.religion.spiritual.label": "Espiritual pero no religioso",
-    "report.label": "Informe"
+    "report.label": "Informe",
+    "interface.mode": "Modo de interfaz",
+    "interface.mode.lite": "Lite",
+    "interface.mode.advanced": "Advanced",
+    "guide.dating.mode.label": "Elige tu vista",
+    "guide.dating.mode.description": "En Lite tienes filtros y chats de eventos en la pantalla de inicio. Activa Advanced para ver todas las funciones y cambiar de grupo. El número rojo indica los elementos pendientes en Advanced.",
+    "guide.dating.lite.home.label": "Accesos de inicio",
+    "guide.dating.lite.home.description": "Filtra los perfiles que ves o abre tus chats de eventos.",
+    "guide.dating.lite.chat.label": "Chats",
+    "guide.dating.lite.chat.description": "Abre tus conversaciones de eventos. El indicador muestra la actividad de estos chats.",
+    "guide.dating.lite.conversations.label": "Chats de eventos",
+    "guide.dating.lite.conversations.description": "Elige un evento para leer sus mensajes y responder.",
+    "guide.dating.lite.attachments.label": "Archivos adjuntos",
+    "guide.dating.lite.attachments.description": "Pulsa el botón más para enviar una foto, un mensaje de voz o una encuesta."
   }
 }
