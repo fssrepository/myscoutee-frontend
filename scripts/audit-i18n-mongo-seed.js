@@ -139,7 +139,7 @@ function validateJobCatalogReferences(databaseName) {
 function validateLiteralNotificationKeyReferences() {
   const roots = [
     path.join(frontendRoot, 'src'),
-    path.join(repoRoot, 'server/projects/profile/src/main/java')
+    path.join(repoRoot, 'server/app/java/src/main/java')
   ];
   const knownKeys = new Set(Object.keys(bundles.get('en').messages));
   const expression = /['"](notification\.[A-Za-z0-9_.-]+[A-Za-z0-9])['"]/g;
@@ -224,7 +224,7 @@ function validateProductOptionReferences() {
 }
 
 function validateGeneratedNotificationKinds() {
-  const javaRoot = path.join(repoRoot, 'server/projects/profile/src/main/java');
+  const javaRoot = path.join(repoRoot, 'server/app/java/src/main/java');
   const kinds = new Set(auditPolicy.additionalNotificationKinds);
   const expressions = [
     /new\s+NotificationIntent\s*\(\s*"([a-z][a-z0-9-]+)"/g,

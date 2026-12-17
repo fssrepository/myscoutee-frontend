@@ -1,7 +1,7 @@
 # Frontend core domains
 
 The existing adapter layers are retained. Within each layer, domain folders use
-the names of the canonical backend owners in `server/projects/profile/.../domain`.
+the names of the canonical backend owners in `server/app/java/.../domain`.
 For example, identity models belong to `accounts`; personal and support
 conversations belong to `chat`. Microservice deployment groups such as
 `identity` and `communication` are compositions of domains, not new model owners.
