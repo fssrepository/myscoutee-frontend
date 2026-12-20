@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { vi } from 'vitest';
 import { HttpRatesService } from './rates.service';
 import { RateOutboxRepository } from '../../../base/repositories/affinity/rate-outbox.repository';
@@ -9,6 +9,30 @@ import type { ActivityRateDTO } from '../../../contracts/common/activity.interfa
 
 describe('HTTP campaign rating context', () => {
   afterEach(() => TestBed.resetTestingModule());
+  it('uses only page requests and falls back to loaded rows only on a failed request', async () => {
+    const row = { mode: 'individual', direction: 'given', happenedAt: '2026-10-01', scoreGiven: 7 };
+    const rateCounters = { regular: { 'individual-given': 2 }, social: {} };
+    const get = vi.fn()
+      .mockReturnValueOnce(of({ items: [{ ...row, id: 'a' }], total: 2, nextCursor: 'a', rateCounters }))
+      .mockReturnValueOnce(of({ items: [{ ...row, id: 'b' }], total: 2 }))
+      .mockReturnValueOnce(throwError(() => new Error('offline')))
+      .mockReturnValueOnce(of({ items: [], total: 0 }));
+    TestBed.configureTestingModule({ providers: [
+      { provide: HttpClient, useValue: { get } },
+      { provide: RateOutboxRepository, useValue: { queryPendingUserRatesOutbox: () => [], queryPendingUserRateRecords: () => [] } }
+    ] });
+    const rates = TestBed.inject(HttpRatesService);
+    const first = await rates.queryActivitiesRatePage('owner', { page: 0, pageSize: 1 });
+    expect(first.rateCounters).toEqual(rateCounters);
+    await rates.queryActivitiesRatePage('owner', { page: 1, pageSize: 1, cursor: first.nextCursor });
+    expect(get.mock.calls[1][1].params.get('cursor')).toBe('a');
+    const offline = await rates.queryActivitiesRatePage('owner', { page: 0, pageSize: 10 });
+    expect(offline.items.map(item => item.id).sort()).toEqual(['a', 'b']);
+    expect((await rates.queryActivitiesRatePage('owner', { page: 0, pageSize: 10 })).items).toEqual([]);
+    expect(rates.peekRateItemsByUser('owner')).toEqual([]);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(get.mock.calls.every(([url]) => url.endsWith('/activities/rates/page'))).toBe(true);
+  });
   it('keeps aggregate and campaign editor rows separate and includes the campaign on a reply', async () => {
     const make = (campaignId: string | null): ActivityRateDTO => ({
       id: `game-card:organizer:member${campaignId ? `:campaign:${campaignId}` : ''}`,
@@ -28,6 +52,8 @@ describe('HTTP campaign rating context', () => {
     const page = await rates.queryActivitiesRatePage('organizer', { page: 0, pageSize: 10,
       filters: { campaignId: 'idea-one', rateFilter: 'individual-received' } });
     const editorRow = rates.peekRateItemsByUser('organizer', 'idea-one').find(row => row.id === page.items[0].id)!;
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[1][0]).toMatch(/\/activities\/rates\/page$/);
     expect(editorRow.scoreReceived).toBe(6);
     expect(rates.peekRateItemsByUser('organizer')[0].scoreReceived).toBe(8);
     const reply = BaseUserRatesMapper.toRecord({ kind: 'activity-rate', ownerUserId: 'organizer', rating: 9,
@@ -47,7 +73,7 @@ describe('received pair outbox', () => {
     const post = vi.fn(() => of({ syncedRateIds: [vote.id], failedRateIds: [] }));
     let pending = false;
     TestBed.configureTestingModule({ providers: [
-      { provide: HttpClient, useValue: { get: () => of([pair]), post } },
+      { provide: HttpClient, useValue: { get: () => of({ items: [pair], total: 1 }), post } },
       { provide: RateOutboxRepository, useValue: {
         queryPendingUserRatesOutbox: () => pending ? [{ payload: vote }] : [],
         queryPendingUserRateRecords: () => pending ? [vote] : [],
@@ -55,7 +81,7 @@ describe('received pair outbox', () => {
       } }
     ] });
     const rates = TestBed.inject(HttpRatesService);
-    await rates.queryRateItemsByUser('a');
+    await rates.queryActivitiesRatePage('a', { page: 0, pageSize: 10, filters: { rateFilter: 'pair-received' } });
     pending = true;
     const expected = [expect.objectContaining({ id: 'game-card:a:b', mode: 'individual', direction: 'given',
       scoreGiven: 9, scoreReceived: 0 })];

@@ -44,10 +44,9 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
         const actor = await this.actor(userId, signal), f = query.filters ?? {}, scope = f.scope ?? 'own', own = scope === 'own', status = f.status ?? 'published';
             if (!['own','discover','all'].includes(scope) || !['draft','published','trash'].includes(status) || f.maxDistanceKm != null && (!Number.isFinite(f.maxDistanceKm) || f.maxDistanceKm < 1 || f.maxDistanceKm > 20000)) throw new Error('Invalid filters');
             if (f.serviceIds && (!Array.isArray(f.serviceIds) || f.serviceIds.length > 100)) throw new Error('Invalid service selection');
-            const ids=f.serviceIds?new Set(f.serviceIds):null;
             const ratings = this.services.ratingsByProvider(this.profileId(actor)), needle = f.search?.trim().toLowerCase() ?? '';
             const viewer = this.users.queryUserById(this.profileId(actor))!;
-            const rows = this.services.records().filter(s => s.baseGroupId === COMMUNITY_BASE_GROUP_ID && s.status === (own ? status : 'published') && (!ids || ids.has(s.id)) && (!own || s.ownerAccountId === actor)
+            const rows = this.services.records(f.serviceIds).filter(s => s.baseGroupId === COMMUNITY_BASE_GROUP_ID && s.status === (own ? status : 'published') && (!own || s.ownerAccountId === actor)
               && (scope !== 'discover' || s.ownerAccountId !== actor) && (!f.category || s.category === f.category) && (!needle || `${s.title}\n${s.description}`.toLowerCase().includes(needle)))
               .filter(s => { const owner = this.users.queryUserById(this.profileId(s.ownerAccountId)); return !!owner && (s.ownerAccountId === actor || UserProfileState.isActivityRateVisibleProfile(owner)); })
               .map(s => this.dto(actor,s,ratings)).filter(i => f.maxDistanceKm == null || i.distanceKm != null && i.distanceKm <= f.maxDistanceKm)

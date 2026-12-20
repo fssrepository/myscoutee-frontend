@@ -823,17 +823,8 @@ export class AdminReportsPopupComponent {
     return this.admin.selectedReport()?.id === report.id;
   }
 
-  protected reportRows(): AdminReportListItem[] {
-    return this.reportRowsForUsers(this.workspace.dashboard()?.reportedUsers ?? []);
-  }
-
-  private reportRowsForUsers(users: readonly AdminReportedUserDto[]): AdminReportListItem[] {
-    return users.flatMap(user =>
-      user.reports.map(report => this.buildReportListItem(user, report))
-    ).sort((first, second) =>
-      Date.parse(second.report.createdDate) - Date.parse(first.report.createdDate)
-    );
-  }
+  private reportEntries: { user: AdminReportedUserDto; report: AdminReportDto }[] = [];
+  private blockedEntries: AdminReportedUserDto[] = [];
 
   protected reportListTitle(item: AdminReportListItem): string {
     return this.reportTitle(item.user, item.report);
@@ -1176,36 +1167,36 @@ export class AdminReportsPopupComponent {
   }
 
   private async loadReportsPage(query: ListQuery<AdminReportListFilters>): Promise<PageResult<AdminReportListItem>> {
-    const status = query.filters?.status ?? this.reportStatusFilter;
-    const selectedUser = this.admin.selectedReportedUser();
-    const users = selectedUser
-      ? [{
-          ...selectedUser,
-          reports: selectedUser.reports.filter(report =>
-            status === 'resolved' ? this.isReportResolved(report) : !this.isReportResolved(report)
-          )
-        }]
-      : await this.loadReportedUsers(status);
-    const rows = this.reportRowsForUsers(users);
-    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 24));
-    const page = Math.max(0, Math.trunc(Number(query.page) || 0));
-    const start = page * pageSize;
+    const start = Number(query.cursor ?? 0);
+    if (!start) {
+      const status = query.filters?.status ?? this.reportStatusFilter;
+      const selectedUser = this.admin.selectedReportedUser();
+      const users = selectedUser ? [selectedUser] : await this.loadReportedUsers(status);
+      this.reportEntries = users.flatMap(user => user.reports
+        .filter(report => !selectedUser || this.isReportResolved(report) === (status === 'resolved'))
+        .map(report => ({ user, report }))
+      ).sort((a, b) => Date.parse(b.report.createdDate) - Date.parse(a.report.createdDate));
+    }
+    const end = start + query.pageSize;
     return {
-      items: rows.slice(start, start + pageSize),
-      total: rows.length,
-      nextCursor: start + pageSize < rows.length ? String(page + 1) : null
+      items: this.reportEntries.slice(start, end).map(({ user, report }) => this.buildReportListItem(user, report)),
+      total: this.reportEntries.length,
+      nextCursor: end < this.reportEntries.length ? String(end) : null
     };
   }
 
   private async loadBlockedUsersPage(query: ListQuery<AdminBlockedUserListFilters>): Promise<PageResult<AdminBlockedUserListItem>> {
-    const rows = this.blockedUserRowsForUsers(await this.loadBlockedUsers());
-    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 12));
-    const page = Math.max(0, Math.trunc(Number(query.page) || 0));
-    const start = page * pageSize;
+    const start = Number(query.cursor ?? 0);
+    if (!start) {
+      this.blockedEntries = [...await this.loadBlockedUsers()].sort((a, b) =>
+        Date.parse(this.blockedDate(b)) - Date.parse(this.blockedDate(a))
+      );
+    }
+    const end = start + query.pageSize;
     return {
-      items: rows.slice(start, start + pageSize),
-      total: rows.length,
-      nextCursor: start + pageSize < rows.length ? String(page + 1) : null
+      items: this.blockedEntries.slice(start, end).map(user => this.buildBlockedUserListItem(user)),
+      total: this.blockedEntries.length,
+      nextCursor: end < this.blockedEntries.length ? String(end) : null
     };
   }
 
@@ -1222,12 +1213,6 @@ export class AdminReportsPopupComponent {
   private async loadBlockedUsers(): Promise<AdminReportedUserDto[]> {
     return this.workspace.applyBlockedUsers(
       await this.workspaceData.loadBlockedUsers(this.workspace.currentAdminUserId())
-    );
-  }
-
-  private blockedUserRowsForUsers(users: readonly AdminReportedUserDto[]): AdminBlockedUserListItem[] {
-    return users.map(user => this.buildBlockedUserListItem(user)).sort((first, second) =>
-      Date.parse(this.blockedDate(second.user)) - Date.parse(this.blockedDate(first.user))
     );
   }
 

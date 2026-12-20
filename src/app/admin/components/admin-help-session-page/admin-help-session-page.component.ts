@@ -161,6 +161,13 @@ export class AdminHelpSessionPageComponent implements OnInit {
       return normalized;
     }
     const supportTarget = `${parsed.searchParams.get('supportTarget') ?? ''}`.trim();
+    if (supportTarget === 'chat-message' && parsed.pathname === '/game') {
+      const chatId = parsed.searchParams.get('chatId')?.trim();
+      const messageId = parsed.searchParams.get('messageId')?.trim();
+      if (chatId && messageId) {
+        return '/game?' + new URLSearchParams({ chatId, messageId });
+      }
+    }
     if (supportTarget === 'service-chat' || supportTarget === 'chats' || supportTarget === 'chat-message') {
       this.memberMenuStore.openNavigatorActivitiesRequest('chats');
     } else if (supportTarget === 'member') {

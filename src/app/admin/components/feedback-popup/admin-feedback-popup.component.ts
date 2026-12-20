@@ -413,21 +413,23 @@ export class AdminFeedbackPopupComponent {
     });
   }
 
+  private feedbackEntries: AdminFeedbackDto[] = [];
+
   private async loadFeedbackPage(query: ListQuery<AdminFeedbackListFilters>): Promise<PageResult<AdminFeedbackListItem>> {
-    const rows = [...(await this.loadFeedback(query.filters?.status ?? this.feedbackStatusFilter))].sort((first, second) =>
-      Date.parse(second.createdDate) - Date.parse(first.createdDate)
-    ).map(feedback => ({
-      id: feedback.id,
-      feedback,
-      row: this.buildFeedbackActivityRow(feedback)
-    }));
-    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 24));
-    const page = Math.max(0, Math.trunc(Number(query.page) || 0));
-    const start = page * pageSize;
+    const start = Number(query.cursor ?? 0);
+    if (!start) {
+      const feedback = await this.loadFeedback(query.filters?.status ?? this.feedbackStatusFilter);
+      this.feedbackEntries = [...feedback].sort((a, b) => Date.parse(b.createdDate) - Date.parse(a.createdDate));
+    }
+    const end = start + query.pageSize;
     return {
-      items: rows.slice(start, start + pageSize),
-      total: rows.length,
-      nextCursor: start + pageSize < rows.length ? String(page + 1) : null
+      items: this.feedbackEntries.slice(start, end).map(feedback => ({
+        id: feedback.id,
+        feedback,
+        row: this.buildFeedbackActivityRow(feedback)
+      })),
+      total: this.feedbackEntries.length,
+      nextCursor: end < this.feedbackEntries.length ? String(end) : null
     };
   }
 

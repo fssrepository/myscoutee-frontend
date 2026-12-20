@@ -275,35 +275,30 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
 
   private enrichDemoReport(report: AdminReportDto): AdminReportDto {
     const reporter = this.supportSession.findUser(report.reporterUserId);
-    if (report.chatId && (!report.chatMessages || report.chatMessages.length === 0)) {
-      return {
-        ...report,
-        reporterImageUrl: this.firstUserImage(reporter) ?? report.reporterImageUrl ?? null,
-        chatMessages: this.demoChatMessages(report.reporterUserId, report.chatId)
-      };
-    }
     return {
       ...report,
       reporterImageUrl: this.firstUserImage(reporter) ?? report.reporterImageUrl ?? null,
-      chatMessages: [...(report.chatMessages ?? [])]
+      chatMessages: report.chatId ? this.demoChatMessages(report) : [...(report.chatMessages ?? [])]
     };
   }
 
-  private demoChatMessages(ownerUserId: string, chatId: string): AdminChatMessageDto[] {
-    const chat = this.supportSession.findChatById(ownerUserId, chatId);
-    if (!chat) {
-      return [];
-    }
-    return this.supportSession.readChatMessagesPage(chat).map(message => ({
-      id: message.id,
-      sender: message.sender,
-      senderUserId: message.senderAvatar.id,
+  private demoChatMessages(report: AdminReportDto): AdminChatMessageDto[] {
+    const { reporterUserId, targetUserId, chatId, messageId } = report;
+    if (!chatId || !messageId || !targetUserId) return [];
+    const chat = this.supportSession.findChatById(reporterUserId, chatId);
+    if (!chat?.memberIds.includes(targetUserId)) return [];
+    const message = this.supportSession.findChatMessage(chat, messageId);
+    if (!message || message.senderAvatar?.userId !== targetUserId) return [];
+    return [{
+      id: message.messageId,
+      sender: message.senderName,
+      senderUserId: targetUserId,
       senderInitials: message.senderAvatar.initials,
       senderGender: message.senderAvatar.gender,
-      text: message.text,
-      time: message.time,
+      text: message.bodyText,
+      time: message.timeLabel,
       sentAtIso: message.sentAtIso
-    }));
+    }];
   }
 
   private demoSupportChatExists(adminId: string, userId: string): boolean {

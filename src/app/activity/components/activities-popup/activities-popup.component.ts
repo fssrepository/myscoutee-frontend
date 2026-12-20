@@ -73,7 +73,8 @@ import {
   type ActivityMembersSummaryDto
 } from '../../../shared/core/contracts/common/activity.interface';
 import type {
-  ActivityRateDTO
+  ActivityRateDTO,
+  ActivityRateCounters
 } from '../../../shared/core/contracts/common/activity.interface';
 import type { UserDto } from '../../../shared/core/contracts/accounts/user.interface';
 import {
@@ -1559,7 +1560,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       headerActions?: AppMenuItem<string, ActivitiesPopupMenuContext>[];
     };
     const nodes: RateMenuNode[] = [];
-    const rateItems = this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id);
+    const rateItems = this.currentRateCounters() ? undefined : this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id);
     let currentNode: RateMenuNode | null = null;
     for (const option of APP_STATIC_DATA.rateFilterEntries as RateFilterEntry[]) {
       if (this.workspace.isWork() && (option.kind === 'group' ? this.rateSocialGroupForLabel(option.label) === 'pair' : option.key.startsWith('pair-'))) continue;
@@ -2853,15 +2854,27 @@ export class ActivitiesPopupComponent implements OnDestroy {
       : this.activitiesSecondaryFilter;
   }
 
-  rateFilterCount(
-    filter: ContractTypes.RateFilterKey,
-    items: ActivityRateDTO[] = this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id)
-  ): number {
-    return items
-      .filter((item: ActivityRateDTO) => this.activitiesRates.matchesFilter(item, filter)).length;
+  private rateCounterSnapshot?: { userId: string; campaignId: string | null; counters: ActivityRateCounters };
+
+  private currentRateCounters(): ActivityRateCounters | undefined {
+    const snapshot = this.rateCounterSnapshot;
+    return snapshot && snapshot.userId === this.activeUser.id
+      && snapshot.campaignId === (this.campaigns.activityCampaign()?.id ?? null) ? snapshot.counters : undefined;
+  }
+
+  rateFilterCount(filter: ContractTypes.RateFilterKey, items?: ActivityRateDTO[]): number {
+    const counts = this.currentRateCounters();
+    if (counts) {
+      const social = filter.startsWith('pair') ? this.activitiesPairRateSocialBadgeEnabled : this.activitiesIndividualRateSocialBadgeEnabled;
+      return (social ? counts.social : counts.regular)[filter] ?? 0;
+    }
+    const rows = items ?? this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id);
+    return rows.filter(item => this.activitiesRates.matchesFilter(item, filter)).length;
   }
 
   private rateSocialCount(): number {
+    const counts = this.currentRateCounters();
+    if (counts) return APP_STATIC_DATA.rateFilters.reduce((sum, option) => sum + (counts.social[option.key] ?? 0), 0);
     return this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id)
       .filter(item => APP_STATIC_DATA.rateFilters.some(option => matchesActivitiesRateFilter(item, option.key, true))).length;
   }
@@ -3909,15 +3922,18 @@ export class ActivitiesPopupComponent implements OnDestroy {
       this.popupAdapters.prepare(phase, context?.signal);
     }
     if (requestedPrimaryFilter === 'rates') {
+      const userId = this.activeUser.id;
       const page = await this.activitiesService.loadActivityRates(query, {
         signal: context?.signal
       });
-      if (
-        context?.signal?.aborted !== true
-        && this.activitiesPrimaryFilter === requestedPrimaryFilter
-        && Number.isFinite(page.context?.gameCounter)
-      ) {
-        this.activityStore.signalUserRateCounterSnapshot(this.activeUser.id, page.context?.gameCounter);
+      if (!context?.signal?.aborted && this.activitiesPrimaryFilter === requestedPrimaryFilter && this.activeUser.id === userId) {
+        if (!query.cursor) {
+          const counters = page.context?.rateCounters;
+          this.rateCounterSnapshot = counters ? { userId, campaignId: query.filters?.campaignId ?? null, counters } : undefined;
+        }
+        if (Number.isFinite(page.context?.gameCounter)) {
+          this.activityStore.signalUserRateCounterSnapshot(userId, page.context?.gameCounter);
+        }
       }
       return {
         items: this.activitiesSmartList?.convertItems(page.items, {

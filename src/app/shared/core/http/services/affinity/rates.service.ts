@@ -34,19 +34,15 @@ export class HttpRatesService implements IRatesService {
   private readonly rateOutboxRepository = inject(RateOutboxRepository);
   private readonly http = inject(HttpClient);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-  private readonly cachedRatesByUserId: Record<string, ActivityRateDTO[]> = {};
+  private readonly cachedRatesByUserId = new Map<string, Map<string, ActivityRateDTO>>();
 
   peekRateItemsByUser(userId: string, campaignId?: string | null): ActivityRateDTO[] {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return [];
     }
-    return this.cloneRateItems(
-      this.mergePendingOutboxRateItems(
-        normalizedUserId,
-        this.cachedRatesByUserId[this.cacheKey(normalizedUserId, campaignId)] ?? [], campaignId
-      )
-    );
+    const rows = this.cachedRatesByUserId.get(this.cacheKey(normalizedUserId, campaignId));
+    return this.mergePendingOutboxRateItems(normalizedUserId, rows?.values() ?? [], campaignId);
   }
 
   async queryRateItemsByUser(userId: string, campaignId?: string | null): Promise<ActivityRateDTO[]> {
@@ -65,7 +61,7 @@ export class HttpRatesService implements IRatesService {
         normalizedUserId,
         Array.isArray(response) ? response : [], campaignId
       );
-      this.cachedRatesByUserId[this.cacheKey(normalizedUserId, campaignId)] = this.cloneRateItems(items);
+      this.cachedRatesByUserId.set(this.cacheKey(normalizedUserId, campaignId), new Map(items.map(item => [item.id, item])));
       return this.cloneRateItems(items);
     } catch {
       return this.peekRateItemsByUser(normalizedUserId, campaignId);
@@ -99,13 +95,15 @@ export class HttpRatesService implements IRatesService {
     const byOwner = new Map<string, UserRateRecord[]>();
     for (const { payload } of batch) {
       const owner = payload.ownerUserId;
-      if (!owner || payload.campaignId || payload.mode !== 'single' || !synced.has(payload.id) || !this.cachedRatesByUserId[owner]) continue;
+      if (!owner || payload.campaignId || payload.mode !== 'single' || !synced.has(payload.id) || !this.cachedRatesByUserId.has(owner)) continue;
       const records = byOwner.get(owner) ?? [];
       records.push(payload);
       byOwner.set(owner, records);
     }
     for (const [owner, records] of byOwner) {
-      this.cachedRatesByUserId[owner] = this.mergePendingOutboxRateItems(owner, this.cachedRatesByUserId[owner], null, records);
+      const rows = this.cachedRatesByUserId.get(owner)!;
+      const merged = this.mergePendingOutboxRateItems(owner, rows.values(), null, records);
+      this.cachedRatesByUserId.set(owner, new Map(merged.map(item => [item.id, item])));
     }
     this.rateOutboxRepository.applyUserRatesSyncResult(batch, syncResult);
   }
@@ -121,8 +119,6 @@ export class HttpRatesService implements IRatesService {
     } catch {
       // Fall through to the mixed server/cache read below.
     }
-    this.throwIfAborted(signal);
-    await this.queryRateItemsByUser(userId, query.filters?.campaignId);
     this.throwIfAborted(signal);
     const [mode, direction] = this.activitiesRateFilter(query).split('-') as ['individual' | 'pair', ActivityRateDTO['direction']];
     const order = resolveActivityRateOrder(query);
@@ -156,11 +152,14 @@ export class HttpRatesService implements IRatesService {
           nextCursor?: string | null;
           users?: UserDto[] | null;
           gameCounter?: number | null;
+          rateCounters?: ActivityRatePageResultDTO['rateCounters'];
         } | null>(`${this.apiBaseUrl}${HttpRatesService.USER_RATES_PAGE_ROUTE}`, { params }),
         signal
       );
 
+      this.throwIfAborted(signal);
       const page = {
+        rateCounters: response?.rateCounters,
         items: Array.isArray(response?.items) ? response.items.map(item => ({ ...item })) : [],
         total: Number.isFinite(response?.total) ? Math.max(0, Math.trunc(Number(response?.total))) : 0,
         nextCursor: typeof response?.nextCursor === 'string' && response.nextCursor.trim().length > 0
@@ -171,15 +170,19 @@ export class HttpRatesService implements IRatesService {
           ? Math.max(0, Math.trunc(Number(response?.gameCounter)))
           : undefined
       };
-      if (query.filters?.campaignId || !this.shouldUseCachedActivitiesRatePage(page, userId)) {
-        return page;
+      const key = this.cacheKey(userId.trim(), query.filters?.campaignId);
+      const rows = this.cachedRatesByUserId.get(key) ?? new Map<string, ActivityRateDTO>();
+      if (!query.cursor && !query.rangeStart && !query.rangeEnd) {
+        // Refresh just this tab. The other tabs can still have open editors.
+        for (const [id, row] of rows) {
+          if (row.mode === mode && row.direction === direction
+            && this.matchesRateSocialFilter(row, query.filters?.rateSocialBadgeEnabled === true)) rows.delete(id);
+        }
       }
-      return {
-        ...this.buildCachedActivitiesRatePage(userId, query),
-        gameCounter: page.gameCounter
-      };
+      for (const row of page.items) rows.set(row.id, { ...row });
+      this.cachedRatesByUserId.set(key, rows);
+      return page;
     } catch (error) {
-      if (query.filters?.campaignId) throw error;
       if (this.isAbortError(error)) {
         throw error;
       }
@@ -203,17 +206,11 @@ export class HttpRatesService implements IRatesService {
     return error;
   }
 
-  private shouldUseCachedActivitiesRatePage(page: ActivityRatePageResultDTO, userId: string): boolean {
-    return page.items.length === 0
-      && page.total === 0
-      && this.peekRateItemsByUser(userId).length > 0;
-  }
-
   private cacheKey(userId: string, campaignId?: string | null): string {
     return campaignId ? `${userId}:campaign:${campaignId}` : userId;
   }
 
-  private mergePendingOutboxRateItems(userId: string, items: readonly ActivityRateDTO[], campaignId?: string | null,
+  private mergePendingOutboxRateItems(userId: string, items: Iterable<ActivityRateDTO>, campaignId?: string | null,
     records = this.rateOutboxRepository.queryPendingUserRateRecords()): ActivityRateDTO[] {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
@@ -259,7 +256,7 @@ export class HttpRatesService implements IRatesService {
     const [mode, direction] = this.activitiesRateFilter(query).split('-') as ['individual' | 'pair', ActivityRateDTO['direction']];
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
     const pageIndex = Math.max(0, Math.trunc(Number(query.page) || 0));
-    const filtered = this.peekRateItemsByUser(userId)
+    const filtered = this.peekRateItemsByUser(userId, query.filters?.campaignId)
       .filter(item => item.mode === mode && item.direction === direction)
       .filter(item => this.matchesRateSocialFilter(item, query.filters?.rateSocialBadgeEnabled === true))
       .filter(item => this.matchesRateRange(item, query))

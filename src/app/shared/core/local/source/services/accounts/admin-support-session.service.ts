@@ -34,8 +34,8 @@ export class LocalAdminSupportSessionService {
     return this.chatsRepository.queryChatItemById(userId, chatId);
   }
 
-  readChatMessagesPage(chat: ChatRecord): ChatMessageDto[] {
-    return this.chatsRepository.queryChatMessagesPage(chat, { page: 0, pageSize: 50 }).items;
+  findChatMessage(chat: ChatThreadRecord, messageId: string) {
+    return this.chatsRepository.queryChatMessage(chat, messageId);
   }
 
   async appendChatMessage(chat: ChatRecord, message: ChatMessageDto): Promise<ChatMessageDto | null> {

@@ -11,7 +11,7 @@ import type { ListQuery, PageResult } from '@fssrepository/myscoutee-components'
 import type { ActivitiesFeedFilters, EventExploreFeedFilters } from '../../../contracts';
 import type { ChatDTO } from '../../../contracts/chat/chat.interface';
 import type { UserDto } from '../../../contracts/accounts/user.interface';
-import type { ActivityEventRecord, ActivityRateDTO } from '../../../contracts/common/activity.interface';
+import type { ActivityEventRecord, ActivityRateDTO, ActivityRateCounters } from '../../../contracts/common/activity.interface';
 import {
   ChatsService
 } from '../chat/chats.service';
@@ -73,7 +73,7 @@ export class ActivitiesService extends BaseRouteModeService {
   async loadActivityRates(
     query: ListQuery<ActivitiesFeedFilters>,
     options: { signal?: AbortSignal } = {}
-  ): Promise<PageResult<ActivityRateDTO, { users: UserDto[]; gameCounter?: number }>> {
+  ): Promise<PageResult<ActivityRateDTO, { users: UserDto[]; gameCounter?: number; rateCounters?: ActivityRateCounters | null }>> {
     const activeUserId = this.resolveActiveUserId();
     const page = await this.ratesService.queryActivitiesRatePage(activeUserId, query, options.signal);
     return {
@@ -82,7 +82,8 @@ export class ActivitiesService extends BaseRouteModeService {
       nextCursor: page.nextCursor ?? null,
       context: {
         users: (page.users ?? []).map(user => ({ ...user, images: [...(user.images ?? [])] })),
-        gameCounter: page.gameCounter
+        gameCounter: page.gameCounter,
+        rateCounters: page.rateCounters
       }
     };
   }

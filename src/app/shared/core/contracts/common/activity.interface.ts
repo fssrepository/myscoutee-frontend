@@ -56,7 +56,13 @@ export interface ActivityRateDTO {
   met?: boolean;
 }
 
+export interface ActivityRateCounters {
+  regular: Partial<Record<RateFilterKey, number>>;
+  social: Partial<Record<RateFilterKey, number>>;
+}
+
 export interface ActivityRatePageResultDTO {
+  rateCounters?: ActivityRateCounters | null;
   items: ActivityRateDTO[];
   total: number;
   nextCursor?: string | null;

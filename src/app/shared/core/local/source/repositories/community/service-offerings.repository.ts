@@ -6,7 +6,15 @@ export class LocalServiceOfferingsRepository {
   private readonly db = inject(LocalMemoryDb);
   ready() { return this.db.whenReady(); }
   flush() { return this.db.flushToIndexedDb(); }
-  records() { const t = this.db.read().serviceOfferings; return t.ids.map(id => t.byId[id]); }
+  records(serviceIds?: readonly string[]) {
+    const table = this.db.read().serviceOfferings;
+    if (!serviceIds) return table.ids.map(id => table.byId[id]);
+    const records: ServiceOffering[] = [];
+    for (const id of new Set(serviceIds)) {
+      if (Object.hasOwn(table.byId, id)) records.push(table.byId[id]);
+    }
+    return records;
+  }
   find(id: string) { return this.db.read().serviceOfferings.byId[id] ?? null; }
   ratingsByProvider(profileId: string): Map<string, number> {
     const rates = this.db.read().userRates;

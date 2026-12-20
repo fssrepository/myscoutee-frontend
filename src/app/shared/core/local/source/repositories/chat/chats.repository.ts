@@ -48,6 +48,10 @@ export class LocalChatsRepository {
     return record && this.hasCaseChatAccess(record, normalizedUserId) ? LocalChatThreadMapper.cloneRecord(record) : null;
   }
 
+  queryChatMessage(chat: ChatThreadRecord, messageId: string): ChatMessageRecord | null {
+    return this.findMessageRecord(this.memoryDb.read()[CHAT_MESSAGES_TABLE_NAME], chat, messageId);
+  }
+
   syncCaseChat(c: CommunityCaseRecord): void {
     const threads = [{ id: `c-case-${c.id}`, caseOfferId: undefined as string | undefined, title: c.title, accounts: caseChatParticipantIds(c) },
       ...c.offers.map(offer => ({ id: `c-case-offer-${c.id}-${offer.id}`, caseOfferId: offer.id,

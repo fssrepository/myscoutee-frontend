@@ -19,6 +19,14 @@ describe('Community service ownership, discovery and provider priorities',()=>{
   service=TestBed.inject(LocalServiceOfferingsService);
  });
  afterEach(()=>TestBed.resetTestingModule());
+ it('resolves a selection by ID and preserves discovery visibility and order', async () => {
+  const page = (serviceIds?: string[]) => service.page(alex,{page:0,pageSize:20,filters:{scope:'discover',serviceIds}});
+  const ids = (await page()).items.map(item => item.service.id);
+  expect(ids.length).toBeGreaterThan(0);
+  const selected = await page(['missing', ...ids.slice().reverse(), ids[0]]);
+  expect(selected.items.map(item => item.service.id)).toEqual(ids);
+  expect((await page([])).items).toEqual([]);
+ });
  it('separates own drafts from published discovery and never notifies on publication alone',async()=>{
   const original=await service.detail(anna,'service-anna-meters');
   await expect(service.save({...original.service,userId:alex,title:'Hijack'})).rejects.toThrow();
