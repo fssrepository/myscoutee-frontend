@@ -1,6 +1,6 @@
 {
   "lang": "es",
-  "version": "2026.12.17.1",
+  "version": "2026.12.22.1",
   "messages": {
     "guide.app.setup.launcher.label": "Permisos e icono",
     "guide.landing.home.setup-launcher.label": "Permisos e icono",
@@ -8756,6 +8756,7 @@
     "event.group.editor.save.action": "Guardar grupo",
     "event.group.editor.name.label": "nombre del grupo",
     "event.tournament.groups.close.aria": "Cerrar grupos del torneo",
+    "moderation.warning.default": "Cambia la conducta denunciada para evitar que bloqueemos tu cuenta.",
     "moderation.warning.title": "Advertencia",
     "admin.help.icon.info.label": "Información",
     "admin.help.icon.verified.label": "Verificado",

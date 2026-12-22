@@ -1,6 +1,6 @@
 {
   "lang": "hu",
-  "version": "2026.12.17.1",
+  "version": "2026.12.22.1",
   "messages": {
     "admin.jobs.rule.affinity-admin-signals": "Affinitásstatisztika küldése",
     "admin.jobs.rule.events-admin-signals": "Eseménystatisztika küldése",
@@ -8756,6 +8756,7 @@
     "event.group.editor.save.action": "Csoport mentése",
     "event.group.editor.name.label": "Csoport neve",
     "event.tournament.groups.close.aria": "Tornacsoportok bezárása",
+    "moderation.warning.default": "Kérjük, változtass a bejelentett viselkedéseden, hogy elkerüld a fiókod letiltását.",
     "moderation.warning.title": "Figyelmeztetés",
     "admin.help.icon.info.label": "Információ",
     "admin.help.icon.verified.label": "Ellenőrzött",

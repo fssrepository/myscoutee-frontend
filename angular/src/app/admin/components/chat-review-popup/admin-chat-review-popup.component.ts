@@ -34,6 +34,7 @@ import {
 import {
   AdminWorkspaceStore
 } from '../../../shared/ui/context/stores/admin/admin-workspace.store';
+import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 
 @Component({
@@ -50,7 +51,7 @@ export class AdminChatReviewPopupComponent {
   private readonly workspace = inject(AdminWorkspaceStore);
   private readonly moderationData = inject(CoreAdminModerationService);
   protected readonly warningFormValue = signal({
-    message: 'Please update the reported behavior before your account is blocked.'
+    message: inject(I18nService).translate('moderation.warning.default', 'Please update the reported behavior before your account is blocked.')
   });
   protected readonly sendState = signal<'idle' | 'sending' | 'success' | 'error'>('idle');
   protected readonly sending = computed(() => this.sendState() === 'sending');
