@@ -1,0 +1,78 @@
+@if (context) {
+  <app-popup [model]="gameFilterPopupModel()" [zIndex]="gameFilterPopupZIndex">
+    @if (preparing()) {
+      <app-form-flow [loading]="true"></app-form-flow>
+    } @else {
+      <div class="game-filter-body">
+        <div class="game-filter-layout-columns">
+          @for (column of columns; track column.id) {
+            <div class="game-filter-layout-col game-filter-layout-col-{{ column.id }}">
+              @for (section of column.sections; track section.id) {
+                <section class="game-filter-group game-filter-group-{{ section.id }}"
+                  [attr.data-guide-field]="section.id === 'basics' ? 'home-filter-basics' : null">
+                  <div class="game-filter-group-head">
+                    <h3>{{ section.id | i18n }}</h3>
+                  </div>
+                  @if (section.id === 'basics') {
+                    <div class="game-filter-section-head">
+                      <h4>{{ 'age.range' | i18n }}</h4>
+                      <span class="game-filter-value-badge">{{ filterDraft.ageMin }} - {{ filterDraft.ageMax }}</span>
+                    </div>
+                    <div class="game-filter-slider-wrap">
+                      <mat-slider [min]="minAgeBound" [max]="maxAgeBound" [step]="1">
+                        <input [attr.aria-label]="('age.range' | i18n) + ' min'"
+                          matSliderStartThumb
+                          [ngModel]="filterDraft.ageMin"
+                          (ngModelChange)="onAgeMinChange($event)"
+                          />
+                        <input [attr.aria-label]="('age.range' | i18n) + ' max'"
+                          matSliderEndThumb
+                          [ngModel]="filterDraft.ageMax"
+                          (ngModelChange)="onAgeMaxChange($event)"
+                          />
+                      </mat-slider>
+                    </div>
+                    <div class="game-filter-section-head">
+                      <h4>{{ 'height.range.cm' | i18n }}</h4>
+                      <span class="game-filter-value-badge">{{ filterDraft.heightMinCm }} - {{ filterDraft.heightMaxCm }}</span>
+                    </div>
+                    <div class="game-filter-slider-wrap">
+                      <mat-slider [min]="minHeightBoundCm" [max]="maxHeightBoundCm" [step]="1">
+                        <input [attr.aria-label]="('height.range.cm' | i18n) + ' min'"
+                          matSliderStartThumb
+                          [ngModel]="filterDraft.heightMinCm"
+                          (ngModelChange)="onHeightMinChange($event)"
+                          />
+                        <input [attr.aria-label]="('height.range.cm' | i18n) + ' max'"
+                          matSliderEndThumb
+                          [ngModel]="filterDraft.heightMaxCm"
+                          (ngModelChange)="onHeightMaxChange($event)"
+                          />
+                      </mat-slider>
+                    </div>
+                  }
+                  @for (kind of section.kinds; track kind) {
+                    @let menu = menus[kind];
+                    <div class="game-filter-menu-field">
+                      <span>{{ menu.title | i18n }}</span>
+                      <app-menu
+                        class="game-filter-menu"
+                        [attr.data-guide-control]="'home-filter-' + kind"
+                        kind="select"
+                        [title]="menu.title"
+                        [filterable]="menu.searchable"
+                        [trigger]="menu.trigger"
+                        [model]="menu.model"
+                        (itemSelect)="onGameFilterMenuSelect($event)"
+                      ></app-menu>
+                    </div>
+                  }
+                </section>
+              }
+            </div>
+          }
+        </div>
+      </div>
+    }
+  </app-popup>
+}

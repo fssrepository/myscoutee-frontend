@@ -1,0 +1,188 @@
+@if (revenueModel(); as revenue) {
+  @if (display(); as currency) {
+    <section class="operator-revenue" [attr.aria-label]="'operator.action.revenue' | i18n">
+      <header class="operator-revenue__toolbar">
+        <span class="operator-revenue__rules">
+          <small>{{ 'operator.revenue.ruleset' | i18n }}</small>
+          <strong [attr.title]="revenue.rulesetVersion">
+            {{
+              currency.ruleset
+                | i18n: revenue.rulesetVersion
+            }}
+          </strong>
+        </span>
+        <span class="operator-revenue__commission">
+          <small>{{ 'operator.revenue.commission.rate' | i18n }}</small>
+          <strong>{{ currency.commission }}</strong>
+        </span>
+        @if (revenue.currencies.length > 1) {
+          <div class="operator-revenue__currency">
+            <span>{{ 'operator.revenue.currency' | i18n }}</span>
+            <app-menu
+              kind="select"
+              [trigger]="currencyTrigger()"
+              [items]="currencyItems()"
+              (itemSelect)="onCurrencySelect($event)"
+            ></app-menu>
+          </div>
+        } @else {
+          <span class="operator-revenue__currency-code">{{ currency.currencyCode }}</span>
+        }
+      </header>
+
+      <div class="operator-revenue__metric-grid">
+        @for (metric of currency.metrics; track metric.key) {
+          <article class="operator-revenue__metric" [ngClass]="metric.toneClass">
+            <span class="operator-revenue__metric-icon">
+              <mat-icon>{{ metric.icon }}</mat-icon>
+            </span>
+            <small>{{ metric.labelKey | i18n }}</small>
+            <strong>{{ metric.valueLabel }}</strong>
+            <span class="operator-revenue__metric-bar">
+              <span [style.width.%]="metric.percent"></span>
+            </span>
+          </article>
+        }
+      </div>
+
+      <div class="operator-revenue__layout">
+        <article class="operator-revenue__timeline">
+          <header>
+            <span>
+              <small>{{ 'operator.revenue.timeline.eyebrow' | i18n }}</small>
+              <strong>{{ 'operator.revenue.timeline.title' | i18n }}</strong>
+            </span>
+            <em>{{ 'operator.revenue.window' | i18n }}</em>
+          </header>
+
+          @if (cursor(); as point) {
+            <div class="operator-revenue__timeline-readout">
+              <strong class="operator-revenue__timeline-date">{{ point.label }}</strong>
+              <span class="operator-revenue__timeline-legend">
+                <i class="is-green"></i>
+                <span class="operator-revenue__timeline-legend-label">
+                  {{ 'operator.revenue.timeline.projected.events' | i18n }}
+                </span>
+                <b>{{ point.projectedEvent }}</b>
+              </span>
+              <span class="operator-revenue__timeline-legend">
+                <i class="is-blue"></i>
+                <span class="operator-revenue__timeline-legend-label">
+                  {{ 'operator.revenue.timeline.projected.assets' | i18n }}
+                </span>
+                <b>{{ point.projectedAsset }}</b>
+              </span>
+              <span class="operator-revenue__timeline-legend">
+                <i class="is-gold"></i>
+                <span class="operator-revenue__timeline-legend-label">
+                  {{ 'operator.revenue.timeline.net.payments' | i18n }}
+                </span>
+                <b>{{ point.netPayment }}</b>
+              </span>
+              <span class="operator-revenue__timeline-legend">
+                <i class="is-purple"></i>
+                <span class="operator-revenue__timeline-legend-label">
+                  {{ 'operator.revenue.timeline.estimated.commission' | i18n }}
+                </span>
+                <b>{{ point.estimatedCommission }}</b>
+              </span>
+            </div>
+          }
+
+          <div class="operator-revenue__chart">
+            <svg
+              class="motion-static"
+              viewBox="0 0 300 108"
+              role="slider"
+              tabindex="0"
+              aria-valuemin="1"
+              [attr.aria-valuemax]="currency.timeline.length || 1"
+              [attr.aria-valuenow]="(cursor()?.index ?? 0) + 1"
+              [attr.aria-valuetext]="cursor()?.dateKey"
+              [attr.aria-label]="'operator.revenue.timeline.title' | i18n"
+              (keydown)="moveTimelineSelection($event, currency.timeline)"
+              [class.is-dragging]="timelineDragging()"
+              (pointerdown)="startTimelineDrag($event, currency.timeline)"
+              (pointermove)="moveTimelinePointer($event, currency.timeline)"
+              (pointerup)="endTimelineDrag($event)"
+              (pointercancel)="endTimelineDrag($event)"
+              (lostpointercapture)="endTimelineDrag()"
+            >
+              <line x1="12" y1="94" x2="288" y2="94" class="operator-revenue__axis"></line>
+              <line x1="12" y1="58" x2="288" y2="58" class="operator-revenue__gridline"></line>
+              <line x1="12" y1="22" x2="288" y2="22" class="operator-revenue__gridline"></line>
+              @for (metric of currency.series; track metric.key) {
+                <polyline
+                  class="operator-revenue__line"
+                  [ngClass]="metric.toneClass"
+                  [attr.points]="metric.points"
+                ></polyline>
+              }
+              @if (cursor(); as point) {
+                <circle
+                  class="operator-revenue__scrub-knob"
+                  [attr.cx]="point.x"
+                  [attr.cy]="point.y"
+                  r="4"
+                ></circle>
+              }
+              @for (point of currency.timeline; track point.dateKey; let index = $index) {
+                <circle
+                  class="operator-revenue__hit"
+                  [attr.cx]="12 + (index * 276) / (currency.timeline.length > 1 ? currency.timeline.length - 1 : 1)"
+                  cy="58"
+                  r="8"
+                  tabindex="0"
+                  (focus)="selectTimelinePoint(point)"
+                ></circle>
+              }
+            </svg>
+          </div>
+        </article>
+
+        <article class="operator-revenue__assets">
+          <header>
+            <span>
+              <small>{{ 'operator.revenue.assets.eyebrow' | i18n }}</small>
+              <strong>{{ 'operator.revenue.asset.categories' | i18n }}</strong>
+            </span>
+            <mat-icon>donut_large</mat-icon>
+          </header>
+          <div class="operator-revenue__donut" aria-hidden="true">
+            @for (category of currency.assetCategories; track category.key) {
+              <span
+                [ngClass]="category.toneClass"
+                [style.flex-grow]="category.projectedMinor"
+              ></span>
+            }
+          </div>
+          <div class="operator-revenue__breakdown">
+            @for (category of currency.assetCategories; track category.key) {
+              <div class="operator-revenue__breakdown-row" [ngClass]="category.toneClass">
+                <span>
+                  <i></i>
+                  <mat-icon>{{ category.icon || 'category' }}</mat-icon>
+                  {{ category.labelText | i18n }}
+                </span>
+                <small>
+                  {{ category.payableAssets }}
+                  {{ 'operator.revenue.asset.items' | i18n }}
+                </small>
+                <strong>{{ category.amount }}</strong>
+                <span class="operator-revenue__breakdown-bar">
+                  <span [style.width.%]="category.percent"></span>
+                </span>
+              </div>
+            } @empty {
+              <p class="operator-revenue__empty">
+                {{ 'operator.revenue.assets.empty' | i18n }}
+              </p>
+            }
+          </div>
+        </article>
+      </div>
+    </section>
+  } @else {
+    <p class="operator-revenue__empty">{{ 'operator.revenue.empty' | i18n }}</p>
+  }
+}

@@ -1,0 +1,43 @@
+<ng-template #resourceItemTemplate let-item let-openMenu="openMenu">
+  <app-info-card
+    [card]="item.infoCard"
+    (mediaStartClick)="openResourceCardMap(item)"
+    (mediaEndClick)="openResourceCardBadgeDetails(item)"
+    (menuAction)="onResourceCardMenuAction(item, $event)"
+    (menuRequest)="openMenu({ ...$event, items: infoCardMenuItems(item.card, $event) })"
+  ></app-info-card>
+</ng-template>
+
+<div class="experience-toolbar assets-toolbar">
+  <app-menu
+    class="subevent-resource-filter-menu"
+    data-guide-control="resource-filter"
+    kind="select"
+    [trigger]="resourceFilterMenuTrigger()"
+    [items]="resourceFilterMenuItems()"
+    (itemSelect)="onEventResourceMenuSelect($event)"
+  ></app-menu>
+
+  <div class="subevent-assets-toolbar-actions">
+    @if (model()?.canAssign !== false) {
+      <app-menu
+        class="subevent-assets-quick-actions"
+        data-guide-control="resource-actions"
+        kind="select"
+        [trigger]="quickActionsMenuTrigger"
+        [items]="quickActionsMenuItems()"
+        (itemSelect)="onEventResourceMenuSelect($event)"
+      ></app-menu>
+    }
+  </div>
+</div>
+
+<app-smart-list
+  class="subevent-assets-scroll-list"
+  data-guide-field="resource-list"
+  [config]="resourceSmartListConfig"
+  [loadPage]="resourceSmartListLoadPage"
+  [itemTemplate]="resourceItemTemplate"
+  (menuItemSelect)="onEventResourceMenuSelect($event)"
+  [query]="resourceSmartListQuery"
+></app-smart-list>

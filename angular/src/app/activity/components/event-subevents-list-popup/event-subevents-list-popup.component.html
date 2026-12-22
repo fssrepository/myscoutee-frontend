@@ -1,0 +1,59 @@
+@if (isOpen()) {
+  <app-popup [model]="popupModel()" [zIndex]="2400">
+    <app-smart-list
+      #subeventsSmartList
+      class="event-subevents-list-smart-list"
+      data-guide-field="subevent-list"
+      [config]="smartListConfig"
+      [loadPage]="loadSubEventsPage"
+      [itemTemplate]="slotSectionTemplate"
+      [query]="query"
+      (itemSelect)="onCalendarItemSelect($event)"
+    ></app-smart-list>
+
+    <ng-template #slotSectionTemplate let-section>
+      @let sectionState = section | rowView:sectionView;
+      @let list = sectionState();
+      <section class="event-subevents-slot-section" [ngClass]="list.toneClass">
+        <app-smart-list
+          #slotSectionSmartList
+          class="event-subevents-slot-section-list"
+          [config]="list.config"
+          [loadPage]="list.loadPage"
+          [query]="slotSectionQuery"
+          [itemTemplate]="subEventTemplate"
+          (menuItemSelect)="onSubEventMenuSelect($event)"
+        ></app-smart-list>
+      </section>
+    </ng-template>
+
+    <ng-template #subEventTemplate let-item let-groupLabel="groupLabel" let-openMenu="openMenu">
+      @let state = item | rowView:subEventRow:groupLabel;
+      @let row = state();
+      <app-info-card
+        [card]="row.card"
+        [attr.data-guide-menu-items]="row.menuIds"
+        (menuRequest)="openMenu($event)"
+      ></app-info-card>
+    </ng-template>
+  </app-popup>
+
+  @if (eventSubeventsStore.eventTournamentGroupsPopupComponent(); as tournamentGroupsPopupComponent) {
+    <ng-container *ngComponentOutlet="tournamentGroupsPopupComponent"></ng-container>
+  }
+  @if (shouldHostResourcePopup()) {
+    @if (resourcePopupStore.eventResourcePopupComponent(); as resourcePopupComponent) {
+      <ng-container *ngComponentOutlet="resourcePopupComponent"></ng-container>
+    }
+  }
+  @if (shouldHostResourcePopup() && resourcePopupStore.assetExplorePopupRef()) {
+    @if (resourcePopupStore.eventResourceAssetExploreComponent(); as assetExplorePopupComponent) {
+      <ng-container *ngComponentOutlet="assetExplorePopupComponent"></ng-container>
+    }
+  }
+  @if (shouldHostSupplyContributionsPopup()) {
+    @if (resourcePopupStore.eventSupplyContributionsPopupComponent(); as supplyContributionsPopupComponent) {
+      <ng-container *ngComponentOutlet="supplyContributionsPopupComponent"></ng-container>
+    }
+  }
+}

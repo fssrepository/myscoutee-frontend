@@ -1,0 +1,11 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+:host {
+  --form-flow-grouped-media-image-height: 100%;
+  --form-flow-grouped-media-image-align: stretch;
+  --form-flow-grouped-media-image-width: 100%;
+
+  @include ui.mobile {
+    --form-flow-grouped-media-image-height: clamp(160px, 54vw, 260px);
+  }
+}

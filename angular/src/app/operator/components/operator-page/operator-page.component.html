@@ -1,0 +1,48 @@
+<div appOperatorHome [loading]="loading()"
+  [items]="actionItems()" (actionSelected)="operatorMenu.open($event)">
+  @if (!loading()) {
+    <section class="operator-leaderboard" aria-labelledby="operator-leaderboard-title">
+      <header class="operator-leaderboard__header" data-guide-field="leaderboard">
+        <span>
+          <small>{{ 'operator.leaderboard.network' | i18n }}</small>
+          <h1 id="operator-leaderboard-title">{{ 'operator.leaderboard' | i18n }}</h1>
+        </span>
+        <mat-icon>leaderboard</mat-icon>
+      </header>
+
+      <app-smart-list
+        #leaderboardSmartList
+        class="operator-leaderboard__list"
+        [config]="leaderboardConfig"
+        [emptyError]="leaderboard.error()"
+        [loadPage]="loadLeaderboardPage"
+        [query]="leaderboardQuery()"
+        [itemTemplate]="leaderboardRowTemplate"
+        (itemSelect)="openLeaderboardDeployments($event)"
+      ></app-smart-list>
+
+      <ng-template
+        #leaderboardRowTemplate
+        let-entry
+        let-selectItem="selectItem"
+      >
+        @let display = entry | leaderboardEntry:i18n.revision();
+        <single-row
+          [row]="display.row"
+          [ariaLabel]="display.ariaLabel"
+          (rowClick)="selectItem($event)"
+        ></single-row>
+      </ng-template>
+    </section>
+  }
+</div>
+
+@if (activePopup() === 'registration') {
+  @if (registrationPopupComponent(); as component) {
+    <ng-container *ngComponentOutlet="component"></ng-container>
+  }
+} @else if (activePopup()) {
+  @if (actionPopupComponent(); as component) {
+    <ng-container *ngComponentOutlet="component"></ng-container>
+  }
+}

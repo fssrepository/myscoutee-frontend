@@ -1,0 +1,43 @@
+import { TestBed } from '@angular/core/testing';
+import { describe, expect, it } from 'vitest';
+import { EventBasketInputComponent, type EventBasketInputItem } from './event-basket-input.component';
+
+describe('basket rendering', () => {
+  it('updates one item, preserves the other menu and invalidates prices on currency changes', () => {
+    const fixture = TestBed.createComponent(EventBasketInputComponent);
+    const set = (key: string, value: unknown) => fixture.componentRef.setInput(key, value);
+    const item: EventBasketInputItem = { id: 'a', title: 'First', meta: '', amount: 10, currency: '' };
+    const other = { ...item, id: 'b', title: 'Second' };
+    set('config', { showPricingSummary: true });
+    set('items', [item, other]);
+    set('totalAmount', 20);
+    set('pricingSummaryRows', [{ key: 'base', label: 'Price', amount: 20 }]);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    const rows = component['rows'];
+    const summary = component['summaryRows'];
+    expect(rows[1].menu).toBeTruthy();
+    fixture.detectChanges();
+    expect(component['rows']).toBe(rows);
+    expect(component['summaryRows']).toBe(summary);
+    set('items', [{ ...item, quantity: 2 }, other]);
+    set('totalAmount', 30);
+    fixture.detectChanges();
+    expect(component['rows'][0]).not.toBe(rows[0]);
+    expect(component['rows'][1]).toBe(rows[1]);
+    expect(component['rows'][0].amountLabel).toMatch(/20[.,]00/);
+    expect(fixture.nativeElement.querySelector('[data-guide-field="pricing-total"]').textContent).toMatch(/30[.,]00/);
+    set('config', { readOnly: true, showPricingSummary: true });
+    set('currency', 'EUR');
+    fixture.detectChanges();
+    expect(component['rows'][1].menu).toBeNull();
+    expect(component['rows'][1].amountLabel).not.toBe(rows[1].amountLabel);
+    expect(component['summaryRows'][0].amountLabel).not.toBe(summary[0].amountLabel);
+    expect(fixture.nativeElement.querySelectorAll('.event-basket-readonly-row')).toHaveLength(2);
+    set('items', []);
+    set('pricingSummaryRows', []);
+    set('totalAmount', 0);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-guide-field="pricing-total"]')).toBeNull();
+  });
+});

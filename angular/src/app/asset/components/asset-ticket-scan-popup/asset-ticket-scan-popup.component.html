@@ -1,0 +1,32 @@
+@if (visible()) {
+  <app-popup [model]="ticketScanPopupModel()" [zIndex]="ticketScanPopupZIndex">
+    @if (store.ticketScanMode() === 'ticketCode') {
+      <app-asset-ticket-code-popup
+        [selectedTicketRow]="store.selectedTicketRow()"
+        [avatarUrl]="ticketCodeView().avatarUrl"
+        [initials]="ticketCodeView().initials"
+        [personLine]="ticketCodeView().personLine"
+        [roleBadgeLabel]="ticketCodeView().roleBadgeLabel"
+        [eventLine]="ticketCodeView().eventLine"
+        [dateLine]="ticketCodeView().dateLine"
+        [qrImageUrl]="ticketQrImageUrl()"
+      ></app-asset-ticket-code-popup>
+    }
+    @if (store.ticketScanMode() === 'ticketScanner') {
+      <app-asset-ticket-scanner-popup
+        [state]="store.ticketScannerState()"
+        [result]="store.ticketScannerResult()"
+        [reason]="store.ticketScannerReason()"
+        [avatarUrl]="ticketScannerView().avatarUrl"
+        [initials]="ticketScannerView().initials"
+        [personLine]="ticketScannerView().personLine"
+        [roleBadgeLabel]="ticketScannerView().roleBadgeLabel"
+        [eventLine]="ticketScannerView().eventLine"
+        [dateLine]="ticketScannerView().dateLine"
+        [lastFrameUrl]="ticketScannerLastFrameUrl()"
+        [toggleCamera]="toggleTicketScannerCamera"
+        (videoElementChange)="onTicketScannerVideoElementChange($event)"
+      ></app-asset-ticket-scanner-popup>
+    }
+  </app-popup>
+}

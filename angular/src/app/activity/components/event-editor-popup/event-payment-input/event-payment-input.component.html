@@ -1,0 +1,77 @@
+@let payment = presentation();
+<section
+  class="event-payment-input-card"
+  [class.event-payment-input-card--ready]="tone === 'ready'"
+  [class.event-payment-input-card--payment]="tone === 'payment'"
+  [class.event-payment-input-card--waiting]="tone === 'waiting'"
+  [class.event-payment-input-card--approval]="tone === 'approval'"
+>
+  <div class="event-payment-input-head">
+    <div class="event-payment-panel-title">
+      <mat-icon>payments</mat-icon>
+      <div>
+        <h3>{{ payment.title | i18n }}</h3>
+        <p>{{ payment.subtitle | i18n }}</p>
+      </div>
+    </div>
+    @if (payment.providerLabel; as providerLabel) {
+      <span
+        class="event-payment-provider-badge"
+        [class.event-payment-provider-badge--logo-only]="payment.providerLogo"
+        [attr.aria-label]="providerLabel | i18n"
+      >
+        @if (payment.providerLogo; as providerLogo) {
+          <span class="event-payment-provider-badge__image">
+            <img [src]="providerLogo" [alt]="providerLabel" />
+          </span>
+        } @else {
+          <mat-icon>{{ payment.providerIcon }}</mat-icon>
+          <span>{{ providerLabel | i18n }}</span>
+        }
+      </span>
+    }
+  </div>
+
+  <div class="event-payment-status-grid">
+    <article>
+      <span>{{ 'event.editor.payment.amount' | i18n }}</span>
+      <strong>{{ amount() }}</strong>
+    </article>
+    <article
+      data-guide-field="payment-status" class="event-payment-status"
+      [class.event-payment-status--success]="statusTone() === 'success'"
+      [class.event-payment-status--danger]="statusTone() === 'danger'"
+      [class.event-payment-status--refund]="statusTone() === 'refund'"
+    >
+      <span>{{ 'event.editor.payment.status' | i18n }}</span>
+      <strong>{{ payment.status | i18n }}</strong>
+    </article>
+  </div>
+
+  @if (payment.showMethod) {
+  <div data-guide-field="payment-method" class="event-payment-method-shell">
+    @if (paymentCard(); as card) {
+      <button
+        type="button"
+        class="event-payment-method-button event-payment-method-button--card"
+        [disabled]="paymentMethodReadOnly() || paymentMethodSelectionDisabled"
+        [attr.aria-label]="'payment.card.change.aria' | i18n"
+        (click)="openPaymentMethodPicker($event)"
+      >
+        <app-payment-card [card]="card"></app-payment-card>
+      </button>
+    } @else if (!paymentMethodReadOnly()) {
+      <button
+        type="button"
+        class="event-payment-method-button event-payment-method-button--empty"
+        [disabled]="paymentMethodSelectionDisabled"
+        [attr.aria-label]="'payment.card.select.aria' | i18n"
+        (click)="openPaymentMethodPicker($event)"
+      >
+        <mat-icon>add</mat-icon>
+        <strong>{{ 'payment.card.select' | i18n }}</strong>
+      </button>
+    }
+  </div>
+  }
+</section>

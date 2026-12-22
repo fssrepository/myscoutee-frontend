@@ -1,0 +1,173 @@
+@if (target(); as currentTarget) {
+  <ng-template #profileBody>
+      <div #profileScroll class="profile-view-body">
+        @if (user(); as profile) {
+          
+            <section class="profile-view-card-stage">
+              <article
+                class="profile-view-card"
+                data-guide-field="profile-card"
+                [class.has-photo]="!!activePhoto()"
+                [ngClass]="avatar().classes"
+                [style.backgroundImage]="activePhoto() ? 'url(' + activePhoto() + ')' : null"
+                >
+                @if (!activePhoto()) {
+                  <span class="profile-view-card-initials">{{ avatar().initials }}</span>
+                }
+                @if (photos().length > 1) {
+                  <div class="profile-view-card-indicators" aria-hidden="true">
+                    @for (photo of photos(); track $index + ':' + photo; let index = $index) {
+                      <span [class.active]="index === activePhotoIndex()"></span>
+                    }
+                  </div>
+                  <div class="profile-view-card-hit-area" data-guide-field="profile-photo-switch">
+                    @for (photo of photos(); track $index + ':' + photo; let index = $index) {
+                      <button
+                        type="button"
+                        (click)="selectPhoto(index, $event)"
+                        [attr.aria-label]="photoLabels()[index]"
+                      ></button>
+                    }
+                  </div>
+                }
+                <div class="profile-view-card-overlay">
+                  <h3>{{ profileViewPopupModel().title }}</h3>
+                  <p>
+                    <mat-icon>location_on</mat-icon>
+                    <span>{{ profile.city || ('profile.city.empty.description' | i18n) }}</span>
+                  </p>
+                  @if (profile.headline || profile.statusText) {
+                    <small>{{ profile.headline || profile.statusText }}</small>
+                  }
+                </div>
+                <app-menu class="profile-view-details-link" kind="inline"
+                  [items]="[{ id: 'profile-details', icon: 'keyboard_arrow_down', palette: 'blue', ariaLabel: 'profile.view.showDetails' }]"
+                  (itemSelect)="scrollToDetails(profileScroll, profileDetails)"></app-menu>
+              </article>
+            </section>
+
+            <section #profileDetails tabindex="-1" class="profile-view-section profile-view-section-basics" data-guide-field="profile-details">
+              <header class="profile-view-section-header">
+                <h3>{{ 'basics' | i18n }}</h3>
+              </header>
+              <div class="profile-view-grid">
+                @for (row of basicsRows(); track row.key) {
+                  <div class="profile-view-row">
+                    <mat-icon>{{ row.icon }}</mat-icon>
+                    <span>{{ row.labelKey | i18n }}</span>
+                    @if (row.badges.length > 1) {
+                      <div class="profile-view-chip-row profile-view-chip-row-field">
+                        @for (item of row.badges; track item) {
+                          <span class="profile-view-chip">{{ item }}</span>
+                        }
+                      </div>
+                    } @else {
+                      <strong>{{ row.value }}</strong>
+                    }
+                  </div>
+                }
+              </div>
+            </section>
+
+          <section class="profile-view-section profile-view-section-about" data-guide-field="profile-about">
+            <header class="profile-view-section-header">
+              <h3>{{ 'about' | i18n }}</h3>
+            </header>
+            <div class="profile-view-list">
+              @for (row of aboutRows(); track row.key) {
+                <div class="profile-view-text-row">
+                  <span>
+                    <mat-icon>{{ row.icon }}</mat-icon>
+                    {{ row.labelKey | i18n }}
+                  </span>
+                  <p>{{ row.value }}</p>
+                </div>
+              }
+            </div>
+          </section>
+
+          @for (group of detailGroups(); track group.title) {
+            <section class="profile-view-section" data-guide-field="profile-detail-groups" [ngClass]="group.classes">
+              <header class="profile-view-section-header">
+                <h3>{{ group.titleKey | i18n }}</h3>
+              </header>
+              <div class="profile-view-list">
+                @for (row of group.rows; track row.key) {
+                  <div class="profile-view-text-row">
+                    <span>
+                      <mat-icon>label</mat-icon>
+                      {{ row.labelKey | i18n }}
+                    </span>
+                    @if (row.badges.length > 1) {
+                      <div class="profile-view-chip-row">
+                        @for (item of row.badges; track item) {
+                          <span class="profile-view-chip">{{ item }}</span>
+                        }
+                      </div>
+                    } @else {
+                      <p data-i18n-ignore>{{ row.displayValue }}</p>
+                    }
+                  </div>
+                }
+              </div>
+            </section>
+          }
+
+          <section class="profile-view-section profile-view-section-experience" data-guide-field="profile-experience">
+            <header class="profile-view-section-header">
+              <h3>{{ 'experience' | i18n }}</h3>
+            </header>
+            @if (loadingExperiences()) {
+              <div class="profile-view-inline-loading">
+                <app-indicator
+                  kind="load-ring"
+                  size="sm"
+                  state="loading"
+                ></app-indicator>
+                <span>{{ 'profile.experience.loading' | i18n }}</span>
+              </div>
+            } @else if (isExperienceEmpty()) {
+              <div class="profile-view-empty-inline">
+                <mat-icon>work_history</mat-icon>
+                <span>{{ 'profile.experience.empty.description' | i18n }}</span>
+              </div>
+            } @else {
+              <div class="profile-view-experience-table">
+                @for (item of experienceRows(); track item.id) {
+                  <article class="profile-view-experience-row" [ngClass]="item.classes">
+                    <span class="profile-view-experience-type">
+                      <mat-icon>{{ item.icon }}</mat-icon>
+                      <span>{{ item.type }}</span>
+                    </span>
+                    <strong>{{ item.title || ('profile.experience.untitled' | i18n) }}</strong>
+                    <span>{{ item.org || ('profile.experience.organization.empty' | i18n) }} · {{ item.city || ('profile.city.empty' | i18n) }}</span>
+                    <time>{{ item.dates }}</time>
+                    @if (item.description) {
+                      <span class="profile-view-experience-description">{{ item.description }}</span>
+                    }
+                  </article>
+                }
+              </div>
+            }
+          </section>
+
+        } @else if (loadingUser()) {
+          <div class="profile-view-loading-state">
+            <app-indicator
+              kind="load-ring"
+              state="loading"
+            ></app-indicator>
+            <strong>{{ 'loading.profile' | i18n }}</strong>
+          </div>
+        } @else {
+          <div class="profile-view-empty-state">
+            <mat-icon>person_search</mat-icon>
+            <strong>{{ 'profile.unavailable' | i18n }}</strong>
+            <span>{{ currentTarget.label || currentTarget.userId }}</span>
+          </div>
+        }
+      </div>
+  </ng-template>
+  @if (embedded()) { <ng-container [ngTemplateOutlet]="profileBody"></ng-container> }
+  @else { <app-popup [model]="profileViewPopupModel()" [zIndex]="16000"><ng-container [ngTemplateOutlet]="profileBody"></ng-container></app-popup> }
+}

@@ -1,0 +1,224 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+:host {
+  display: contents;
+}
+
+@include ui.interactive-motion();
+
+.admin-list-only-body {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+}
+
+app-smart-list.admin-smart-list {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+}
+
+.admin-simple-list {
+  flex: 1 1 auto;
+}
+
+.admin-detail-popup-body {
+  min-height: 0;
+  max-height: calc(100vh - 7.2rem);
+  overflow-y: auto;
+  padding: 0.82rem;
+  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 100%);
+}
+
+.admin-chat-detail-message {
+  display: block;
+}
+
+.admin-message-bubble {
+  position: relative;
+  min-width: 0;
+  border: 1px solid rgba(23, 33, 54, 0.12);
+  border-radius: 14px;
+  background: #fff;
+  padding: 0.72rem;
+  box-shadow: 0 8px 20px rgba(23, 33, 54, 0.05);
+}
+
+.admin-message-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.7rem;
+  color: rgba(34, 50, 74, 0.66);
+  font-size: 0.72rem;
+  font-weight: 900;
+}
+
+.admin-message-head-title {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.admin-message-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #dfe9f6;
+  color: #245d9a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+}
+
+.admin-message-avatar-inline {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+}
+
+.admin-message-avatar-inline.has-photo {
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  color: transparent;
+}
+
+.admin-feedback-time-badge {
+  min-width: 56px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(20, 32, 52, 0.08);
+  color: rgba(20, 32, 52, 0.58);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 7px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.admin-feedback-category-badge {
+  align-self: baseline;
+  justify-self: end;
+  min-width: 0;
+  max-width: min(260px, 30vw);
+  min-height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  background: rgba(26, 45, 71, 0.82);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.78rem;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.68), 0 8px 16px rgba(255, 255, 255, 0.34);
+  font-size: 0.72rem;
+  font-weight: 900;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
+}
+
+.admin-feedback-tone-general {
+  border-color: rgba(73, 112, 166, 0.24);
+  background: linear-gradient(180deg, #fbfdff 0%, #f2f7ff 100%);
+}
+
+.admin-feedback-tone-general .admin-feedback-category-badge {
+  background: #3d638f;
+}
+
+.admin-feedback-tone-bug-report {
+  border-color: rgba(173, 55, 66, 0.28);
+  background: linear-gradient(180deg, #fffafa 0%, #fff3f3 100%);
+}
+
+.admin-feedback-tone-bug-report .admin-feedback-category-badge {
+  background: #9d3e49;
+}
+
+.admin-feedback-tone-feature-request {
+  border-color: rgba(51, 131, 92, 0.26);
+  background: linear-gradient(180deg, #fbfffc 0%, #f1faf4 100%);
+}
+
+.admin-feedback-tone-feature-request .admin-feedback-category-badge {
+  background: #2f7655;
+}
+
+.admin-feedback-tone-ux-improvement {
+  border-color: rgba(110, 82, 168, 0.25);
+  background: linear-gradient(180deg, #fdfcff 0%, #f6f2ff 100%);
+}
+
+.admin-feedback-tone-ux-improvement .admin-feedback-category-badge {
+  background: #674f9f;
+}
+
+.admin-feedback-tone-performance {
+  border-color: rgba(161, 105, 33, 0.26);
+  background: linear-gradient(180deg, #fffdfa 0%, #fff7eb 100%);
+}
+
+.admin-feedback-tone-performance .admin-feedback-category-badge {
+  background: #8d6330;
+}
+
+.admin-feedback-detail-bubble {
+  position: relative;
+  display: grid;
+  gap: 0.66rem;
+  padding-right: min(230px, 36%);
+}
+
+.admin-feedback-detail-badge {
+  position: absolute;
+  top: 2.42rem;
+  right: 0.72rem;
+  line-height: 1.5;
+}
+
+.admin-feedback-detail-time {
+  position: absolute;
+  top: 0.72rem;
+  right: 0.72rem;
+}
+
+.admin-feedback-detail-fields {
+  display: grid;
+  gap: 0.52rem;
+}
+
+.admin-feedback-detail-field {
+  display: grid;
+  gap: 0.26rem;
+}
+
+.admin-feedback-detail-field > strong {
+  color: rgba(34, 50, 74, 0.72);
+  font-size: 0.74rem;
+  font-weight: 900;
+}
+
+.admin-feedback-detail-field p {
+  margin: 0;
+  color: #132642;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.admin-feedback-detail-field .admin-feedback-category-badge {
+  justify-self: start;
+  align-self: auto;
+}
+
+@include ui.mobile {
+  .admin-feedback-category-badge {
+    max-width: min(240px, 64vw);
+  }
+}

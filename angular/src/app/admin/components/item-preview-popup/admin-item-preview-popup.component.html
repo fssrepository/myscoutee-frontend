@@ -1,0 +1,42 @@
+@if (admin.activePopup() === 'item-preview') {
+  <app-popup guideContext="admin.item-preview" [model]="itemPreviewPopupModel()">
+      <div class="admin-item-preview-body">
+        @if (admin.selectedReport(); as report) {
+          <div class="admin-detail-pane">
+            <div class="admin-detail-heading">
+              <span class="admin-avatar">
+                <mat-icon>{{ reportIcon() }}</mat-icon>
+              </span>
+              <div class="admin-detail-heading-main">
+                <h3>{{ report.eventTitle || report.assetType || report.sourceType || ('admin.report.preview.title' | i18n) }}</h3>
+                <p>{{ report.eventStartAtIso || report.sourceId || report.assetId }}</p>
+              </div>
+            </div>
+            <article class="admin-report-card">
+              <h4>{{ report.reason }}</h4>
+              <p>{{ report.details }}</p>
+              @if (report.sourceText) {
+                <p class="admin-muted">{{ report.sourceText }}</p>
+              }
+            </article>
+            <div class="admin-card-list">
+              @if (report.eventId) {
+                <article class="admin-feedback-card">
+                  <h4>{{ 'event' | i18n }}</h4>
+                  <p class="admin-muted">{{ report.eventTitle }}</p>
+                  <p>{{ report.eventId }}</p>
+                </article>
+              }
+              @if (report.assetId) {
+                <article class="admin-feedback-card">
+                  <h4>{{ 'asset' | i18n }}</h4>
+                  <p class="admin-muted">{{ report.assetType }}</p>
+                  <p>{{ report.assetId }}</p>
+                </article>
+              }
+            </div>
+          </div>
+        }
+      </div>
+  </app-popup>
+}

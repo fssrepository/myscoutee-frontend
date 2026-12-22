@@ -1,0 +1,75 @@
+@if (popupState()) {
+  <app-popup [model]="header" [zIndex]="popupState()?.zIndex ?? 4920">
+    <div class="event-checkout-slot-picker" [class.is-saving]="saving" [class.is-month-view]="monthOverlayOpen">
+      @if (errorMessage) {
+        <p class="event-checkout-slot-picker__error">{{ errorMessage }}</p>
+      }
+
+      <div class="event-checkout-slot-picker__viewport">
+        <app-smart-list
+          #slotList
+          class="event-checkout-slot-picker__slots" data-guide-field="appointment-slots"
+          [config]="slotListConfig"
+          [loadPage]="slotLoadPage"
+          [itemTemplate]="slotItemTemplate"
+          [query]="slotListQuery"
+          (itemSelect)="onSlotItemSelect($event)"
+          (menuItemSelect)="onSlotMenuSelect($event)"
+        ></app-smart-list>
+
+        @if (monthOverlayOpen) {
+          <section class="event-checkout-slot-picker__month-overlay" [attr.aria-label]="'checkout.slot.calendar.aria' | i18n">
+            <app-smart-list
+              class="event-checkout-slot-picker__month-list"
+              [config]="monthListConfig"
+              [loadPage]="monthLoadPage"
+              [query]="monthListQuery"
+              (itemSelect)="onMonthDaySelect($event)"
+            ></app-smart-list>
+          </section>
+        }
+      </div>
+
+      <ng-template #slotItemTemplate let-row let-selectItem="selectItem">
+        @let slot = row.slot;
+        @let card = row.card;
+        @let selection = row.selection;
+        <article
+          class="event-checkout-slot-picker__slot-card"
+          [class.is-selected]="selection.selected"
+          [class.is-booked]="slot.bookedByViewer"
+        >
+          <app-text-card
+            class="event-checkout-slot-picker__text-card has-slot-badge-space"
+            [tone]="card.tone"
+            [disabled]="card.disabled"
+            icon="event_seat"
+            [title]="slot.title"
+            [subtitle]="slot.timeframe"
+            [detail]="card.detail"
+            [badge]="card.badge"
+            [statusBadge]="card.statusBadge"
+            [menu]="row.menu"
+            [selection]="selection"
+            (selectionToggle)="selectItem($event)"
+            (badgeClick)="openPricingSummary(slot, $event)"
+          ></app-text-card>
+        </article>
+      </ng-template>
+    </div>
+  </app-popup>
+}
+
+@if (pricingSummary; as summary) {
+  <app-popup [model]="summary.model" [zIndex]="(popupState()?.zIndex ?? 4920) + 10">
+    <app-event-basket-input
+      class="event-checkout-slot-picker__pricing-summary"
+      [config]="pricingSummaryBasketConfig"
+      [items]="summary.items"
+      [pricingSummaryRows]="summary.rows"
+      [totalAmount]="summary.total"
+      [currency]="summary.currency"
+      tone="ready"
+    ></app-event-basket-input>
+  </app-popup>
+}

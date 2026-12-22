@@ -1,0 +1,485 @@
+@let branding = deploymentBranding();
+
+<section
+  class="entry-shell" appLandingGuideSurface="landing.home"
+  [attr.inert]="(aboutPopupOpen || partnersPopupOpen || countriesPopupOpen) ? '' : null"
+  [attr.aria-hidden]="(aboutPopupOpen || partnersPopupOpen || countriesPopupOpen) ? 'true' : null"
+>
+  <div class="entry-shell-panel">
+    <header class="entry-shell-header">
+      <div class="entry-brand" [attr.aria-label]="branding.productName">
+        <span class="entry-brand-copy">
+          <app-deployment-brand />
+        </span>
+      </div>
+      <app-menu class="entry-usage-menu" data-guide-field="usage-mode" kind="inline" layout="row"
+        [model]="usageModeMenuModel" [items]="usageModeItems()" (itemSelect)="selectUsageMode($event)"></app-menu>
+      <div class="entry-header-actions">
+        <button
+          type="button"
+          class="entry-auth-btn" data-guide-field="login"
+          [disabled]="networkUnavailable() || authUnavailable()"
+          [attr.aria-label]="'landing.login' | i18n"
+          matRipple
+          [matRippleColor]="'rgba(255, 255, 255, 0.24)'"
+          (click)="requestHeaderAuth()"
+          >
+          <mat-icon>login</mat-icon>
+          <span>{{ 'landing.login' | i18n }}</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="entry-shell-content">
+    <section class="entry-hero" id="top">
+      <div class="entry-hero-main">
+        <div class="entry-hero-content">
+          <div class="entry-heritage-statement">
+            <h1 class="entry-heritage-title">
+              <span>{{ heroKeys().history | i18n: 'Meeting people was once social.' }}</span>
+            </h1>
+          </div>
+          <p class="entry-heritage-return">
+            {{ heroKeys().return | i18n: 'We’re making it social again.' }}
+          </p>
+          <p class="entry-hero-thesis">
+            {{ heroGraphText().prefix }} <span class="entry-hero-thesis-result">{{ heroGraphText().result }}</span>
+          </p>
+          <p class="entry-hero-thesis entry-hero-formats">
+            {{ heroKeys().eventFormats | i18n }}
+          </p>
+          <app-menu
+            class="entry-hero-cta-menu" data-guide-control="entry-actions"
+            kind="inline"
+            layout="row"
+            [model]="entryHeroCtaModel"
+            [items]="entryHeroCtaItems()"
+            (itemSelect)="onEntryHeroCtaSelect($event)"
+          ></app-menu>
+        </div>
+
+        <aside class="entry-hero-how" id="how" [attr.aria-label]="'landing.guide.title' | i18n">
+          <div
+            class="entry-how-region"
+            role="region"
+            [attr.aria-label]="'landing.guide.carousel.aria' | i18n"
+            aria-roledescription="carousel"
+            >
+            <app-smart-list
+              class="entry-how-smart-list"
+              [query]="howSmartListQuery()"
+              [config]="entryHowSmartListConfig"
+              [loadPage]="entryHowSmartListLoadPage"
+              [emptyError]="contentError"
+              [itemTemplate]="entryHowCardTemplate"
+            ></app-smart-list>
+
+            <ng-template #entryHowCardTemplate let-slide let-index="index">
+              <app-warp-image-card [card]="slide" [headingLevel]="2"
+                [imagePriority]="index === 0 ? 'high' : 'auto'"></app-warp-image-card>
+            </ng-template>
+          </div>
+        </aside>
+
+      </div>
+    </section>
+
+    @if (articlesLoading || publishedIdeaCount() > 0 || contentError) {
+      <section
+        class="entry-ideas"
+        id="articles"
+        [attr.aria-label]="articlesTitle()"
+      >
+        @if (articlesLoading || featuredIdeaCards().length > 0 || contentError) {
+          <div
+            role="region"
+            [attr.aria-label]="'landing.articles.carousel.aria' | i18n"
+            aria-roledescription="carousel"
+            >
+            <app-smart-list
+              class="entry-ideas-carousel-smart-list"
+              [config]="entryFeaturedIdeaSmartListConfig"
+              [query]="featuredIdeaQuery"
+              [loadPage]="entryFeaturedIdeaSmartListLoadPage"
+              [emptyError]="contentError"
+              [itemTemplate]="entryFeaturedIdeaCardTemplate"
+            ></app-smart-list>
+
+            <ng-template #entryFeaturedIdeaCardTemplate let-card>
+              <app-info-card
+                class="entry-idea-info-card"
+                [card]="card"
+                [headingLevel]="2"
+                (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)"
+              ></app-info-card>
+            </ng-template>
+          </div>
+        }
+        <div class="entry-ideas-more-row">
+          <button type="button" class="entry-ideas-more-btn" (click)="openIdeasPopup(undefined, $event)">
+            <mat-icon>auto_stories</mat-icon>
+            <span>{{ 'more.article' | i18n: 'More article' }}</span>
+          </button>
+        </div>
+      </section>
+    }
+
+    <footer class="entry-footer" [attr.aria-label]="'landing.footer.aria' | i18n">
+      <div class="entry-footer-topline"></div>
+      <div class="entry-footer-grid">
+        <section class="entry-footer-brand">
+          <div class="entry-footer-title">
+            <app-deployment-brand />
+          </div>
+          <p>{{ (landingMode() === 'dating' ? 'landing.footer.description' : 'landing.' + landingMode() + '.footer.description') | i18n }}</p>
+        </section>
+
+        <section class="entry-footer-links">
+          <h2>{{ 'explore' | i18n }}</h2>
+          <button
+            type="button"
+            class="entry-footer-text-action entry-footer-about-action"
+            [attr.aria-label]="'landing.about.open.aria' | i18n: 'Open the MyScoutee overview'"
+            (click)="openAboutPopup($event)"
+            >{{ 'landing.about.title' | i18n: 'About MyScoutee' }}</button>
+          <button
+            type="button"
+            class="entry-footer-text-action entry-footer-partners-action"
+            [attr.aria-label]="'landing.partners.open.aria' | i18n: 'Open partner overview'"
+            (click)="openPartnersPopup($event)"
+            >{{ 'landing.partners.title' | i18n: 'For Partners' }}</button>
+          <button
+            type="button"
+            class="entry-footer-text-action entry-footer-countries-action"
+            (click)="openCountriesPopup()"
+            >{{ 'landing.supported.countries' | i18n: 'Supported countries' }}</button>
+          <button
+            type="button"
+            class="entry-footer-text-action entry-footer-bug-report-action"
+            [attr.aria-label]="'bug.report' | i18n: 'Bug report'"
+            (click)="openPreviewGuide($event)"
+            >{{ 'bug.report' | i18n: 'Bug report' }}</button>
+          <a
+            data-guide-field="footer-privacy"
+            href="#"
+            [class.entry-footer-link-disabled]="networkUnavailable()"
+            [attr.aria-disabled]="networkUnavailable() ? 'true' : null"
+            (click)="requestConsent($event)"
+            >{{ 'privacy.data' | i18n }}</a>
+          <a
+            href="/terms"
+            [class.entry-footer-link-disabled]="networkUnavailable()"
+            [attr.aria-disabled]="networkUnavailable() ? 'true' : null"
+            (click)="requestTerms($event)"
+            >{{ 'terms' | i18n }}</a>
+        </section>
+
+        <section class="entry-footer-contact">
+          <h2>{{ 'footer.connect' | i18n }}</h2>
+          @if (deploymentSocialLinks().length > 0) {
+            <div class="entry-footer-socials">
+              @for (
+                link of deploymentSocialLinks();
+                track link.provider + ':' + link.url
+              ) {
+                <a
+                  [href]="link.url"
+                  [attr.data-provider]="link.provider.toLowerCase()"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  [attr.aria-label]="link.ariaLabel"
+                  [attr.title]="link.ariaLabel"
+                >
+                  <mat-icon aria-hidden="true">
+                    {{ link.provider.toLowerCase() === 'facebook' ? 'facebook' : (link.icon || 'public') }}
+                  </mat-icon>
+                </a>
+              }
+            </div>
+          }
+        </section>
+      </div>
+      <div class="entry-footer-bottom">
+        <span>© 2026 {{ branding.productName }}</span>
+      </div>
+    </footer>
+    </div>
+  </div>
+  @if (appVersionLabel()) {
+    <span class="entry-version-label">{{ appVersionLabel() }}</span>
+  }
+</section>
+
+@if (aboutPopupOpen) {
+  <app-popup [model]="aboutPopupModel" [zIndex]="2430">
+    <div class="entry-about-popup-body">
+      <section class="entry-about-card entry-about-founder">
+        <span class="entry-about-icon" aria-hidden="true">
+          <mat-icon>person</mat-icon>
+        </span>
+        <div>
+          <span class="entry-about-label">
+            {{ 'landing.about.founder.label' | i18n: 'Who I am' }}
+          </span>
+          <h3>
+            <span data-i18n-ignore>{{ branding.productName }}</span> ·
+            {{ 'landing.about.founder.title' | i18n: 'Independent founder and software developer' }}
+          </h3>
+          <p>
+            {{ 'landing.about.founder.description' | i18n: 'I built MyScoutee after years of organizing my own journeys and looking for a more human path from online introductions to meeting in real life.' }}
+          </p>
+        </div>
+      </section>
+
+      <div class="entry-about-grid">
+        <section class="entry-about-card entry-about-product">
+          <span class="entry-about-icon" aria-hidden="true">
+            <mat-icon>groups</mat-icon>
+          </span>
+          <div>
+            <span class="entry-about-label">
+              {{ 'landing.about.product.label' | i18n: 'What it is' }}
+            </span>
+            <h3>{{ 'landing.about.product.title' | i18n: 'A platform behind meetings, not swipes' }}</h3>
+            <p>
+              {{ 'landing.about.product.description' | i18n: 'Private, editable priorities help form balanced group proposals. People choose whether to join, continue in chat, and meet through real events.' }}
+            </p>
+          </div>
+        </section>
+
+        <section class="entry-about-card entry-about-free">
+          <span class="entry-about-icon" aria-hidden="true">
+            <mat-icon>volunteer_activism</mat-icon>
+          </span>
+          <div>
+            <span class="entry-about-label">
+              {{ 'landing.about.free.label' | i18n: 'Why it is free' }}
+            </span>
+            <h3>{{ 'landing.about.free.title' | i18n: 'Free to join' }}</h3>
+            <p>
+              {{ 'landing.about.free.description' | i18n: 'Creating an account and using the core matching and community features is free. The planned model keeps optional event, ticket, venue, travel, and partner services separate; those may still have their own prices.' }}
+            </p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </app-popup>
+}
+
+@if (previewGuideOpen) {
+  <app-popup [model]="previewGuidePopupModel" [zIndex]="2425">
+    <div class="entry-preview-guide-body">
+      <p class="entry-preview-guide-github-note">
+        <svg class="entry-github-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 .5A11.5 11.5 0 0 0 8.36 22.91c.58.11.79-.25.79-.56v-2.16c-3.22.7-3.9-1.37-3.9-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.29-5.27-1.28-5.27-5.72 0-1.26.45-2.3 1.2-3.11-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.2 1.19a11.08 11.08 0 0 1 5.83 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.78.11 3.07.75.81 1.2 1.85 1.2 3.11 0 4.45-2.7 5.43-5.28 5.71.42.36.79 1.07.79 2.16v3.18c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/>
+        </svg>
+        <span>{{ 'landing.preview.guide.github' | i18n: 'Bug reports use GitHub Issues so fixes can be tracked. Add what happened and the steps to repeat it.' }}</span>
+      </p>
+      <a
+        class="entry-preview-guide-report-btn"
+        href="https://github.com/fssrepository/myscoutee-frontend/issues"
+        target="_blank"
+        rel="noopener noreferrer"
+        >
+        <svg class="entry-github-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 .5A11.5 11.5 0 0 0 8.36 22.91c.58.11.79-.25.79-.56v-2.16c-3.22.7-3.9-1.37-3.9-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.57-.29-5.27-1.28-5.27-5.72 0-1.26.45-2.3 1.2-3.11-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.2 1.19a11.08 11.08 0 0 1 5.83 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.78.11 3.07.75.81 1.2 1.85 1.2 3.11 0 4.45-2.7 5.43-5.28 5.71.42.36.79 1.07.79 2.16v3.18c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/>
+        </svg>
+        <span>{{ 'landing.preview.guide.report.button' | i18n: 'Report Bugs' }}</span>
+      </a>
+    </div>
+  </app-popup>
+}
+
+@if (partnersPopupOpen) {
+  <app-popup [model]="partnersPopupModel" [zIndex]="2430">
+    <div class="entry-partners-popup-body">
+      <section
+        class="entry-partner-role-grid"
+        [attr.aria-label]="'landing.partners.roles.aria' | i18n: 'Partner roles'"
+      >
+        @for (role of partnerRoles; track role.id) {
+          <article class="entry-partner-role" [attr.data-tone]="role.tone">
+            <div class="entry-partner-role-heading">
+              <span class="entry-partner-role-icon" aria-hidden="true">
+                <mat-icon>{{ role.icon }}</mat-icon>
+              </span>
+              <span class="entry-partner-role-label">{{ role.labelKey | i18n: role.label }}</span>
+            </div>
+            <h3>{{ role.titleKey | i18n: role.title }}</h3>
+            <p>{{ role.descriptionKey | i18n: role.description }}</p>
+          </article>
+        }
+      </section>
+
+      <section class="entry-partners-api" aria-labelledby="entry-partners-api-title">
+        <div class="entry-partners-section-heading">
+          <span class="entry-partners-section-icon" aria-hidden="true">
+            <mat-icon>api</mat-icon>
+          </span>
+          <div class="entry-partners-api-copy">
+            <h3 id="entry-partners-api-title">{{ 'landing.partners.api.title' | i18n }}</h3>
+            <p>{{ 'landing.partners.api.description' | i18n }}</p>
+            <a class="entry-partners-api-link"
+              href="https://github.com/fssrepository/myscoutee-client"
+              target="_blank" rel="noopener noreferrer">
+              <span>{{ 'landing.partners.api.link' | i18n }}</span>
+              <mat-icon aria-hidden="true">open_in_new</mat-icon>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section class="entry-partners-network" aria-labelledby="entry-partners-network-title">
+        <div class="entry-partners-section-heading">
+          <span class="entry-partners-section-icon" aria-hidden="true">
+            <mat-icon>hub</mat-icon>
+          </span>
+          <div>
+            <h3 id="entry-partners-network-title">
+              {{ 'landing.partners.network.title' | i18n: 'Optional network claim · planned' }}
+            </h3>
+            <p>
+              {{ 'landing.partners.network.description' | i18n: 'Aggregate telemetry is sent either way, creating verifiable network weight. A deployment may stay unnamed and independent.' }}
+            </p>
+          </div>
+        </div>
+        <div class="entry-partner-status-grid">
+          <article class="entry-partner-status entry-partner-status-claimed">
+            <strong>{{ 'landing.partners.network.claimed.label' | i18n: 'Claimed' }}</strong>
+            <p>
+              {{ 'landing.partners.network.claimed.description' | i18n: 'The deployment code connects verified history to a named operator, making its weight eligible for a proposed exit allocation.' }}
+            </p>
+          </article>
+          <article class="entry-partner-status entry-partner-status-unclaimed">
+            <strong>{{ 'landing.partners.network.unclaimed.label' | i18n: 'Unclaimed' }}</strong>
+            <p>
+              {{ 'landing.partners.network.unclaimed.description' | i18n: 'The deployment still operates and earns locally, but its weight receives no exit allocation.' }}
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section class="entry-partner-exit" aria-labelledby="entry-partner-exit-title">
+        <h3 id="entry-partner-exit-title">
+          {{ 'landing.partners.exit.title' | i18n: 'Proposed exit allocation' }}
+        </h3>
+        <div class="entry-partner-exit-row entry-partner-exit-row-definition">
+          <mat-icon aria-hidden="true">calculate</mat-icon>
+          <p>
+            {{ 'landing.partners.exit.dedicated.definition' | i18n: 'The founder-dedicated 100,000 monthly active users (MAU) are an allocation weight used only for exit math—not users owned by or transferred to the founder.' }}
+          </p>
+        </div>
+        <div class="entry-partner-exit-row">
+          <strong>&lt; 1M MAU</strong>
+          <p>
+            {{ 'landing.partners.exit.before.cap' | i18n: 'Founder percentage = 100,000 ÷ total verified MAU. Example: an exit at 500,000 MAU means 20% for the founder and 80% for eligible operators.' }}
+          </p>
+        </div>
+        <div class="entry-partner-exit-row">
+          <strong>≥ 1M MAU</strong>
+          <p>
+            {{ 'landing.partners.exit.at.cap' | i18n: 'Founder share is capped at 10%; the remaining 90% is distributed among eligible claimed operators by verified network weight.' }}
+          </p>
+        </div>
+      </section>
+
+      <section class="entry-partner-economics" aria-labelledby="entry-partner-economics-title">
+        <h3 id="entry-partner-economics-title">
+          {{ 'landing.partners.economics.title' | i18n: 'Economics stay separate' }}
+        </h3>
+        <div class="entry-partner-economy entry-partner-economy-local">
+          <mat-icon aria-hidden="true">storefront</mat-icon>
+          <p>
+            <strong>{{ 'landing.partners.economics.local.label' | i18n: 'Local commerce:' }}</strong>
+            {{ 'landing.partners.economics.local.description' | i18n: "Partner booking commission is paid to the operator's own account." }}
+          </p>
+        </div>
+        <div class="entry-partner-economy entry-partner-economy-network">
+          <mat-icon aria-hidden="true">account_balance</mat-icon>
+          <p>
+            <strong>{{ 'landing.partners.economics.no.exit.label' | i18n: 'Proposed no-exit fallback:' }}</strong>
+            {{ 'landing.partners.economics.no.exit.description' | i18n: 'At 10 million verified monthly active users (MAU), if no exit is defined, the founder seeks 5% of contract-defined member contributions—never operator commissions.' }}
+          </p>
+        </div>
+      </section>
+
+      <section class="entry-partner-operator-access">
+        <span aria-hidden="true">
+          <mat-icon>admin_panel_settings</mat-icon>
+        </span>
+        <div>
+          <strong>
+            {{ 'landing.partners.operator.access.title' | i18n: 'Operate a deployment' }}
+          </strong>
+          <p>
+            {{ 'landing.partners.operator.access.description' | i18n: 'Sign in to configure and manage this deployment, or open the operator workspace in Explore mode.' }}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="entry-partner-operator-access-button"
+          (click)="requestOperatorAccess($event)"
+        >
+          <mat-icon aria-hidden="true">login</mat-icon>
+          <span>
+            {{ 'landing.partners.operator.access.action' | i18n: 'Operator access' }}
+          </span>
+        </button>
+      </section>
+    </div>
+  </app-popup>
+}
+
+@if (ideasPopupOpen) {
+  <app-popup [model]="ideasPopupModel()" [zIndex]="2400">
+    <div class="entry-ideas-popup-body">
+      <app-smart-list
+        class="entry-ideas-smart-list"
+        [config]="entryIdeaSmartListConfig"
+        [loadPage]="entryIdeaSmartListLoadPage"
+        [itemTemplate]="entryIdeaListCardTemplate"
+      ></app-smart-list>
+
+      <ng-template #entryIdeaListCardTemplate let-card let-groupLabel="groupLabel" let-renderState="renderState">
+        <app-info-card
+          class="entry-idea-info-card"
+          [card]="card | landingArticleCard:groupLabel:renderState"
+          (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)"
+        ></app-info-card>
+      </ng-template>
+    </div>
+  </app-popup>
+}
+
+@if (ideaArticlePopupOpen && article(); as articleView) {
+  <app-popup [model]="articleView.popup" [zIndex]="2450">
+    <article class="entry-idea-article-popup-panel">
+      <div class="entry-ideas-article-body">
+        <div class="entry-ideas-article-html" [innerHTML]="articleView.html"></div>
+      </div>
+    </article>
+  </app-popup>
+}
+
+@if (countriesPopupOpen) {
+  <app-popup [model]="countriesPopupModel()" [zIndex]="2425"
+    cdkTrapFocus [cdkTrapFocusAutoCapture]="true">
+    @if (articlesLoading) {
+      <p role="status">{{ 'loading' | i18n: 'Loading…' }}</p>
+    } @else if (networkUnavailable()) {
+      <p role="status">{{ networkUnavailableLabel }}</p>
+    } @else {
+      <ul class="entry-countries-list">
+        @for (country of countries(); track country.countryCode) {
+          <li>
+            <span class="entry-country-flag" aria-hidden="true">{{ country.flag }}</span>
+            <span class="entry-country-name">{{ country.label }}</span>
+            <mat-icon class="entry-country-check" aria-hidden="true">check_circle</mat-icon>
+          </li>
+        } @empty {
+          <li>{{ 'landing.supported.countries.empty' | i18n: 'No countries are currently listed.' }}</li>
+        }
+      </ul>
+    }
+  </app-popup>
+}

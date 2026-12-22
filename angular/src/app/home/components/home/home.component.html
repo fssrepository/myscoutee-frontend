@@ -1,0 +1,133 @@
+@if (isAccountReactivationPending) {
+  <div class="game-page game-page-reactivation-pending" aria-hidden="true"></div>
+} @else if (workspace.isCommunity() && workspace.active()?.groupId !== 'myscoutee-community' && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
+  @defer (on immediate) { <app-community-announcements [inline]="true"></app-community-announcements> }
+ } @else if (workspace.isCommunity() && workspace.active()?.groupId === 'myscoutee-community' && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
+  @defer (on immediate) { <app-community-services-home></app-community-services-home> }
+} @else if (workspace.isWork() && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
+  <app-work-home></app-work-home>
+} @else {
+<div class="game-page" data-guide-surface [ngClass]="gamePageStatusClass()">
+  <app-home-header
+    data-guide-field="home-header"
+    [items]="homeHeader()"
+    [showControls]="homeHeaderControlsReady"
+    (itemSelect)="onHomeHeaderMenuSelect($event)"
+  ></app-home-header>
+
+  @if (isSeparatedFriendsMode) {
+    <section class="game-social-query-bar">
+      <label class="game-social-query-field">
+        <input
+          type="text"
+          data-guide-field="social-query-left"
+          [value]="leftSocialQuery"
+          [attr.list]="'home-social-left-suggestions'"
+          [attr.aria-label]="isFriendsInCommonMode ? ('person' | i18n) : ('home.pair.left.empty' | i18n)"
+          [placeholder]="isFriendsInCommonMode ? ('home.search.person.placeholder' | i18n) : ('home.search.friend.placeholder' | i18n)"
+          [disabled]="!memberActionsAvailable"
+          (input)="onLeftSocialQueryChanged(($any($event.target).value ?? '').toString())"
+          />
+      </label>
+      <label class="game-social-query-field">
+        <input
+          type="text"
+          data-guide-field="social-query-right"
+          [value]="rightSocialQuery"
+          [attr.list]="'home-social-right-suggestions'"
+          [attr.aria-label]="isFriendsInCommonMode ? ('common.friend' | i18n) : ('home.pair.right.empty' | i18n)"
+          [placeholder]="isFriendsInCommonMode ? ('home.search.mutual.placeholder' | i18n) : ('home.search.friend.placeholder' | i18n)"
+          [disabled]="!memberActionsAvailable"
+          (input)="onRightSocialQueryChanged(($any($event.target).value ?? '').toString())"
+          />
+      </label>
+      <datalist id="home-social-left-suggestions">
+        @for (suggestion of socialQuerySuggestions().left; track suggestion) {
+          <option [value]="suggestion"></option>
+        }
+      </datalist>
+      <datalist id="home-social-right-suggestions">
+        @for (suggestion of socialQuerySuggestions().right; track suggestion) {
+          <option [value]="suggestion"></option>
+        }
+      </datalist>
+    </section>
+  }
+
+  <section class="game-layout-single" data-guide-field="home-cards">
+    @if (hasAvatarProfileLoadError) {
+      <div class="game-blocked-panel game-profile-load-error" role="alert">
+        <mat-icon aria-hidden="true">error_outline</mat-icon>
+        <h2>{{ 'game.profile.load.failed.title' | i18n }}</h2>
+        <p>{{ 'game.profile.load.failed.description' | i18n }}</p>
+      </div>
+    } @else if (!isAvatarProfileSettled || isBlockedUserStatusPending) {
+      <div class="game-card-deck"></div>
+    } @else if (isBlockedUser) {
+      <div class="game-blocked-panel">
+        <mat-icon>block</mat-icon>
+        <h2>{{ 'profile.blocked.title' | i18n: 'Your account is blocked' }}</h2>
+        <p>{{ 'profile.blocked.activity.description' | i18n: 'Your profile is still visible to you, but rating, matching, profile editing, assets, events, and invitations are paused.' }}</p>
+        <p>{{ 'profile.blocked.support.description' | i18n: 'Open Chats from the menu to contact MyScoutee support. They can review the block and tell you what information is needed.' }}</p>
+      </div>
+    } @else if (isGameVisibilityPaused) {
+      <div class="game-blocked-panel game-visibility-panel">
+        <mat-icon>visibility_off</mat-icon>
+        <h2>{{ gameVisibilityPausedTitle | i18n }}</h2>
+        <p>{{ gameVisibilityPausedDescription | i18n }}</p>
+      </div>
+    } @else if (!memberActionsAvailable) {
+      <div class="game-blocked-panel">
+        <mat-icon>{{ locationRequired ? 'location_off' : 'cloud_off' }}</mat-icon>
+        <h2>{{ (locationRequired ? 'game.location.required.title' : 'network.offline') | i18n }}</h2>
+        @if (locationRequired) {
+          <p>{{ 'game.location.required.description' | i18n }}</p>
+        } @else {
+          <p>{{ 'home.offline.description' | i18n }}</p>
+        }
+      </div>
+    } @else {
+    <div class="game-card-deck">
+      <ng-template #homeFullscreenItemTemplate let-row let-renderState="renderState">
+        @if (row) {
+          @if (row.mode === 'pair') {
+            <app-pair-card
+              [card]="row.cards()[renderState ?? 'default']"
+              (detailClick)="openProfileView($event)"
+            ></app-pair-card>
+          } @else {
+            <app-single-card
+              [card]="row.cards()[renderState ?? 'default']"
+              (detailClick)="openProfileView($event)"
+            ></app-single-card>
+          }
+        }
+      </ng-template>
+
+      @if (homeSmartListQueryReady()) {
+        <app-smart-list
+          #homeSmartList
+          class="home-smart-list"
+          [config]="homeSmartListConfig"
+          [loadPage]="homeSmartListLoadPage"
+          [fullscreenItemTemplate]="homeFullscreenItemTemplate"
+          presentation="fullscreen"
+          [query]="homeSmartListQuery"
+          (stateChange)="onHomeSmartListStateChange($event)"
+        ></app-smart-list>
+      }
+    </div>
+    }
+  </section>
+</div>
+}
+
+@if (!isAccountReactivationPending && localPopup === 'filter' && gameFilterPopupContext) {
+  @defer (on immediate) {
+    <app-home-game-filter-popup
+      [context]="gameFilterPopupContext"
+      [saving]="isGameFilterSaving"
+      (closed)="onGameFilterPopupClosed($event)"
+    ></app-home-game-filter-popup>
+  }
+}

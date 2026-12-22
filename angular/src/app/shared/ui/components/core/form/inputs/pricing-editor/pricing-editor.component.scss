@@ -1,0 +1,1013 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+:host {
+  display: block;
+  width: 100%;
+  // 1. Move the container-type to the stable host element
+  container-type: inline-size; 
+  // 2. Prevent horizontal flex/grid blowout from the parent
+  min-width: 0; 
+}
+
+.pricing-editor {
+  // container-type: inline-size; <--- REMOVE THIS LINE
+  
+  display: grid;
+  // 3. Ensure the grid respects the host boundaries 
+  // and doesn't cause a momentary horizontal scrollbar
+  min-width: 0; 
+  
+  gap: 1rem;
+  padding: 1rem;
+  border-radius: 24px;
+  border: 1px solid rgba(143, 168, 201, 0.3);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(245, 249, 255, 0.94) 100%),
+    radial-gradient(circle at top right, rgba(113, 193, 177, 0.12), transparent 34%),
+    radial-gradient(circle at bottom left, rgba(135, 175, 226, 0.12), transparent 42%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 18px 42px rgba(32, 57, 92, 0.08);
+}
+
+.pricing-editor--summary-popup {
+  gap: 0.62rem;
+  padding: 0.62rem 0.72rem;
+  border-radius: 16px;
+  border-color: rgba(109, 149, 143, 0.24);
+}
+
+.pricing-editor--summary-popup.pricing-editor--enabled {
+  background:
+    linear-gradient(180deg, rgba(241, 250, 247, 0.97) 0%, rgba(231, 243, 239, 0.94) 100%),
+    radial-gradient(circle at top right, rgba(117, 194, 169, 0.18), transparent 34%),
+    radial-gradient(circle at bottom left, rgba(125, 170, 221, 0.14), transparent 42%);
+}
+
+.pricing-editor--summary-popup:not(.pricing-editor--enabled) {
+  border-color: rgba(128, 147, 175, 0.22);
+  background:
+    linear-gradient(180deg, rgba(247, 250, 254, 0.97) 0%, rgba(237, 243, 249, 0.94) 100%),
+    radial-gradient(circle at top right, rgba(146, 165, 194, 0.1), transparent 36%);
+}
+
+.pricing-editor--embedded {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.pricing-editor--summary-popup.pricing-editor--enabled .pricing-editor__title-text,
+.pricing-editor--summary-popup.pricing-editor--enabled .pricing-editor__title-text mat-icon {
+  color: #235d53;
+}
+
+.pricing-editor--summary-popup.pricing-editor--enabled .pricing-editor__preview-card {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(245, 251, 248, 0.9) 100%),
+    radial-gradient(circle at top right, rgba(118, 198, 175, 0.14), transparent 44%);
+}
+
+.pricing-editor--summary-popup.pricing-editor--enabled .pricing-editor__preview-card--light {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(247, 251, 250, 0.9) 100%),
+    radial-gradient(circle at bottom left, rgba(133, 176, 227, 0.1), transparent 48%);
+}
+
+.pricing-editor__head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.75rem;
+}
+
+.pricing-editor--summary-popup .pricing-editor__head {
+  gap: 0.62rem;
+}
+
+.pricing-editor__head-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  justify-self: end;
+  align-self: start;
+}
+
+.pricing-editor--summary-popup .pricing-editor__head-actions {
+  gap: 0.5rem;
+}
+
+.pricing-editor__title {
+  min-width: 0;
+}
+
+.pricing-editor__title-copy {
+  display: grid;
+  min-width: 0;
+}
+
+.pricing-editor__title-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  color: #213a5b;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.pricing-editor__title-text mat-icon {
+  width: 18px;
+  height: 18px;
+  font-size: 18px;
+  line-height: 18px;
+}
+
+.pricing-editor__subtitle {
+  color: rgba(37, 58, 88, 0.74);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.pricing-editor__status,
+.pricing-editor__toggle,
+.pricing-editor__add-btn,
+.pricing-editor__rule-remove,
+.pricing-editor__open-btn {
+  border: 0;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease, opacity 0.18s ease;
+}
+
+.pricing-editor__status,
+.pricing-editor__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.36rem 0.64rem;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+.pricing-editor__status {
+  color: #61748d;
+  background: rgba(239, 244, 251, 0.95);
+  box-shadow: inset 0 0 0 1px rgba(128, 149, 176, 0.24);
+}
+
+.pricing-editor__status.is-dynamic,
+.pricing-editor__toggle.is-on {
+  color: #23695f;
+  background: rgba(230, 247, 241, 0.95);
+  box-shadow: inset 0 0 0 1px rgba(85, 175, 147, 0.24);
+}
+
+.pricing-editor__toggle {
+  cursor: pointer;
+  color: #61748d;
+  background: rgba(239, 244, 251, 0.95);
+  border: 1px solid rgba(128, 149, 176, 0.24);
+  box-shadow: inset 0 0 0 0 rgba(0, 0, 0, 0);
+}
+
+.pricing-editor__toggle--header {
+  min-width: 82px;
+  min-height: 38px;
+  padding: 0.3rem 0.62rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  box-shadow: 0 2px 7px rgba(29, 53, 86, 0.08);
+}
+
+.pricing-editor__toggle--header.is-on {
+  background: linear-gradient(180deg, #ecf8ee 0%, #ddf1e2 100%);
+  border-color: rgba(44, 126, 72, 0.32);
+  color: #2d7d47;
+}
+
+.pricing-editor__toggle--header:not(.is-on) {
+  background: linear-gradient(180deg, #f4f7fb 0%, #e9eff7 100%);
+  border-color: rgba(86, 108, 145, 0.22);
+  color: #5b6e8e;
+}
+
+.pricing-editor__toggle mat-icon,
+.pricing-editor__status mat-icon {
+  width: 24px;
+  height: 24px;
+  font-size: 24px;
+}
+
+.pricing-editor__toggle--header mat-icon {
+  width: 18px;
+  height: 18px;
+  font-size: 18px;
+  line-height: 18px;
+}
+
+.pricing-editor__open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 40px;
+  padding: 0.62rem 0.9rem;
+  border-radius: 14px;
+  color: #214863;
+  background: linear-gradient(180deg, #ffffff 0%, #eff6ff 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(99, 137, 184, 0.26),
+    0 10px 22px rgba(31, 58, 97, 0.08);
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 800;
+}
+
+.pricing-editor__open-btn mat-icon {
+  width: 18px;
+  height: 18px;
+  font-size: 18px;
+}
+
+.pricing-editor__summary-copy {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.pricing-editor__summary-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.pricing-editor__open-btn--summary {
+  min-width: 138px;
+  min-height: 38px;
+  padding: 0.42rem 0.82rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  box-shadow: 0 2px 7px rgba(29, 53, 86, 0.08);
+}
+
+.pricing-editor__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 300px);
+  gap: 1rem;
+  align-items: start;
+}
+
+.pricing-editor--embedded .pricing-editor__layout {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0.12rem 0 0.8rem;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: #8aa0b8 #eaf1fa;
+}
+
+.pricing-editor__main {
+  display: grid;
+  gap: 0.92rem;
+}
+
+.pricing-editor__surface {
+  display: grid;
+  position: relative;
+  z-index: 0;
+  gap: 0.86rem;
+  padding: 1rem;
+  border-radius: 20px;
+  border: 1px solid rgba(136, 161, 195, 0.28);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(250, 252, 255, 0.94) 100%),
+    radial-gradient(circle at top left, rgba(127, 174, 227, 0.1), transparent 46%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  
+  // Optimization: Isolate layout/paint and promote to own layer
+  contain: layout;
+  transform: translateZ(0); 
+  backface-visibility: hidden;
+}
+
+.pricing-editor__section-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.8rem;
+  color: #1f3b5a;
+  font-size: 0.95rem;
+  font-weight: 900;
+}
+
+.pricing-editor__section-head > span {
+  min-width: 0;
+}
+
+.pricing-editor__section-head .pricing-editor__toggle {
+  justify-self: end;
+}
+
+
+
+.pricing-editor__toggle:disabled {
+  cursor: default;
+  opacity: 0.66;
+  pointer-events: none;
+  filter: saturate(0.66);
+  box-shadow: none;
+}
+
+.pricing-editor__add-btn:disabled,
+.pricing-editor__rule-remove:disabled,
+.pricing-editor__open-btn:disabled {
+  cursor: default;
+  opacity: 0.58;
+  pointer-events: none;
+  filter: grayscale(0.35);
+  box-shadow: none;
+}
+
+.pricing-editor--readonly .pricing-editor__summary-actions {
+  display: none;
+}
+
+:host-context(.popup-panel-event-editor-readonly) .pricing-editor__summary-actions {
+  display: none;
+}
+
+:host-context(.popup-panel-event-editor-readonly) .pricing-editor__toggle,
+:host-context(.popup-panel-event-editor-readonly) .pricing-editor__add-btn,
+:host-context(.popup-panel-event-editor-readonly) .pricing-editor__rule-remove,
+:host-context(.popup-panel-event-editor-readonly) .pricing-editor__open-btn {
+  cursor: default;
+  opacity: 0.58;
+  pointer-events: none;
+  filter: grayscale(0.35);
+  box-shadow: none;
+}
+
+:host-context(.popup-panel-event-editor-readonly) .pricing-editor__toggle {
+  opacity: 0.66;
+  filter: saturate(0.66);
+}
+
+.pricing-editor__grid,
+.pricing-editor__rule-grid,
+.pricing-editor__promo-card {
+  display: grid;
+  column-gap: 1rem;
+  row-gap: 1rem;
+}
+
+.pricing-editor__grid {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.pricing-editor__rule-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.pricing-editor__rule-grid.pricing-editor__rule-grid--slots {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+
+.pricing-editor__rule-grid--time:not(.pricing-editor__rule-grid--slots) {
+  grid-template-columns:
+    minmax(260px, 1.55fr)
+    minmax(82px, 0.48fr)
+    minmax(210px, 1.2fr)
+    minmax(92px, 0.52fr);
+}
+
+.pricing-editor__rule-grid--time.pricing-editor__rule-grid--slots {
+  grid-template-columns:
+    minmax(230px, 1.5fr)
+    minmax(78px, 0.46fr)
+    minmax(195px, 1.18fr)
+    minmax(88px, 0.5fr)
+    minmax(150px, 0.9fr);
+}
+
+.pricing-editor__rule-grid--time .pricing-editor__field--time-trigger,
+.pricing-editor__rule-grid--time .pricing-editor__field--time-action {
+  min-width: 0;
+}
+
+.pricing-editor__rule-grid--time .pricing-editor__field--time-offset,
+.pricing-editor__rule-grid--time .pricing-editor__field--time-value {
+  min-width: 0;
+}
+
+.pricing-editor__promo-card {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+
+.pricing-editor__grid--compact {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+
+.pricing-editor__field {
+  display: grid;
+  gap: 0.34rem;
+  min-width: 0;
+}
+
+.pricing-editor__field--span-full {
+  grid-column: 1 / -1;
+}
+
+.pricing-editor__field > span {
+  color: rgba(31, 57, 88, 0.9);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+.pricing-editor__field > .pricing-editor__field-error {
+  color: #9b3447;
+  text-transform: none;
+}
+
+.pricing-editor__field input,
+.pricing-editor__select-shell,
+.pricing-editor__money-field,
+.pricing-editor__date-range-field {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 46px;
+  border-radius: 14px;
+  border: 1px solid rgba(126, 149, 180, 0.28);
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.pricing-editor__field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  color: #213d5d;
+  font: inherit;
+  font-size: 0.96rem;
+  font-weight: 700;
+}
+
+.pricing-editor__field input:focus {
+  outline: none;
+  border-color: rgba(72, 125, 194, 0.66);
+  box-shadow: 0 0 0 3px rgba(89, 136, 204, 0.12);
+}
+
+.pricing-editor__date-range-field {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-mdc-text-field-wrapper {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  height: 46px;
+  padding: 0 0.08rem 0 0.42rem;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  overflow: visible;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-mdc-form-field-flex,
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-container {
+  min-height: 46px;
+  height: 46px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-container {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.08rem;
+  overflow: visible;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-mdc-form-field-infix {
+  width: auto !important;
+  min-width: 0;
+  min-height: 0;
+  height: 46px;
+  padding: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-separator {
+  color: rgba(64, 87, 117, 0.72);
+  padding: 0 0.02rem;
+  margin: 0;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 46px;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mdc-notched-outline__leading,
+.pricing-editor__date-range-field ::ng-deep .mdc-notched-outline__notch,
+.pricing-editor__date-range-field ::ng-deep .mdc-notched-outline__trailing {
+  border-color: rgba(126, 149, 180, 0.28);
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-mdc-form-field-subscript-wrapper {
+  display: none;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-wrapper,
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-start-wrapper,
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-end-wrapper {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  max-width: none;
+  min-height: 46px;
+  height: 46px;
+  overflow: visible;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-start-wrapper {
+  justify-content: flex-end;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-end-wrapper {
+  justify-content: flex-start;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-mirror {
+  min-height: 46px;
+  height: 46px;
+  display: inline-flex;
+  align-items: center;
+  line-height: 46px;
+}
+
+.pricing-editor__date-range-field.mat-focused ::ng-deep .mdc-notched-outline__leading,
+.pricing-editor__date-range-field.mat-focused ::ng-deep .mdc-notched-outline__notch,
+.pricing-editor__date-range-field.mat-focused ::ng-deep .mdc-notched-outline__trailing {
+  border-color: rgba(72, 125, 194, 0.66);
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-inner,
+.pricing-editor__date-range-field ::ng-deep input {
+  min-width: 0;
+  width: 100%;
+  min-height: 0;
+  height: 100% !important;
+  padding: 0 0.04rem;
+  color: #213d5d;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 46px;
+  box-sizing: border-box;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  align-self: stretch;
+  display: block;
+  white-space: nowrap;
+  text-overflow: clip;
+  overflow: hidden;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-start-wrapper .mat-date-range-input-inner,
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-start-wrapper input {
+  text-align: center;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-end-wrapper .mat-date-range-input-inner,
+.pricing-editor__date-range-field ::ng-deep .mat-date-range-input-end-wrapper input {
+  text-align: center;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-mdc-form-field-flex {
+  min-height: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center !important;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-mdc-form-field-icon-suffix,
+.pricing-editor__date-range-field ::ng-deep .mat-datepicker-toggle {
+  align-self: center;
+  flex: 0 0 32px;
+  width: 32px;
+  min-width: 32px;
+}
+
+.pricing-editor__date-range-field ::ng-deep .mat-mdc-icon-button {
+  width: 32px;
+  height: 32px;
+  padding: 4px;
+}
+
+.pricing-editor__select-shell {
+  display: flex;
+  align-items: center;
+  padding: 0 0.7rem;
+}
+
+.pricing-editor__select-shell--static {
+  justify-content: center;
+  color: #213d5d;
+  font-weight: 700;
+}
+
+.pricing-editor__select-shell ::ng-deep .mat-mdc-select-trigger {
+  min-height: 44px;
+}
+
+.pricing-editor__money-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.48rem;
+  padding: 0 0.72rem;
+}
+
+.pricing-editor__money-code {
+  color: rgba(65, 86, 115, 0.78);
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+.pricing-editor__money-field input {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pricing-editor__rules,
+.pricing-editor__promo-list {
+  display: grid;
+  gap: 1.08rem;
+}
+
+.pricing-editor__promo-list {
+  margin-top: 0.28rem;
+}
+
+.pricing-editor__rule-card,
+.pricing-editor__promo-card {
+  box-sizing: border-box;
+  position: relative;
+  z-index: 0;
+  align-items: end;
+  padding: 0.86rem;
+  border-radius: 18px;
+  border: 1px solid rgba(125, 151, 185, 0.24);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 250, 255, 0.92) 100%),
+    radial-gradient(circle at top right, rgba(110, 183, 172, 0.12), transparent 36%);
+    
+  // Optimization: Promote to own layer for smoother scrolling
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  contain: layout;
+}
+
+.pricing-editor__rule-card {
+  padding-right: 3.2rem;
+}
+
+.pricing-editor__promo-card {
+  padding-right: 3.2rem;
+}
+
+.pricing-editor__rule-remove {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  cursor: pointer;
+  color: #b4233a;
+  background: rgba(255, 235, 238, 0.96);
+  box-shadow: inset 0 0 0 1px rgba(214, 64, 88, 0.26);
+}
+
+.pricing-editor__rule-remove:hover {
+  color: #9f1830;
+  background: rgba(255, 224, 229, 0.98);
+  box-shadow: inset 0 0 0 1px rgba(214, 64, 88, 0.34), 0 10px 20px rgba(173, 38, 60, 0.16);
+}
+
+.pricing-editor__rule-remove mat-icon {
+  width: 18px;
+  height: 18px;
+  font-size: 18px;
+}
+
+.pricing-editor__add-btn {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.68rem 0.94rem;
+  border-radius: 14px;
+  cursor: pointer;
+  color: #214863;
+  background: linear-gradient(180deg, #ffffff 0%, #eff6ff 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(99, 137, 184, 0.26),
+    0 10px 22px rgba(31, 58, 97, 0.08);
+  font-size: 0.88rem;
+  font-weight: 800;
+}
+
+.pricing-editor__add-btn mat-icon {
+  width: 18px;
+  height: 18px;
+  font-size: 18px;
+}
+
+.pricing-editor__hint {
+  margin: 0;
+  color: rgba(69, 88, 113, 0.8);
+  font-size: 0.86rem;
+  line-height: 1.55;
+}
+
+.pricing-editor__preview-note--billing {
+  margin: 0;
+  padding: 0.62rem 0.72rem;
+  border-radius: 10px;
+  background: rgba(30, 132, 111, 0.08);
+  color: rgba(33, 92, 80, 0.92);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.pricing-editor__preview {
+  display: grid;
+  gap: 0.82rem;
+  min-width: 0; // Add this
+  transform: translateZ(0); /* Hardware accelerates the scroll layer */
+  backface-visibility: hidden;
+}
+
+.pricing-editor__preview--summary {
+  grid-template-columns: minmax(0, 1fr);
+  margin-block-start: var(--pricing-summary-preview-offset, 0);
+}
+
+.pricing-editor__preview-card {
+  display: grid;
+  gap: 0.72rem;
+  min-width: 0;
+  padding: 1rem;
+  border-radius: 20px;
+  border: 1px solid rgba(126, 152, 188, 0.28);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(247, 251, 255, 0.94) 100%),
+    radial-gradient(circle at top right, rgba(118, 198, 175, 0.15), transparent 44%);
+}
+
+.pricing-editor__preview-card--light {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(250, 252, 255, 0.95) 100%),
+    radial-gradient(circle at bottom left, rgba(133, 176, 227, 0.12), transparent 48%);
+}
+
+.pricing-editor__preview-head,
+.pricing-editor__preview-line,
+.pricing-editor__preview-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+}
+
+.pricing-editor__preview-head {
+  color: #233d5d;
+  font-size: 0.9rem;
+  font-weight: 900;
+}
+
+.pricing-editor__preview-line {
+  color: rgba(56, 78, 108, 0.86);
+  font-size: 0.9rem;
+}
+
+.pricing-editor__preview-total {
+  padding-top: 0.72rem;
+  border-top: 1px solid rgba(136, 157, 186, 0.22);
+  color: #21425f;
+  font-size: 1rem;
+  font-weight: 900;
+}
+
+.pricing-editor__preview-total strong {
+  color: #20806d;
+  font-size: 1.55rem;
+  line-height: 1;
+}
+
+.pricing-editor__preview-line strong.positive {
+  color: #22856f;
+}
+
+.pricing-editor__preview-line strong.negative {
+  color: #b04d4d;
+}
+
+.pricing-editor__preview-note {
+  margin: 0;
+  color: rgba(57, 82, 113, 0.8);
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.pricing-editor__preview-details {
+  display: grid;
+  gap: 0.42rem;
+  padding-top: 0.72rem;
+  border-top: 1px solid rgba(136, 157, 186, 0.18);
+}
+
+.pricing-editor__preview-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.8rem;
+  min-width: 0;
+  color: rgba(57, 82, 113, 0.82);
+  font-size: 0.84rem;
+}
+
+.pricing-editor__preview-detail > span {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.pricing-editor__preview-detail strong {
+  color: #233d5d;
+  font-weight: 900;
+}
+
+.pricing-editor__preview-detail em {
+  overflow: hidden;
+  color: rgba(65, 87, 116, 0.76);
+  font-style: normal;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pricing-editor__wizard-body,
+.pricing-editor__wizard-body .pricing-editor__main,
+.pricing-editor__wizard-body .pricing-editor__preview {
+  min-width: 0;
+  will-change: transform, scroll-position;
+  transform: translateZ(0);
+  -webkit-transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+}
+
+.pricing-editor__wizard-body {
+  // The popup host uses display: contents, so its body owns the size query.
+  container-type: inline-size;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: 0.92rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0.12rem 0 0.8rem;
+  scrollbar-width: thin;
+  scrollbar-color: #8aa0b8 #eaf1fa;
+  scrollbar-gutter: stable;
+}
+
+.pricing-editor__wizard-body .pricing-editor__main {
+  width: 100%;
+}
+
+.pricing-editor__preview--wizard-sticky {
+  position: sticky;
+  top: -0.12rem;
+  z-index: 2;
+  align-self: start;
+  margin-top: -0.12rem;
+  padding-top: 0.12rem;
+  padding-bottom: 0.18rem;
+  will-change: transform;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  background: linear-gradient(180deg, rgba(249, 252, 255, 0.98) 0%, rgba(249, 252, 255, 0.88) 100%);
+}
+
+@container (max-width: 760px) {
+  .pricing-editor__layout {
+    grid-template-columns: 1fr;
+  }
+
+  .pricing-editor--summary-popup .pricing-editor__head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+
+  .pricing-editor--summary-popup .pricing-editor__head-actions {
+    justify-self: end;
+  }
+
+  .pricing-editor__grid,
+  .pricing-editor__grid--compact,
+  .pricing-editor__rule-grid,
+  .pricing-editor__rule-grid--time:not(.pricing-editor__rule-grid--slots),
+  .pricing-editor__rule-grid--time.pricing-editor__rule-grid--slots,
+  .pricing-editor__promo-card,
+  .pricing-editor__preview {
+    grid-template-columns: 1fr;
+  }
+
+  .pricing-editor__surface {
+    padding: 0.82rem;
+    gap: 0.72rem;
+  }
+
+  .pricing-editor__mode-switch {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.24rem;
+    padding: 0.22rem;
+  }
+
+  .pricing-editor__mode-btn {
+    min-height: 38px;
+    padding: 0 0.2rem;
+    font-size: 0.76rem;
+    line-height: 1.1;
+  }
+
+  .pricing-editor__field > span {
+    font-size: 0.68rem;
+  }
+
+  .pricing-editor__field input,
+  .pricing-editor__select-shell,
+  .pricing-editor__money-field {
+    min-height: 42px;
+  }
+
+  .pricing-editor__select-shell ::ng-deep .mat-mdc-select-trigger {
+    min-height: 40px;
+  }
+
+  .pricing-editor__open-btn--summary {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+
+@include ui.mobile {
+  .pricing-editor__preview--summary {
+    grid-template-columns: 1fr;
+  }
+
+  .pricing-editor__wizard-body {
+    padding: 0.08rem 0.2rem 0.72rem 0.08rem;
+  }
+
+  .pricing-editor__preview--wizard-sticky {
+    top: -0.08rem;
+    margin-top: -0.08rem;
+    padding-top: 0.08rem;
+  }
+}

@@ -1,0 +1,324 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+@include ui.interactive-motion();
+@include ui.form-controls();
+
+:host {
+  display: contents;
+}
+
+.monitoring-body {
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.58rem;
+  overflow: auto;
+}
+
+.monitoring-state,
+.monitoring-error,
+.monitoring-empty {
+  min-height: 180px;
+  border: 1px solid rgba(42, 81, 129, 0.14);
+  border-radius: 8px;
+  background: #f7faff;
+  color: rgba(34, 55, 84, 0.78);
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  font-weight: 900;
+}
+
+.monitoring-error {
+  min-height: 42px;
+  grid-auto-flow: column;
+  justify-content: flex-start;
+  padding: 0 0.72rem;
+  background: #fff4f5;
+  border-color: rgba(184, 70, 88, 0.22);
+  color: #9b3345;
+}
+
+.monitoring-loading-state {
+  min-height: 280px;
+  text-align: center;
+}
+
+.monitoring-card-icon,
+.monitoring-node-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.monitoring-card-title strong,
+.monitoring-card-title small {
+  display: block;
+  min-width: 0;
+}
+
+.monitoring-card-title strong {
+  color: #17365c;
+  font-size: 0.94rem;
+  font-weight: 950;
+}
+
+.monitoring-card-title small {
+  margin-top: 0.08rem;
+  color: rgba(31, 53, 82, 0.68);
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.monitoring-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.66rem;
+}
+
+.monitoring-card {
+  border: 1px solid rgba(47, 86, 139, 0.14);
+  border-radius: 8px;
+  background: #fff;
+  padding: 0.68rem;
+  box-shadow: 0 14px 34px rgba(25, 51, 82, 0.07);
+}
+
+.monitoring-card.is-watch {
+  border-color: rgba(184, 125, 42, 0.28);
+}
+
+.monitoring-card.is-alert {
+  border-color: rgba(184, 70, 88, 0.28);
+}
+
+.monitoring-card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.52rem;
+  align-items: center;
+  margin-bottom: 0.64rem;
+}
+
+.monitoring-card-icon {
+  width: 38px;
+  height: 38px;
+  background: #eef6ff;
+  color: #2f75bc;
+}
+
+.monitoring-health-pill {
+  min-height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.52rem;
+  font-size: 0.7rem;
+  font-weight: 950;
+}
+
+.monitoring-health-pill.is-ok {
+  color: #1e7448;
+  background: #eaf8ef;
+  border: 1px solid rgba(46, 143, 83, 0.2);
+}
+
+.monitoring-health-pill.is-watch {
+  color: #9b5f12;
+  background: #fff4d9;
+  border: 1px solid rgba(184, 125, 42, 0.24);
+}
+
+.monitoring-health-pill.is-alert {
+  color: #a13445;
+  background: #ffe8ec;
+  border: 1px solid rgba(184, 70, 88, 0.24);
+}
+
+.monitoring-flow {
+  display: grid;
+  grid-template-columns: repeat(var(--flow-count), minmax(130px, 1fr));
+  gap: 0.48rem;
+  align-items: stretch;
+}
+
+.monitoring-node {
+  position: relative;
+  min-width: 0;
+  border: 1px solid rgba(47, 86, 139, 0.14);
+  border-radius: 8px;
+  background: #f8fbff;
+  padding: 0.58rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 0.42rem;
+}
+
+.monitoring-node-icon {
+  width: 32px;
+  height: 32px;
+  background: #fff;
+  border: 1px solid rgba(47, 86, 139, 0.16);
+}
+
+.monitoring-node strong {
+  color: #17365c;
+  font-size: 0.8rem;
+  font-weight: 950;
+}
+
+.monitoring-node-badges {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: flex-start;
+  gap: 0.32rem;
+}
+
+.monitoring-badge {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  border: 1px solid rgba(47, 86, 139, 0.16);
+  border-radius: 999px;
+  background: #fff;
+  color: #244466;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0 0.32rem;
+  cursor: default;
+}
+
+.monitoring-badge span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.68rem;
+  font-weight: 850;
+}
+
+.monitoring-badge strong {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+}
+
+.monitoring-edge {
+  display: none;
+}
+
+.tone-blue { --tone-color: #2f75bc; --tone-soft: #e8f2ff; }
+.tone-green { --tone-color: #258653; --tone-soft: #eaf8ef; }
+.tone-gold { --tone-color: #9b6814; --tone-soft: #fff4d9; }
+.tone-red { --tone-color: #b04458; --tone-soft: #fff0f3; }
+.tone-purple { --tone-color: #7652b8; --tone-soft: #f1ecff; }
+.tone-slate { --tone-color: #52657b; --tone-soft: #f0f4f8; }
+
+.tone-blue,
+.tone-green,
+.tone-gold,
+.tone-red,
+.tone-purple,
+.tone-slate {
+  color: var(--tone-color);
+}
+
+.monitoring-node.tone-blue,
+.monitoring-node.tone-green,
+.monitoring-node.tone-gold,
+.monitoring-node.tone-red,
+.monitoring-node.tone-purple,
+.monitoring-node.tone-slate,
+.monitoring-card-icon,
+.monitoring-node-icon {
+  background: var(--tone-soft);
+}
+
+.monitoring-badge.is-ok {
+  color: #1e7448;
+  border-color: rgba(46, 143, 83, 0.24);
+  background: #eaf8ef;
+}
+
+.monitoring-badge.heat-none {
+  color: #1e7448;
+  border-color: rgba(46, 143, 83, 0.24);
+  background: #eaf8ef;
+}
+
+.monitoring-badge.heat-low {
+  color: #597525;
+  border-color: rgba(119, 151, 55, 0.28);
+  background: #f2f8de;
+}
+
+.monitoring-badge.heat-medium {
+  color: #9b6814;
+  border-color: rgba(184, 125, 42, 0.3);
+  background: #fff4d9;
+}
+
+.monitoring-badge.heat-high {
+  color: #b25722;
+  border-color: rgba(205, 97, 34, 0.3);
+  background: #fff0df;
+}
+
+.monitoring-badge.heat-critical {
+  color: #a13445;
+  border-color: rgba(184, 70, 88, 0.3);
+  background: #fff0f3;
+}
+
+.monitoring-flow {
+  display: flex;
+  align-items: stretch;
+}
+
+.monitoring-node {
+  flex: 1 1 0;
+}
+
+.monitoring-edge {
+  min-width: 48px;
+  flex: 0 1 56px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 0.1rem;
+  color: var(--tone-color);
+  font-size: 0.66rem;
+  font-weight: 900;
+  text-align: center;
+}
+
+.monitoring-edge span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@include ui.mobile {
+  .monitoring-card {
+    padding: 0.54rem;
+  }
+
+  .monitoring-flow {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  }
+
+  .monitoring-edge {
+    display: none;
+  }
+}

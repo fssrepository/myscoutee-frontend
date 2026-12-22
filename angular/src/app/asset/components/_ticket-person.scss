@@ -1,0 +1,65 @@
+@mixin identity {
+  .ticket-scan-person-body {
+    display: grid;
+    width: 100%;
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 0.82rem;
+    align-items: center;
+  }
+
+  .ticket-scan-person-avatar {
+    width: 88px;
+    height: 88px;
+    border-radius: 50%;
+    border: 2px solid rgba(48, 80, 124, 0.28);
+    background: linear-gradient(180deg, #2f6fbe 0%, #2a588f 100%);
+    background-size: cover;
+    background-position: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: 800;
+    font-size: 0.88rem;
+  }
+
+  .ticket-scan-person-identity {
+    display: grid;
+    justify-items: center;
+    gap: 0.2rem;
+  }
+
+  .ticket-scan-person-role-badge {
+    max-width: 86px;
+    padding: 0.14rem 0.42rem;
+    border: 1px solid rgba(47, 111, 190, 0.3);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.78);
+    color: #24568f;
+    font-size: 0.68rem;
+    font-weight: 800;
+    line-height: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ticket-scan-person-meta p {
+    margin: 0.12rem 0 0;
+    color: rgba(29, 53, 85, 0.86);
+    font-size: 0.95rem;
+    font-weight: 650;
+    line-height: 1.28;
+  }
+
+  .ticket-scan-person-meta p:first-child {
+    margin-top: 0;
+    font-weight: 800;
+  }
+
+  .ticket-scan-person-meta p:last-child {
+    color: rgba(38, 68, 108, 0.78);
+    font-size: 0.93rem;
+    font-weight: 700;
+  }
+}

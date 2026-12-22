@@ -1,0 +1,73 @@
+@if (isAvailabilityOpen()) {
+  <app-popup
+    class="asset-availability-popup"
+    [model]="availabilityPopupModel()"
+    [zIndex]="availabilityPopupZIndex"
+  >
+    <app-smart-list
+      #availabilitySmartList
+      data-guide-field="availability-list" class="asset-availability-popup__list"
+      [config]="availabilitySmartListConfig"
+      [loadPage]="availabilitySmartListLoadPage"
+      [query]="availabilityQuery()"
+      [itemTemplate]="availabilityRowTemplate"
+      (viewChange)="onViewChange($event)"
+      (itemSelect)="onCalendarItemSelect($event)"
+      (menuItemSelect)="onRowMenuSelect($event)"
+    ></app-smart-list>
+  </app-popup>
+}
+
+@if (isDayListOpen()) {
+  <app-popup
+    class="asset-availability-popup asset-availability-popup--day-list"
+    [model]="dayListPopupModel()"
+    [zIndex]="dayListPopupZIndex"
+  >
+    <app-smart-list
+      #dayListSmartList
+      data-guide-field="availability-list" class="asset-availability-popup__list"
+      [config]="dayListSmartListConfig"
+      [loadPage]="dayListSmartListLoadPage"
+      [query]="dayListQuery()"
+      [itemTemplate]="dayRowTemplate"
+      (menuItemSelect)="onRowMenuSelect($event)"
+    ></app-smart-list>
+  </app-popup>
+}
+
+@if (shouldHostResourcePopup()) {
+  @if (resourcePopupStore.eventResourcePopupComponent(); as resourcePopupComponent) {
+    <ng-container *ngComponentOutlet="resourcePopupComponent; inputs: resourcePopupOutletInputs()"></ng-container>
+  }
+}
+
+@if (shouldHostResourcePopup() && resourcePopupStore.assetExplorePopupRef()) {
+  @if (resourcePopupStore.eventResourceAssetExploreComponent(); as assetExplorePopupComponent) {
+    <ng-container *ngComponentOutlet="assetExplorePopupComponent; inputs: assetExplorePopupOutletInputs()"></ng-container>
+  }
+}
+
+@if (shouldHostSupplyContributionsPopup()) {
+  @if (resourcePopupStore.eventSupplyContributionsPopupComponent(); as supplyContributionsPopupComponent) {
+    <ng-container *ngComponentOutlet="supplyContributionsPopupComponent"></ng-container>
+  }
+}
+
+<ng-template #availabilityRowTemplate let-item let-groupLabel="groupLabel" let-openMenu="openMenu">
+  @if ('requestKind' in item) {
+    @let availability = item | rowView:availabilityRow:groupLabel;
+    <single-row data-guide-field="availability-row"
+      [row]="availability()"
+      (menuRequest)="openMenu($event)"
+    ></single-row>
+  }
+</ng-template>
+
+<ng-template #dayRowTemplate let-row let-groupLabel="groupLabel" let-openMenu="openMenu">
+  @let availability = row | rowView:availabilityRow:groupLabel;
+  <single-row data-guide-field="availability-row"
+    [row]="availability()"
+    (menuRequest)="openMenu($event)"
+  ></single-row>
+</ng-template>

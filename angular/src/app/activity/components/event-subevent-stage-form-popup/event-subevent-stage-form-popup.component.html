@@ -1,0 +1,225 @@
+@let state = view();
+@if (state.open) {
+  @let draft = draftModel();
+  <app-popup [model]="stagePopupModel()" [zIndex]="4600">
+      <section class="experience-form-panel subevent-form-panel" [ngClass]="draftModeClass()">
+        <div class="experience-form-grid subevent-form-grid" [class.subevent-form-grid-with-insert]="state.showInsertControls">
+          <label data-guide-field="stage-name" class="experience-title-field subevent-name-field">
+            <span>{{ 'name' | i18n }} <span class="required-star">*</span></span>
+            <input
+              #nameInput
+              type="text"
+              [value]="draft.name"
+              (input)="syncDraftTextInput('name', $event)"
+              (blur)="syncDraftTextInput('name', $event)"
+              [class.field-required-invalid]="invalidName()"
+              [placeholder]="'name' | i18n"
+              required
+            />
+          </label>
+          @if (draft.optional) {
+            <label data-guide-field="stage-capacity" class="subevent-capacity-range-field">
+              <span>{{ 'capacity' | i18n }}</span>
+              <div class="subevent-capacity-range">
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  [ngModel]="draft.capacityMin" (ngModelChange)="changeField('capacityMin', $event)"
+                  [placeholder]="'min' | i18n"
+                  />
+                <span class="subevent-capacity-separator">-</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  [ngModel]="draft.capacityMax" (ngModelChange)="changeField('capacityMax', $event)"
+                  [placeholder]="'max' | i18n"
+                  />
+              </div>
+            </label>
+          }
+          @if (state.showInsertControls) {
+            <div class="subevent-stage-insert-field">
+              <section class="subevent-position-panel" [ngClass]="positionPanelClass()">
+                <div class="subevent-position-panel__head">
+                  <div class="subevent-position-panel__title">
+                    <mat-icon>low_priority</mat-icon>
+                    <span>{{ 'position' | i18n }}</span>
+                  </div>
+                </div>
+                <div class="subevent-position-panel__grid">
+                  <div data-guide-field="stage-placement" class="subevent-position-field subevent-position-field--placement">
+                    <span>{{ 'placement' | i18n }}</span>
+                    <app-menu
+                      class="subevent-stage-insert-placement-menu"
+                      kind="select"
+                      [trigger]="insertPlacementMenuTrigger()"
+                      [items]="insertPlacementMenuItems()"
+                      panelAlign="start"
+                      (itemSelect)="onStageFormMenuSelect($event)"
+                    ></app-menu>
+                  </div>
+                  <div data-guide-field="stage-anchor" class="subevent-position-field subevent-position-field--anchor">
+                    <span>{{ 'event.anchor' | i18n }}</span>
+                    <app-menu
+                      class="subevent-stage-insert-target-menu"
+                      kind="select"
+                    [trigger]="insertTargetMenuTrigger()"
+                    [items]="insertTargetMenuItems()"
+                      panelAlign="start"
+                      (itemSelect)="onStageFormMenuSelect($event)"
+                    ></app-menu>
+                  </div>
+                  <label data-guide-field="stage-offset" class="subevent-position-field subevent-position-field--offset">
+                    <span>{{ 'offset' | i18n }}</span>
+                    <div class="subevent-stage-insert-offset">
+                      <input
+                        type="number"
+                        min="0"
+                        step="5"
+                        [ngModel]="draft.offsetMinutes" (ngModelChange)="changeField('offsetMinutes', $event)"
+                        placeholder="0"
+                        [attr.aria-label]="'offset.minutes' | i18n"
+                        />
+                      <span>{{ 'minutes.short' | i18n }}</span>
+                    </div>
+                  </label>
+                </div>
+              </section>
+            </div>
+          }
+          <label data-guide-field="stage-description" class="experience-description-field">
+            <span>{{ 'description' | i18n }} <span class="required-star">*</span></span>
+            <textarea
+              #descriptionInput
+              rows="3"
+              [value]="draft.description"
+              (input)="syncDraftTextInput('description', $event)"
+              (blur)="syncDraftTextInput('description', $event)"
+              [class.field-required-invalid]="invalidDescription()"
+              [placeholder]="'event.editor.subevents.stage.description.placeholder' | i18n"
+              required
+            ></textarea>
+          </label>
+          @if (usesDurationInput()) {
+            <div class="subevent-duration-row">
+              <label data-guide-field="stage-duration" class="subevent-duration-field">
+                <span>{{ 'duration' | i18n }} <span class="required-star">*</span></span>
+                <div class="subevent-duration-control">
+                  <input
+                    type="number"
+                    min="1"
+                    step="5"
+                    [ngModel]="draft.durationMinutes" (ngModelChange)="changeField('durationMinutes', $event)"
+                    placeholder="60"
+                    />
+                  <span>{{ 'minutes' | i18n }}</span>
+                </div>
+              </label>
+              @if (!state.showInsertControls) {
+                <label data-guide-field="stage-offset" class="subevent-duration-field subevent-offset-field">
+                  <span>{{ 'offset' | i18n }}</span>
+                  <div class="subevent-duration-control">
+                    <input
+                      type="number"
+                      min="0"
+                      step="5"
+                      [ngModel]="draft.offsetMinutes" (ngModelChange)="changeField('offsetMinutes', $event)"
+                      placeholder="0"
+                      />
+                    <span>{{ 'minutes' | i18n }}</span>
+                  </div>
+                </label>
+              }
+            </div>
+          } @else {
+            <app-date-input
+              data-guide-field="stage-date" class="experience-description-field subevent-date-input"
+              [model]="state.dateInput ?? null"
+              [ngModel]="draft.dateRange" (ngModelChange)="changeField('dateRange', $event)"
+            ></app-date-input>
+          }
+          <app-location-input
+            data-guide-field="stage-location" class="experience-description-field subevent-location-field"
+            [ngModel]="draft.location" (ngModelChange)="changeField('location', $event)"
+            [config]="subeventLocationInputConfig"
+            [readOnly]="state.readOnly"
+          ></app-location-input>
+          @if (draft.optional) {
+            <app-pricing-editor-input
+              data-guide-field="stage-pricing" class="experience-description-field subevent-pricing-field"
+              [ngModel]="draft.pricing" (ngModelChange)="changeField('pricing', $event)"
+              [config]="subeventPricingEditorConfig"
+              [readOnly]="state.readOnly"
+            ></app-pricing-editor-input>
+          } @else {
+            <div data-guide-field="stage-price-included" class="experience-description-field subevent-pricing-note">
+              <mat-icon>info</mat-icon>
+              <span>{{ 'event.editor.subevents.mandatory.price.note' | i18n }}</span>
+            </div>
+          }
+          @if (state.showTournamentFields) {
+            <fieldset class="subevent-tournament-fieldset">
+              <legend>{{ 'event.editor.subevents.stage.rule' | i18n }}</legend>
+              <p class="subevent-tournament-hint subevent-tournament-hint-warning">
+                {{ 'event.editor.subevents.manual.groups.warning' | i18n }}
+              </p>
+              <div class="subevent-tournament-grid">
+                <div class="subevent-tournament-range-row">
+                  <label class="subevent-tournament-field subevent-tournament-range-field">
+                    <span>{{ 'event.editor.subevents.group.minimum' | i18n }}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      data-guide-field="stage-group-min" [ngModel]="draft.tournamentGroupCapacityMin" (ngModelChange)="changeField('tournamentGroupCapacityMin', $event)"
+                      [placeholder]="'min' | i18n"
+                      />
+                  </label>
+                  <span class="subevent-capacity-separator">-</span>
+                  <label class="subevent-tournament-field subevent-tournament-range-field">
+                    <span>{{ 'event.editor.subevents.group.maximum' | i18n }}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      data-guide-field="stage-group-max" [ngModel]="draft.tournamentGroupCapacityMax" (ngModelChange)="changeField('tournamentGroupCapacityMax', $event)"
+                      [placeholder]="'max' | i18n"
+                      />
+                  </label>
+                </div>
+                <div class="subevent-tournament-rule-row">
+                  <div class="subevent-tournament-field">
+                    <span>{{ 'event.editor.subevents.leaderboard.type' | i18n }}</span>
+                    <app-menu
+                      data-guide-field="stage-ranking" class="subevent-tournament-type-menu"
+                      kind="select"
+                      [trigger]="tournamentLeaderboardMenuTrigger()"
+                      [items]="tournamentLeaderboardMenuItems()"
+                      panelAlign="start"
+                      (itemSelect)="onStageFormMenuSelect($event)"
+                    ></app-menu>
+                  </div>
+                  <label class="subevent-tournament-field">
+                    <span>{{ 'event.editor.subevents.advance.per.group' | i18n }}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      data-guide-field="stage-advance" [ngModel]="draft.tournamentAdvancePerGroup" (ngModelChange)="changeField('tournamentAdvancePerGroup', $event)"
+                      placeholder="0"
+                      />
+                  </label>
+                </div>
+                <label data-guide-field="stage-group-estimate" class="subevent-tournament-field subevent-tournament-field-readonly">
+                  <span>{{ 'event.editor.subevents.estimated.group.count' | i18n }}</span>
+                  <input type="text" [value]="draftTournamentEstimatedGroupCountLabel()" readonly />
+                </label>
+              </div>
+            </fieldset>
+          }
+        </div>
+      </section>
+  </app-popup>
+}

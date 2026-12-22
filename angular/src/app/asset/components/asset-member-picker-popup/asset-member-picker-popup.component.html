@@ -1,0 +1,25 @@
+@if (isOpen) {
+  <app-popup [model]="invitePopupModel()" [zIndex]="invitePopupZIndex()">
+    <div class="asset-member-picker-content">
+      @if (confirmErrorMessage()) {
+        <p class="asset-member-picker-confirm-error">{{ confirmErrorMessage() }}</p>
+      }
+      <app-smart-list
+        data-guide-field="member-selection"
+        #inviteSmartList
+        class="asset-member-picker-smart-list"
+        [config]="inviteSmartListConfig"
+        [loadPage]="inviteSmartListLoadPage"
+        [itemTemplate]="inviteItemTemplateRef ?? null"
+        [query]="inviteSmartListQuery"
+      ></app-smart-list>
+      <ng-template #inviteItemTemplate let-candidate>
+        @let card = candidate | rowView:inviteCandidateCard;
+        <app-image-card
+          [card]="card()"
+          (mediaAction)="onInviteCandidateMediaAction(candidate, $event)"
+        ></app-image-card>
+      </ng-template>
+    </div>
+  </app-popup>
+}

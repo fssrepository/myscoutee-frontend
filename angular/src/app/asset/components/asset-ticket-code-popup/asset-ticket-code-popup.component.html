@@ -1,0 +1,39 @@
+<div class="ticket-code-popup">
+  @if (selectedTicketRow(); as ticket) {
+    <div class="ticket-code-sheet">
+      <div class="ticket-scan-person-card ticket-scan-person-card-ticket ticket-code-info-card">
+        <div class="ticket-scan-person-body">
+          <div class="ticket-scan-person-identity">
+            <div class="ticket-scan-person-avatar" [style.backgroundImage]="avatarUrl ? 'url(' + avatarUrl + ')' : null">
+              @if (!avatarUrl) {
+                <span>{{ initials }}</span>
+              }
+            </div>
+            @if (roleBadgeLabel) {
+              <span class="ticket-scan-person-role-badge">{{ roleBadgeLabel | i18n }}</span>
+            }
+          </div>
+          <div class="ticket-scan-person-meta">
+            <p>{{ personLine }}</p>
+            <p>{{ eventLine }}</p>
+            <p>{{ dateLine }}</p>
+          </div>
+        </div>
+      </div>
+      @if (ticket.usedAtIso) {
+        <div class="ticket-code-used-panel">
+          <span class="material-icons ticket-code-used-icon" aria-hidden="true">check_circle</span>
+          <strong>{{ 'asset.ticket.checked.in' | i18n }}</strong>
+          <span>{{ checkedInAtLabel() }}</span>
+          <small>{{ 'asset.ticket.used.readonly' | i18n }}</small>
+        </div>
+      } @else {
+        <div class="ticket-code-qr-wrap">
+          @if (qrImageUrl) {
+            <img class="ticket-code-qr-image" [src]="qrImageUrl" [alt]="'asset.ticket.qr.alt' | i18n" />
+          }
+        </div>
+      }
+    </div>
+  }
+</div>

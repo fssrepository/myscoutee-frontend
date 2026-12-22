@@ -1,0 +1,122 @@
+@if (admin.activePopup() === 'reports') {
+  <app-popup guideContext="admin.reports" [model]="reportsPopupModel()" [zIndex]="2470">
+      <div class="admin-list-only-body">
+        <app-smart-list
+          #reportsSmartList
+          class="admin-smart-list admin-simple-list"
+          [config]="reportsSmartListConfig"
+          [loadPage]="reportsSmartListLoadPage"
+          [query]="reportsSmartListQuery()"
+          [itemTemplate]="reportItemTemplateRef ?? null"
+          (menuItemSelect)="onReportRowMenuSelect($event)"
+        ></app-smart-list>
+
+        <ng-template #reportItemTemplate let-item let-openMenu="openMenu">
+          <single-row
+            [row]="item.display()"
+            [clickable]="true"
+            [sharedMenuContext]="{ reportItem: item }"
+            (rowClick)="openReportDetails(item)"
+            (menuRequest)="openMenu($event)"
+          ></single-row>
+        </ng-template>
+      </div>
+  </app-popup>
+}
+
+@if (detailView(); as view) {
+  @let item = view.item;
+  <app-popup guideContext="admin.report-detail" [model]="view.popup" [zIndex]="2480">
+      <div class="admin-detail-popup-body">
+        <article class="admin-chat-detail-message">
+          <div class="admin-message-bubble admin-report-detail-bubble" [ngClass]="view.reportReasonToneClass">
+            <div class="admin-message-head">
+              <span class="admin-message-head-title">
+                @if (view.reporterImageUrl; as reporterImageUrl) {
+                  <span
+                    class="admin-message-avatar admin-message-avatar-inline has-photo"
+                    [style.backgroundImage]="'url(' + reporterImageUrl + ')'"
+                    aria-hidden="true"
+                  ></span>
+                } @else {
+                  <span class="admin-message-avatar admin-message-avatar-inline">{{ view.reporterInitial }}</span>
+                }
+                <strong>{{ item.report.reporterName }}</strong>
+              </span>
+              <span>{{ view.shortDate }}</span>
+            </div>
+            <span class="admin-report-reason-badge admin-report-detail-badge">{{ view.reportBadgeLabel }}</span>
+            <p>{{ item.report.details }}</p>
+            @if (item.report.sourceText) {
+              <blockquote>{{ item.report.sourceText }}</blockquote>
+            }
+
+            <div class="admin-report-context-grid">
+              <app-image-card
+                class="admin-report-member-card"
+                [class.has-member-image]="view.memberImageUrl"
+                [attr.aria-disabled]="!reportMemberShareUrl"
+                (click)="openSharedUrl(reportMemberShareUrl, $event)"
+                [card]="view.reportedUserImageCard"
+              ></app-image-card>
+
+              <button
+                type="button"
+                class="admin-report-context-card"
+                [disabled]="item.report.sourceType !== 'community' && !reportSourceShareUrl"
+                (click)="item.report.sourceType === 'community' ? reviewReport(item.report) : openSharedUrl(reportSourceShareUrl, $event)"
+                >
+                <span class="admin-report-context-head">
+                  <span class="admin-report-context-avatar admin-report-context-source-avatar">
+                    <mat-icon>{{ view.reportSourceIcon }}</mat-icon>
+                  </span>
+                  <span class="admin-report-context-copy">
+                    <strong>{{ view.sourceCardTitle }}</strong>
+                    <small>{{ view.sourceCardMeta || view.reportSourceLabel }}</small>
+                    @if (view.eventDateLabel) {
+                      <small class="admin-report-context-date">{{ view.eventDateLabel }}</small>
+                    }
+                  </span>
+                </span>
+                <span class="admin-report-context-detail">{{ view.sourceCardSubtitle }}</span>
+                <span class="admin-report-context-foot">
+                  <mat-icon>{{ item.report.sourceType === 'community' ? 'visibility' : 'open_in_new' }}</mat-icon>
+                  <span>{{ (item.report.sourceType === 'community' ? 'view' : 'open.shared.source') | i18n }}</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </article>
+      </div>
+  </app-popup>
+}
+
+@if (blockedUsersOpen) {
+  <app-popup guideContext="admin.blocked-users" [model]="blockedUsersPopupModel" [zIndex]="2490">
+      <div class="admin-blocked-users-body">
+        <app-smart-list
+          #blockedUsersSmartList
+          class="admin-smart-list admin-blocked-smart-list-host"
+          [config]="blockedUsersSmartListConfig"
+          [loadPage]="blockedUsersSmartListLoadPage"
+          [itemTemplate]="blockedUserItemTemplateRef ?? null"
+          (menuItemSelect)="onReportActionsMenuSelect($event)"
+        ></app-smart-list>
+
+        <ng-template #blockedUserItemTemplate let-item>
+          <app-image-card
+            [card]="item.card()"
+          ></app-image-card>
+        </ng-template>
+      </div>
+  </app-popup>
+}
+
+<app-menu-outlet (itemSelect)="onReportActionsMenuSelect($event)"></app-menu-outlet>
+<app-admin-chat-review-popup></app-admin-chat-review-popup>
+<app-admin-item-preview-popup></app-admin-item-preview-popup>
+@defer (when admin.activePopup() === 'reports' && groups.editor()) {
+  @if (admin.activePopup() === 'reports' && groups.editor(); as editor) {
+    <app-community-group-editor [group]="editor.group" [readOnly]="true" [zIndex]="2700"></app-community-group-editor>
+  }
+}

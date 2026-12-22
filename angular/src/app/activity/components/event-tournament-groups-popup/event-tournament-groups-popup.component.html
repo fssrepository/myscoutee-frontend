@@ -1,0 +1,254 @@
+@if (isOpen()) {
+  <app-popup [model]="tournamentGroupsPopupModel()" [zIndex]="2440">
+      <div class="popup-body event-tournament-groups-body" data-guide-field="tournament-group-list">
+        @if (isLoading) {
+          <div class="event-tournament-groups-loading">
+            <app-indicator kind="load-ring" state="loading" tone="accent"></app-indicator>
+          </div>
+        } @else if (loadError) {
+          <div class="event-tournament-groups-empty">
+            <strong>{{ loadError }}</strong>
+          </div>
+        } @else {
+          <app-smart-list
+            class="event-tournament-groups-smart-list"
+            [config]="groupsSmartListConfig"
+            [loadPage]="loadGroupsPage"
+            [itemTemplate]="groupAccordionItemTemplate"
+            (menuItemSelect)="onGroupActionSelect($event)"
+          ></app-smart-list>
+        }
+
+        <ng-template #groupAccordionItemTemplate let-item>
+          @if (accordions().get(item.id); as accordion) {
+            <app-accordion
+              class="event-tournament-groups-accordion"
+              [model]="accordion"
+              [itemTemplate]="groupBodyTemplate"
+              (itemToggle)="onAccordionToggle($event)"
+            ></app-accordion>
+          }
+        </ng-template>
+
+        <ng-template #groupBodyTemplate let-item>
+          @let detail = expandedGroup();
+          @if (detail && detail.itemId === item.id) {
+            @let group = detail.group;
+            <section class="event-tournament-group-content">
+              @if (isMingleMode()) {
+                <div class="event-mingle-member-grid" role="list" [attr.aria-label]="'event.tournament.table.members.aria' | i18n" data-guide-field="mingle-table-seats">
+                  @for (seat of detail.seats; track seat.id) {
+                    <article
+                      class="event-mingle-member"
+                      [class.is-empty]="seat.isEmpty"
+                      [attr.data-member-palette]="seat.palette"
+                      role="listitem"
+                    >
+                      <div
+                        class="event-mingle-member__avatar"
+                        [attr.aria-label]="seat.isEmpty ? 'Seat ' + seat.seatNumber : seat.name"
+                      >
+                        @if (seat.avatarUrl) {
+                          <img [src]="seat.avatarUrl" alt="" />
+                        } @else if (seat.isEmpty) {
+                          <span>{{ seat.seatNumber }}</span>
+                        } @else {
+                          <span>{{ seat.initials }}</span>
+                        }
+                      </div>
+                      @if (!seat.isEmpty) {
+                        <strong>{{ seat.name }}</strong>
+                      }
+                    </article>
+                  }
+                </div>
+              } @else {
+              <nav class="event-tournament-group-tabs" [attr.aria-label]="'event.tournament.group.view.aria' | i18n" data-guide-field="tournament-group-tabs">
+                <button
+                  type="button"
+                  data-guide-field="tournament-tab-standings"
+                  [class.is-active]="detail.tab === 'standings'"
+                  (click)="selectTab(group.id, 'standings', $event)"
+                >
+                  <mat-icon>leaderboard</mat-icon>
+                  <span>{{ 'event.tournament.standings.tab' | i18n }}</span>
+                </button>
+                <button
+                  type="button"
+                  data-guide-field="tournament-tab-history"
+                  [class.is-active]="detail.tab === 'history'"
+                  (click)="selectTab(group.id, 'history', $event)"
+                >
+                  <mat-icon>history</mat-icon>
+                  <span>{{ 'history' | i18n }}</span>
+                </button>
+              </nav>
+
+              @if (detail.tab === 'standings') {
+                @if (detail.scores) {
+                  <div class="event-tournament-table-wrap">
+                    <table class="event-tournament-table event-tournament-table-score">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>{{ 'member' | i18n }}</th>
+                          <th>{{ 'event.tournament.score.label' | i18n }}</th>
+                          <th>{{ 'updates' | i18n }}</th>
+                          <th [attr.aria-label]="'admin.jobs.table.actions' | i18n"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (row of detail.scoreRows; track row.memberId) {
+                          <tr
+                            data-guide-field="tournament-standing-row"
+                            [class.is-advance]="row.advances"
+                            [attr.data-member-palette]="row.palette"
+                            [attr.data-participant-state]="row.participantState"
+                            data-motion="none"
+                            tabindex="0"
+                            role="button"
+                            (click)="openMemberHistory(group.id, row.memberId, $event)"
+                            (keydown.enter)="openMemberHistory(group.id, row.memberId, $event)"
+                            (keydown.space)="openMemberHistory(group.id, row.memberId, $event); $event.preventDefault()"
+                          >
+                            <td>{{ row.positionLabel }}</td>
+                            <td>{{ row.memberName }}</td>
+                            <td>{{ row.total }}</td>
+                            <td>{{ row.updates }}</td>
+                            <td><mat-icon>chevron_right</mat-icon></td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                } @else {
+                  <div class="event-tournament-table-wrap">
+                    <table class="event-tournament-table event-tournament-table-fifa">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>{{ 'member' | i18n }}</th>
+                          <th>{{ 'event.tournament.points.abbreviation' | i18n }}</th>
+                          <th>W-D-L</th>
+                          <th>{{ 'event.tournament.goals.abbreviation' | i18n }}</th>
+                          <th>{{ 'event.tournament.goalDifference.abbreviation' | i18n }}</th>
+                          <th [attr.aria-label]="'admin.jobs.table.actions' | i18n"></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (row of detail.fifaRows; track row.memberId) {
+                          <tr
+                            data-guide-field="tournament-standing-row"
+                            [class.is-advance]="row.advances"
+                            [attr.data-member-palette]="row.palette"
+                            [attr.data-participant-state]="row.participantState"
+                            data-motion="none"
+                            tabindex="0"
+                            role="button"
+                            (click)="openMemberHistory(group.id, row.memberId, $event)"
+                            (keydown.enter)="openMemberHistory(group.id, row.memberId, $event)"
+                            (keydown.space)="openMemberHistory(group.id, row.memberId, $event); $event.preventDefault()"
+                          >
+                            <td>{{ row.positionLabel }}</td>
+                            <td>{{ row.memberName }}</td>
+                            <td>{{ row.points }}</td>
+                            <td>{{ row.wins }}-{{ row.draws }}-{{ row.losses }}</td>
+                            <td>{{ row.goalsFor }}:{{ row.goalsAgainst }}</td>
+                            <td>{{ row.goalDiff }}</td>
+                            <td><mat-icon>chevron_right</mat-icon></td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                }
+              } @else {
+                <section class="event-tournament-history" data-guide-field="tournament-history">
+                  <header>
+                    <strong>{{ detail.memberName }}</strong>
+                  </header>
+                  @if (detail.scores) {
+                    @if (detail.scoreHistory.length > 0) {
+                      <div class="event-tournament-table-wrap">
+                        <table class="event-tournament-table event-tournament-table-history event-tournament-table-score-history">
+                          <thead>
+                            <tr>
+                              <th>{{ 'event.tournament.score.label' | i18n }}</th>
+                              <th>{{ 'note' | i18n }}</th>
+                              <th>{{ 'date' | i18n }}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (entry of detail.scoreHistory; track entry.id) {
+                              <tr data-guide-field="tournament-history-row">
+                                <td>{{ entry.label }}</td>
+                                <td>{{ entry.note || ('event.tournament.note.empty' | i18n) }}</td>
+                                <td>{{ entry.createdAtMs | date:'MM/dd HH:mm' }}</td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    } @else {
+                      <p class="event-tournament-history-empty">{{ 'event.tournament.score.empty.description' | i18n }}</p>
+                    }
+                  } @else {
+                    @if (detail.fifaHistory.length > 0) {
+                      <div class="event-tournament-table-wrap">
+                        <table class="event-tournament-table event-tournament-table-history event-tournament-table-fifa-history">
+                          <thead>
+                            <tr>
+                              <th>{{ 'event.tournament.match.label' | i18n }}</th>
+                              <th>{{ 'event.tournament.result.label' | i18n }}</th>
+                              <th>{{ 'date' | i18n }}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            @for (match of detail.fifaHistory; track match.id) {
+                              <tr data-guide-field="tournament-history-row">
+                                <td>{{ match.home }} - {{ match.away }}</td>
+                                <td>{{ match.homeScore }} : {{ match.awayScore }}</td>
+                                <td>{{ match.createdAtMs | date:'MM/dd HH:mm' }}</td>
+                              </tr>
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    } @else {
+                      <p class="event-tournament-history-empty">{{ 'event.tournament.match.empty.description' | i18n }}</p>
+                    }
+                  }
+                </section>
+              }
+              }
+            </section>
+          }
+        </ng-template>
+      </div>
+  </app-popup>
+
+    <app-event-subevent-group-form-popup
+      [open]="showGroupForm"
+      [title]="groupFormTitle()"
+      [stageTitle]="groupFormStageTitle()"
+      [model]="groupForm()"
+      [canSave]="canSaveGroupForm()"
+      [invalidName]="groupFieldInvalid()"
+      [saving]="isMutating()"
+      (modelChange)="onGroupFormModelChange($event)"
+      (save)="saveGroupForm($event)"
+      (cancelled)="closeGroupForm($event)"
+    ></app-event-subevent-group-form-popup>
+
+    @if (showEntryForm) {
+      <app-popup [model]="tournamentEntryPopupModel()" [zIndex]="3920">
+          <app-form-flow
+            class="event-tournament-entry-flow"
+            [model]="entryFormFlowModel()"
+            [ngModel]="entryForm()"
+            (ngModelChange)="onEntryFormFlowChange($event)"
+            [disabled]="!canManageGroups()"
+          ></app-form-flow>
+      </app-popup>
+    }
+}

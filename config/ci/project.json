@@ -2,7 +2,8 @@
   "project": "myscoutee-frontend",
   "type": "frontend",
   "depends_on": [
-    "myscoutee-components"
+    "myscoutee-components",
+    "myscoutee-base"
   ],
   "variables": {
     "LAB_GITHUB_REPOSITORY": "fssrepository/myscoutee-frontend"

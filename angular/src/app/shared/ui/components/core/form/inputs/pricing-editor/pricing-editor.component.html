@@ -1,0 +1,928 @@
+@if (popup; as popup) {
+  <app-popup [model]="popupModel" [zIndex]="popup.zIndex">
+    <div class="pricing-editor__wizard-body">
+      @if (resolvedConfig.showPreview && showPricingInfoPanel) {
+        <aside class="pricing-editor__preview pricing-editor__preview--wizard-sticky">
+          <ng-container [ngTemplateOutlet]="pricingWizardPreviewCard"></ng-container>
+        </aside>
+      }
+      <div class="pricing-editor__main">
+        <ng-container [ngTemplateOutlet]="pricingEditorSurfaces"></ng-container>
+      </div>
+    </div>
+
+  </app-popup>
+} @else if (!popupPresentation) {
+@if (panelVisible) {
+<section
+  class="pricing-editor"
+  [class.pricing-editor--readonly]="locked"
+  [class.pricing-editor--summary-popup]="resolvedConfig.presentation === 'popup-summary'"
+  [class.pricing-editor--wizard-open]="wizardOpen"
+  [class.pricing-editor--enabled]="contentVisible"
+  [class.pricing-editor--embedded]="resolvedConfig.embedded"
+  >
+  @if (!resolvedConfig.embedded) {
+  <header class="pricing-editor__head">
+    <div class="pricing-editor__title">
+      <span class="pricing-editor__title-copy">
+        <span class="pricing-editor__title-text">
+          <mat-icon>paid</mat-icon>
+          @switch (resolvedConfig.context) {
+            @case ('asset') {
+              <span>{{ 'pricing.asset.title' | i18n }}</span>
+            }
+            @case ('subevent') {
+              <span>{{ 'pricing.optional.title' | i18n }}</span>
+            }
+            @default {
+              <span>{{ 'pricing' | i18n }}</span>
+            }
+          }
+        </span>
+        @switch (sections.subtitleKey) {
+          @case ('event-enabled') {
+            <span class="pricing-editor__subtitle">{{ 'pricing.event.subtitle.enabled' | i18n }}</span>
+          }
+          @case ('event-disabled') {
+            <span class="pricing-editor__subtitle">{{ 'pricing.event.subtitle.disabled' | i18n }}</span>
+          }
+          @case ('asset') {
+            <span class="pricing-editor__subtitle">{{ 'pricing.asset.subtitle' | i18n }}</span>
+          }
+          @case ('subevent') {
+            <span class="pricing-editor__subtitle">{{ 'pricing.subevent.subtitle' | i18n }}</span>
+          }
+        }
+      </span>
+    </div>
+    @if (!locked) {
+    <div class="pricing-editor__head-actions">
+      <button
+        type="button"
+        class="pricing-editor__toggle pricing-editor__toggle--header"
+        [class.is-on]="workingPricing.enabled"
+        [disabled]="locked"
+        [attr.aria-pressed]="workingPricing.enabled"
+        (click)="togglePricingEnabled()"
+        >
+        <mat-icon>{{ workingPricing.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+        <span>{{ (workingPricing.enabled ? 'on' : 'off') | i18n }}</span>
+      </button>
+    </div>
+    }
+  </header>
+  }
+
+  @if (resolvedConfig.presentation === 'popup-summary' && contentVisible) {
+    @if (!locked) {
+      <div class="pricing-editor__summary-actions">
+        <button type="button" class="pricing-editor__open-btn pricing-editor__open-btn--summary" (click)="openWizard()">
+          <mat-icon>tune</mat-icon>
+          <span>{{ 'pricing.setup.open' | i18n }}</span>
+        </button>
+      </div>
+    }
+    @if (resolvedConfig.showPreview) {
+      <div class="pricing-editor__preview pricing-editor__preview--summary">
+        <ng-container [ngTemplateOutlet]="pricingPreviewCards"></ng-container>
+      </div>
+    }
+  } @else if (contentVisible) {
+    <div class="pricing-editor__layout">
+      <div class="pricing-editor__main">
+        <ng-container [ngTemplateOutlet]="pricingEditorSurfaces"></ng-container>
+      </div>
+
+      @if (resolvedConfig.showPreview) {
+        <aside class="pricing-editor__preview">
+          <ng-container [ngTemplateOutlet]="pricingPreviewCards"></ng-container>
+        </aside>
+      }
+    </div>
+  }
+
+  @if (workingPricing.enabled) {
+    <ng-content select="[pricingAdditionalSettings]"></ng-content>
+  }
+</section>
+}
+
+@if (pricingEditorPopupComponent(); as popupComponent) {
+  <ng-container *ngComponentOutlet="popupComponent; inputs: pricingEditorPopupOutletInputs()"></ng-container>
+}
+
+}
+
+<ng-template #pricingEditorSurfaces>
+  <section class="pricing-editor__surface">
+    <div class="pricing-editor__grid">
+      <label data-guide-field="pricing-basePrice" class="pricing-editor__field pricing-editor__field--money">
+        <span>{{ fields.basePriceFieldLabel | i18n }}</span>
+        <div class="pricing-editor__money-field">
+          <input
+            type="number"
+            (input)="normalizeNumberInput($event)"
+            min="0"
+            step="0.01"
+            [ngModel]="workingPricing.basePrice"
+            (ngModelChange)="onBasePriceChange($event)"
+            [disabled]="readOnly"
+            />
+          <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
+        </div>
+      </label>
+
+      <div data-guide-field="pricing-currency" class="pricing-editor__field">
+        <span>{{ 'currency' | i18n }}</span>
+        <div class="pricing-editor__select-shell">
+          <mat-select [attr.aria-label]="'currency' | i18n"
+            [(ngModel)]="workingPricing.currency"
+            (ngModelChange)="onStringFieldChange()"
+            [disabled]="readOnly"
+            [panelWidth]="null"
+            disableOptionCentering
+            panelClass="selector-options-panel profile-bottom-sheet-panel"
+            >
+            @for (option of currencyOptions(); track option) {
+              <mat-option [value]="option">{{ option }}</mat-option>
+            }
+          </mat-select>
+        </div>
+      </div>
+
+      <div data-guide-field="pricing-taxMode" class="pricing-editor__field">
+        <span>{{ 'tax' | i18n }}</span>
+        <div class="pricing-editor__select-shell">
+          <mat-select [attr.aria-label]="'tax' | i18n"
+            [(ngModel)]="workingPricing.taxMode"
+            (ngModelChange)="onStringFieldChange()"
+            [disabled]="readOnly"
+            [panelWidth]="null"
+            disableOptionCentering
+            panelClass="selector-options-panel profile-bottom-sheet-panel"
+            >
+            @for (option of taxModeChoices; track option.value) {
+              <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+            }
+          </mat-select>
+        </div>
+      </div>
+
+      <div data-guide-field="pricing-chargeType" class="pricing-editor__field">
+        <span>{{ fields.chargeTypeFieldLabel | i18n }}</span>
+        <div class="pricing-editor__select-shell">
+          <mat-select [attr.aria-label]="fields.chargeTypeFieldLabel | i18n"
+            [(ngModel)]="workingPricing.chargeType"
+            (ngModelChange)="onStringFieldChange()"
+            [disabled]="readOnly"
+            [panelWidth]="null"
+            disableOptionCentering
+            panelClass="selector-options-panel profile-bottom-sheet-panel"
+            >
+            @for (option of fields.chargeTypes; track option.value) {
+              <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+            }
+          </mat-select>
+        </div>
+      </div>
+
+      <label class="pricing-editor__field pricing-editor__field--money">
+        <span>{{ fields.minimumPriceFieldLabel | i18n }}</span>
+        <div class="pricing-editor__money-field">
+          <input
+            type="number"
+            (input)="normalizeNumberInput($event)"
+            min="0"
+            step="0.01"
+            [ngModel]="workingPricing.minPrice ?? ''"
+            (ngModelChange)="onNullableMoneyFieldChange('minPrice', $event)"
+            (blur)="onPriceBoundsBlur()"
+            [disabled]="readOnly"
+            [placeholder]="'pricing.no.minimum' | i18n"
+            />
+          <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
+        </div>
+      </label>
+
+      <label class="pricing-editor__field pricing-editor__field--money">
+        <span>{{ fields.maximumPriceFieldLabel | i18n }}</span>
+        <div class="pricing-editor__money-field">
+          <input
+            type="number"
+            (input)="normalizeNumberInput($event)"
+            min="0"
+            step="0.01"
+            [ngModel]="workingPricing.maxPrice ?? ''"
+            (ngModelChange)="onNullableMoneyFieldChange('maxPrice', $event)"
+            (blur)="onPriceBoundsBlur()"
+            #pricingMaximumInput
+            [attr.aria-invalid]="priceBoundsInvalid ? true : null"
+            [disabled]="readOnly"
+            [placeholder]="'pricing.no.maximum' | i18n"
+            />
+          <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
+        </div>
+      @if (priceBoundsInvalid) {
+        <span class="pricing-editor__field-error" role="alert">{{ 'pricing.maximum.below.minimum' | i18n }}</span>
+      }
+      </label>
+
+      <div data-guide-field="pricing-rounding" class="pricing-editor__field">
+        <span>{{ 'pricing.rounding' | i18n }}</span>
+        <div class="pricing-editor__select-shell">
+          <mat-select [attr.aria-label]="'pricing.rounding' | i18n"
+            [(ngModel)]="workingPricing.rounding"
+            (ngModelChange)="onStringFieldChange()"
+            [disabled]="readOnly"
+            [panelWidth]="null"
+            disableOptionCentering
+            panelClass="selector-options-panel profile-bottom-sheet-panel"
+            >
+            @for (option of roundingChoices; track option.value) {
+              <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+            }
+          </mat-select>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  @if (sections.showQuantitySection) {
+    <section class="pricing-editor__surface">
+      <div class="pricing-editor__section-head">
+        <span>{{ 'pricing.quantity.rules' | i18n }}</span>
+        @if (!locked) {
+        <button
+          type="button"
+          class="pricing-editor__toggle"
+          [class.is-on]="workingPricing.quantityRulesEnabled"
+          [disabled]="readOnly"
+          (click)="toggleQuantityRulesEnabled()"
+          >
+          <mat-icon>{{ workingPricing.quantityRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+          <span>{{ (workingPricing.quantityRulesEnabled ? 'on' : 'off') | i18n }}</span>
+        </button>
+        }
+      </div>
+      @if (workingPricing.quantityRulesEnabled) {
+        <div class="pricing-editor__rules">
+          @for (rule of workingPricing.quantityRules; track rule.id || ('rule-' + $index)) {
+            <article class="pricing-editor__rule-card">
+              <div class="pricing-editor__rule-grid">
+                <div class="pricing-editor__field">
+                  <span>{{ 'if' | i18n }}</span>
+                  <div class="pricing-editor__select-shell pricing-editor__select-shell--static">
+                    <span>{{ fields.quantityThresholdLabel | i18n }}</span>
+                  </div>
+                </div>
+                <label class="pricing-editor__field">
+                  <span>{{ 'quantity' | i18n }}</span>
+                  <input
+                    type="number"
+                    (input)="normalizeNumberInput($event)"
+                    min="1"
+                    step="1"
+                    [ngModel]="rule.minQuantity"
+                    (ngModelChange)="onQuantityRuleMinChange(rule, $event)"
+                    [disabled]="readOnly"
+                    />
+                </label>
+                <ng-container [ngTemplateOutlet]="pricingRuleAction" [ngTemplateOutletContext]="{ rule: rule, timeRule: false }" />
+              </div>
+              <button
+                type="button"
+                class="pricing-editor__rule-remove"
+                [disabled]="readOnly"
+                (click)="removeQuantityRule($index)"
+                [attr.aria-label]="'pricing.quantity.rule.remove.aria' | i18n"
+                >
+                <mat-icon>delete</mat-icon>
+              </button>
+            </article>
+          }
+        </div>
+        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addQuantityRule()">
+          <mat-icon>add</mat-icon>
+          <span>{{ 'pricing.quantity.rule.add' | i18n }}</span>
+        </button>
+      } @else {
+        <p class="pricing-editor__hint">{{ fields.quantityDisabledHint | i18n }}</p>
+      }
+    </section>
+  }
+
+  @if (sections.showDemandSection) {
+    <section class="pricing-editor__surface">
+      <div class="pricing-editor__section-head">
+        <span>{{ 'pricing.demand.rules' | i18n }}</span>
+        @if (!locked) {
+        <button
+          type="button"
+          class="pricing-editor__toggle"
+          [class.is-on]="workingPricing.demandRulesEnabled"
+          [disabled]="readOnly"
+          (click)="toggleDemandRulesEnabled()"
+          >
+          <mat-icon>{{ workingPricing.demandRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+          <span>{{ (workingPricing.demandRulesEnabled ? 'on' : 'off') | i18n }}</span>
+        </button>
+        }
+      </div>
+      @if (workingPricing.demandRulesEnabled) {
+        <div class="pricing-editor__rules">
+          @for (rule of workingPricing.demandRules; track rule.id || ('rule-' + $index)) {
+            <article class="pricing-editor__rule-card">
+              <div
+                class="pricing-editor__rule-grid"
+                [class.pricing-editor__rule-grid--slots]="resolvedConfig.allowSlotFeatures"
+              >
+                <div class="pricing-editor__field">
+                  <span>{{ 'if' | i18n }}</span>
+                  <div class="pricing-editor__select-shell">
+                    <mat-select [attr.aria-label]="'if' | i18n"
+                      [(ngModel)]="rule.operator"
+                      (ngModelChange)="emitPricing()"
+                      [disabled]="readOnly"
+                      [panelWidth]="null"
+                      disableOptionCentering
+                      panelClass="selector-options-panel profile-bottom-sheet-panel"
+                      >
+                      @for (option of demandOperatorChoices; track option.value) {
+                        <mat-option [value]="option.value">{{ 'pricing.capacity.filled' | i18n }} {{ option.label }}</mat-option>
+                      }
+                    </mat-select>
+                  </div>
+                </div>
+                <label class="pricing-editor__field">
+                  <span>{{ 'pricing.capacity.percent' | i18n }}</span>
+                  <input
+                    type="number"
+                    (input)="normalizeNumberInput($event)"
+                    min="0"
+                    max="100"
+                    step="1"
+                    [ngModel]="rule.capacityFilledPercent"
+                    (ngModelChange)="onDemandRuleThresholdChange(rule, $event)"
+                    [disabled]="readOnly"
+                    />
+                </label>
+                <ng-container [ngTemplateOutlet]="pricingRuleAction" [ngTemplateOutletContext]="{ rule: rule, timeRule: false }" />
+                @if (resolvedConfig.allowSlotFeatures) {
+                  <div class="pricing-editor__field">
+                    <span>{{ 'pricing.applies.to' | i18n }}</span>
+                    <app-menu-trigger
+                      [menuId]="demandMenus[$index].id"
+                      [title]="demandMenus[$index].title"
+                      [trigger]="demandMenus[$index].trigger"
+                      [items]="demandMenus[$index].items"
+                      [closeOnSelect]="false"
+                    ></app-menu-trigger>
+                  </div>
+                }
+              </div>
+              <button
+                type="button"
+                class="pricing-editor__rule-remove"
+                [disabled]="readOnly"
+                (click)="removeDemandRule($index)"
+                [attr.aria-label]="'pricing.demand.rule.remove.aria' | i18n"
+                >
+                <mat-icon>delete</mat-icon>
+              </button>
+            </article>
+          }
+        </div>
+        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addDemandRule()">
+          <mat-icon>add</mat-icon>
+          <span>{{ 'pricing.demand.rule.add' | i18n }}</span>
+        </button>
+      } @else {
+        <p class="pricing-editor__hint">{{ 'pricing.demand.disabled.hint' | i18n }}</p>
+      }
+    </section>
+  }
+
+  @if (sections.showTimeSection) {
+    <section class="pricing-editor__surface">
+      <div class="pricing-editor__section-head">
+        <span>{{ 'pricing.time.rules' | i18n }}</span>
+        @if (!locked) {
+        <button
+          type="button"
+          class="pricing-editor__toggle"
+          [class.is-on]="workingPricing.timeRulesEnabled"
+          [disabled]="readOnly"
+          (click)="toggleTimeRulesEnabled()"
+          >
+          <mat-icon>{{ workingPricing.timeRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+          <span>{{ (workingPricing.timeRulesEnabled ? 'on' : 'off') | i18n }}</span>
+        </button>
+        }
+      </div>
+      @if (workingPricing.timeRulesEnabled) {
+        <div class="pricing-editor__rules">
+          @for (rule of workingPricing.timeRules; track rule.id || ('rule-' + $index)) {
+            <article class="pricing-editor__rule-card">
+              <div
+                class="pricing-editor__rule-grid"
+                [class.pricing-editor__rule-grid--time]="rule.trigger !== 'specific_date'"
+                [class.pricing-editor__rule-grid--slots]="resolvedConfig.allowSlotFeatures"
+                [class.pricing-editor__rule-grid--time-date-desktop]="rule.trigger === 'specific_date'"
+              >
+                <div class="pricing-editor__field pricing-editor__field--time-trigger">
+                  <span>{{ 'if' | i18n }}</span>
+                  <div class="pricing-editor__select-shell">
+                    <mat-select [attr.aria-label]="'if' | i18n"
+                      [(ngModel)]="rule.trigger"
+                      (ngModelChange)="emitPricing()"
+                      [disabled]="readOnly"
+                      [panelWidth]="null"
+                      disableOptionCentering
+                      panelClass="selector-options-panel profile-bottom-sheet-panel"
+                      >
+                      @for (option of timeTriggerChoices; track option.value) {
+                        <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+                      }
+                    </mat-select>
+                  </div>
+                </div>
+                @if (rule.trigger === 'specific_date') {
+                  <label class="pricing-editor__field pricing-editor__field--span-full">
+                    <span>{{ 'date.range' | i18n }}</span>
+                    <mat-form-field appearance="outline" class="pricing-editor__date-range-field" subscriptSizing="dynamic">
+                      <mat-date-range-input [rangePicker]="timeRuleRangePicker">
+                        <input
+                          matStartDate
+                          [value]="timeRows[$index].start"
+                          (dateChange)="onTimeRuleRangeStartChange(rule, $event.value)"
+                          [disabled]="readOnly"
+                          [placeholder]="'start.date' | i18n"
+                          />
+                        <input
+                          matEndDate
+                          [value]="timeRows[$index].end"
+                          (dateChange)="onTimeRuleRangeEndChange(rule, $event.value)"
+                          [disabled]="readOnly"
+                          [placeholder]="'end.date' | i18n"
+                          />
+                      </mat-date-range-input>
+                      <mat-datepicker-toggle matSuffix [for]="timeRuleRangePicker"></mat-datepicker-toggle>
+                      <mat-date-range-picker #timeRuleRangePicker></mat-date-range-picker>
+                    </mat-form-field>
+                  </label>
+                } @else {
+                  <label class="pricing-editor__field pricing-editor__field--time-offset">
+                    <span>{{ 'offset' | i18n }}</span>
+                    <input
+                      type="number"
+                      (input)="normalizeNumberInput($event)"
+                      min="0"
+                      step="1"
+                      [ngModel]="rule.offsetValue ?? ''"
+                      (ngModelChange)="onTimeRuleOffsetChange(rule, $event)"
+                      [disabled]="readOnly"
+                      />
+                  </label>
+                }
+                <ng-container [ngTemplateOutlet]="pricingRuleAction" [ngTemplateOutletContext]="{ rule: rule, timeRule: true }" />
+                  @if (resolvedConfig.allowSlotFeatures) {
+                  <div class="pricing-editor__field">
+                    <span>{{ 'pricing.applies.to' | i18n }}</span>
+                    <app-menu-trigger
+                      [menuId]="timeRows[$index].menu.id"
+                      [title]="timeRows[$index].menu.title"
+                      [trigger]="timeRows[$index].menu.trigger"
+                      [items]="timeRows[$index].menu.items"
+                      [closeOnSelect]="false"
+                    ></app-menu-trigger>
+                  </div>
+                }
+              </div>
+              <button
+                type="button"
+                class="pricing-editor__rule-remove"
+                [disabled]="readOnly"
+                (click)="removeTimeRule($index)"
+                [attr.aria-label]="'pricing.time.rule.remove.aria' | i18n"
+                >
+                <mat-icon>delete</mat-icon>
+              </button>
+            </article>
+          }
+        </div>
+        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addTimeRule()">
+          <mat-icon>add</mat-icon>
+          <span>{{ 'pricing.time.rule.add' | i18n }}</span>
+        </button>
+      } @else {
+        <p class="pricing-editor__hint">{{ 'pricing.time.disabled.hint' | i18n }}</p>
+      }
+    </section>
+  }
+
+  @if (sections.showCancellationSection) {
+    <section class="pricing-editor__surface">
+      <div class="pricing-editor__section-head">
+        <span>{{ 'pricing.cancellation.title' | i18n }}</span>
+        @if (!locked) {
+        <button
+          type="button"
+          class="pricing-editor__toggle"
+          [class.is-on]="workingPricing.cancellationPolicy.enabled"
+          [disabled]="readOnly"
+          (click)="toggleCancellationPolicyEnabled()"
+          >
+          <mat-icon>{{ workingPricing.cancellationPolicy.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+          <span>{{ (workingPricing.cancellationPolicy.enabled ? 'on' : 'off') | i18n }}</span>
+        </button>
+        }
+      </div>
+      @if (workingPricing.cancellationPolicy.enabled) {
+        <div class="pricing-editor__rules">
+          @for (rule of workingPricing.cancellationPolicy.rules; track rule.id || ('rule-' + $index)) {
+            <article class="pricing-editor__rule-card">
+              <div class="pricing-editor__grid pricing-editor__grid--compact">
+                <div class="pricing-editor__field">
+                  <span>{{ 'pricing.notice.window' | i18n }}</span>
+                  <div class="pricing-editor__select-shell">
+                    <mat-select [attr.aria-label]="'pricing.notice.window' | i18n"
+                      [(ngModel)]="rule.offsetUnit"
+                      (ngModelChange)="emitPricing()"
+                      [disabled]="readOnly"
+                      [panelWidth]="null"
+                      disableOptionCentering
+                      panelClass="selector-options-panel profile-bottom-sheet-panel"
+                      >
+                      @for (option of cancellationUnitChoices; track option.value) {
+                        <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+                      }
+                    </mat-select>
+                  </div>
+                </div>
+                <label class="pricing-editor__field">
+                  <span>{{ 'value' | i18n }}</span>
+                  <input
+                    type="number"
+                    (input)="normalizeNumberInput($event)"
+                    min="0"
+                    step="1"
+                    [ngModel]="rule.offsetValue ?? ''"
+                    (ngModelChange)="onCancellationRuleOffsetChange(rule, $event)"
+                    [disabled]="readOnly"
+                    />
+                </label>
+                <div class="pricing-editor__field">
+                  <span>{{ 'refund' | i18n }}</span>
+                  <div class="pricing-editor__select-shell">
+                    <mat-select [attr.aria-label]="'refund' | i18n"
+                      [ngModel]="rule.refundKind"
+                      (ngModelChange)="onCancellationRuleRefundKindChange(rule, $event)"
+                      [disabled]="readOnly"
+                      [panelWidth]="null"
+                      disableOptionCentering
+                      panelClass="selector-options-panel profile-bottom-sheet-panel"
+                      >
+                      @for (option of cancellationRefundKindChoices; track option.value) {
+                        <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+                      }
+                    </mat-select>
+                  </div>
+                </div>
+                <label class="pricing-editor__field">
+                  <span>{{ 'pricing.refund.value' | i18n }}</span>
+                  @if (rule.refundKind === 'percent' || rule.refundKind === 'fixed_amount') {
+                    <input
+                      type="number"
+                      (input)="normalizeNumberInput($event)"
+                      min="0"
+                      [step]="rule.refundKind === 'percent' ? '1' : '0.01'"
+                      [ngModel]="rule.refundValue ?? ''"
+                      (ngModelChange)="onCancellationRuleRefundValueChange(rule, $event)"
+                      [disabled]="readOnly"
+                      />
+                  } @else {
+                    <input
+                      type="text"
+                      [value]="cancellationSuffixes[$index] | i18n"
+                      disabled
+                      />
+                  }
+                </label>
+              </div>
+              <button
+                type="button"
+                class="pricing-editor__rule-remove"
+                [disabled]="readOnly"
+                (click)="removeCancellationRule($index)"
+                [attr.aria-label]="'pricing.cancellation.rule.remove.aria' | i18n"
+                >
+                <mat-icon>delete</mat-icon>
+              </button>
+            </article>
+          }
+        </div>
+        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addCancellationRule()">
+          <mat-icon>add</mat-icon>
+          <span>{{ 'pricing.cancellation.rule.add' | i18n }}</span>
+        </button>
+      } @else {
+        <p class="pricing-editor__hint">{{ 'pricing.cancellation.disabled.hint' | i18n }}</p>
+      }
+    </section>
+  }
+
+  @if (sections.showSlotSection) {
+    <app-pricing-slot-panel
+      [enabled]="workingPricing.slotPricingEnabled"
+      (enabledChange)="onSlotPricingEnabledChange($event)"
+      [overrides]="workingPricing.slotOverrides"
+      (overridesChange)="onSlotOverridesChange($event)"
+      [slotCatalog]="resolvedConfig.slotCatalog"
+      [currency]="workingPricing.currency"
+      [readOnly]="readOnly"
+    ></app-pricing-slot-panel>
+  }
+
+  @if (sections.showAudienceSection) {
+    <section class="pricing-editor__surface">
+      <div class="pricing-editor__section-head">
+        <span>{{ 'pricing.audience.title' | i18n }}</span>
+        @if (!locked) {
+        <button
+          type="button"
+          class="pricing-editor__toggle"
+          [class.is-on]="workingPricing.audience.enabled"
+          [disabled]="readOnly"
+          (click)="toggleAudienceEnabled()"
+          >
+          <mat-icon>{{ workingPricing.audience.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+          <span>{{ (workingPricing.audience.enabled ? 'on' : 'off') | i18n }}</span>
+        </button>
+        }
+      </div>
+      @if (workingPricing.audience.enabled) {
+        <div class="pricing-editor__grid pricing-editor__grid--compact">
+          <label class="pricing-editor__field pricing-editor__field--money">
+            <span>{{ 'pricing.member.price' | i18n }}</span>
+            <div class="pricing-editor__money-field">
+              <input
+                type="number"
+                (input)="normalizeNumberInput($event)"
+                min="0"
+                step="0.01"
+                [ngModel]="workingPricing.audience.memberPrice ?? ''"
+                (ngModelChange)="onAudienceMoneyFieldChange('memberPrice', $event)"
+                [disabled]="readOnly"
+                />
+              <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
+            </div>
+          </label>
+
+          <label class="pricing-editor__field pricing-editor__field--money">
+            <span>{{ 'pricing.vip.price' | i18n }}</span>
+            <div class="pricing-editor__money-field">
+              <input
+                type="number"
+                (input)="normalizeNumberInput($event)"
+                min="0"
+                step="0.01"
+                [ngModel]="workingPricing.audience.vipPrice ?? ''"
+                (ngModelChange)="onAudienceMoneyFieldChange('vipPrice', $event)"
+                [disabled]="readOnly"
+                />
+              <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
+            </div>
+          </label>
+
+          <label class="pricing-editor__field">
+            <span>{{ 'pricing.invite.discount.percent' | i18n }}</span>
+            <input
+              type="number"
+              (input)="normalizeNumberInput($event)"
+              min="0"
+              max="100"
+              step="1"
+              [ngModel]="workingPricing.audience.inviteOnlyDiscountPercent ?? ''"
+              (ngModelChange)="onAudienceDiscountChange($event)"
+              [disabled]="readOnly"
+              />
+          </label>
+
+          <div class="pricing-editor__field">
+            <span>{{ 'pricing.sold.out.label' | i18n }}</span>
+            <div class="pricing-editor__select-shell">
+              <mat-select [attr.aria-label]="'pricing.sold.out.label' | i18n"
+                [(ngModel)]="workingPricing.audience.soldOutLabel"
+                (ngModelChange)="onStringFieldChange()"
+                [disabled]="readOnly"
+                [panelWidth]="null"
+                disableOptionCentering
+                panelClass="selector-options-panel profile-bottom-sheet-panel"
+                >
+                @for (option of soldOutLabelOptions; track option) {
+                  <mat-option [value]="option">{{ option }}</mat-option>
+                }
+              </mat-select>
+            </div>
+          </div>
+        </div>
+
+        <div class="pricing-editor__promo-list">
+          @for (promo of workingPricing.audience.promoCodes; track promo.id || ('rule-' + $index)) {
+            <article class="pricing-editor__promo-card">
+              <label class="pricing-editor__field">
+                <span>{{ 'pricing.promo.code' | i18n }}</span>
+                <input
+                  type="text"
+                  [ngModel]="promo.code"
+                  (ngModelChange)="onPromoCodeTextChange(promo, $event)"
+                  [disabled]="readOnly"
+                  [attr.placeholder]="'pricing.discount.code.placeholder' | i18n"
+                  />
+              </label>
+              <div class="pricing-editor__field">
+                <span>{{ 'pricing.effect' | i18n }}</span>
+                <div class="pricing-editor__select-shell">
+                  <mat-select [attr.aria-label]="'pricing.effect' | i18n"
+                    [(ngModel)]="promo.action.kind"
+                    (ngModelChange)="emitPricing()"
+                    [disabled]="readOnly"
+                    [panelWidth]="null"
+                    disableOptionCentering
+                    panelClass="selector-options-panel profile-bottom-sheet-panel"
+                    >
+                    @for (option of actionKindChoices; track option.value) {
+                      <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+                    }
+                  </mat-select>
+                </div>
+              </div>
+              <label class="pricing-editor__field">
+                <span>{{ 'value' | i18n }}</span>
+                <input
+                  type="number"
+                  (input)="normalizeNumberInput($event)"
+                  min="0"
+                  step="0.01"
+                  [ngModel]="promo.action.value"
+                  (ngModelChange)="onPromoCodeActionValueChange(promo, $event)"
+                  [disabled]="readOnly"
+                  />
+              </label>
+              <button
+                type="button"
+                class="pricing-editor__rule-remove"
+                [disabled]="readOnly"
+                (click)="removePromoCode($index)"
+                [attr.aria-label]="'pricing.promo.remove.aria' | i18n"
+                >
+                <mat-icon>delete</mat-icon>
+              </button>
+            </article>
+          }
+        </div>
+        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addPromoCode()">
+          <mat-icon>add</mat-icon>
+          <span>{{ 'pricing.promo.add' | i18n }}</span>
+        </button>
+      } @else {
+        <p class="pricing-editor__hint">{{ 'pricing.audience.disabled.hint' | i18n }}</p>
+      }
+    </section>
+  }
+</ng-template>
+
+<app-menu-outlet
+  [items]="activeScopeItems()"
+  (itemSelect)="onRuleScopeMenuSelect($event)"
+></app-menu-outlet>
+
+<ng-template #pricingPreviewCards>
+  <div class="pricing-editor__preview-card">
+    <div class="pricing-editor__preview-head">
+      <span>{{ 'event.editor.pricing.current.review' | i18n }}</span>
+      <mat-icon>query_stats</mat-icon>
+    </div>
+    @if (runtime; as runtimePreview) {
+      <div data-guide-field="pricing-breakdown" class="pricing-editor__preview-line">
+        <span>{{ runtimePreview.baseLabel }}</span>
+        <strong>{{ runtimePreview.baseAmount }}</strong>
+      </div>
+      @for (row of runtimePreview.adjustments; track row.id) {
+        <div data-guide-field="pricing-breakdown" class="pricing-editor__preview-line">
+          <span>{{ row.label }}</span>
+          @if (row.amountLabel) {
+            <strong [class.positive]="row.amount > 0" [class.negative]="row.amount < 0">
+              {{ row.amountLabel }}
+            </strong>
+          }
+        </div>
+      }
+      @if (runtimePreview.rows.length === 0 && runtimePreview.emptyLabel) {
+        <p class="pricing-editor__preview-note">{{ runtimePreview.emptyLabel }}</p>
+      }
+      @if (runtimePreview.billing; as billingExplanation) {
+        <p class="pricing-editor__preview-note pricing-editor__preview-note--billing">
+          {{ billingExplanation }}
+        </p>
+      }
+      <div data-guide-field="pricing-total" class="pricing-editor__preview-total">
+        <span>{{ 'event.editor.pricing.final.price' | i18n }}</span>
+        <strong>{{ runtimePreview.total }}</strong>
+      </div>
+    } @else {
+      <ng-container [ngTemplateOutlet]="pricingCalculatedPreview" [ngTemplateOutletContext]="{ baseLabel: fields.pricingBaseSummaryLabel }" />
+    }
+  </div>
+</ng-template>
+
+<ng-template #pricingWizardPreviewCard>
+      <div class="pricing-editor__preview-card">
+        <div class="pricing-editor__preview-head">
+          <span>{{ 'event.editor.pricing.current.review' | i18n }}</span>
+          <mat-icon>query_stats</mat-icon>
+        </div>
+        <ng-container [ngTemplateOutlet]="pricingCalculatedPreview" [ngTemplateOutletContext]="{ baseLabel: 'pricing.base' }" />
+      </div>
+    </ng-template>
+
+<ng-template #pricingCalculatedPreview let-baseLabel="baseLabel">
+      <div data-guide-field="pricing-breakdown" class="pricing-editor__preview-line">
+        <span>{{ baseLabel | i18n }}</span>
+        <strong>{{ currentPreview.basePrice }}</strong>
+      </div>
+      @if (currentPreview.quantityDelta !== 0) {
+        <div data-guide-field="pricing-breakdown" class="pricing-editor__preview-line">
+          <span>{{ currentPreview.quantityLabel || ('pricing.quantity.title' | i18n) }}</span>
+          <strong [class.positive]="currentPreview.quantityDelta > 0" [class.negative]="currentPreview.quantityDelta < 0">
+            {{ currentPreview.quantityAmount }}
+          </strong>
+        </div>
+      }
+      @if (currentPreview.demandDelta !== 0) {
+        <div data-guide-field="pricing-breakdown" class="pricing-editor__preview-line">
+          <span>{{ 'pricing.demand.adjustment' | i18n }}</span>
+          <strong [class.positive]="currentPreview.demandDelta > 0" [class.negative]="currentPreview.demandDelta < 0">
+            {{ currentPreview.demandAmount }}
+          </strong>
+        </div>
+      }
+      @if (currentPreview.timeDelta !== 0) {
+        <div data-guide-field="pricing-breakdown" class="pricing-editor__preview-line">
+          <span>{{ 'pricing.time.adjustment' | i18n }}</span>
+          <strong [class.positive]="currentPreview.timeDelta > 0" [class.negative]="currentPreview.timeDelta < 0">
+            {{ currentPreview.timeAmount }}
+          </strong>
+        </div>
+      }
+      <div class="pricing-editor__preview-details">
+        @for (item of summary; track item.id) {
+          <article class="pricing-editor__preview-detail">
+            <span>
+              <strong>{{ item.label | i18n }}</strong>
+              @if (item.detail) {
+                <em>{{ item.detail | i18n }}</em>
+              }
+            </span>
+            <strong>{{ item.value | i18n }}</strong>
+          </article>
+        }
+      </div>
+      <div data-guide-field="pricing-total" class="pricing-editor__preview-total">
+        <span>{{ 'event.editor.pricing.final.price' | i18n }}</span>
+        <strong>{{ currentPreview.finalPrice }}</strong>
+      </div>
+</ng-template>
+
+<ng-template #pricingRuleAction let-rule="rule" let-timeRule="timeRule">
+                <div class="pricing-editor__field" [class.pricing-editor__field--time-action]="timeRule">
+                  <span>{{ 'then' | i18n }}</span>
+                  <div class="pricing-editor__select-shell">
+                    <mat-select [attr.aria-label]="'then' | i18n"
+                      [(ngModel)]="rule.action.kind"
+                      (ngModelChange)="emitPricing()"
+                      [disabled]="readOnly"
+                      [panelWidth]="null"
+                      disableOptionCentering
+                      panelClass="selector-options-panel profile-bottom-sheet-panel"
+                      >
+                      @for (option of actionKindChoices; track option.value) {
+                        <mat-option [value]="option.value">{{ option.label | i18n }}</mat-option>
+                      }
+                    </mat-select>
+                  </div>
+                </div>
+                <label class="pricing-editor__field" [class.pricing-editor__field--time-value]="timeRule">
+                  <span>{{ 'value' | i18n }}</span>
+                  <input
+                    type="number"
+                    (input)="normalizeNumberInput($event)"
+                    min="0"
+                    step="0.01"
+                    [ngModel]="rule.action.value"
+                    (ngModelChange)="onRuleActionValueChange(rule, $event)"
+                    [disabled]="readOnly"
+                    />
+                </label>
+</ng-template>

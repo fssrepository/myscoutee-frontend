@@ -1,0 +1,7 @@
+<app-popup [model]="model" [zIndex]="popup === 'report-user' ? 3900 : 2400">
+  @if (popup === 'feedback') {
+    <app-profile-feedback-popup></app-profile-feedback-popup>
+  } @else {
+    <app-profile-report-user-popup></app-profile-report-user-popup>
+  }
+</app-popup>

@@ -18,14 +18,69 @@ server accounts, provider connections and shared persistent data.
 > [Lorem Picsum](https://picsum.photos/) and [Random User](https://randomuser.me/documentation).
 > Local and server demos use generated WebP images served from MinIO.
 
-The automatic frontend CI build runs `npm run build:github`. Its optional manual
+The Pages build runs `npm --prefix angular run build:github`. Its optional manual
 `deploy:github` job commits the generated `docs/` files to the permanent
 `gh-pages` branch. GitHub Pages publishes that branch's `/docs` folder.
 Generated files, including local font binaries from
-`@fssrepository/myscoutee-components@1.5.0`, are ignored on `master`.
+`@fssrepository/myscoutee-components`, are ignored on `master`.
 The site uses `/myscoutee-frontend/`, including deep-link redirects.
 
 ---
+
+## Independent frontend build
+
+Run `make web` in this directory to build the selected web application.
+`FRONTEND_FRAMEWORK` defaults to `angular` when unset or empty. The same
+selection applies to Compose, GitHub Actions and GitLab CI. This checkout
+ships Angular only. Selecting a missing implementation fails before npm runs.
+
+Use `make android` or `make huawei` to build and verify a local debug APK.
+Use `make ios` to prepare an Xcode project with the same web assets and
+the app's 1024 px `mobile/ios/AppIcon.png` when the web build has no icon
+of that size. The default release still targets web and Android.
+
+Run these commands from the frontend root with registry access, Node from
+`angular/.nvmrc` and an Android SDK. The first two commands build web alone.
+The APK embeds the same `angular/prod` output. No server checkout is needed.
+
+```sh
+npm --prefix angular ci
+npm --prefix angular run build:prod
+npm --prefix mobile ci
+npm --prefix mobile run android -- testProdDebugUnitTest assembleProdDebug
+npm --prefix mobile run verify:apk -- android/app/build/outputs/apk/prod/debug/app-prod-debug.apk
+```
+
+Set `MYSCOUTEE_VERSION` once for both builds. Keep platform settings and
+native extensions in `mobile/<platform>/`. Set the application's own origins
+in `mobile/android/.env.*`. Never distribute a debug build.
+
+The web and Android release share a version. The GitHub Actions repository
+variable and GitLab CI/CD variable `ANDROID_SIGN` default to `false`.
+This produces `frontend-<version>-android-unsigned.apk` without signing
+credentials. Sign it locally before installing it or offering it as an update.
+GitHub uses the variable on version tag pushes. Branch checks stay unsigned.
+For a trusted signing runner, set `ANDROID_SIGN=true` and supply
+`ANDROID_KEYSTORE_BASE64` and `ANDROID_PROPERTIES_BASE64` as secrets.
+The properties must point to `app/release.keystore`. Missing required
+inputs fail a signed build.
+
+The optional CI secret `ANDROID_GOOGLE_SERVICES_BASE64` supplies the Firebase
+client configuration independently of signing. GitHub only passes it on a
+version tag push. Use the Android app's own `google-services.json`. Its client
+identifiers are visible in the APK. Keep server credentials off the device.
+
+For a local signed build, place the application's own ignored files in
+`mobile/android/` and run the following after building web.
+
+```sh
+ANDROID_SIGN=true npm --prefix mobile run android -- assembleProdRelease
+npm --prefix mobile run verify:apk -- android/app/build/outputs/apk/prod/release/app-prod-release.apk
+```
+
+Native Firebase needs `mobile/android/app/google-services.json` at build
+time. If CI omits it, use a local build with that file.
+Signing the generic CI APK afterwards cannot add native Firebase support.
 
 ## 📥 Downloads
 

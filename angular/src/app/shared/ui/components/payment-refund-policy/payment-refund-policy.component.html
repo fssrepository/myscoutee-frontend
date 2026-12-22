@@ -1,0 +1,14 @@
+<section class="refund-policy">
+  <header><mat-icon>currency_exchange</mat-icon><h3>{{ 'asset.borrow.cancellation.title' | i18n }}</h3></header>
+  @if (unavailable) {
+    <p>{{ 'payment.summary.error.open' | i18n }}</p>
+  } @else {
+    <div class="refund-policy__row">
+      <div><strong>{{ 'asset.borrow.current.reimbursement' | i18n }}</strong><p>{{ current.note }}</p></div>
+      <strong>{{ current.amount }}</strong>
+    </div>
+    @for (rule of rows; track rule.id) {
+      <div class="refund-policy__row"><span>{{ rule.window }}</span><strong>{{ rule.refund }}</strong></div>
+    }
+  }
+</section>

@@ -1,0 +1,9 @@
+@if (singleRow) {
+  <single-row
+    [row]="singleRow"
+    [clickable]="true"
+    (rowClick)="rowClick.emit($event)"
+    [sharedMenuContext]="{ menu: 'activity-chat', sourceItem }"
+    (menuRequest)="menuRequest.emit($event)"
+  ></single-row>
+}

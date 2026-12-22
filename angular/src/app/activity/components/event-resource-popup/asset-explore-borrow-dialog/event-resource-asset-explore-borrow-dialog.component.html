@@ -1,0 +1,161 @@
+@if (display(); as vm) {
+  @let dialog = vm.dialog;
+  <app-popup [model]="vm.popup" [zIndex]="zIndex()">
+    <div class="asset-explore-borrow-content">
+      <section class="experience-form-panel subevent-form-panel subevent-group-form-panel asset-explore-borrow-panel">
+        <div class="asset-explore-borrow-form">
+          @if (!dialog.paymentStep) {
+            <app-date-input
+              class="asset-explore-borrow-date-range-input"
+              [model]="borrowDateRangeInputModel()"
+              [ngModel]="dialog.dateRange"
+              (ngModelChange)="changeDateInputRange($event)"
+            ></app-date-input>
+            <label class="asset-explore-borrow-quantity-field">
+              <span>{{ 'quantity' | i18n }}</span>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                [max]="dialog.availableQuantity"
+                [ngModel]="dialog.quantity"
+                (ngModelChange)="changeQuantity($event)"
+                (blur)="blurQuantity($any($event.target).value)"
+              />
+            </label>
+          }
+
+          @if (!dialog.paymentStep) {
+            <p class="asset-explore-borrow-availability">
+              {{ vm.available }}
+            </p>
+          }
+
+          <section class="asset-explore-borrow-review-card">
+            <div class="asset-explore-borrow-review-card__head">
+              <div>
+                <h4>{{ 'asset.borrow.summary' | i18n }}</h4>
+                <span>{{ dialog.timeframe }}</span>
+              </div>
+              <strong>{{ dialog.totalAmount > 0 ? vm.amount : ('included' | i18n) }}</strong>
+            </div>
+            <div class="asset-explore-borrow-review-card__list">
+              @for (item of vm.lines; track item.id) {
+                <article class="asset-explore-borrow-review-card__item">
+                  <div>
+                    <strong>{{ item.label }}</strong>
+                    <span>{{ item.detail }}</span>
+                  </div>
+                  <strong>{{ item.amount > 0 ? item.amountLabel : ('included' | i18n) }}</strong>
+                </article>
+              }
+            </div>
+          </section>
+
+          @if (dialog.totalAmount > 0) {
+            <app-payment-refund-policy
+              [policy]="dialog.cancellationPolicy"
+              [bookingStartAtIso]="dialog.bookingStartAtIso"
+              [totalAmount]="dialog.totalAmount"
+              [currency]="dialog.currency"
+            ></app-payment-refund-policy>
+          }
+
+          @if (!dialog.paymentStep && dialog.policies.length > 0) {
+            <section class="asset-explore-borrow-review-card">
+              <div class="asset-explore-borrow-review-card__head">
+                <div>
+                  <h4>{{ 'asset.borrow.policies' | i18n }}</h4>
+                  <span>{{ 'asset.borrow.policies.review' | i18n }}</span>
+                </div>
+              </div>
+              <app-asset-policy-list [policies]="dialog.policies" [acceptedPolicyIds]="dialog.acceptedPolicyIds" (policyToggled)="togglePolicy($event)" />
+            </section>
+          }
+
+          @if (dialog.payable && !dialog.paymentStep) {
+            <section class="asset-explore-borrow-review-card asset-explore-borrow-review-card--payment">
+              <div class="asset-explore-borrow-review-card__head">
+                <div>
+                  <h4>{{ 'asset.borrow.request.title' | i18n }}</h4>
+                  <span>{{ 'asset.borrow.request.payment.after.hold' | i18n }}</span>
+                </div>
+                <strong>{{ vm.amount }}</strong>
+              </div>
+              <div class="asset-explore-borrow-payment-summary">
+                <article>
+                  <span>{{ 'asset.borrow.amount.due' | i18n }}</span>
+                  <strong>{{ vm.amount }}</strong>
+                </article>
+                <article>
+                  <span>{{ 'asset.borrow.next.step' | i18n }}</span>
+                  <strong>{{ 'payment' | i18n }}</strong>
+                </article>
+              </div>
+              <p class="asset-explore-borrow-payment-note">
+                {{ 'asset.borrow.request.payment.note' | i18n }}
+              </p>
+            </section>
+          }
+
+          @if (dialog.payable && dialog.paymentStep) {
+            <section class="asset-explore-borrow-review-card asset-explore-borrow-review-card--payment">
+              <div class="asset-explore-borrow-review-card__head">
+                <div>
+                  <h4>{{ 'payment' | i18n }}</h4>
+                  <span>{{ 'asset.borrow.payment.subtitle' | i18n }}</span>
+                </div>
+                <strong>{{ 'asset.borrow.payment.demo' | i18n }}</strong>
+              </div>
+              <div class="asset-explore-borrow-payment-summary">
+                <article>
+                  <span>{{ 'asset.borrow.amount.due' | i18n }}</span>
+                  <strong>{{ vm.amount }}</strong>
+                </article>
+                <article>
+                  <span>{{ 'event.editor.payment.status' | i18n }}</span>
+                  <strong>{{ 'asset.borrow.payment.ready' | i18n }}</strong>
+                </article>
+              </div>
+              <p class="asset-explore-borrow-payment-note">
+                {{ 'asset.borrow.payment.locked.note' | i18n }}
+              </p>
+              <div class="asset-explore-borrow-payment-grid">
+                <label>
+                  <span>{{ 'event.editor.payment.card.number' | i18n }}</span>
+                  <input type="text" value="4242 4242 4242 4242" disabled />
+                </label>
+                <label>
+                  <span>{{ 'event.editor.payment.card.name' | i18n }}</span>
+                  <input type="text" value="Demo User" disabled />
+                </label>
+                <label>
+                  <span>{{ 'event.editor.payment.card.expiry' | i18n }}</span>
+                  <input type="text" value="12 / 30" disabled />
+                </label>
+                <label>
+                  <span>{{ 'event.editor.payment.card.cvc' | i18n }}</span>
+                  <input type="text" value="123" disabled />
+                </label>
+              </div>
+            </section>
+          }
+
+          @if (dialog.error) {
+            <p class="subevent-resource-editor-error">{{ dialog.error }}</p>
+          }
+
+          <div class="asset-explore-borrow-actions">
+            <app-menu
+              class="asset-explore-borrow-action-menu"
+              kind="inline"
+              layout="row"
+              [items]="vm.actions"
+              (itemSelect)="onBorrowActionMenuSelect($event)"
+            ></app-menu>
+          </div>
+        </div>
+      </section>
+    </div>
+  </app-popup>
+}

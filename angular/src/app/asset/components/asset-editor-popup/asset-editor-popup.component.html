@@ -1,0 +1,87 @@
+@if (assetStore.showAssetForm()) {
+  <app-popup [model]="assetEditorPopupModel()" [zIndex]="assetEditorPopupZIndex()">
+    @if (isLoading) {
+      <div class="popup-loading-overlay" aria-busy="true">
+        <app-indicator
+          kind="load-ring"
+          state="loading"
+        ></app-indicator>
+      </div>
+    } @else {
+      @let checkout = assetCheckout();
+      <div class="asset-editor-popup-body" data-guide-field="asset-form" [class.asset-editor-popup-body--checkout]="checkout">
+        @if (checkout?.phase === 'payment') {
+          <div class="asset-editor-checkout-payment-stack">
+            <app-event-basket-input
+              data-guide-field="asset-checkout-basket"
+              [config]="checkoutPaymentBasketConfig"
+              [contextTitle]="checkoutPaymentContextTitle()"
+              [contextMeta]="checkoutPaymentContextMeta()"
+              [contextDetail]="checkoutPaymentTimeframe()"
+              [items]="checkoutPaymentBasketItems()"
+              [pricingSummaryRows]="checkoutPaymentPricingRows()"
+              [totalAmount]="checkoutPaymentTotal()"
+              [currency]="checkoutPaymentCurrency()"
+              tone="payment"
+            ></app-event-basket-input>
+            <app-event-payment-input
+              data-guide-field="asset-checkout-payment"
+              [config]="checkoutPaymentInputConfig"
+              [totalAmount]="checkoutPaymentTotal()"
+              [currency]="checkoutPaymentCurrency()"
+              tone="payment"
+              [provider]="checkout?.paymentProvider ?? ''"
+              [providerLabel]="checkout?.paymentProviderLabel ?? ''"
+              [statusLabel]="checkout?.paymentStatusLabel ?? ''"
+              [statusTone]="checkout?.paymentStatusTone ?? 'neutral'"
+              [note]="checkout?.paymentNote ?? ''"
+              [paymentMethod]="checkout?.paymentMethod ?? null"
+              [paymentMethodSelectionDisabled]="checkout?.busy === true"
+              [paymentMethodReadOnly]="checkout?.mode === 'payment-summary'"
+              (paymentMethodChange)="onCheckoutPaymentMethodChange($event)"
+            ></app-event-payment-input>
+          </div>
+        } @else {
+          <app-form-flow
+            class="asset-editor-flow"
+            data-guide-field="asset-flow"
+            [class.is-saving]="isSavePending"
+            [model]="assetEditorFlowModel()"
+            [(ngModel)]="assetEditorFlowBinding"
+            [disabled]="isLoading || isSavePending"
+            [saving]="isSavePending"
+          ></app-form-flow>
+        }
+
+        @if (checkout) {
+          @if (checkoutPaymentTotal() > 0) {
+            <app-payment-refund-policy
+              data-guide-field="asset-checkout-refund-policy"
+              [policy]="checkout.cancellationPolicy ?? null"
+              [bookingStartAtIso]="checkout.dateRange.startAt"
+              [totalAmount]="checkoutPaymentTotal()"
+              [currency]="checkoutPaymentCurrency()"
+              [preview]="checkout.refundPreview ?? null"
+              [unavailable]="checkout.refundPolicyUnavailable === true"
+            ></app-payment-refund-policy>
+          }
+        }
+
+        @if (checkout?.error; as checkoutError) {
+          <p class="asset-editor-checkout-error">{{ checkoutError }}</p>
+        }
+      </div>
+
+      @if (checkoutFooterItems().length > 0) {
+        <div class="asset-editor-checkout-footer" data-guide-field="asset-checkout-actions">
+          <app-menu
+            kind="inline"
+            layout="row"
+            [items]="checkoutFooterItems()"
+            (itemSelect)="onCheckoutFooterItemSelect($event)"
+          ></app-menu>
+        </div>
+      }
+    }
+  </app-popup>
+}

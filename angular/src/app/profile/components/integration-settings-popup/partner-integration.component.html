@@ -1,0 +1,72 @@
+<app-integration-settings-popup [adminMode]="adminMode" [roleReadOnly]="roleReadOnly"
+  [heading]="heading()" (closed)="closed.emit()">
+  <ng-container integrationOverview>
+    @if (settings(); as config) {
+      @if (adminMode) {
+        <app-menu class="integration-client-download" kind="inline" layout="row"
+          [model]="actionMenuModel" [items]="clientDownloadActions"></app-menu>
+      }
+      @if (!adminMode) {
+      <section class="integration-settings-section" data-guide-field="affiliate-link">
+        <div class="integration-section-heading">
+          <h3>{{ 'affiliate.personal.link' | i18n }}</h3>
+          <span class="integration-count-badge"
+            [attr.title]="'affiliate.registered' | i18n"
+            [attr.aria-label]="('affiliate.registered' | i18n) + ': ' + config.affiliate.registered"
+          >{{ config.affiliate.registered }}</span>
+        </div>
+        <app-copy-link [value]="affiliateUrl()"></app-copy-link>
+      </section>
+      }
+    }
+  </ng-container>
+  <ng-container integrationCount>
+    @if (settings(); as config) {
+      @if (!adminMode) { <span class="integration-count-badge"
+        [attr.title]="'affiliate.clients.ratio' | i18n"
+        [attr.aria-label]="('affiliate.clients.ratio' | i18n) + ': ' + config.participants.registered + ' / ' + config.participants.imported"
+      >{{ config.participants.registered }} / {{ config.participants.imported }}</span> }
+    }
+  </ng-container>
+  <div integrationHelp class="integration-help-body">
+    @if (!adminMode && !roleReadOnly) {
+      <h3>{{ 'affiliate.personal.link' | i18n }}</h3>
+      <ul><li>{{ 'affiliate.help' | i18n }}</li><li>{{ 'affiliate.help.participants' | i18n }}</li></ul>
+    }
+  </div>
+  <section integrationHelpFeatures class="integration-help-body" data-guide-field="integration-help-events">
+    <h3>{{ 'mcp.events.title' | i18n }}</h3>
+    <p>{{ 'mcp.events.help' | i18n }}</p>
+    <p>{{ 'mcp.events.availability' | i18n }}</p>
+  </section>
+  <div integrationDocumentation class="integration-help-body">
+    <a
+      [href]="integrationDocumentationUrl"
+      target="_blank"
+      rel="noopener noreferrer"
+    >{{ 'integration.help.open.documentation' | i18n }}</a>
+  </div>
+</app-integration-settings-popup>
+
+@if (!adminMode && revenueOpen()) {
+  <app-popup [model]="revenuePopupModel()" [zIndex]="2510">
+    <section class="integration-settings-section affiliate-revenue-summary">
+      <dl>
+        <div data-guide-field="revenue-purchases"><dt>{{ 'affiliate.revenue.purchases' | i18n }}</dt><dd>{{ revenue().purchases }}</dd></div>
+        <div data-guide-field="revenue-bookings"><dt>{{ 'affiliate.revenue.bookings' | i18n }}</dt><dd>{{ revenue().eventBookings }}</dd></div>
+        @if (revenue().euroSummary; as eur) {
+          @if (eur.missingRates === 0) {
+            <div data-guide-field="revenue-gross"><dt>{{ 'affiliate.revenue.gross' | i18n }}</dt><dd>{{ eur.gross | number:'1.2-2' }} {{ eur.currency }}</dd></div>
+            <div data-guide-field="revenue-refunds"><dt>{{ 'affiliate.revenue.refunds' | i18n }}</dt><dd>{{ eur.refunded | number:'1.2-2' }} {{ eur.currency }}</dd></div>
+            <div class="affiliate-revenue-net" data-guide-field="revenue-net"><dt>{{ 'affiliate.revenue.net' | i18n }}</dt><dd>{{ eur.net | number:'1.2-2' }} {{ eur.currency }}</dd></div>
+          } @else { <p role="status">{{ 'payment.euro.pending' | i18n }}</p> }
+        } @else { <p role="status">{{ 'payment.euro.pending' | i18n }}</p> }
+      </dl>
+      <small data-guide-field="revenue-commission">{{ 'affiliate.revenue.commission.pending' | i18n }}</small>
+    </section>
+  </app-popup>
+}
+
+@if (currencyPickerOpen() && revenue().euroSummary) {
+  <app-summary-currency-popup [summary]="revenue().euroSummary!" (closed)="currencyPickerOpen.set(false)"></app-summary-currency-popup>
+}

@@ -1,0 +1,10 @@
+@if (popup; as editor) {
+  <app-popup guideContext="policies.editor" [model]="header" [zIndex]="editor.zIndex">
+    <app-form-flow
+      [model]="form"
+      [ngModel]="draftValue"
+      (ngModelChange)="updateDraft($event)"
+      [disabled]="editor.readOnly"
+    ></app-form-flow>
+  </app-popup>
+}

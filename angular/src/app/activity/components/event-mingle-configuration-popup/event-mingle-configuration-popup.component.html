@@ -1,0 +1,55 @@
+@if (open()) {
+  <app-popup [model]="popupModel()" [zIndex]="4650">
+    <section class="mingle-configuration">
+      <p class="mingle-configuration__intro">
+        {{ 'event.editor.mingle.description' | i18n }}
+      </p>
+
+      <div class="mingle-configuration__grid">
+        @for (field of numberRows(); track field.key) {
+          <label class="mingle-configuration__field" [class.mingle-configuration__field--wide]="field.wide" [attr.data-guide-field]="'mingle-' + field.key">
+            <span class="mingle-configuration__label">
+              <mat-icon>{{ field.icon }}</mat-icon>
+              <span>{{ field.label | i18n }}</span>
+            </span>
+            <span class="mingle-configuration__number">
+              <input
+                type="number"
+                [min]="field.minimum"
+                [max]="field.max"
+                [step]="field.step"
+                [value]="draft()[field.key]"
+                [disabled]="field.disabled"
+                [attr.aria-label]="field.label | i18n"
+                (change)="updateNumber(field.key, $event)"
+              />
+              @if (field.suffix) {
+                <span>{{ field.suffix | i18n }}</span>
+              }
+            </span>
+            @if (field.hint) {
+              <small>{{ field.hint | i18n }}</small>
+            }
+          </label>
+        }
+      </div>
+
+      <label class="mingle-configuration__constraint" [class.is-disabled]="genderDisabled()" data-guide-field="mingle-require-gender-balance">
+        <input
+          type="checkbox"
+          [checked]="draft().requireGenderBalance"
+          [disabled]="genderDisabled()"
+          [attr.aria-label]="'event.editor.mingle.require.gender.balance' | i18n"
+          (change)="updateGenderBalance($event)"
+        />
+        <span class="mingle-configuration__constraint-copy">
+          <span class="mingle-configuration__label">
+            <mat-icon>balance</mat-icon>
+            <span>{{ 'event.editor.mingle.require.gender.balance' | i18n }}</span>
+          </span>
+          <small>{{ 'event.editor.mingle.require.gender.balance.hint' | i18n }}</small>
+        </span>
+      </label>
+    </section>
+  </app-popup>
+}

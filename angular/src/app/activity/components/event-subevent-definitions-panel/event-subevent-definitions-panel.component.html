@@ -1,0 +1,116 @@
+@if (shouldShowPanel()) {
+<section class="subevent-definition-panel">
+  <header class="subevent-definition-panel__header">
+    <div class="subevent-definition-panel__title">
+      <mat-icon>{{ mode === 'Mingle' ? 'table_restaurant' : 'inventory_2' }}</mat-icon>
+      <div>
+        <h3>{{ 'event.editor.subevents.title' | i18n }}</h3>
+        <p>{{ panelSubtitle() | i18n }}</p>
+      </div>
+    </div>
+    <div class="subevent-definition-panel__toggle-wrap">
+      @if (showEnableToggle && canEdit()) {
+      <button type="button" data-guide-field="event-stages-enabled" class="subevent-definition-panel__toggle" [class.is-on]="enabled()"
+        [disabled]="!canEdit()" (click)="toggleSubEventsEnabled($event)" [attr.aria-label]="'event.editor.subevents.toggle.aria' | i18n">
+        <mat-icon>{{ enabled() ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+        <span>{{ (enabled() ? 'on' : 'off') | i18n }}</span>
+      </button>
+      }
+    </div>
+    <div class="subevent-definition-panel__actions">
+      @if (enabled()) {
+      @if (modeControl === 'badge') {
+      <app-menu
+        data-guide-field="event-mode-locked" class="subevent-definition-panel__mode-menu subevent-definition-panel__mode-menu--badge"
+        kind="select"
+        [trigger]="modeBadgeTrigger()"
+        [items]="[]"
+      ></app-menu>
+      } @else {
+      <app-menu
+        data-guide-control="event-mode" class="subevent-definition-panel__mode-menu"
+        kind="select"
+        [trigger]="modeMenuTrigger()"
+        [items]="modeMenuItems()"
+        (itemSelect)="onModeMenuSelect($event)"
+      ></app-menu>
+      }
+      <app-menu
+        data-guide-control="event-stage-view" class="subevent-definition-panel__view-menu"
+        kind="select"
+        [trigger]="viewMenuTrigger()"
+        [items]="viewMenuItems()"
+        (itemSelect)="onViewMenuSelect($event)"
+      ></app-menu>
+      @if ((mode === 'Mingle' && enabled()) || (mode !== 'Mingle' && canConfigureDefinitions())) {
+      <app-menu
+        data-guide-field="event-stage-add" class="subevent-definition-panel__add-menu"
+        kind="inline"
+        [items]="addMenuItems()"
+        (itemSelect)="onAddMenuSelect($event)"
+      ></app-menu>
+      }
+      }
+    </div>
+  </header>
+
+  @if (enabled()) {
+  <app-smart-list
+    class="subevent-definition-panel__list"
+    [config]="smartListConfig"
+    [loadPage]="loadDefinitionsPage"
+    [itemTemplate]="definitionView === 'timeline' ? definitionTimelineTemplate : definitionTemplate"
+    [query]="smartListQuery"
+    (menuItemSelect)="onDefinitionMenuSelect($event)"
+  ></app-smart-list>
+
+  <ng-template #definitionTemplate let-openMenu="openMenu" let-definition>
+    @if (listCards().get(definition.id); as row) {
+      <app-info-card
+        [card]="row.card"
+        (menuRequest)="openMenu($event)"
+        [sharedMenuContext]="row.context"
+        (menuAction)="onCardMenuAction(definition, $event)"
+      ></app-info-card>
+    }
+  </ng-template>
+
+  <ng-template #definitionTimelineTemplate let-definition>
+    @if (timelineCards()[definition.id]; as card) {
+      <app-text-card
+        data-guide-field="event-stage-summary" class="subevent-definition-panel__timeline-card"
+        [title]="definition.name"
+        [detail]="definition.description || ''"
+        [icon]="card.icon"
+        [tone]="card.tone"
+        [accentHue]="card.accentHue"
+        [badge]="card.badge"
+        [statusBadge]="card.statusBadge"
+        [menu]="canEdit() ? card.menu : null"
+      ></app-text-card>
+    }
+  </ng-template>
+  }
+
+  @if (enabled() && definitionForm) {
+    <app-event-subevent-stage-form-popup
+      [view]="definitionFormView"
+      [model]="definitionFormModelValue"
+      (save)="saveDefinitionForm($event)"
+      (cancelled)="cancelDefinitionForm($event)"
+    ></app-event-subevent-stage-form-popup>
+  }
+
+  @if (enabled() && mode === 'Mingle') {
+    <app-event-mingle-configuration-popup
+      [open]="mingleConfigurationPopupOpen()"
+      [configuration]="mingleConfiguration"
+      [readOnly]="!canEdit()"
+      [allowRoundIncrease]="allowMingleRoundIncrease"
+      [minimumPlannedRounds]="minimumMinglePlannedRounds"
+      (save)="saveMingleConfiguration($event)"
+      (cancelled)="closeMingleConfiguration($event)"
+    ></app-event-mingle-configuration-popup>
+  }
+</section>
+}

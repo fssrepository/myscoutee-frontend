@@ -1,0 +1,89 @@
+@if (activitiesStore.activitiesOpenBoolean()) {
+  <app-popup [model]="popupModel()">
+    <div class="activities-popup" [class.activities-popup-rates-fullscreen]="activitiesSmartListPresentation() === 'fullscreen'" [class.activities-popup-blocked-user]="isBlockedUser" (click)="onActivitiesPopupSurfaceClick($event)">
+      <ng-template #activitiesRateFullscreenSmartListItemTemplate let-row let-renderState="renderState" let-imagesEnabled="imagesEnabled">
+        @if (row) {
+          @let revision = row | rowView:rateRevision;
+          <app-activities-rate-template
+            [row]="row"
+            [presentation]="'fullscreen'"
+            [state]="renderState"
+            [imagesEnabled]="imagesEnabled !== false"
+            [context]="activitiesRateTemplateContext"
+            [cardRevision]="revision()"
+            (detailClick)="openProfileView($event)"
+          ></app-activities-rate-template>
+        }
+      </ng-template>
+      <app-smart-list
+        #activitiesSmartList
+        data-guide-field="activity-list"
+        [config]="activitiesSmartListConfig"
+        [loadPage]="activitiesSmartListLoadPage"
+        [itemTemplate]="activitiesPrimaryFilter() === 'rates'
+          ? activitiesRateSmartListItemTemplate
+          : (activitiesPrimaryFilter() === 'chats'
+            ? activitiesChatSmartListItemTemplate
+            : activitiesEventSmartListItemTemplate)"
+        [fullscreenItemTemplate]="activitiesRateFullscreenSmartListItemTemplate"
+        [presentation]="activitiesSmartListPresentation()"
+        [query]="activitiesSmartListQuery()"
+        (itemSelect)="onActivityRowClick($event)"
+        (menuItemSelect)="onActivityMenuSelect($event)"
+        (stateChange)="onActivitiesSmartListStateChange($event)"
+        (wheel)="activitiesRates.closeEditorFromUserScroll($event)"
+        (touchmove)="activitiesRates.closeEditorFromUserScroll($event)"
+      ></app-smart-list>
+      <ng-template #activitiesEventSmartListItemTemplate let-row let-groupLabel="groupLabel" let-openMenu="openMenu">
+        @let eventView = row | rowView:activityEventRow;
+        @let eventRow = eventView();
+        <app-activities-event-template
+          [attr.data-guide-menu-items]="eventRow.menuIds"
+          [row]="row"
+          [groupLabel]="groupLabel"
+          [cardRevision]="eventRow.revision"
+          (profileClick)="openProfileView($event)"
+          (mediaEndClick)="openActivityMembers(row)"
+          (menuAction)="onActivityEventCardMenuAction(row, $event)"
+          (menuRequest)="openMenu($event)"
+        ></app-activities-event-template>
+      </ng-template>
+      <ng-template
+        #activitiesChatSmartListItemTemplate
+        let-openMenu="openMenu"
+        let-row
+        let-groupLabel="groupLabel"
+        let-selectItem="selectItem"
+        let-sourceItem="sourceItem"
+      >
+        <app-activities-chat-template
+          [row]="row"
+          [groupLabel]="groupLabel"
+          (rowClick)="selectItem($event)"
+          [sourceItem]="sourceItem"
+          (menuRequest)="openMenu({ ...$event, panelAlign: 'auto' })"
+        ></app-activities-chat-template>
+      </ng-template>
+      <ng-template #activitiesRateSmartListItemTemplate let-row let-groupLabel="groupLabel" let-openMenu="openMenu" let-imagesEnabled="imagesEnabled">
+        @let revision = row | rowView:rateRevision;
+        <app-activities-rate-template
+          [row]="row"
+          [groupLabel]="groupLabel"
+          [context]="activitiesRateTemplateContext"
+          [openMenu]="openMenu"
+          [imagesEnabled]="imagesEnabled !== false"
+          [cardRevision]="revision()"
+          (detailClick)="openProfileView($event)"
+        ></app-activities-rate-template>
+      </ng-template>
+    </div>
+  </app-popup>
+
+  @if (eventSubeventsStore.eventSubeventsListPopup()?.host === 'activities') {
+    @if (eventSubeventsStore.eventSubeventsListPopupComponent(); as subeventsPopupComponent) {
+      <ng-container *ngComponentOutlet="subeventsPopupComponent"></ng-container>
+    }
+  }
+}
+
+<app-event-checkout-popup></app-event-checkout-popup>

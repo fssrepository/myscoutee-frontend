@@ -1,0 +1,176 @@
+@if (admin.activePopup() === 'params') {
+  <app-popup guideContext="admin.params" [model]="paramsPopupModel()">
+      <div class="admin-params-body">
+        @if (loading()) {
+          <div class="admin-params-loading-state" aria-busy="true">
+            <app-indicator
+              kind="load-ring"
+              state="loading"
+            ></app-indicator>
+            <span>{{ 'admin.params.loading' | i18n }}</span>
+          </div>
+        } @else if (state()) {
+          <div class="admin-params-accordion">
+            @for (row of sections(); track row.section.key) {
+              @let section = row.section;
+              <section class="admin-params-section" [class.is-open]="openSectionKey() === section.key">
+                <div class="admin-params-section-head">
+                  <button type="button" class="admin-params-section-toggle" (click)="toggleSection(section)" [attr.aria-label]="'admin.params.toggle.section' | i18n">
+                    <span class="admin-params-section-title">
+                      <mat-icon>{{ openSectionKey() === section.key ? 'expand_less' : 'expand_more' }}</mat-icon>
+                      <strong>{{ (section.labelKey || section.label) | i18n: section.label }}</strong>
+                    </span>
+                    <span class="admin-params-section-meta">
+                      <span>v{{ section.version }}</span>
+                      <span>{{ row.date }}</span>
+                    </span>
+                  </button>
+                  <button type="button" class="admin-params-icon-btn admin-params-section-action-btn" [disabled]="loading() || saving()" (click)="openEdit(section, $event)" [attr.aria-label]="'admin.params.edit.section' | i18n">
+                    <mat-icon>edit</mat-icon>
+                  </button>
+                  <button type="button" class="admin-params-history-btn" (click)="openHistory(section, $event)" [attr.aria-label]="'admin.params.open.history' | i18n">
+                    <mat-icon>history</mat-icon>
+                  </button>
+                </div>
+
+                @if (openSectionKey() === section.key) {
+                  <div class="admin-params-section-content">
+                    <p class="admin-params-summary">{{ (section.summaryKey || section.summary) | i18n: section.summary }}</p>
+                    @for (group of sectionGroups(); track group.group) {
+                      <div class="admin-params-field-group">
+                        <h3>{{ (group.groupKey || group.group) | i18n: group.group }}</h3>
+                        <div class="admin-params-field-grid">
+                          @for (field of group.fields; track field.key) {
+                            <div class="admin-params-field-row">
+                              <span>
+                                <strong>{{ (field.labelKey || field.label) | i18n: field.label }}</strong>
+                                @if (field.valueType !== 'text' && field.strategy) {
+                                  <small>{{ (field.strategyKey || field.strategy) | i18n: field.strategy }}</small>
+                                }
+                              </span>
+                              <b>{{ field.valueLabel | i18n }}</b>
+                            </div>
+                          }
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </section>
+            }
+          </div>
+        }
+
+        @if (error()) {
+          <p class="admin-params-error">{{ error() | i18n }}</p>
+        }
+      </div>
+  </app-popup>
+}
+
+@if (draftModel(); as editPopup) {
+  <app-popup guideContext="admin.parameter-edit" [model]="editPopup" [zIndex]="2400">
+      <div class="admin-params-edit-body">
+        @for (group of draftGroups(); track group.group) {
+          <section class="admin-params-edit-group">
+            <h3>{{ (group.groupKey || group.group) | i18n: group.group }}</h3>
+            @for (row of group.fields; track row.field.key) {
+              @let field = row.field;
+              <label class="admin-params-edit-field">
+                <span>
+                  <strong>{{ (field.labelKey || field.label) | i18n: field.label }}</strong>
+                  @if (field.valueType !== 'text' && field.strategy) {
+                    <small>{{ (field.strategyKey || field.strategy) | i18n: field.strategy }}</small>
+                  }
+                </span>
+                @if (field.valueType === 'text') {
+                  @if (row.menu; as menu) {
+                    <app-menu
+                      kind="select"
+                      [title]="menu.title"
+                      [trigger]="menu.trigger"
+                      [items]="menu.items"
+                      (itemSelect)="onTextFieldSelect($event)"
+                    ></app-menu>
+                  } @else {
+                    <input type="text" [(ngModel)]="field.textValue" [disabled]="field.readOnly === true" />
+                  }
+                } @else {
+                  <input type="number" [ngModel]="field.numberValue" (ngModelChange)="updateNumberField(field, $event)" [disabled]="field.readOnly === true" />
+                }
+                @if (field.unit) {
+                  <em>{{ field.unit }}</em>
+                }
+              </label>
+            }
+          </section>
+        }
+      </div>
+  </app-popup>
+}
+
+@if (historyModel(); as historyPopup) {
+  <app-popup guideContext="admin.parameter-history" [model]="historyPopup" [zIndex]="2400">
+      <div class="admin-params-history-body">
+        @if (historyLoading()) {
+          <div class="admin-params-loading-state admin-params-history-loading-state" aria-busy="true">
+            <app-indicator
+              kind="load-ring"
+              state="loading"
+            ></app-indicator>
+            <span>{{ 'admin.params.history.loading' | i18n }}</span>
+          </div>
+        } @else {
+          @for (row of versions(); track row.item.version) {
+            @let item = row.item;
+            <article class="admin-params-history-item" [class.is-active]="item.active">
+              <div class="admin-params-history-main">
+                <button type="button" class="admin-params-history-toggle" (click)="inspectVersion(item)">
+                  <span class="admin-params-history-version">
+                    <strong>v{{ item.version }}</strong>
+                    <small>{{ row.date }} · {{ item.changedBy }}</small>
+                  </span>
+                  <span class="admin-params-history-summary">{{ (item.summaryKey || item.summary) | i18n: item.summary }}</span>
+                </button>
+                <div class="admin-params-history-actions">
+                  <span class="admin-params-action-ring-shell admin-params-circle-ring-shell" [class.is-loading]="revertingVersion() === item.version">
+                    @if (revertingVersion() === item.version) {
+                      <app-indicator kind="action-ring" shape="circle" state="loading"></app-indicator>
+                    }
+                    <button
+                      type="button"
+                      class="admin-params-icon-btn admin-params-history-switch-btn"
+                      [disabled]="item.active || reverting()"
+                      (click)="revertVersion(item, $event)"
+                      [attr.aria-label]="'admin.params.switch.version' | i18n"
+                      [attr.title]="'admin.params.switch.version' | i18n"
+                    >
+                      <mat-icon>published_with_changes</mat-icon>
+                    </button>
+                  </span>
+                  <button type="button" class="admin-params-history-caret-btn" (click)="inspectVersion(item)" [attr.aria-label]="'admin.params.inspect.version' | i18n">
+                    <mat-icon>{{ inspectedVersion()?.version === item.version ? 'expand_less' : 'expand_more' }}</mat-icon>
+                  </button>
+                </div>
+              </div>
+              @if (inspectedVersion()?.version === item.version) {
+                <div class="admin-params-history-fields">
+                  @for (group of versionGroups(); track group.group) {
+                    <div class="admin-params-history-group">
+                      <h3>{{ (group.groupKey || group.group) | i18n: group.group }}</h3>
+                      @for (field of group.fields; track field.key) {
+                        <p>
+                          <span>{{ (field.labelKey || field.label) | i18n: field.label }}</span>
+                          <b>{{ field.valueLabel | i18n }}</b>
+                        </p>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </article>
+          }
+        }
+      </div>
+  </app-popup>
+}

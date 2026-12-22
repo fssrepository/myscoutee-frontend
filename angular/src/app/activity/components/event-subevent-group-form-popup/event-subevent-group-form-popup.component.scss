@@ -1,0 +1,18 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+:host {
+  display: contents;
+}
+
+
+.subevent-group-flow {
+  display: block;
+  min-height: 11.5rem;
+  overflow: hidden;
+}
+
+@include ui.mobile {
+  .subevent-group-flow {
+    min-height: 11.5rem;
+  }
+}

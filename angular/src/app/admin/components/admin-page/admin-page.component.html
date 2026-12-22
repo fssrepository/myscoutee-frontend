@@ -1,0 +1,96 @@
+@if (restoringWorkspace()) {
+  <section data-guide-surface="admin.home" class="admin-workspace admin-workspace-restoring" aria-busy="true">
+    <div class="admin-home-panel">
+      <header class="admin-home-header">
+        <a class="admin-brand" [attr.aria-label]="deploymentBranding().productName + ' admin'">
+          <app-deployment-brand />
+        </a>
+      </header>
+
+      <section data-guide-field="overview" class="admin-entry-hero admin-home-hero">
+        <p class="admin-eyebrow">{{ deploymentBranding().productName }} admin</p>
+        <h1>{{ 'moderation.workspace' | i18n }}</h1>
+        <p class="admin-entry-lead">{{ 'moderation.workspace.description' | i18n }}</p>
+      </section>
+    </div>
+  </section>
+} @else if (workspace.dashboard(); as dashboard) {
+  <section data-guide-surface="admin.home" class="admin-workspace">
+    <div class="admin-home-panel">
+      <header class="admin-home-header">
+        <a class="admin-brand" [attr.aria-label]="deploymentBranding().productName + ' admin'">
+          <app-deployment-brand />
+        </a>
+      </header>
+
+      <section data-guide-field="overview" class="admin-entry-hero admin-home-hero">
+        <p class="admin-eyebrow">{{ deploymentBranding().productName }} admin</p>
+        <h1>{{ 'moderation.workspace' | i18n }}</h1>
+        <p class="admin-entry-lead">{{ 'moderation.workspace.description' | i18n }}</p>
+      </section>
+    </div>
+
+    @if (moderationPopupComponent(); as moderationComponent) {
+      <ng-container *ngComponentOutlet="moderationComponent"></ng-container>
+    }
+    @if (reportsPopupComponent(); as reportsComponent) {
+      <ng-container *ngComponentOutlet="reportsComponent"></ng-container>
+    }
+    @if (feedbackPopupComponent(); as feedbackComponent) {
+      <ng-container *ngComponentOutlet="feedbackComponent"></ng-container>
+    }
+    @if (helpEditorPopupComponent(); as helpEditorComponent) {
+      <ng-container *ngComponentOutlet="helpEditorComponent"></ng-container>
+    }
+    @if (ideaEditorPopupComponent(); as ideaEditorComponent) {
+      <ng-container *ngComponentOutlet="ideaEditorComponent"></ng-container>
+    }
+    @if (notificationsPopupComponent(); as notificationsComponent) {
+      <ng-container *ngComponentOutlet="notificationsComponent"></ng-container>
+    }
+    @if (paramsPopupComponent(); as paramsComponent) {
+      <ng-container *ngComponentOutlet="paramsComponent"></ng-container>
+    }
+    @if (statsPopupComponent(); as statsComponent) {
+      <ng-container *ngComponentOutlet="statsComponent"></ng-container>
+    }
+    @if (affinityGraphPopupComponent(); as affinityGraphComponent) {
+      <ng-container *ngComponentOutlet="affinityGraphComponent"></ng-container>
+    }
+    @if (paymentSimulatorPopupComponent(); as paymentSimulatorComponent) {
+      <ng-container *ngComponentOutlet="paymentSimulatorComponent"></ng-container>
+    }
+    @if (monitoringPopupComponent(); as monitoringComponent) {
+      <ng-container *ngComponentOutlet="monitoringComponent"></ng-container>
+    }
+
+  </section>
+} @else {
+  <section data-guide-surface="admin.home" class="admin-entry-shell">
+    <div class="admin-entry-panel">
+      <header class="admin-entry-header">
+        <a class="admin-brand" [attr.aria-label]="deploymentBranding().productName + ' admin landing'">
+          <app-deployment-brand />
+        </a>
+        <button
+          type="button"
+          class="admin-login-btn"
+          matRipple
+          [matRippleColor]="'rgba(255, 255, 255, 0.2)'"
+          (click)="requestAdminLogin()"
+        >
+          <mat-icon>{{ isFirebaseAdminMode ? 'login' : 'group' }}</mat-icon>
+          <span>{{ 'admin.login' | i18n }}</span>
+        </button>
+      </header>
+      <section data-guide-field="overview" class="admin-entry-hero">
+        <p class="admin-eyebrow">{{ deploymentBranding().productName }} admin</p>
+        <h1>{{ 'moderation.workspace' | i18n }}</h1>
+        <p class="admin-entry-lead">{{ 'moderation.workspace.description' | i18n }}</p>
+        @if (workspace.error()) {
+          <p class="admin-entry-error">{{ workspace.error() }}</p>
+        }
+      </section>
+    </div>
+  </section>
+}

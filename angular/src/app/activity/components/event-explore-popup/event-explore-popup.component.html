@@ -1,0 +1,52 @@
+@if (isOpen) {
+  <app-popup [model]="popupModel()" [zIndex]="eventExplorePopupZIndex()">
+    <div class="event-explore-popup">
+      <app-smart-list
+        #eventExploreSmartList
+        data-guide-field="event-list"
+        [config]="eventExploreSmartListConfig"
+        [loadPage]="eventExploreLoadPage"
+        [itemTemplate]="eventExploreItemTemplateRef ?? null"
+        (menuItemSelect)="onEventExploreMenuSelect($event)"
+        [query]="eventExploreSmartListQuery"
+        (stateChange)="onEventExploreSmartListStateChange($event)"
+      ></app-smart-list>
+      @if (checkoutDraftEntries().length > 0) {
+        <app-menu
+          class="event-explore-basket-menu"
+          data-guide-control="checkout-draft"
+          kind="fab"
+          [attr.title]="'event.editor.basket.title' | i18n"
+          [trigger]="checkoutDraftMenuTrigger()"
+          [items]="checkoutDraftMenuItems()"
+          [panelAlign]="'end'"
+          (itemSelect)="onEventExploreMenuSelect($event)"
+        ></app-menu>
+      }
+      <ng-template #eventExploreItemTemplate let-record let-openMenu="openMenu" let-groupLabel="groupLabel">
+        @let view = record | rowView:exploreRow:groupLabel;
+        @let row = view();
+        <app-info-card
+          [card]="row.card"
+          [attr.data-guide-menu-items]="row.menuIds"
+          (selectionChange)="chatShare.toggle(shareItem(record))"
+          (mediaStartClick)="openHostProfile(record)"
+          (mediaEndClick)="openEventExploreMembers(record)"
+          (menuAction)="onEventExploreCardMenuAction(record, $event)"
+          (menuRequest)="openMenu({ ...$event, items: infoCardMenuItems(record, $event.card, $event.actions ?? []) })"
+        ></app-info-card>
+      </ng-template>
+    </div>
+  </app-popup>
+
+  @if (eventSubeventsStore.eventSubeventsListPopup()?.host === 'eventExplore') {
+    @if (eventSubeventsStore.eventSubeventsListPopupComponent(); as subeventsPopupComponent) {
+      <ng-container *ngComponentOutlet="subeventsPopupComponent"></ng-container>
+    }
+  }
+}
+
+@if (filterPopup) {
+  <app-event-explore-filter-popup [filters]="filterPopup" [followedMemberCount]="followingStore.memberCount()" (membersOpened)="openFollowedMembers()" [saving]="filterSaving" [error]="filterSaveFailed"
+    (closed)="closeFilters($event)"></app-event-explore-filter-popup>
+}

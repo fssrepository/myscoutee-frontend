@@ -1,0 +1,63 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+@use '@fssrepository/myscoutee-base/styles/operator-page';
+
+.operator-leaderboard {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 0.8rem;
+  padding: 0.85rem;
+  border: 1px solid rgba(36, 59, 92, 0.12);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 12px 28px rgba(22, 40, 70, 0.05);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0.65rem;
+  overflow: hidden;
+}
+
+.operator-leaderboard__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+}
+
+.operator-leaderboard__header span {
+  display: grid;
+  gap: 0.08rem;
+}
+
+.operator-leaderboard__header small {
+  color: #6d57c7;
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.operator-leaderboard__header h1 {
+  margin: 0;
+  color: #213958;
+  font-size: 1rem;
+}
+
+.operator-leaderboard__header > .mat-icon {
+  color: #7058df;
+}
+
+.operator-leaderboard__list {
+  grid-row: 2;
+  display: flex;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+@include ui.mobile {
+  .operator-leaderboard {
+    min-height: 0;
+    padding: 0.65rem;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+}

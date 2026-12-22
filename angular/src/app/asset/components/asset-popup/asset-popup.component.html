@@ -1,0 +1,90 @@
+<div class="asset-popup" [attr.data-owned-assets-ui-rev]="assetStore.uiRevision()">
+  @if (assetStore.popupOpen()) {
+    <app-popup [model]="assetPopupModel()" [zIndex]="assetPopupZIndex()">
+      <div
+        class="experience-popup assets-popup assets-popup-smart-list asset-popup-content"
+        [class.assets-popup-tickets]="assetStore.ticketPopup()"
+        [class.assets-popup-basket]="isBasketMode()"
+        >
+        @if (isBasketMode()) {
+          @if (basketSaveErrorMessage()) {
+            <p class="asset-popup-basket-error">{{ basketSaveErrorMessage() }}</p>
+          }
+        }
+        @if (assetStore.ticketPopup() && !isBasketMode()) {
+          <app-smart-list
+            data-guide-field="ticket-list"
+            [config]="ticketSmartListConfig"
+            [loadPage]="ticketSmartListLoadPage"
+            [itemTemplate]="ticketItemTemplate"
+            [query]="ticketSmartListQuery"
+            (stateChange)="onTicketSmartListStateChange($event)"
+          ></app-smart-list>
+        } @else {
+          <app-smart-list
+            #assetSmartList
+            data-guide-field="asset-list"
+            [config]="assetSmartListConfig"
+            [loadPage]="assetSmartListLoadPage"
+            [itemTemplate]="assetItemTemplate"
+            [query]="assetSmartListQuery"
+            (itemSelect)="onAssetSmartListItemSelect($event)"
+            (menuItemSelect)="onAssetDispatchedMenuSelect($event)"
+            (stateChange)="onAssetSmartListStateChange($event)"
+          ></app-smart-list>
+        }
+        @if (!isBasketMode()) {
+          <app-asset-editor-popup></app-asset-editor-popup>
+        }
+        @if (!isBasketMode() && assetStore.pendingAssetDeleteCardId()) {
+          <app-dialog
+            [dialog]="{
+              title: assetStore.deleteDialogText().title,
+              message: assetStore.deleteDialogText().message,
+              confirmLabel: assetStore.deleteDialogText().confirmLabel,
+              busyConfirmLabel: assetStore.deleteDialogText().busyConfirmLabel,
+              confirmTone: 'danger',
+              busy: assetStore.assetDeletePending(),
+              errorMessage: assetStore.deleteDialogText().errorMessage,
+              cancelLabel: assetStore.deleteDialogText().cancelLabel,
+              closeLabel: assetStore.deleteDialogText().closeLabel,
+              onCancel: cancelOwnedAssetDelete,
+              onConfirm: confirmOwnedAssetDelete
+            }"
+          ></app-dialog>
+        }
+      </div>
+    </app-popup>
+  }
+
+  @if (!assetStore.popupOpen() && assetStore.showAssetForm()) {
+    <app-asset-editor-popup></app-asset-editor-popup>
+  }
+
+  <ng-template #ticketItemTemplate let-row let-groupLabel="groupLabel">
+    @let ticket = row | rowView:ticketInfoCard:groupLabel;
+    <app-info-card
+      [card]="ticket()"
+      (mediaEndClick)="openTicketCodePopup(row)"
+    ></app-info-card>
+  </ng-template>
+
+  <ng-template #assetItemTemplate let-openMenu="openMenu" let-card let-groupLabel="groupLabel" let-selectMode="selectMode" let-selectItem="selectItem">
+    @let asset = card | rowView:ownedAssetInfoCard:groupLabel:selectMode;
+    <app-info-card
+      [card]="asset()"
+      (menuRequest)="openMenu($event)"
+      [sharedMenuContext]="{ menu: 'asset-info-card', assetCard: card }"
+      (mediaStartClick)="openOwnedAssetMap(card)"
+      (mediaEndClick)="openOwnedAssetAvailability(card)"
+      (menuAction)="onOwnedAssetCardMenuAction(card, $event, selectMode ? selectItem : null)"
+    ></app-info-card>
+  </ng-template>
+
+  <app-asset-ticket-scan-popup></app-asset-ticket-scan-popup>
+
+  @if (assetAvailabilityPopupStore.assetAvailabilityPopupComponent(); as assetAvailabilityComponent) {
+    <ng-container *ngComponentOutlet="assetAvailabilityComponent"></ng-container>
+  }
+
+</div>

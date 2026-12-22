@@ -1,0 +1,60 @@
+@let profileUser = activeUser();
+@if (isOpen() || profileUser) {
+    <app-popup [model]="profileEditorPopupModel()" [active]="isOpen()">
+      @if (profileUser; as user) {
+      <div
+        class="profile-editor-popup-content"
+        [attr.inert]="panel() !== 'profile' ? '' : null"
+      >
+        <div appProfileEditorBody [header]="profileHeaderCardModel()"
+          [class.profile-editor-wrap-admin]="activeUserUsesCompactProfile()"
+          [actions]="datingLite() ? [] : profileApiIntegrationActions()"
+          (edit)="openImageEditor()" (actionSelected)="onProfileApiIntegrationAction($event)">
+          <app-form-flow
+            class="profile-editor-flow"
+            data-guide-field="profile-form"
+            [model]="profileEditorFlowModel"
+            [ngModel]="profileEditorData()"
+            (ngModelChange)="onProfileDraftChange($event)"
+            [saving]="isProfileSaving()"
+            [disabled]="isProfileSaving()"
+            (action)="onProfileEditorFlowAction($event)"
+            (percent)="onProfileCompletionPercentChange($event)"
+          ></app-form-flow>
+          @if (apiOpen) {
+            <app-partner-integration [adminMode]="activeUserIsAdmin()"
+              [roleReadOnly]="activeUserIsAdmin() || activeUserIsOperator()" (closed)="apiOpen = false" />
+          }
+        </div>
+        <app-menu-outlet (itemSelect)="onProfileEditorDispatchedMenuSelect($event)"></app-menu-outlet>
+      </div>
+      } @else {
+        <app-form-flow [loading]="true"></app-form-flow>
+      }
+    </app-popup>
+    @if (isOpen() && profileUser && panel() !== 'profile') {
+      <app-popup [model]="nestedEditorPopupModel()">
+        <div class="profile-editor-popup-content"
+          [class.profile-editor-popup-content--experience]="panel() === 'experience'">
+          @if (panel() === 'image') {
+            <div class="image-editor-wrap">
+              <app-image-carousel
+                presentation="editor"
+                [ngModel]="profileEditorData().profile.images"
+                (ngModelChange)="onProfileImagesChange($event)"
+                [uploadOwnerId]="profileUser.id"
+              ></app-image-carousel>
+            </div>
+          }
+          @if (panel() === 'experience') {
+            <app-profile-experience-manager
+              [ngModel]="profileEditorData().experienceEntries"
+              [initialFilter]="experienceFilter"
+              [showInlineActions]="true"
+              (ngModelChange)="onExperienceEntriesChange($event)"
+            ></app-profile-experience-manager>
+          }
+        </div>
+      </app-popup>
+    }
+}

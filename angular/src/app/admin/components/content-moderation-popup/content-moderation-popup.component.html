@@ -1,0 +1,39 @@
+@if (isOpen()) {
+  <app-popup guideContext="admin.content-moderation" [model]="popupModel()" [zIndex]="2470">
+    @if (error()) { <p class="moderation-error" role="alert">{{ 'moderation.failed' | i18n }}</p> }
+    <app-smart-list [config]="config" [loadPage]="loadPage" [query]="query()" [itemTemplate]="rowTemplate" (menuItemSelect)="decide($event)"></app-smart-list>
+    <ng-template #rowTemplate let-item let-openMenu="openMenu">
+      @let moderation = item | rowView:moderationRow;
+      <single-row [row]="moderation()" [clickable]="true"
+        (rowClick)="openItem(item)" (menuRequest)="openMenu($event)"></single-row>
+    </ng-template>
+  </app-popup>
+  @defer (when groups.editor()) {
+    @if (groups.editor(); as editor) {
+      <app-community-group-editor [group]="editor.group" [readOnly]="true" [zIndex]="2500"></app-community-group-editor>
+    }
+  }
+}
+@if (settingsDraft(); as draft) {
+  <app-popup guideContext="admin.moderation-settings" [model]="settingsModel()" [zIndex]="2480">
+    @if (settingsError()) { <p class="moderation-error" role="alert">{{ 'moderation.failed' | i18n }}</p> }
+    <div class="moderation-settings">
+      <app-menu kind="inline" [items]="enabledItems()" (itemSelect)="toggleEnabled()"></app-menu>
+      <fieldset class="moderation-settings__parameters" [disabled]="saving() || !draft.enabled">
+        <div class="moderation-settings__automatic">
+          <app-menu kind="inline" [items]="autoItems()" (itemSelect)="toggleAuto()"></app-menu>
+          <label>{{ 'moderation.delayMinutes' | i18n }}
+            <input type="number" min="0" max="43200" step="1" [ngModel]="draft.delayMinutes" (ngModelChange)="delay($event)"
+              [disabled]="saving() || !draft.enabled || !draft.autoApprove" [readOnly]="!draft.enabled || !draft.autoApprove">
+          </label>
+        </div>
+        <div class="moderation-settings__categories">
+          <div id="moderation-categories-label">{{ 'moderation.categories' | i18n }}</div>
+          <app-menu kind="select" panelMode="sheet" title="moderation.categories" [trigger]="{ label: selectedCategoriesLabel(), ariaLabel: 'moderation.categories', icon: 'category', palette: 'blue', layout: 'field', disabled: saving() || !draft.enabled }"
+            [model]="{ layout: 'tabs', groups: [{ id: 'categories', items: categoryItems() }] }"
+            [closeOnSelect]="false" (itemSelect)="toggleCategory($event)"></app-menu>
+        </div>
+      </fieldset>
+    </div>
+  </app-popup>
+}

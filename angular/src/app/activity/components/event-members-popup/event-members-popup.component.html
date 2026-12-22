@@ -1,0 +1,47 @@
+@if (isOpen) {
+  <app-popup [model]="popupModel()" [zIndex]="membersPopupZIndex()">
+    <div class="activity-members-popup-shell">
+      <div class="activity-members-popup-wrap">
+        <app-smart-list
+          #membersSmartList
+          class="activity-members-smart-list"
+          data-guide-field="members-list"
+          [config]="membersSmartListConfig"
+          [loadPage]="membersSmartListLoadPage"
+          [itemTemplate]="membersItemTemplateRef ?? null"
+          [query]="membersSmartListQuery"
+          (menuItemSelect)="onMemberActionMenuSelect($event)"
+          (stateChange)="onMembersSmartListStateChange($event)"
+        ></app-smart-list>
+        <ng-template #memberItemTemplate let-member>
+          @let card = member | rowView:memberImageCard;
+          <app-image-card
+            data-guide-field="member-actions"
+            [card]="card()"
+            (mediaAction)="onMemberImageCardMediaAction(member, $event)"
+          ></app-image-card>
+        </ng-template>
+      </div>
+    </div>
+  </app-popup>
+  @if (memberInvolvementPopup; as involvement) {
+    <app-popup
+      [model]="involvement.model"
+      [zIndex]="memberInvolvementPopupZIndex()"
+      >
+      <div class="activity-members-involvement-list">
+        @for (row of involvement.rows; track row.id) {
+          <article class="activity-members-involvement-row" [ngClass]="row.toneClass">
+            <span class="activity-members-involvement-icon">
+              <mat-icon>{{ row.icon }}</mat-icon>
+            </span>
+            <span class="activity-members-involvement-copy">
+              <strong>{{ row.label }}</strong>
+              <small>{{ row.detail }}</small>
+            </span>
+          </article>
+        }
+      </div>
+    </app-popup>
+  }
+}

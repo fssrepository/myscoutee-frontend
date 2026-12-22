@@ -1,0 +1,1667 @@
+@if (kind(); as activeKind) {
+  @if (activeKind !== 'registration') {
+    <app-popup [model]="popupModel()" [guideContext]="'operator.' + activeKind">
+      <section
+        class="operator-action-popup"
+        [class.operator-action-popup--loading]="loading()"
+        [class.operator-action-popup--updates]="activeKind === 'updates'"
+        [class.operator-action-popup--deployments]="activeKind === 'deployments'"
+        [class.operator-action-popup--configuration]="activeKind === 'configuration'"
+        [attr.aria-busy]="busy()"
+      >
+        @if (loading()) {
+          <div class="operator-action-popup__loading" role="status">
+            <app-indicator kind="load-ring" state="loading"></app-indicator>
+            <span>{{ 'operator.loading' | i18n }}</span>
+          </div>
+        } @else {
+          @switch (activeKind) {
+            @case ('updates') {
+              @if (workspace.deploymentUpdate(); as update) {
+                <app-operator-update-status [update]="update" />
+              }
+            }
+            @case ('claim') {
+              @if (workspace.claimStatus(); as claim) {
+                <app-menu
+                  class="operator-action-popup__claim-paths"
+                  kind="inline"
+                  layout="row"
+                  [items]="claimPathItems()"
+                  (itemSelect)="onAction($event)"
+                ></app-menu>
+                @if (claim.verificationCapability !== 'AVAILABLE') {
+                  <p class="operator-action-popup__result is-error" role="alert">
+                    <mat-icon>cloud_off</mat-icon>
+                    <span>
+                      {{ (claim.verificationUnavailableReason
+                        || 'operator.claim.verification.backend.unavailable') | i18n }}
+                    </span>
+                  </p>
+                }
+                @if (!registeredForClaim()) {
+                  <p class="operator-action-popup__result is-error" role="alert">
+                    <mat-icon>app_registration</mat-icon>
+                    <span>{{ 'operator.claim.error.registration.required' | i18n }}</span>
+                  </p>
+                }
+                @if (claim.verificationStatus === 'PENDING_REVIEW') {
+                  <div class="operator-action-popup__claim-review">
+                    <p class="operator-action-popup__result is-pending" role="status">
+                      <mat-icon>pending_actions</mat-icon>
+                      <span class="operator-action-popup__result-copy">
+                        <strong>{{ 'operator.claim.verification.pending' | i18n }}</strong>
+                        <small>
+                          {{ 'operator.claim.verification.pending.instructions' | i18n }}
+                        </small>
+                      </span>
+                    </p>
+                  </div>
+                } @else if (claim.verificationStatus === 'REJECTED') {
+                  <div class="operator-action-popup__claim-review">
+                    <p class="operator-action-popup__result is-error" role="status">
+                      <mat-icon>block</mat-icon>
+                      <span class="operator-action-popup__result-copy">
+                        <strong>{{ 'operator.claim.verification.rejected' | i18n }}</strong>
+                        <small>
+                          {{ 'operator.claim.verification.rejected.instructions' | i18n }}
+                        </small>
+                      </span>
+                    </p>
+                  </div>
+                } @else if (
+                  claim.verificationStatus === 'APPROVED'
+                  || claim.verificationStatus === 'VERIFIED'
+                ) {
+                  @if (claim.eligibilityStatus === 'ACTIVE') {
+                    <p class="operator-action-popup__result is-success" role="status">
+                      <mat-icon>verified_user</mat-icon>
+                      <span>{{ 'operator.claim.verification.approved' | i18n }}</span>
+                    </p>
+                  } @else if (claim.eligibilityStatus === 'SUSPENDED') {
+                    <p class="operator-action-popup__result is-error" role="status">
+                      <mat-icon>pause_circle</mat-icon>
+                      <span class="operator-action-popup__result-copy">
+                        <strong>
+                          {{ 'operator.claim.eligibility.suspended' | i18n }}
+                        </strong>
+                        <small>
+                          {{ 'operator.claim.eligibility.suspended.instructions' | i18n }}
+                        </small>
+                      </span>
+                    </p>
+                  } @else {
+                    <p class="operator-action-popup__result is-pending" role="status">
+                      <mat-icon>gpp_maybe</mat-icon>
+                      <span>
+                        {{ 'operator.claim.eligibility.inactive' | i18n }}
+                      </span>
+                    </p>
+                  }
+                }
+                @if (claimPath() === 'company') {
+                  @if (!claim.claimed) {
+                    <p class="operator-action-popup__hint">
+                      {{ 'operator.claim.verification.instructions' | i18n }}
+                    </p>
+                  }
+                  <app-form-flow
+                    [model]="claimCompanyFormModel()"
+                    [ngModel]="workspace.claimDraft()"
+                    (ngModelChange)="onClaimDraftChange($event)"
+                    [disabled]="busy()
+                      || !registeredForClaim()
+                      || claim.verificationCapability !== 'AVAILABLE'
+                      || claim.claimed
+                      || claim.verificationStatus === 'PENDING_REVIEW'
+                      || claim.verificationStatus === 'REJECTED'"
+                  ></app-form-flow>
+                } @else {
+                  <p class="operator-action-popup__hint">
+                    {{ 'operator.claim.client.code.instructions' | i18n }}
+                  </p>
+                  <div class="operator-action-popup__client-code">
+                    <app-form-flow
+                      [model]="claimClientCodeFormModel()"
+                      [ngModel]="claimClientCodeValue()"
+                      (ngModelChange)="onClaimClientCodeChange($event)"
+                      [disabled]="busy() || !registeredForClaim()"
+                    ></app-form-flow>
+                    @if (createClientCodeItems().length) {
+                      <app-menu
+                        class="operator-action-popup__client-code-actions"
+                        kind="inline"
+                        layout="row"
+                        [items]="createClientCodeItems()"
+                        (itemSelect)="onAction($event)"
+                      ></app-menu>
+                    }
+                  </div>
+                }
+              }
+            }
+            @case ('configuration') {
+              @if (workspace.configuration(); as configuration) {
+                @if (workspace.configurationDraft(); as draft) {
+                  @if (configuration.capability !== 'AVAILABLE') {
+                    <p class="operator-action-popup__result is-error" role="alert">
+                      <mat-icon>cloud_off</mat-icon>
+                      <span>
+                        {{ (configuration.unavailableReason
+                          || 'operator.configuration.backend.unavailable') | i18n }}
+                      </span>
+                    </p>
+                  }
+
+                  @if (workspace.tlsConfiguration(); as tlsConfiguration) {
+                    @if (workspace.tlsConfigurationDraft(); as tlsDraft) {
+                      <section
+                        class="operator-action-popup__configuration-group"
+                        data-palette="mint"
+                      >
+                        <header class="operator-action-popup__tls-header">
+                          <span class="operator-action-popup__tls-title">
+                            <small>{{ 'operator.configuration.tls.eyebrow' | i18n }}</small>
+                            <strong>{{ 'operator.configuration.tls' | i18n }}</strong>
+                          </span>
+                          <div class="operator-action-popup__tls-toggle-wrap">
+                            <button
+                              type="button"
+                              class="operator-action-popup__on-off-toggle"
+                              [class.is-on]="tlsDraft.enabled"
+                              [disabled]="configurationTlsDisabled()"
+                              (click)="toggleTlsEnabled($event)"
+                              [attr.aria-label]="'operator.configuration.tls.enabled' | i18n"
+                            >
+                              <mat-icon>{{ tlsDraft.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
+                              <span>{{ (tlsDraft.enabled ? 'on' : 'off') | i18n }}</span>
+                            </button>
+                          </div>
+                          @if (tlsDraft.enabled) {
+                            <app-menu
+                              class="operator-action-popup__header-actions operator-action-popup__tls-test-actions"
+                              [model]="{ actionSizing: 'content' }"
+                              kind="inline"
+                              layout="row"
+                              [items]="configurationTlsTestActionItems()"
+                              (itemSelect)="onAction($event)"
+                            ></app-menu>
+                          }
+                        </header>
+
+                        @if (tlsConfiguration.capability !== 'AVAILABLE') {
+                          <p class="operator-action-popup__result is-error" role="alert">
+                            <mat-icon>cloud_off</mat-icon>
+                            <span>
+                              {{ (tlsConfiguration.unavailableReason
+                                || 'operator.configuration.tls.backend.unavailable') | i18n }}
+                            </span>
+                          </p>
+                        }
+
+                        @if (tlsDraft.enabled) {
+                          <div class="operator-action-popup__tls-grid">
+                            <label class="operator-action-popup__field">
+                              <span>{{ 'operator.configuration.tls.domain' | i18n }}</span>
+                              <input
+                                type="text"
+                                maxlength="253"
+                                autocomplete="url"
+                                autocapitalize="off"
+                                spellcheck="false"
+                                placeholder="app.example.com"
+                                [ngModel]="tlsDraft.domain"
+                                (ngModelChange)="workspace.setTlsConfiguration({ domain: $event })"
+                                [disabled]="configurationTlsDisabled()"
+                              />
+                            </label>
+
+                            <div class="operator-action-popup__select-field">
+                              <span>{{ 'operator.configuration.tls.mode' | i18n }}</span>
+                              <div class="operator-action-popup__tls-source-controls">
+                                <app-menu
+                                  kind="select"
+                                  [trigger]="configurationTlsModeTrigger()"
+                                  [items]="configurationTlsModeItems()"
+                                  (itemSelect)="onAction($event)"
+                                ></app-menu>
+                                @if (tlsDraft.mode === 'AUTOMATIC') {
+                                  <app-menu
+                                    class="operator-action-popup__tls-renewal-toggle"
+                                    kind="inline"
+                                    layout="row"
+                                    [items]="configurationTlsAutoRenewItems()"
+                                    (itemSelect)="onAction($event)"
+                                  ></app-menu>
+                                }
+                              </div>
+                            </div>
+
+                            @if (tlsDraft.mode === 'AUTOMATIC') {
+                              <label class="operator-action-popup__field is-wide">
+                                <span>{{ 'operator.configuration.tls.contact.email' | i18n }}</span>
+                                <input
+                                  type="email"
+                                  maxlength="254"
+                                  autocomplete="email"
+                                  [ngModel]="tlsDraft.contactEmail"
+                                  (ngModelChange)="workspace.setTlsConfiguration({ contactEmail: $event })"
+                                  [disabled]="configurationTlsDisabled()"
+                                />
+                              </label>
+                            } @else {
+                              <label class="operator-action-popup__field is-wide">
+                                <span>{{ 'operator.configuration.tls.certificate' | i18n }}</span>
+                                <textarea
+                                  rows="5"
+                                  maxlength="131072"
+                                  autocomplete="off"
+                                  spellcheck="false"
+                                  [placeholder]="tlsConfiguration.certificateConfigured
+                                    && tlsConfiguration.mode === 'MANUAL'
+                                    && tlsConfiguration.domain === tlsDraft.domain.trim().toLowerCase()
+                                    ? ('operator.configuration.tls.credential.configured' | i18n)
+                                    : ('operator.configuration.tls.certificate.placeholder' | i18n)"
+                                  [ngModel]="tlsDraft.certificate"
+                                  (ngModelChange)="workspace.setTlsConfiguration({ certificate: $event })"
+                                  [disabled]="configurationTlsDisabled()"
+                                ></textarea>
+                              </label>
+                              <label class="operator-action-popup__field is-wide">
+                                <span>{{ 'operator.configuration.tls.private.key' | i18n }}</span>
+                                <textarea
+                                  rows="5"
+                                  maxlength="131072"
+                                  autocomplete="new-password"
+                                  spellcheck="false"
+                                  [placeholder]="tlsConfiguration.certificateConfigured
+                                    && tlsConfiguration.mode === 'MANUAL'
+                                    && tlsConfiguration.domain === tlsDraft.domain.trim().toLowerCase()
+                                    ? ('operator.configuration.tls.credential.configured' | i18n)
+                                    : ('operator.configuration.tls.private.key.placeholder' | i18n)"
+                                  [ngModel]="tlsDraft.privateKey"
+                                  (ngModelChange)="workspace.setTlsConfiguration({ privateKey: $event })"
+                                  [disabled]="configurationTlsDisabled()"
+                                ></textarea>
+                              </label>
+                            }
+                          </div>
+
+                          @if (tlsConfiguration.certificateConfigured) {
+                            <p class="operator-action-popup__hint">
+                              {{ 'operator.configuration.tls.certificate.configured' | i18n }}
+                              @if (tlsConfiguration.updatedAt) {
+                                · {{ i18n.formatLocalDateTime(tlsConfiguration.updatedAt) }}
+                              }
+                            </p>
+                          }
+
+                        }
+
+                        @if (showTlsSaveAction()) {
+                          <app-menu
+                            class="operator-action-popup__section-actions operator-action-popup__single-action-menu"
+                            [model]="{ actionSizing: 'content' }"
+                            kind="inline"
+                            layout="row"
+                            panelMode="anchored"
+                            [items]="configurationTlsSaveActionItems()"
+                            (itemSelect)="onAction($event)"
+                          ></app-menu>
+                        }
+
+                        @if (
+                          workspace.feedbackAction() === 'save-tls'
+                          || workspace.feedbackAction() === 'test-tls-domain'
+                          || workspace.feedbackAction() === 'test-tls-certificate'
+                        ) {
+                          @if (workspace.error()) {
+                            <p class="operator-action-popup__result is-error" role="alert">
+                              <mat-icon>error_outline</mat-icon>
+                              <span>{{ workspace.error() | i18n }}</span>
+                            </p>
+                          } @else if (
+                            workspace.notice()
+                            && workspace.feedbackAction() !== 'save-tls'
+                          ) {
+                            <p class="operator-action-popup__result is-success" role="status">
+                              <mat-icon>check_circle</mat-icon>
+                              <span>{{ workspace.notice() | i18n }}</span>
+                            </p>
+                          }
+                        }
+                      </section>
+                    }
+                  }
+
+                  <section
+                    class="operator-action-popup__configuration-group"
+                    data-palette="violet"
+                  >
+                    <header>
+                      <span>
+                        <small>{{ 'operator.configuration.branding.eyebrow' | i18n }}</small>
+                        <strong>{{ 'operator.configuration.branding' | i18n }}</strong>
+                      </span>
+                      <mat-icon>palette</mat-icon>
+                    </header>
+
+                    <div class="operator-action-popup__branding-editor">
+                      <div class="operator-action-popup__logo-field">
+                        <span>{{ 'operator.configuration.branding.logo' | i18n }}</span>
+                        <app-image-carousel
+                          [slotCount]="1"
+                          presentation="compact"
+                          mediaFit="contain"
+                          imagePosition="center"
+                          [ngModel]="draft.branding.logoUrl ? [draft.branding.logoUrl] : []"
+                          (ngModelChange)="onBrandingLogoChange($event)"
+                          [disabled]="configurationDisabled()"
+                          [uploadOwnerId]="workspace.configurationUploadOwnerId()"
+                          uploadEntityId="deployment-branding-logo"
+                          [ariaLabel]="'operator.configuration.branding.logo' | i18n"
+                        ></app-image-carousel>
+                        <small class="operator-action-popup__media-guidance">
+                          {{ 'operator.configuration.branding.logo.guidance' | i18n }}
+                        </small>
+                      </div>
+
+                      <div class="operator-action-popup__branding-identity">
+                        <label class="operator-action-popup__field">
+                          <span>{{ 'operator.configuration.branding.product.name' | i18n }}</span>
+                          <input
+                            type="text"
+                            maxlength="80"
+                            autocomplete="organization"
+                            [ngModel]="draft.branding.productName"
+                            (ngModelChange)="workspace.setConfigurationBranding({ productName: $event })"
+                            [disabled]="configurationDisabled()"
+                          />
+                        </label>
+                        <label
+                          class="operator-action-popup__field"
+                          [class.is-invalid]="brandingLogoCharacterIndexInvalid()"
+                        >
+                          <span>
+                            {{ 'operator.configuration.branding.logo.character.index' | i18n }}
+                          </span>
+                          <input
+                            type="number"
+                            min="-1"
+                            step="1"
+                            [ngModel]="draft.branding.logoCharacterIndex"
+                            (ngModelChange)="onBrandingLogoCharacterIndexChange($event)"
+                            [disabled]="configurationDisabled()"
+                          />
+                        </label>
+                      </div>
+
+                      <app-menu
+                        class="operator-action-popup__section-actions operator-action-popup__branding-actions operator-action-popup__single-action-menu"
+                        [model]="{ actionSizing: 'content' }"
+                        kind="inline"
+                        layout="row"
+                        panelMode="anchored"
+                        [items]="configurationBrandingActionItems()"
+                        (itemSelect)="onAction($event)"
+                      ></app-menu>
+                    </div>
+                    @if (workspace.feedbackAction() === 'save-branding') {
+                      @if (workspace.error()) {
+                        <p class="operator-action-popup__result is-error" role="alert">
+                          <mat-icon>error_outline</mat-icon>
+                          <span>{{ workspace.error() | i18n }}</span>
+                        </p>
+                      } @else if (workspace.notice()) {
+                        <p class="operator-action-popup__result is-success" role="status">
+                          <mat-icon>check_circle</mat-icon>
+                          <span>{{ workspace.notice() | i18n }}</span>
+                        </p>
+                      }
+                    }
+                  </section>
+
+                  <section
+                    class="operator-action-popup__configuration-group"
+                    data-palette="blue"
+                  >
+                    <header>
+                      <span>
+                        <small>{{ 'operator.configuration.integration.eyebrow' | i18n }}</small>
+                        <strong>{{ 'operator.configuration.integration' | i18n }}</strong>
+                      </span>
+                      <mat-icon>api</mat-icon>
+                    </header>
+
+                    <app-link-input
+                      [config]="configurationIntegrationPublicBaseUrlConfig()"
+                      [ngModel]="draft.integration?.publicBaseUrl ?? ''"
+                      (ngModelChange)="workspace.setConfigurationIntegration({
+                        publicBaseUrl: $event
+                      })"
+                      [disabled]="configurationDisabled()"
+                    ></app-link-input>
+
+                    <app-menu
+                      class="operator-action-popup__section-actions operator-action-popup__single-action-menu"
+                      [model]="{ actionSizing: 'content' }"
+                      kind="inline"
+                      layout="row"
+                      panelMode="anchored"
+                      [items]="configurationIntegrationActionItems()"
+                      (itemSelect)="onAction($event)"
+                    ></app-menu>
+                    @if (workspace.feedbackAction() === 'save-integration') {
+                      @if (workspace.error()) {
+                        <p class="operator-action-popup__result is-error" role="alert">
+                          <mat-icon>error_outline</mat-icon>
+                          <span>{{ workspace.error() | i18n }}</span>
+                        </p>
+                      } @else if (workspace.notice()) {
+                        <p class="operator-action-popup__result is-success" role="status">
+                          <mat-icon>check_circle</mat-icon>
+                          <span>{{ workspace.notice() | i18n }}</span>
+                        </p>
+                      }
+                    }
+                  </section>
+
+                  <section
+                    class="operator-action-popup__configuration-group"
+                    data-palette="blue"
+                  >
+                    <header>
+                      <span>
+                        <small>
+                          {{ 'operator.configuration.privacy.contact.eyebrow' | i18n }}
+                        </small>
+                        <strong>
+                          {{ 'operator.configuration.privacy.contact' | i18n }}
+                        </strong>
+                      </span>
+                      <mat-icon>privacy_tip</mat-icon>
+                    </header>
+
+                    <p class="operator-action-popup__hint">
+                      {{ 'operator.configuration.privacy.contact.guidance' | i18n }}
+                    </p>
+
+                    <app-form-flow
+                      [model]="configurationPrivacyContactFormModel()"
+                      [ngModel]="configurationPrivacyContactFormValue()"
+                      (ngModelChange)="onConfigurationPrivacyContactChange($event)"
+                      [disabled]="configurationDisabled()"
+                    ></app-form-flow>
+
+                    <app-menu
+                      class="operator-action-popup__section-actions operator-action-popup__single-action-menu"
+                      [model]="{ actionSizing: 'content' }"
+                      kind="inline"
+                      layout="row"
+                      panelMode="anchored"
+                      [items]="configurationPrivacyContactActionItems()"
+                      (itemSelect)="onAction($event)"
+                    ></app-menu>
+                    @if (workspace.feedbackAction() === 'save-privacy-contact') {
+                      @if (workspace.error()) {
+                        <p class="operator-action-popup__result is-error" role="alert">
+                          <mat-icon>error_outline</mat-icon>
+                          <span>{{ workspace.error() | i18n }}</span>
+                        </p>
+                      } @else if (workspace.notice()) {
+                        <p class="operator-action-popup__result is-success" role="status">
+                          <mat-icon>check_circle</mat-icon>
+                          <span>{{ workspace.notice() | i18n }}</span>
+                        </p>
+                      }
+                    }
+                  </section>
+
+                  <section
+                    class="operator-action-popup__configuration-group"
+                    data-palette="amber"
+                  >
+                    <header>
+                      <span>
+                        <small>{{ 'operator.configuration.admin.eyebrow' | i18n }}</small>
+                        <strong>{{ 'operator.configuration.admin' | i18n }}</strong>
+                      </span>
+                      <mat-icon>admin_panel_settings</mat-icon>
+                    </header>
+
+                    <app-form-flow
+                      [model]="configurationAdminEmailsFormModel()"
+                      [ngModel]="configurationAdminEmailsFormValue()"
+                      (ngModelChange)="onConfigurationAdminEmailsChange($event)"
+                      [disabled]="configurationDisabled()"
+                    ></app-form-flow>
+
+                    <app-menu
+                      class="operator-action-popup__section-actions operator-action-popup__single-action-menu"
+                      [model]="{ actionSizing: 'content' }"
+                      kind="inline"
+                      layout="row"
+                      panelMode="anchored"
+                      [items]="configurationAdminEmailActionItems()"
+                      (itemSelect)="onAction($event)"
+                    ></app-menu>
+                    @if (workspace.feedbackAction() === 'save-admin-emails') {
+                      @if (workspace.error()) {
+                        <p class="operator-action-popup__result is-error" role="alert">
+                          <mat-icon>error_outline</mat-icon>
+                          <span>{{ workspace.error() | i18n }}</span>
+                        </p>
+                      } @else if (workspace.notice()) {
+                        <p class="operator-action-popup__result is-success" role="status">
+                          <mat-icon>check_circle</mat-icon>
+                          <span>{{ workspace.notice() | i18n }}</span>
+                        </p>
+                      }
+                    }
+                  </section>
+
+                  <section
+                    class="operator-action-popup__configuration-group"
+                    data-palette="mint"
+                  >
+                    <header>
+                      <span>
+                        <small>{{ 'operator.configuration.social.eyebrow' | i18n }}</small>
+                        <strong>{{ 'operator.configuration.social' | i18n }}</strong>
+                      </span>
+                      <mat-icon>share</mat-icon>
+                    </header>
+
+                    <p class="operator-action-popup__hint">
+                      {{ 'operator.configuration.social.guidance' | i18n }}
+                    </p>
+
+                    <div class="operator-action-popup__social-links">
+                      @for (
+                        link of workspace.configurationDraft()?.socialLinks ?? [];
+                        track $index;
+                        let linkIndex = $index
+                      ) {
+                        <article class="operator-action-popup__social-link">
+                          <app-menu
+                            class="operator-action-popup__single-action-menu"
+                            kind="inline"
+                            layout="row"
+                            panelMode="anchored"
+                            [model]="{ actionSizing: 'content' }"
+                            [items]="configurationSocialLinkRemoveItems(linkIndex)"
+                            (itemSelect)="onAction($event)"
+                          ></app-menu>
+                          <div class="operator-action-popup__social-link-fields">
+                            <label class="operator-action-popup__field">
+                              <span>{{ 'operator.configuration.social.provider' | i18n }}</span>
+                              <input
+                                type="text"
+                                maxlength="32"
+                                autocomplete="off"
+                                [ngModel]="link.provider"
+                                (ngModelChange)="setConfigurationSocialLink(
+                                  linkIndex,
+                                  { provider: $event }
+                                )"
+                                [disabled]="configurationDisabled()"
+                              />
+                            </label>
+
+                            <label class="operator-action-popup__field">
+                              <span>{{ 'operator.configuration.social.label' | i18n }}</span>
+                              <input
+                                type="text"
+                                maxlength="80"
+                                autocomplete="off"
+                                [ngModel]="link.label"
+                                (ngModelChange)="setConfigurationSocialLink(
+                                  linkIndex,
+                                  { label: $event }
+                                )"
+                                [disabled]="configurationDisabled()"
+                              />
+                            </label>
+
+                            <label class="operator-action-popup__field">
+                              <span>{{ 'operator.configuration.social.icon' | i18n }}</span>
+                              <input
+                                type="text"
+                                maxlength="64"
+                                autocomplete="off"
+                                [placeholder]="'operator.configuration.social.icon.placeholder' | i18n"
+                                [ngModel]="link.icon ?? ''"
+                                (ngModelChange)="setConfigurationSocialLink(
+                                  linkIndex,
+                                  { icon: $event || null }
+                                )"
+                                [disabled]="configurationDisabled()"
+                              />
+                            </label>
+
+                            <label class="operator-action-popup__field">
+                              <span>{{ 'operator.configuration.social.handle' | i18n }}</span>
+                              <input
+                                type="text"
+                                maxlength="80"
+                                autocomplete="off"
+                                [placeholder]="'operator.configuration.social.handle.placeholder' | i18n"
+                                [ngModel]="link.handle ?? ''"
+                                (ngModelChange)="setConfigurationSocialLink(
+                                  linkIndex,
+                                  { handle: $event || null }
+                                )"
+                                [disabled]="configurationDisabled()"
+                              />
+                            </label>
+                          </div>
+
+                          <app-link-input
+                            [config]="socialLinkUrlConfig()"
+                            [ngModel]="link.url"
+                            (ngModelChange)="setConfigurationSocialLink(
+                              linkIndex,
+                              { url: $event }
+                            )"
+                            [disabled]="configurationDisabled()"
+                          ></app-link-input>
+
+                        </article>
+                      } @empty {
+                        <p class="operator-action-popup__empty">
+                          {{ 'operator.configuration.social.empty' | i18n }}
+                        </p>
+                      }
+                    </div>
+
+                    @if (workspace.configurationSocialLinksValidationKey(); as errorKey) {
+                      <p class="operator-action-popup__result is-error" role="alert">
+                        <mat-icon>error_outline</mat-icon>
+                        <span>{{ errorKey | i18n }}</span>
+                      </p>
+                    }
+
+                    <app-menu
+                      class="operator-action-popup__section-actions operator-action-popup__section-actions--social"
+                      [model]="{ actionSizing: 'content' }"
+                      kind="inline"
+                      layout="row"
+                      [items]="configurationSocialLinkActionItems()"
+                      (itemSelect)="onAction($event)"
+                    ></app-menu>
+                    @if (workspace.feedbackAction() === 'save-social-links') {
+                      @if (workspace.error()) {
+                        <p class="operator-action-popup__result is-error" role="alert">
+                          <mat-icon>error_outline</mat-icon>
+                          <span>{{ workspace.error() | i18n }}</span>
+                        </p>
+                      } @else if (workspace.notice()) {
+                        <p class="operator-action-popup__result is-success" role="status">
+                          <mat-icon>check_circle</mat-icon>
+                          <span>{{ workspace.notice() | i18n }}</span>
+                        </p>
+                      }
+                    }
+                  </section>
+
+                  <section
+                    class="operator-action-popup__configuration-group"
+                    data-palette="teal"
+                  >
+                    <header>
+                      <span>
+                        <small>{{ 'operator.configuration.payment.eyebrow' | i18n }}</small>
+                        <strong>{{ 'operator.configuration.payment' | i18n }}</strong>
+                      </span>
+                      <mat-icon>payments</mat-icon>
+                    </header>
+
+                    <div class="operator-action-popup__select-field">
+                      <app-menu
+                        kind="select"
+                        [trigger]="configurationPaymentProviderTrigger()"
+                        [items]="configurationPaymentProviderItems()"
+                        (itemSelect)="onAction($event)"
+                      ></app-menu>
+                    </div>
+
+                    <app-link-input
+                      [config]="configurationExchangeRateUrlConfig()"
+                      [ngModel]="draft.payment.exchangeRateUrl"
+                      (ngModelChange)="workspace.setConfigurationPayment({ exchangeRateUrl: $event })"
+                      [disabled]="configurationDisabled()"
+                    ></app-link-input>
+                    <small>{{ 'operator.configuration.payment.exchange.help' | i18n }}</small>
+                    <app-menu
+                      class="operator-action-popup__section-actions operator-action-popup__single-action-menu"
+                      [model]="{ actionSizing: 'content' }" kind="inline" layout="row" panelMode="anchored"
+                      [items]="configurationExchangeRateActionItems()" (itemSelect)="onAction($event)"
+                    ></app-menu>
+
+                    @if (draft.payment.providerId) {
+                      <div
+                        class="operator-action-popup__payment-routing"
+                        [class.is-barion]="configurationPaymentIsBarion()"
+                      >
+                        <app-link-input
+                          [config]="configurationPaymentPublicBaseUrlConfig()"
+                          [ngModel]="draft.payment.publicBaseUrl"
+                          (ngModelChange)="workspace.setConfigurationPayment({
+                            publicBaseUrl: $event
+                          })"
+                          [disabled]="configurationDisabled()"
+                        ></app-link-input>
+
+                        @if (configurationPaymentIsBarion()) {
+                          <label class="operator-action-popup__field">
+                            <span>
+                              {{ 'operator.configuration.payment.merchant.account' | i18n }}
+                            </span>
+                            <input
+                              type="email"
+                              maxlength="254"
+                              autocomplete="email"
+                              [placeholder]="
+                                'operator.configuration.payment.merchant.account.placeholder'
+                                  | i18n
+                              "
+                              [ngModel]="draft.payment.merchantAccount"
+                              (ngModelChange)="workspace.setConfigurationPayment({
+                                merchantAccount: $event
+                              })"
+                              [disabled]="configurationDisabled()"
+                            />
+                          </label>
+                        }
+                      </div>
+                    }
+
+                    @if (draft.payment.providerId) {
+                      <label class="operator-action-popup__field">
+                        <span>{{ 'operator.configuration.payment.credential' | i18n }}</span>
+                        <input
+                          type="password"
+                          autocomplete="new-password"
+                          [placeholder]="configuration.payment.credentialMask
+                            || ('operator.configuration.credential.placeholder' | i18n)"
+                          [ngModel]="draft.payment.credential"
+                          (ngModelChange)="workspace.setConfigurationPayment({ credential: $event })"
+                          [disabled]="configurationDisabled()"
+                        />
+                      </label>
+                    }
+
+                    <app-menu
+                      class="operator-action-popup__section-actions operator-action-popup__single-action-menu"
+                      [model]="{ actionSizing: 'content' }"
+                      kind="inline"
+                      layout="row"
+                      panelMode="anchored"
+                      [items]="configurationPaymentActionItems()"
+                      (itemSelect)="onAction($event)"
+                    ></app-menu>
+                    @if (workspace.feedbackAction() === 'register-payment' || workspace.feedbackAction() === 'save-exchange-rates') {
+                      @if (workspace.error()) {
+                        <p class="operator-action-popup__result is-error" role="alert">
+                          <mat-icon>error_outline</mat-icon>
+                          <span>{{ workspace.error() | i18n }}</span>
+                        </p>
+                      } @else if (workspace.notice()) {
+                        <p class="operator-action-popup__result is-success" role="status">
+                          <mat-icon>check_circle</mat-icon>
+                          <span>{{ workspace.notice() | i18n }}</span>
+                        </p>
+                      }
+                    }
+                  </section>
+
+                  <section
+                    class="operator-action-popup__configuration-group"
+                    data-palette="blue"
+                  >
+                    <header>
+                      <span>
+                        <small>{{ 'operator.configuration.firebase.eyebrow' | i18n }}</small>
+                          <strong>Firebase</strong>
+                        </span>
+                        <app-menu
+                          class="operator-action-popup__header-actions operator-action-popup__firebase-test-actions"
+                          [model]="{ actionSizing: 'content' }"
+                          kind="inline"
+                          layout="row"
+                          [items]="configurationFirebaseTestActionItems()"
+                          (itemSelect)="onAction($event)"
+                        ></app-menu>
+                      <mat-icon>cloud</mat-icon>
+                    </header>
+
+                    @if (workspace.configurationAuthenticationTest(); as result) {
+                      <span
+                        class="operator-action-popup__sr-only"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        {{ 'operator.configuration.test.authentication' | i18n }}:
+                        {{ result.message | i18n }}
+                      </span>
+                    }
+                    @if (workspace.configurationMessagingTest(); as result) {
+                      <span
+                        class="operator-action-popup__sr-only"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        {{ 'operator.configuration.test.messaging' | i18n }}:
+                        {{ result.message | i18n }}
+                      </span>
+                    }
+
+                    <div class="operator-action-popup__firebase-public-grid">
+                      <label class="operator-action-popup__field">
+                        <span>{{ 'operator.configuration.firebase.project.id' | i18n }}</span>
+                        <input
+                          type="text"
+                          maxlength="160"
+                          autocomplete="off"
+                          [ngModel]="draft.firebase.projectId"
+                          (ngModelChange)="workspace.setConfigurationFirebase({ projectId: $event })"
+                          [disabled]="configurationDisabled()"
+                        />
+                      </label>
+
+                      <label class="operator-action-popup__field">
+                        <span>{{ 'operator.configuration.firebase.auth.domain' | i18n }}</span>
+                        <input
+                          type="text"
+                          maxlength="253"
+                          autocomplete="off"
+                          autocapitalize="off"
+                          spellcheck="false"
+                          placeholder="project-id.firebaseapp.com"
+                          [ngModel]="draft.firebase.authDomain"
+                          (ngModelChange)="workspace.setConfigurationFirebase({ authDomain: $event })"
+                          [disabled]="configurationDisabled()"
+                        />
+                      </label>
+
+                      <label class="operator-action-popup__field">
+                        <span>{{ 'operator.configuration.firebase.storage.bucket' | i18n }}</span>
+                        <input
+                          type="text"
+                          maxlength="512"
+                          autocomplete="off"
+                          autocapitalize="off"
+                          spellcheck="false"
+                          [ngModel]="draft.firebase.storageBucket"
+                          (ngModelChange)="workspace.setConfigurationFirebase({ storageBucket: $event })"
+                          [disabled]="configurationDisabled()"
+                        />
+                      </label>
+
+                      <label class="operator-action-popup__field">
+                        <span>{{ 'operator.configuration.firebase.messaging.sender.id' | i18n }}</span>
+                        <input
+                          type="text"
+                          maxlength="64"
+                          autocomplete="off"
+                          inputmode="numeric"
+                          [ngModel]="draft.firebase.messagingSenderId"
+                          (ngModelChange)="workspace.setConfigurationFirebase({ messagingSenderId: $event })"
+                          [disabled]="configurationDisabled()"
+                        />
+                      </label>
+
+                      <label class="operator-action-popup__field">
+                        <span>{{ 'operator.configuration.firebase.app.id' | i18n }}</span>
+                        <input
+                          type="text"
+                          maxlength="256"
+                          autocomplete="off"
+                          autocapitalize="off"
+                          spellcheck="false"
+                          [ngModel]="draft.firebase.appId"
+                          (ngModelChange)="workspace.setConfigurationFirebase({ appId: $event })"
+                          [disabled]="configurationDisabled()"
+                        />
+                      </label>
+
+                      <label class="operator-action-popup__field">
+                        <span>{{ 'operator.configuration.firebase.measurement.id' | i18n }}</span>
+                        <input
+                          type="text"
+                          maxlength="64"
+                          autocomplete="off"
+                          autocapitalize="off"
+                          spellcheck="false"
+                          [ngModel]="draft.firebase.measurementId"
+                          (ngModelChange)="workspace.setConfigurationFirebase({ measurementId: $event })"
+                          [disabled]="configurationDisabled()"
+                        />
+                      </label>
+                    </div>
+
+                    <label class="operator-action-popup__field">
+                      <span>{{ 'operator.configuration.firebase.api.key' | i18n }}</span>
+                      <input
+                        type="text"
+                        maxlength="256"
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        [ngModel]="draft.firebase.apiKey"
+                        (ngModelChange)="workspace.setConfigurationFirebase({ apiKey: $event })"
+                        [disabled]="configurationDisabled()"
+                      />
+                    </label>
+
+                    <label class="operator-action-popup__field">
+                      <span>{{ 'operator.configuration.firebase.vapid.key' | i18n }}</span>
+                      <textarea
+                        rows="2"
+                        maxlength="512"
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        [ngModel]="draft.firebase.vapidKey"
+                        (ngModelChange)="workspace.setConfigurationFirebase({ vapidKey: $event })"
+                        [disabled]="configurationDisabled()"
+                      ></textarea>
+                      <small>
+                        {{ 'operator.configuration.firebase.public.guidance' | i18n }}
+                      </small>
+                    </label>
+
+                    <label class="operator-action-popup__field">
+                      <span>{{ 'operator.configuration.firebase.authentication.credential' | i18n }}</span>
+                      <textarea
+                        rows="3"
+                        autocomplete="new-password"
+                        [placeholder]="configuration.firebase.authenticationCredentialConfigured
+                          ? ('operator.configuration.credential.registered' | i18n)
+                          : ('operator.configuration.credential.placeholder' | i18n)"
+                        [ngModel]="draft.firebase.authenticationCredential"
+                        (ngModelChange)="workspace.setConfigurationFirebase({ authenticationCredential: $event })"
+                        [disabled]="configurationDisabled()"
+                      ></textarea>
+                    </label>
+
+                    <label class="operator-action-popup__field">
+                      <span>{{ 'operator.configuration.firebase.messaging.credential' | i18n }}</span>
+                      <textarea
+                        rows="3"
+                        autocomplete="new-password"
+                        [placeholder]="configuration.firebase.messagingCredentialConfigured
+                          ? ('operator.configuration.credential.registered' | i18n)
+                          : ('operator.configuration.credential.placeholder' | i18n)"
+                        [ngModel]="draft.firebase.messagingCredential"
+                        (ngModelChange)="workspace.setConfigurationFirebase({ messagingCredential: $event })"
+                        [disabled]="configurationDisabled()"
+                      ></textarea>
+                    </label>
+
+                    <label class="operator-action-popup__field">
+                      <span>
+                        {{ 'operator.configuration.test.messaging.destination' | i18n }}
+                      </span>
+                      <textarea
+                        rows="2"
+                        maxlength="4096"
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        [placeholder]="'operator.configuration.test.messaging.destination.placeholder' | i18n"
+                        [ngModel]="workspace.configurationMessagingDestinationToken()"
+                        (ngModelChange)="workspace.setConfigurationMessagingDestinationToken($event)"
+                        [disabled]="configurationDisabled()"
+                      ></textarea>
+                      <small>
+                        {{ 'operator.configuration.test.messaging.destination.guidance' | i18n }}
+                      </small>
+                    </label>
+
+                    <app-menu
+                      class="operator-action-popup__section-actions"
+                      [model]="{ actionSizing: 'content' }"
+                      kind="inline"
+                      layout="row"
+                      [items]="configurationFirebaseSaveActionItems()"
+                      (itemSelect)="onAction($event)"
+                    ></app-menu>
+                    @if (
+                      workspace.feedbackAction() === 'register-firebase'
+                      || workspace.feedbackAction() === 'activate-firebase'
+                    ) {
+                      @if (workspace.error()) {
+                        <p class="operator-action-popup__result is-error" role="alert">
+                          <mat-icon>error_outline</mat-icon>
+                          <span>{{ workspace.error() | i18n }}</span>
+                        </p>
+                      } @else if (workspace.notice()) {
+                        <p class="operator-action-popup__result is-success" role="status">
+                          <mat-icon>check_circle</mat-icon>
+                          <span>{{ workspace.notice() | i18n }}</span>
+                        </p>
+                      }
+                    }
+                  </section>
+                }
+              }
+              <app-operator-email-configuration></app-operator-email-configuration>
+            }
+            @case ('revenue') {
+              @if (delivery(); as delivery) {
+                <article
+                  class="operator-action-popup__revenue-delivery"
+                  [attr.data-state]="delivery.state"
+                  [attr.role]="delivery.state === 'BLOCKED' || delivery.state === 'ERROR'
+                    ? 'alert'
+                    : 'status'"
+                >
+                  <header>
+                    <mat-icon>{{ delivery.icon }}</mat-icon>
+                    <span>
+                      <small>{{ 'operator.revenue.delivery' | i18n }}</small>
+                      <strong>{{ delivery.label | i18n }}</strong>
+                    </span>
+                    <time [attr.datetime]="delivery.synchronizedAtIso">
+                      {{ delivery.date }}
+                    </time>
+                  </header>
+                  @if (delivery.message) {
+                    <p>
+                      {{ (delivery.code === 'EXPLORE_MODE'
+                        ? 'operator.revenue.delivery.not.sent'
+                        : delivery.message) | i18n }}
+                    </p>
+                  }
+                  <dl>
+                    <div>
+                      <dt>{{ 'operator.revenue.delivery.materialized' | i18n }}</dt>
+                      <dd>{{ delivery.materialized }}</dd>
+                    </div>
+                    <div>
+                      <dt>{{ 'operator.revenue.delivery.submitted' | i18n }}</dt>
+                      <dd>{{ delivery.submitted }}</dd>
+                    </div>
+                    <div>
+                      <dt>{{ 'operator.revenue.delivery.accepted' | i18n }}</dt>
+                      <dd>{{ delivery.accepted }}</dd>
+                    </div>
+                    <div>
+                      <dt>{{ 'operator.revenue.delivery.pending' | i18n }}</dt>
+                      <dd>{{ delivery.pending }}</dd>
+                    </div>
+                    <div>
+                      <dt>{{ 'operator.revenue.delivery.blocked' | i18n }}</dt>
+                      <dd>{{ delivery.blocked }}</dd>
+                    </div>
+                  </dl>
+                </article>
+                @if (delivery.blocked > 0) {
+                  <section
+                    class="operator-action-popup__revenue-reports"
+                    [attr.aria-label]="'operator.revenue.delivery.reports.blocked' | i18n"
+                  >
+                    <header>
+                      <span>
+                        <small>{{ 'operator.revenue.delivery.reports' | i18n }}</small>
+                        <strong>
+                          {{ 'operator.revenue.delivery.reports.blocked' | i18n }}
+                        </strong>
+                      </span>
+                      <b>{{ delivery.blocked }}</b>
+                    </header>
+                    <app-smart-list
+                      #revenueReportsSmartList
+                      [config]="revenueReportConfig"
+                      [loadPage]="loadRevenueReportPage"
+                      [query]="revenueReportQuery()"
+                      [itemTemplate]="revenueReportTemplate"
+                    ></app-smart-list>
+
+                    <ng-template #revenueReportTemplate let-report>
+                      @let row = report | revenueReport:i18n.revision():busy():(requeueingReportId() === report.id);
+                      <article class="operator-action-popup__revenue-report">
+                        <header>
+                          <span class="operator-action-popup__revenue-report-icon">
+                            <mat-icon>receipt_long</mat-icon>
+                          </span>
+                          <span>
+                            <small>
+                              {{ 'operator.revenue.delivery.report.period' | i18n }}
+                            </small>
+                            <strong>
+                              {{ row.period }}
+                            </strong>
+                          </span>
+                          <em>
+                            {{ 'operator.revenue.delivery.report.revision' | i18n }}
+                            {{ report.revision }}
+                          </em>
+                        </header>
+                        <p>
+                          {{ (report.failureMessage
+                            || 'operator.revenue.delivery.report.failure.unknown') | i18n }}
+                        </p>
+                        @if (report.failureCode) {
+                          <small class="operator-action-popup__revenue-report-code">
+                            {{ report.failureCode }}
+                          </small>
+                        }
+                        <dl>
+                          <div>
+                            <dt>
+                              {{ 'operator.revenue.delivery.report.attempts' | i18n }}
+                            </dt>
+                            <dd>{{ report.attemptCount }}</dd>
+                          </div>
+                          <div>
+                            <dt>
+                              {{ 'operator.revenue.delivery.report.currencies' | i18n }}
+                            </dt>
+                            <dd>{{ row.currencies }}</dd>
+                          </div>
+                          <div>
+                            <dt>
+                              {{ 'operator.revenue.delivery.report.failed.at' | i18n }}
+                            </dt>
+                            <dd>{{ row.failedAt }}</dd>
+                          </div>
+                        </dl>
+                        <app-menu
+                          kind="inline"
+                          layout="row"
+                          [items]="row.actions"
+                          (itemSelect)="onAction($event)"
+                        ></app-menu>
+                      </article>
+                    </ng-template>
+                  </section>
+                }
+              } @else {
+                <p class="operator-action-popup__hint">
+                  {{ 'operator.revenue.delivery.manual.description' | i18n }}
+                </p>
+              }
+              <section
+                class="operator-action-popup__settlements"
+                [attr.aria-label]="'operator.revenue.settlement.title' | i18n"
+              >
+                <header class="operator-action-popup__settlements-header">
+                  <span class="operator-action-popup__settlements-icon">
+                    <mat-icon>account_balance</mat-icon>
+                  </span>
+                  <span>
+                    <small>{{ 'operator.revenue.settlement.eyebrow' | i18n }}</small>
+                    <strong>{{ 'operator.revenue.settlement.title' | i18n }}</strong>
+                    <em>{{ 'operator.revenue.settlement.currency.notice' | i18n }}</em>
+                  </span>
+                  <b>
+                    <mat-icon>info</mat-icon>
+                    {{ 'operator.revenue.settlement.nonbinding' | i18n }}
+                  </b>
+                </header>
+
+                @if (workspace.revenueSettlementAvailable() === false) {
+                  <p class="operator-action-popup__settlements-unavailable" role="status">
+                    <mat-icon>cloud_off</mat-icon>
+                    <span>{{ 'operator.revenue.settlement.unavailable' | i18n }}</span>
+                  </p>
+                } @else if (workspace.revenueSettlementAvailable() === true) {
+                  <app-smart-list
+                    [config]="settlementConfig"
+                    [loadPage]="loadSettlementPage"
+                    [query]="settlementQuery()"
+                    [itemTemplate]="settlementTemplate"
+                  ></app-smart-list>
+
+                  <ng-template #settlementTemplate let-settlement>
+                    @let row = settlement | settlementRow:i18n.revision();
+                    <article
+                      class="operator-action-popup__settlement"
+                      [attr.data-trend]="row.trend"
+                    >
+                      <header>
+                        <span class="operator-action-popup__settlement-period">
+                          <small>
+                            {{ 'operator.revenue.settlement.period' | i18n }}
+                          </small>
+                          <strong>
+                            {{ row.period }}
+                          </strong>
+                        </span>
+                        <span class="operator-action-popup__settlement-currency">
+                          {{ settlement.currencyCode }}
+                        </span>
+                        <span class="operator-action-popup__settlement-revision">
+                          {{ 'operator.revenue.settlement.revision' | i18n }}
+                          {{ settlement.revision }}
+                        </span>
+                      </header>
+
+                      <dl class="operator-action-popup__settlement-month">
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.monthly.pool' | i18n }}</dt>
+                          <dd>
+                            {{ row.networkPool }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>
+                            {{ 'operator.revenue.settlement.monthly.group.allocation' | i18n }}
+                          </dt>
+                          <dd>
+                            {{ row.networkPoolAllocation }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.share' | i18n }}</dt>
+                          <dd>{{ row.share }}</dd>
+                        </div>
+                      </dl>
+
+                      <dl class="operator-action-popup__settlement-valuation">
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.ttm.basis' | i18n }}</dt>
+                          <dd>
+                            {{ row.ttmCommissionBasis }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.ttm.pool' | i18n }}</dt>
+                          <dd>
+                            {{ row.ttmNetworkCommissionPool }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>
+                            {{ 'operator.revenue.settlement.indicative.network.value' | i18n }}
+                          </dt>
+                          <dd>
+                            {{ row.indicativeNetworkValue }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>
+                            {{ 'operator.revenue.settlement.indicative.group.allocation' | i18n }}
+                          </dt>
+                          <dd>
+                            {{ row.indicativeValueAllocation }}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      <dl class="operator-action-popup__settlement-trend">
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.average.earlier' | i18n }}</dt>
+                          <dd>
+                            {{ row.earlierThreeMonthAverage }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.average.prior' | i18n }}</dt>
+                          <dd>
+                            {{ row.priorThreeMonthAverage }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.average.recent' | i18n }}</dt>
+                          <dd>
+                            {{ row.recentThreeMonthAverage }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.growth.prior' | i18n }}</dt>
+                          <dd>
+                            {{ row.priorGrowth }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.growth.recent' | i18n }}</dt>
+                          <dd>
+                            {{ row.recentGrowth }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.acceleration' | i18n }}</dt>
+                          <dd>
+                            {{ row.acceleration }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.adjustment' | i18n }}</dt>
+                          <dd>
+                            {{ row.valuationAdjustment }}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>{{ 'operator.revenue.settlement.multiplier' | i18n }}</dt>
+                          <dd>
+                            {{ row.multiplier }}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      <footer>
+                        <span>
+                          {{ 'operator.revenue.settlement.ruleset' | i18n }}:
+                          <strong>{{ settlement.valuationRulesetVersion }}</strong>
+                        </span>
+                        <span>
+                          {{ 'operator.revenue.settlement.accepted' | i18n }}:
+                          <strong>{{ row.acceptedAt }}</strong>
+                        </span>
+                      </footer>
+                    </article>
+                  </ng-template>
+                }
+              </section>
+              @if (workspace.revenue(); as revenue) {
+                <app-operator-revenue-view [revenue]="revenue"></app-operator-revenue-view>
+              }
+            }
+            @case ('deployments') {
+              @if (deployment(); as entry) {
+                <section
+                  class="operator-action-popup__deployments"
+                  [attr.aria-label]="'operator.leaderboard.deployments.title' | i18n"
+                >
+                  <header class="operator-action-popup__deployment-summary">
+                    <span class="operator-action-popup__deployment-summary-icon">
+                      <mat-icon>hub</mat-icon>
+                    </span>
+                    <span>
+                      <small>
+                        {{ 'operator.leaderboard.network' | i18n }}
+                      </small>
+                      <strong>
+                        {{ entry.deploymentCount || 0 }}
+                        {{ ((entry.deploymentCount || 0) === 1
+                          ? 'operator.leaderboard.deployment'
+                          : 'operator.leaderboard.deployments') | i18n }}
+                      </strong>
+                    </span>
+                    @if (entry.eligibilityStatus !== 'ACTIVE') {
+                      <span
+                        class="operator-action-popup__deployment-eligibility"
+                        [attr.data-status]="entry.eligibilityStatus"
+                      >
+                        <mat-icon>
+                          {{ entry.eligibilityStatus === 'SUSPENDED'
+                            ? 'pause_circle'
+                            : entry.eligibilityStatus === 'PARTIALLY_SUSPENDED'
+                              ? 'warning'
+                              : 'gpp_maybe' }}
+                        </mat-icon>
+                        {{ entry.eligibility }}
+                      </span>
+                    }
+                    <b
+                      [attr.title]="'operator.leaderboard.share' | i18n"
+                    >
+                      {{ entry.share }}%
+                    </b>
+                  </header>
+
+                  <app-smart-list
+                    class="operator-action-popup__deployment-list"
+                    [config]="leaderboardDeploymentConfig"
+                    [loadPage]="loadLeaderboardDeploymentPage"
+                    [query]="leaderboardDeploymentQuery()"
+                    [itemTemplate]="leaderboardDeploymentTemplate"
+                  ></app-smart-list>
+
+                  <ng-template
+                    #leaderboardDeploymentTemplate
+                    let-deployment
+                  >
+                    <single-row
+                      [row]="deployment | deploymentRow:i18n.revision()"
+                    ></single-row>
+                  </ng-template>
+                </section>
+              }
+            }
+            @case ('community') {
+              @if (workspace.community(); as community) {
+                <div class="operator-action-popup__community">
+                  <span class="operator-action-popup__presence" [attr.data-state]="community.availability"></span>
+                  <span>
+                    <small>{{ 'operator.community.current' | i18n }}</small>
+                    <strong>
+                      {{ ('operator.community.' + community.availability.toLowerCase()) | i18n }}
+                    </strong>
+                  </span>
+                </div>
+                @if (community.providers.length > 0) {
+                  <div class="operator-action-popup__providers">
+                    @for (provider of community.providers; track provider.id) {
+                      <article class="operator-action-popup__provider">
+                        <span class="operator-action-popup__provider-icon">
+                          <mat-icon>forum</mat-icon>
+                        </span>
+                        <span class="operator-action-popup__provider-copy">
+                          <strong>{{ provider.name }}</strong>
+                          <small>{{ provider.purpose | i18n }}</small>
+                        </span>
+                        @if (provider.available && (provider.url | safeExternalUrl); as providerUrl) {
+                          <a
+                            class="operator-action-popup__provider-link"
+                            [href]="providerUrl"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            [attr.aria-label]="('operator.community.provider.open' | i18n) + ' ' + provider.name"
+                          >
+                            <span>{{ 'operator.community.provider.join' | i18n }}</span>
+                            <mat-icon>open_in_new</mat-icon>
+                          </a>
+                        }
+                      </article>
+                    }
+                  </div>
+                } @else {
+                  <p class="operator-action-popup__hint">
+                    {{ 'operator.community.providers.empty' | i18n }}
+                  </p>
+                }
+                @if (community.announcements.length > 0) {
+                  <section class="operator-action-popup__announcements">
+                    <h3>{{ 'operator.community.announcements' | i18n }}</h3>
+                    @for (announcement of community.announcements; track announcement.id) {
+                      <article
+                        class="operator-action-popup__announcement"
+                        [attr.data-severity]="announcement.severity"
+                      >
+                        <header>
+                          <span>
+                            <small>
+                              {{ ('operator.community.announcement.kind.'
+                                + announcement.kind.toLowerCase()) | i18n }}
+                            </small>
+                            <strong>{{ announcement.title | i18n }}</strong>
+                          </span>
+                          <span class="operator-action-popup__announcement-badges">
+                            @if (announcement.unread) {
+                              <i
+                                [attr.aria-label]="'operator.community.announcement.unread' | i18n"
+                                [attr.title]="'operator.community.announcement.unread' | i18n"
+                              ></i>
+                            }
+                            <em [attr.data-severity]="announcement.severity">
+                              {{ ('operator.community.announcement.severity.'
+                                + announcement.severity.toLowerCase()) | i18n }}
+                            </em>
+                            <b [attr.data-status]="announcement.status">
+                              {{ ('operator.community.announcement.status.'
+                                + announcement.status.toLowerCase()) | i18n }}
+                            </b>
+                          </span>
+                        </header>
+                        <p>{{ announcement.body | i18n }}</p>
+                        <small class="operator-action-popup__announcement-date">
+                          {{ 'operator.community.announcement.published' | i18n }}
+                          {{ i18n.formatLocalDateTime(announcement.publishedAt) }}
+                          @if (announcement.expiresAt) {
+                            ·
+                            {{ 'operator.community.announcement.expires' | i18n }}
+                            {{ i18n.formatLocalDateTime(announcement.expiresAt) }}
+                          }
+                        </small>
+                        @if (announcement.links.length > 0 || announcement.update) {
+                          <details class="operator-action-popup__announcement-details">
+                            <summary>
+                              <mat-icon>expand_more</mat-icon>
+                              <span>{{ 'operator.community.announcement.details' | i18n }}</span>
+                            </summary>
+                            <div class="operator-action-popup__announcement-detail-body">
+                        @if (announcement.links.length > 0) {
+                              <nav class="operator-action-popup__announcement-links">
+                            @for (link of announcement.links; track link.id) {
+                              @if ((link.url | safeExternalUrl); as linkUrl) {
+                                <a
+                                  [href]="linkUrl"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  @if (link.verified) {
+                                    <mat-icon>verified</mat-icon>
+                                  }
+                                  <span>{{ link.label | i18n }}</span>
+                                  <mat-icon>open_in_new</mat-icon>
+                                </a>
+                              }
+                            }
+                              </nav>
+                        }
+                        @if (announcement.update; as release) {
+                          <section class="operator-action-popup__release">
+                            <header>
+                              <span>
+                                <small>{{ 'operator.community.announcement.version' | i18n }}</small>
+                                <strong>v{{ release.version }}</strong>
+                              </span>
+                            </header>
+                            <p>{{ release.purpose | i18n }}</p>
+                            <ul>
+                              @for (note of release.releaseNotes; track note) {
+                                <li>{{ note | i18n }}</li>
+                              }
+                            </ul>
+                            <dl>
+                              <div>
+                                <dt>{{ 'operator.community.announcement.artifact.size' | i18n }}</dt>
+                                <dd>{{ i18n.formatBytes(release.artifact.sizeBytes) }}</dd>
+                              </div>
+                              <div>
+                                <dt>{{ 'operator.community.announcement.artifact.compatibility' | i18n }}</dt>
+                                <dd>{{ release.artifact.compatibility | i18n }}</dd>
+                              </div>
+                              <div>
+                                <dt>SHA-256</dt>
+                                <dd><code>{{ release.artifact.sha256Digest }}</code></dd>
+                              </div>
+                              <div>
+                                <dt>{{ 'operator.community.announcement.artifact.signing.key' | i18n }}</dt>
+                                <dd><code>{{ release.artifact.packageSigningKeyId }}</code></dd>
+                              </div>
+                              <div>
+                                <dt>{{ 'operator.community.announcement.artifact.signature' | i18n }}</dt>
+                                <dd><code>{{ release.artifact.signature }}</code></dd>
+                              </div>
+                              <div>
+                                <dt>{{ 'operator.community.announcement.artifact.signature.status' | i18n }}</dt>
+                                <dd
+                                  class="operator-action-popup__signature-state"
+                                  [attr.data-verified]="release.artifact.signatureVerified"
+                                >
+                                  <mat-icon>
+                                    {{ release.artifact.signatureVerified ? 'verified_user' : 'gpp_maybe' }}
+                                  </mat-icon>
+                                  <span>
+                                    {{ (release.artifact.signatureVerified
+                                      ? 'operator.community.announcement.artifact.signature.verified'
+                                      : 'operator.community.announcement.artifact.signature.unverified') | i18n }}
+                                  </span>
+                                </dd>
+                              </div>
+                            </dl>
+                            <div class="operator-action-popup__download">
+                              <span>
+                                <small>{{ 'operator.community.announcement.download' | i18n }}</small>
+                                <code>{{ release.artifact.downloadUrl }}</code>
+                              </span>
+                              @if ((release.artifact.downloadUrl | safeExternalUrl); as downloadUrl) {
+                                @if (release.artifact.downloadUrlVerified) {
+                                  <a
+                                    [href]="downloadUrl"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    [attr.aria-label]="'operator.community.announcement.download.open' | i18n"
+                                  >
+                                    <mat-icon>verified</mat-icon>
+                                    <span>{{ 'operator.community.announcement.download.verified' | i18n }}</span>
+                                    <mat-icon>open_in_new</mat-icon>
+                                  </a>
+                                } @else {
+                                  <span class="operator-action-popup__download-unverified">
+                                    <mat-icon>gpp_maybe</mat-icon>
+                                    {{ 'operator.community.announcement.download.unverified' | i18n }}
+                                  </span>
+                                }
+                              } @else {
+                                <span class="operator-action-popup__download-unverified">
+                                  <mat-icon>gpp_maybe</mat-icon>
+                                  {{ 'operator.community.announcement.download.unverified' | i18n }}
+                                </span>
+                              }
+                            </div>
+                          </section>
+                        }
+                            </div>
+                          </details>
+                        }
+                      </article>
+                    }
+                  </section>
+                }
+              }
+            }
+          }
+
+          @if (
+            activeKind !== 'configuration'
+            && activeKind !== 'deployments'
+          ) {
+            @if (
+              workspace.notice()
+              && !(
+                activeKind === 'claim'
+                && (
+                  workspace.claimStatus()?.verificationStatus === 'PENDING_REVIEW'
+                  || workspace.claimStatus()?.verificationStatus === 'REJECTED'
+                )
+              )
+            ) {
+              <p class="operator-action-popup__result is-success" role="status">
+                <mat-icon>check_circle</mat-icon>
+                <span>{{ workspace.notice() | i18n }}</span>
+              </p>
+            }
+          }
+
+          @if (actionItems().length > 0) {
+            <app-menu
+              class="operator-action-popup__actions"
+              kind="inline"
+              layout="row"
+              [model]="activeKind === 'claim' ? { actionSizing: 'content' } : null"
+              [items]="actionItems()"
+              (itemSelect)="onAction($event)"
+            ></app-menu>
+          }
+
+        }
+      </section>
+    </app-popup>
+  }
+}

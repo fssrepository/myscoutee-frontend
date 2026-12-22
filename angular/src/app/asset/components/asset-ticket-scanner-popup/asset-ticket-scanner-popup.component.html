@@ -1,0 +1,65 @@
+@let scanState = state();
+<div class="ticket-scanner-popup">
+  <div class="ticket-scanner-sheet">
+    <div class="ticket-scanner-frame">
+      <div class="ticket-scanner-result-slot">
+        @if (scanState === 'valid' && result) {
+          <div class="ticket-scan-person-card ticket-scan-person-card-success ticket-scanner-result-inline">
+            <div class="ticket-scan-person-body">
+              <div class="ticket-scan-person-identity">
+                <div class="ticket-scan-person-avatar" [style.backgroundImage]="avatarUrl ? 'url(' + avatarUrl + ')' : null">
+                  @if (!avatarUrl) {
+                    <span>{{ initials }}</span>
+                  }
+                </div>
+                @if (roleBadgeLabel) {
+                  <span class="ticket-scan-person-role-badge">{{ roleBadgeLabel }}</span>
+                }
+              </div>
+              <div class="ticket-scan-person-meta">
+                <p>{{ personLine }}</p>
+                <p>{{ eventLine }}</p>
+                <p>{{ dateLine }}</p>
+              </div>
+            </div>
+            <p class="ticket-scanner-result-message ticket-scanner-result-message-valid">{{ resultMessage() | i18n }}</p>
+          </div>
+        } @else {
+          <div
+            class="ticket-scan-person-card ticket-scanner-result-placeholder"
+            [class.ticket-scan-person-card-pending]="scanState === 'idle' || scanState === 'reading' || scanState === 'validating'"
+            [class.ticket-scan-person-card-invalid]="scanState === 'invalid' || scanState === 'error'"
+          >
+            <p class="ticket-scanner-result-placeholder-text">{{ resultMessage() | i18n }}</p>
+          </div>
+        }
+      </div>
+      <div class="ticket-scanner-target" [class.ticket-scanner-target-camera-off]="!cameraEnabled()">
+        <video #ticketScannerVideo class="ticket-scanner-camera" autoplay playsinline muted></video>
+        @if (!cameraEnabled() && lastFrameUrl) {
+          <img class="ticket-scanner-last-frame" [src]="lastFrameUrl" alt="" />
+        }
+        <div class="ticket-scanner-camera-overlay"></div>
+        <div class="ticket-scanner-corners"></div>
+        @if (!cameraEnabled() && !lastFrameUrl) {
+          <div class="ticket-scanner-camera-off-mark" aria-hidden="true"></div>
+        }
+        @if (scanState === 'reading' || scanState === 'validating') {
+          <p
+            class="ticket-scanner-target-status"
+            [class.ticket-scanner-target-status-validating]="scanState === 'validating'"
+          >
+            {{ (scanState === 'reading' ? 'asset.ticket.scan.reading' : 'asset.ticket.scan.validating') | i18n }}
+          </p>
+        }
+      </div>
+    </div>
+    <app-menu
+      class="ticket-scanner-camera-menu"
+      kind="inline"
+      layout="row"
+      [items]="cameraToggleMenuItems()"
+      (itemSelect)="onCameraToggle($event)"
+    ></app-menu>
+  </div>
+</div>

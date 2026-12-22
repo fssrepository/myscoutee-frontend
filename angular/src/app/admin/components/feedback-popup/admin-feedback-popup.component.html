@@ -1,0 +1,65 @@
+@if (admin.activePopup() === 'feedback') {
+  <app-popup guideContext="admin.feedback" [model]="feedbackPopupModel()">
+      <div class="admin-list-only-body">
+        <app-smart-list
+          #feedbackSmartList
+          class="admin-smart-list admin-simple-list"
+          [config]="feedbackSmartListConfig"
+          [loadPage]="feedbackSmartListLoadPage"
+          [query]="feedbackSmartListQuery()"
+          [itemTemplate]="feedbackItemTemplateRef ?? null"
+          (menuItemSelect)="onFeedbackRowMenuSelect($event)"
+        ></app-smart-list>
+
+        <ng-template #feedbackItemTemplate let-item let-openMenu="openMenu">
+          <single-row
+            [row]="item.display()"
+            [clickable]="true"
+            [sharedMenuContext]="{ feedbackItem: item }"
+            (rowClick)="selectFeedback(item)"
+            (menuRequest)="openMenu($event)"
+          ></single-row>
+        </ng-template>
+      </div>
+  </app-popup>
+}
+
+@if (detailView(); as view) {
+  @let item = view.item;
+  <app-popup guideContext="admin.feedback-detail" [model]="view.popup" [zIndex]="2400">
+      <div class="admin-detail-popup-body">
+        <article class="admin-chat-detail-message">
+          <div class="admin-message-bubble admin-feedback-detail-bubble" [ngClass]="view.feedbackCategoryToneClass">
+            <div class="admin-message-head">
+              <span class="admin-message-head-title">
+                @if (view.feedbackAvatarUrl; as avatarUrl) {
+                  <span
+                    class="admin-message-avatar admin-message-avatar-inline has-photo"
+                    [style.backgroundImage]="'url(' + avatarUrl + ')'"
+                    aria-hidden="true"
+                  ></span>
+                } @else {
+                  <span class="admin-message-avatar admin-message-avatar-inline">{{ view.feedbackInitial }}</span>
+                }
+                <strong>{{ item.userName }}</strong>
+              </span>
+              <span class="admin-feedback-time-badge admin-feedback-detail-time">{{ view.shortDate }}</span>
+            </div>
+            <span class="admin-feedback-category-badge admin-feedback-detail-badge">
+              {{ view.feedbackCategoryLabel | i18n }}
+            </span>
+            <div class="admin-feedback-detail-fields">
+              <div class="admin-feedback-detail-field">
+                <strong>{{ 'subject' | i18n }}</strong>
+                <p>{{ item.subject }}</p>
+              </div>
+              <div class="admin-feedback-detail-field">
+                <strong>{{ 'details' | i18n }}</strong>
+                <p>{{ item.details }}</p>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+  </app-popup>
+}
