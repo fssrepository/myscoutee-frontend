@@ -57,8 +57,18 @@ in `mobile/android/.env.*`. Never distribute a debug build.
 
 The web and Android release share a version. The GitHub Actions repository
 variable and GitLab CI/CD variable `ANDROID_SIGN` default to `false`.
-This produces `frontend-<version>-android-unsigned.apk` without signing
-credentials. Sign it locally before installing it or offering it as an update.
+The release includes an unsigned APK for direct installation and an unsigned
+Android App Bundle (AAB) for Google Play. Download both files and
+`frontend-packages.json` from the same GitHub release. From this checkout at
+the matching tag, with the ignored Android signing files configured, run
+
+```sh
+python3 ../../myscoutee-ci/scripts/sign_android.py 1.6.1 /path/to/downloads
+```
+
+The verified signed files are written to the `signed/` subdirectory of the
+download directory. Keep these files and signing credentials private.
+
 GitHub uses the variable on version tag pushes. Branch checks stay unsigned.
 For a trusted signing runner, set `ANDROID_SIGN=true` and supply
 `ANDROID_KEYSTORE_BASE64` and `ANDROID_PROPERTIES_BASE64` as secrets.
@@ -74,7 +84,7 @@ For a local signed build, place the application's own ignored files in
 `mobile/android/` and run the following after building web.
 
 ```sh
-ANDROID_SIGN=true npm --prefix mobile run android -- assembleProdRelease
+ANDROID_SIGN=true npm --prefix mobile run android -- assembleProdRelease bundleProdRelease
 npm --prefix mobile run verify:apk -- android/app/build/outputs/apk/prod/release/app-prod-release.apk
 ```
 

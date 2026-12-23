@@ -40,7 +40,7 @@ describe('nginx automatic consent switch', () => {
   });
   afterEach(() => document.getElementById('myscoutee-consent-auto')?.remove());
 
-  it('skips initial, async and login prompting without manufacturing consent', async () => {
+  it('skips login prompting without manufacturing consent', async () => {
     const component = Object.assign(Object.create(EntryPageComponent.prototype), {
       entryNetworkUnavailable: false, entryPrivacyLoading: true,
       privacyPolicy: { state: () => null, activeRevision: () => ({ id: 'privacy', version: 1 }) },
@@ -50,8 +50,7 @@ describe('nginx automatic consent switch', () => {
       changeDetectorRef: { markForCheck: vi.fn() }, onEntryConsentStateChanged: vi.fn()
     });
     const saved = localStorage.getItem(APP_STORAGE_KEYS.entryConsent);
-    expect(component.shouldPromptEntryConsent()).toBe(false);
-    component.finishEntryPrivacyLoad(1, true);
+    component.finishEntryPrivacyLoad(1);
     expect(component.showEntryConsentPopup).toBe(false);
     expect(await component.ensureEntryConsent()).toBe(true);
     expect(component.loadEntryContent).not.toHaveBeenCalled();
@@ -69,7 +68,7 @@ describe('nginx automatic consent switch', () => {
       loadEntryConsentState: () => null
     });
     component.openEntryConsentPopup();
-    component.finishEntryPrivacyLoad(1, true);
+    component.finishEntryPrivacyLoad(1);
     expect(component.showEntryConsentPopup).toBe(true);
     expect(component.entryConsentViewOnly).toBe(false);
   });
@@ -254,6 +253,41 @@ describe('EntryPageComponent browser connection transitions', () => {
   });
 });
 
+describe('Login with missing privacy consent', () => {
+  afterEach(() => localStorage.removeItem(APP_STORAGE_KEYS.entryConsent));
+
+  it.each(['missing', 'outdated'])('opens setup once for %s consent and waits for the privacy action', async saved => {
+    localStorage.removeItem(APP_STORAGE_KEYS.entryConsent);
+    if (saved === 'outdated') {
+      localStorage.setItem(APP_STORAGE_KEYS.entryConsent, JSON.stringify({
+        version: 'privacy:privacy:v1', accepted: true, acceptedAtIso: '2026-10-12T12:00:00Z'
+      }));
+    }
+    const revision = { id: 'privacy', version: 2 };
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      entryNetworkUnavailable: false, entryAuthUnavailable: false, entryPrivacyLoading: false,
+      showFirebaseAuthPopup: false, sessionService: { authMode: 'firebase', accountProfile: () => null, identity: () => null },
+      synchronizeDeploymentAuthMode: vi.fn(), grantedLocationEligibilityRequestToken: 0,
+      landingGuide: { closePopup: vi.fn() }, appLocationService: { loadSavedCoordinates: vi.fn() },
+      privacyPolicy: { state: () => revision, activeRevision: () => revision },
+      appSetupStore: { requestForLogin: vi.fn().mockResolvedValue(false), guideRequested: { set: vi.fn() }, privacyMissing: { set: vi.fn() } },
+      syncEntryPrivacyApprovalsForRevision: vi.fn(), ensureDocumentViewerLoaded: vi.fn()
+    });
+    component.showEntryConsentPopup = false;
+    await component.openEntryFirebaseAuth();
+    expect(component.appSetupStore.requestForLogin).toHaveBeenCalledOnce();
+    expect(component.appSetupStore.privacyMissing.set).toHaveBeenCalledWith(true);
+    await component.openEntryFirebaseAuth();
+    expect(component.appSetupStore.requestForLogin).toHaveBeenCalledTimes(2);
+    expect(component.showEntryConsentPopup).toBe(false);
+    expect(component.appLocationService.loadSavedCoordinates).not.toHaveBeenCalled();
+    expect(component.showFirebaseAuthPopup).toBe(false);
+    component.openEntryConsentPopup();
+    expect(component.showEntryConsentPopup).toBe(true);
+    expect(component.entryConsentViewOnly).toBe(false);
+  });
+});
+
 describe('EntryPageComponent operator authentication gate', () => {
   it.each(['prompt', 'denied', 'granted'])('waits in the location popup before Firebase even with %s permission', async permission => {
     let complete!: (allowed: boolean) => void;
@@ -381,7 +415,7 @@ describe('EntryPageComponent browser location permission gate', () => {
       queryGeolocationPermissionState: vi.fn().mockResolvedValue('granted'),
       requestCurrentLocation: vi.fn().mockResolvedValue({ latitude: 47, longitude: 19 }),
       usersService: { checkLocationEligibility: vi.fn().mockResolvedValue({ eligible: true }) },
-      appSetupStore: { requestForLogin: vi.fn() },
+      appSetupStore: { requestForLogin: vi.fn(), locationSetupMissing: () => false },
       requestLocationAccessFromDialog: vi.fn().mockResolvedValue(true),
       dialogStore: { openInfo: vi.fn() },
       ngZone: { run: (fn: () => void) => fn() },
@@ -422,6 +456,18 @@ describe('EntryPageComponent browser location permission gate', () => {
     expect(component.appSetupStore.requestForLogin).not.toHaveBeenCalled();
     expect(component.requestCurrentLocation).not.toHaveBeenCalled();
     expect(component.queryGeolocationPermissionState).not.toHaveBeenCalled();
+  });
+
+  it('returns to setup when a saved location is switched off', async () => {
+    const component = grantedPermissionsEntry();
+    component.landingGuide = { closePopup: vi.fn() };
+    component.appSetupStore.guideRequested = { set: vi.fn() };
+    component.appSetupStore.locationSetupMissing = () => true;
+    component.appSetupStore.requestForLogin.mockResolvedValue(false);
+    component.appLocationService.loadSavedCoordinates.mockResolvedValue({ latitude: 47, longitude: 19 });
+    expect(await component.ensureHttpLoginAccessAllowed()).toBe(false);
+    expect(component.appSetupStore.requestForLogin).toHaveBeenCalledOnce();
+    expect(component.usersService.checkLocationEligibility).not.toHaveBeenCalled();
   });
 
   it('shows a rejected stored coordinate in the existing setup error badge', async () => {
@@ -854,8 +900,39 @@ describe('Authenticated entry location', () => {
 });
 
 
-describe('landing diagnostics for automatic privacy gating', () => {
-  it('reports the actual automatic popup transition once, including its close', () => {
+describe('landing consent status', () => {
+  afterEach(() => localStorage.removeItem(APP_STORAGE_KEYS.entryConsent));
+
+  it.each(['missing', 'outdated', 'current'])('counts %s consent without prompting on startup or refresh', saved => {
+    const revision = { id: 'privacy', version: 2 };
+    if (saved !== 'missing') {
+      localStorage.setItem(APP_STORAGE_KEYS.entryConsent, JSON.stringify({
+        version: saved === 'current' ? 'privacy:privacy:v2' : 'privacy:privacy:v1',
+        accepted: true, acceptedAtIso: '2026-10-12T12:00:00Z'
+      }));
+    }
+    const original = localStorage.getItem(APP_STORAGE_KEYS.entryConsent);
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      entryConsentPopupOpen: false, landingContentRequestToken: 1,
+      privacyPolicy: { state: () => revision, activeRevision: () => revision },
+      appSetupStore: { privacyMissing: { set: vi.fn() } },
+      syncLandingLoginAvailability: vi.fn(), synchronizeDeploymentAuthMode: vi.fn(),
+      loadEntryContent: vi.fn(), syncEntryPrivacyApprovalsForRevision: vi.fn(),
+      changeDetectorRef: { markForCheck: vi.fn() }
+    });
+    component.initializeEntryFlow();
+    expect(component.showEntryConsentPopup).toBe(false);
+    component.finishEntryPrivacyLoad(1);
+    expect(component.showEntryConsentPopup).toBe(false);
+    expect(component.appSetupStore.privacyMissing.set).toHaveBeenLastCalledWith(saved !== 'current');
+    revision.version++;
+    component.finishEntryPrivacyLoad(1);
+    expect(component.showEntryConsentPopup).toBe(false);
+    expect(component.appSetupStore.privacyMissing.set).toHaveBeenLastCalledWith(true);
+    expect(localStorage.getItem(APP_STORAGE_KEYS.entryConsent)).toBe(original);
+  });
+
+  it('reports only an explicit popup transition, including its close', () => {
     const mark = vi.fn();
     window.__myscouteeLandingDebug = { mark, error: vi.fn(), finish: vi.fn() };
     try {
@@ -863,13 +940,15 @@ describe('landing diagnostics for automatic privacy gating', () => {
         entryConsentPopupOpen: false, landingContentRequestToken: 1,
         entryNetworkUnavailable: false, entryConsentViewOnly: false,
         endEntryPrivacyLoadingWindow: vi.fn(), syncEntryPrivacyApprovalsForRevision: vi.fn(),
-        shouldPromptEntryConsent: () => true, loadEntryConsentState: () => null,
+        privacyPolicy: { state: () => ({}) }, loadEntryConsentState: () => null,
         changeDetectorRef: { markForCheck: vi.fn() }, onEntryConsentStateChanged: vi.fn()
       });
-      component.finishEntryPrivacyLoad(1, true);
+      component.finishEntryPrivacyLoad(1);
+      expect(mark).not.toHaveBeenCalled();
+      component.openEntryConsentPopup();
       expect(component.showEntryConsentPopup).toBe(true);
       expect(mark).toHaveBeenCalledExactlyOnceWith('privacy.open');
-      component.finishEntryPrivacyLoad(1, true);
+      component.finishEntryPrivacyLoad(1);
       expect(mark).toHaveBeenCalledTimes(1);
       component.showEntryConsentPopup = false;
       expect(mark).toHaveBeenLastCalledWith('privacy.close');

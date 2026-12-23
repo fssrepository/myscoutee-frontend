@@ -1,3 +1,4 @@
+import { ActivityUtils } from '../../../../base/activity-utils';
 import SUPPORTED_CONTENT_LANGUAGES from '../../../../common/content-languages.json';
 import { sanitizeHtml } from '@fssrepository/myscoutee-base/app/shared/core/base/html-sanitizer';
 import { normalizeImageDetails } from '../../../../contracts/media/image-gallery.interface';
@@ -137,18 +138,9 @@ export class LocalIdeaPostsMapper {
   }
 
   private static excerpt(explicitExcerpt: string | null | undefined, contentHtml: string): string {
-    const value = `${explicitExcerpt ?? ''}`.trim() || this.htmlToText(contentHtml);
+    const value = `${explicitExcerpt ?? ''}`.trim() || ActivityUtils.htmlToText(contentHtml);
     const normalized = value.replace(/\s+/g, ' ').trim();
     return normalized.length <= 180 ? normalized : `${normalized.slice(0, 179).trim()}...`;
-  }
-
-  private static htmlToText(value: string): string {
-    if (typeof document === 'undefined') {
-      return value.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    }
-    const template = document.createElement('template');
-    template.innerHTML = value;
-    return `${template.content.textContent ?? ''}`.replace(/\s+/g, ' ').trim();
   }
 
   private static normalizeLang(lang: string | null | undefined): string {

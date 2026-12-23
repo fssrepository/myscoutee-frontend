@@ -1956,20 +1956,13 @@ export class SideMenuComponent implements OnDestroy {
         this.clearActivePrivacyConsentRequirement();
         return;
       }
-
-      this.appSetupStore.privacyMissing.set(true);
-      if (automaticPrivacyConsentEnabled()) {
-        this.profileStore.requirePrivacyConsent(checkKey);
-        this.openSettingsPopup('privacy');
-      }
     } catch {
-      if (this.isCurrentPrivacyConsentCheck(checkKey, requestToken)) {
-        this.appSetupStore.privacyMissing.set(true);
-        if (automaticPrivacyConsentEnabled()) {
-          this.profileStore.requirePrivacyConsent(checkKey);
-          this.openSettingsPopup('privacy');
-        }
-      }
+      if (!this.isCurrentPrivacyConsentCheck(checkKey, requestToken)) return;
+    }
+
+    this.appSetupStore.privacyMissing.set(true);
+    if (automaticPrivacyConsentEnabled()) {
+      this.profileStore.requirePrivacyConsent(checkKey);
     }
   }
 

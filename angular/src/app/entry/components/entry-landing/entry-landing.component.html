@@ -1,4 +1,5 @@
 @let branding = deploymentBranding();
+@let hero = heroKeys();
 
 <section
   class="entry-shell" appLandingGuideSurface="landing.home"
@@ -36,17 +37,17 @@
         <div class="entry-hero-content">
           <div class="entry-heritage-statement">
             <h1 class="entry-heritage-title">
-              <span>{{ heroKeys().history | i18n: 'Meeting people was once social.' }}</span>
+              <span>{{ hero.history | i18n: 'Meeting people was once social.' }}</span>
             </h1>
           </div>
           <p class="entry-heritage-return">
-            {{ heroKeys().return | i18n: 'We’re making it social again.' }}
+            {{ hero.return | i18n: 'We’re making it social again.' }}
           </p>
           <p class="entry-hero-thesis">
             {{ heroGraphText().prefix }} <span class="entry-hero-thesis-result">{{ heroGraphText().result }}</span>
           </p>
           <p class="entry-hero-thesis entry-hero-formats">
-            {{ heroKeys().eventFormats | i18n }}
+            {{ hero.eventFormats | i18n }}
           </p>
           <app-menu
             class="entry-hero-cta-menu" data-guide-control="entry-actions"
@@ -90,39 +91,50 @@
         id="articles"
         [attr.aria-label]="articlesTitle()"
       >
-        @if (articlesLoading || featuredIdeaCards().length > 0 || contentError) {
-          <div
-            role="region"
-            [attr.aria-label]="'landing.articles.carousel.aria' | i18n"
-            aria-roledescription="carousel"
-            >
-            <app-smart-list
-              class="entry-ideas-carousel-smart-list"
-              [config]="entryFeaturedIdeaSmartListConfig"
-              [query]="featuredIdeaQuery"
-              [loadPage]="entryFeaturedIdeaSmartListLoadPage"
-              [emptyError]="contentError"
-              [itemTemplate]="entryFeaturedIdeaCardTemplate"
-            ></app-smart-list>
+        @let featuredCount = featuredIdeaCards().length;
+        @if (articlesLoading || featuredCount > 0 || contentError) {
+          <app-smart-list
+            class="entry-featured-list"
+            [class.entry-ideas-carousel-smart-list]="mobile"
+            [attr.role]="mobile ? 'region' : null"
+            [attr.aria-label]="mobile ? ('landing.articles.carousel.aria' | i18n) : null"
+            [attr.aria-roledescription]="mobile ? 'carousel' : null"
+            [config]="mobile ? featuredCarouselConfig : featuredDetailConfig"
+            [query]="featuredIdeaQuery"
+            [loadPage]="entryFeaturedIdeaSmartListLoadPage"
+            [emptyError]="contentError"
+            [itemTemplate]="mobile ? entryFeaturedIdeaCardTemplate : null"
+          ></app-smart-list>
 
-            <ng-template #entryFeaturedIdeaCardTemplate let-card>
-              <app-info-card
-                class="entry-idea-info-card"
-                [card]="card"
-                [headingLevel]="2"
-                (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)"
-              ></app-info-card>
-            </ng-template>
+          <ng-template #entryFeaturedIdeaCardTemplate let-card>
+            <app-info-card
+              class="entry-idea-info-card"
+              [card]="card"
+              [headingLevel]="2"
+              (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)"
+            ></app-info-card>
+          </ng-template>
+        }
+        @if (mobile || publishedIdeaCount() > featuredCount || featuredCount > desktopArticleLimit) {
+          <div class="entry-ideas-more-row">
+            <button type="button" class="entry-ideas-more-btn" (click)="openIdeasPopup(undefined, $event)">
+              <span>{{ 'more.article' | i18n: 'More articles' }}</span>
+              <mat-icon>arrow_forward</mat-icon>
+            </button>
           </div>
         }
-        <div class="entry-ideas-more-row">
-          <button type="button" class="entry-ideas-more-btn" (click)="openIdeasPopup(undefined, $event)">
-            <mat-icon>auto_stories</mat-icon>
-            <span>{{ 'more.article' | i18n: 'More article' }}</span>
-          </button>
-        </div>
       </section>
     }
+
+    <section class="entry-join">
+      <h2>{{ hero.joinPrompt | i18n }}</h2>
+      <app-menu
+        class="entry-join-menu" kind="inline" layout="row"
+        [model]="entryHeroCtaModel"
+        [items]="joinCtaItems()"
+        (itemSelect)="onEntryHeroCtaSelect($event)"
+      ></app-menu>
+    </section>
 
     <footer class="entry-footer" [attr.aria-label]="'landing.footer.aria' | i18n">
       <div class="entry-footer-topline"></div>
@@ -201,13 +213,13 @@
       </div>
       <div class="entry-footer-bottom">
         <span>© 2026 {{ branding.productName }}</span>
+        @if (appVersionLabel(); as version) {
+          <span class="entry-version-label">{{ version }}</span>
+        }
       </div>
     </footer>
     </div>
   </div>
-  @if (appVersionLabel()) {
-    <span class="entry-version-label">{{ appVersionLabel() }}</span>
-  }
 </section>
 
 @if (aboutPopupOpen) {

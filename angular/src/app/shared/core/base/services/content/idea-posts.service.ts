@@ -151,6 +151,8 @@ export class IdeaPostsService extends BaseRouteModeService {
       status: post.published ? 'published' : 'draft',
       dateIso: post.submittedAtIso,
       title: post.title,
+      titleLines: 1,
+      textSize: 'large',
       imageUrl: this.ideaImageUrl(post) || null,
       placeholderLabel: 'no.image',
       metaRows: [this.ideaDateLabel(post, 'fresh.article')],
@@ -158,10 +160,6 @@ export class IdeaPostsService extends BaseRouteModeService {
       description: post.excerpt,
       descriptionLines: 3,
       i18nIgnoreContent: true,
-      leadingIcon: {
-        icon: 'calendar_today',
-        tone: 'public'
-      },
       mediaEnd: post.featured
         ? {
             variant: 'badge',
@@ -312,6 +310,7 @@ export class IdeaPostsService extends BaseRouteModeService {
   private ideaArticleDetail(post: IdeaPostDto, fallbackDateLabel: string): IdeaArticleDetailDto {
     return {
       id: post.id,
+      contentKey: post.contentKey,
       title: post.title,
       excerpt: post.excerpt,
       contentHtml: this.articleContentHtml(post),

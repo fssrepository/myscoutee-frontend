@@ -15,6 +15,76 @@ describe('Setup launcher counts available device choices', () => {
     localStorage.removeItem(APP_STORAGE_KEYS.locationTrackingEnabled);
   });
 
+  it.each(['next', 'close'] as const)('reopens incomplete setup and skips saved choices on the next Login after %s', async action => {
+    const point = { latitude: 47, longitude: 19 };
+    const previous = localStorage.getItem(APP_STORAGE_KEYS.entryConsent);
+    localStorage.removeItem(APP_STORAGE_KEYS.entryConsent);
+    vi.stubGlobal('navigator', { permissions: { query: vi.fn().mockResolvedValue({ state: 'granted' }) } });
+    const location = {
+      trackingEnabled: signal(true), browserCoordinates: signal(point), loadSavedCoordinates: vi.fn().mockResolvedValue(point),
+      setTrackingEnabled: vi.fn(), requestCurrentCoordinates: vi.fn()
+    };
+    const messaging = { notificationsConfigured: true, deviceNotificationsEnabled: () => false,
+      refreshNotificationPermission: vi.fn(), prepareNotificationConfiguration: vi.fn().mockResolvedValue(undefined),
+      requestEntryPermission: vi.fn() };
+    TestBed.configureTestingModule({ providers: [
+      { provide: PwaService, useValue: { dismissInstallPrompt: vi.fn() } },
+      { provide: AppLocationService, useValue: location },
+      { provide: FirebaseMessagingService, useValue: messaging },
+      { provide: UserProfileStore, useValue: { activeUserId: () => '', activeUserLocationMissing: () => false } },
+      { provide: I18nService, useValue: { translate: (key: string) => key } }
+    ] });
+    const store = TestBed.inject(AppSetupStore);
+    const check = vi.fn().mockResolvedValue({ eligible: true });
+    const entry = Object.assign(Object.create(EntryPageComponent.prototype), {
+      entryNetworkUnavailable: false, entryAuthUnavailable: false, loginEligibilityBusy: false,
+      grantedLocationEligibilityRequestToken: 0, entryPrivacyLoading: false, showFirebaseAuthPopup: false,
+      sessionService: { authMode: 'firebase', accountProfile: () => null, identity: () => null },
+      synchronizeDeploymentAuthMode: vi.fn(), syncLandingLoginAvailability: vi.fn(),
+      landingGuide: { closePopup: vi.fn() }, appSetupStore: store, appLocationService: location,
+      privacyPolicy: { state: () => ({}), activeRevision: () => ({ id: 'privacy', version: 1 }) },
+      usersService: { checkLocationEligibility: check }, ensureFirebaseAuthPopupLoaded: vi.fn()
+    });
+    try {
+      const first = entry.openEntryFirebaseAuth();
+      await vi.waitFor(() => expect(store.loginRequested()).toBe(true));
+      expect(store.loginNextEnabled()).toBe(false);
+      store.close();
+      await first;
+      expect(entry.showFirebaseAuthPopup).toBe(false);
+      const second = entry.openEntryFirebaseAuth();
+      await vi.waitFor(() => expect(store.loginRequested()).toBe(true));
+      expect(store.loginNextEnabled()).toBe(false);
+      localStorage.setItem(APP_STORAGE_KEYS.entryConsent, JSON.stringify({
+        version: 'privacy:privacy:v1', accepted: true, acceptedAtIso: new Date().toISOString()
+      }));
+      entry.onEntryConsentStateChanged(true);
+      expect(store.loginNextEnabled()).toBe(true);
+      expect(entry.showFirebaseAuthPopup).toBe(false);
+      if (action === 'next') {
+        await Promise.all([store.allow('next'), store.allow('next')]);
+      } else {
+        store.close();
+      }
+      await second;
+      expect(store.isOpen()).toBe(false);
+      expect(entry.showFirebaseAuthPopup).toBe(action === 'next');
+      expect(check).toHaveBeenCalledTimes(action === 'next' ? 1 : 0);
+      if (action === 'next') expect(check).toHaveBeenCalledWith(point);
+      entry.showFirebaseAuthPopup = false;
+      await entry.openEntryFirebaseAuth();
+      expect(store.isOpen()).toBe(false);
+      expect(entry.showFirebaseAuthPopup).toBe(true);
+      expect(check).toHaveBeenCalledTimes(action === 'next' ? 2 : 1);
+      expect(check).toHaveBeenLastCalledWith(point);
+      expect(location.requestCurrentCoordinates).not.toHaveBeenCalled();
+      expect(messaging.requestEntryPermission).not.toHaveBeenCalled();
+    } finally {
+      if (previous === null) localStorage.removeItem(APP_STORAGE_KEYS.entryConsent);
+      else localStorage.setItem(APP_STORAGE_KEYS.entryConsent, previous);
+    }
+  });
+
   it.each([true, false, null])('opens Login with location off when coordinates are missing despite saved approval (%s)', async saved => {
     localStorage.removeItem(APP_STORAGE_KEYS.locationTrackingEnabled);
     if (saved !== null) localStorage.setItem(APP_STORAGE_KEYS.locationTrackingEnabled, String(saved));

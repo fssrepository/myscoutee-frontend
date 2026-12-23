@@ -6,43 +6,37 @@
 }
 
 .entry-shell {
-  height: 100dvh;
+  --shell-inset: 1rem;
+  --panel-inset: 0.9rem;
+  --page-inset: calc(var(--shell-inset) + var(--panel-inset));
+  min-height: 100dvh;
   box-sizing: border-box;
-  padding: 1rem;
-  background: var(--deployment-page-background);
+  padding: 0 var(--shell-inset) var(--page-inset);
   color: var(--deployment-text-main);
 }
 
 .entry-shell-panel {
   max-width: 1160px;
-  height: 100%;
   box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
   margin: 0 auto;
-  border: 1px solid var(--deployment-panel-border);
-  border-radius: 18px;
-  padding: 0.9rem;
-  background: var(--deployment-panel-background);
-  box-shadow: 0 24px 50px color-mix(in srgb, var(--deployment-brand-shadow) 44%, transparent);
+  padding-inline: var(--panel-inset);
 }
 
 .entry-shell-content {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
   overflow-x: clip;
-  scroll-behavior: smooth;
 }
 
 .entry-shell-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--deployment-page-background);
   display: flex;
-  flex: 0 0 auto;
   flex-wrap: nowrap;
   justify-content: flex-start;
   align-items: center;
   gap: 0.8rem;
-  padding: 0.25rem 0.2rem 0.8rem;
+  padding: calc(var(--page-inset) + 0.25rem) 0.2rem 0.8rem;
 }
 
 .entry-header-actions {
@@ -52,27 +46,6 @@
   gap: 0.52rem;
   min-width: 0;
   margin-left: auto;
-}
-
-.entry-version-label {
-  position: fixed;
-  right: max(0.72rem, env(safe-area-inset-right));
-  bottom: max(0.72rem, env(safe-area-inset-bottom));
-  z-index: 40;
-  min-height: 26px;
-  border: 1px solid var(--deployment-line);
-  border-radius: 999px;
-  padding: 0 0.62rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--deployment-surface-strong) 84%, transparent);
-  color: var(--deployment-text-muted);
-  box-shadow: 0 8px 18px color-mix(in srgb, var(--deployment-brand-shadow) 38%, transparent);
-  backdrop-filter: blur(10px);
-  font-size: 0.72rem;
-  font-weight: 900;
-  pointer-events: none;
 }
 
 .entry-brand {
@@ -91,34 +64,59 @@
   display: inline-flex;
 }
 
-.entry-brand app-deployment-brand {
-  --deployment-brand-logo-size: 38px;
-  font-size: 2rem;
-  font-weight: 900;
-  line-height: 0.8;
-  letter-spacing: -0.02em;
-  color: var(--deployment-brand-text);
+.entry-auth-btn,
+.entry-ideas-more-btn {
+  min-height: var(--page-button-height);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  font: inherit;
+  font-size: var(--page-button-font-size);
+  font-weight: 700;
+  cursor: pointer;
+
+  .mat-icon {
+    flex: none;
+    width: 1em;
+    height: 1em;
+    font-size: var(--page-button-icon-size);
+    line-height: 1;
+    color: inherit;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--deployment-text-main);
+    outline-offset: 3px;
+  }
 }
 
 .entry-auth-btn {
   position: relative;
   overflow: hidden;
-  min-height: 38px;
   max-width: min(56vw, 220px);
-  padding: 0 0.86rem;
-  gap: 0.34rem;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--deployment-brand-soft) 34%, transparent);
+  padding: 0 1.25rem 0 1rem;
+  border: none;
   background: var(--deployment-hero-background);
-  box-shadow: 0 8px 20px var(--deployment-brand-shadow);
   color: var(--deployment-hero-text);
-  font: inherit;
-  font-size: 0.84rem;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--deployment-brand-shadow) 60%, transparent);
+
+  &:enabled:hover {
+    box-shadow: 0 6px 16px var(--deployment-brand-shadow);
+  }
+}
+
+.entry-ideas-more-btn {
+  padding: 0 1rem 0 1.25rem;
+  border: 1px solid color-mix(in srgb, var(--deployment-brand-secondary) 50%, white);
+  background: var(--deployment-control-secondary-background);
+  color: color-mix(in srgb, var(--deployment-brand-secondary) 35%, var(--deployment-control-secondary-text));
+
+  &:hover {
+    background: var(--deployment-brand-soft);
+    border-color: var(--deployment-brand-secondary);
+  }
 }
 
 .entry-auth-btn .mat-icon,
@@ -156,14 +154,6 @@
   line-height: 1.08;
 }
 
-.entry-auth-btn .mat-icon {
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
-  font-size: 16px;
-  line-height: 16px;
-}
-
 .entry-auth-btn-unavailable {
   gap: 0.25rem;
 }
@@ -171,12 +161,11 @@
 .entry-hero {
   position: relative;
   overflow: hidden;
-  border-radius: 14px;
+  border-radius: 1.4rem;
   background: var(--deployment-hero-background);
   color: var(--deployment-hero-text);
   padding: 1.5rem;
   margin-bottom: 0.9rem;
-  box-shadow: 0 20px 40px var(--deployment-brand-shadow);
 }
 
 .entry-hero-main {
@@ -244,12 +233,16 @@
 }
 
 .entry-hero-cta-menu {
-  margin-top: 1rem;
+  margin-top: 1.25rem;
+}
+
+.entry-hero-cta-menu,
+.entry-join-menu {
   max-width: 100%;
   --app-menu-row-width: 100%;
   --app-menu-action-flex: 0 1 auto;
   --app-menu-action-min-width: 0;
-  --app-menu-action-height: 44px;
+  --app-menu-action-height: 48px;
   --app-menu-action-padding: 0.3rem 0.85rem;
 }
 
@@ -263,11 +256,14 @@
   text-overflow: clip;
 }
 
-:host ::ng-deep .entry-hero-cta-menu .app-menu__palette--gold {
-  --app-menu-action-bg: linear-gradient(135deg, #fff0bd, #ffdc7b);
-  --app-menu-action-bg-hover: linear-gradient(135deg, #fff6d9, #ffe69d);
-  --app-menu-action-fg: #40265e;
-  --app-menu-action-border: #ffe9a5;
+:host ::ng-deep :is(.entry-hero-cta-menu, .entry-join-menu) .app-menu__button-row-item.app-menu__palette--gold {
+  --app-menu-action-bg: linear-gradient(120deg, #fff2ae, #ffcb58);
+  --app-menu-action-bg-hover: linear-gradient(120deg, #fff7cc, #ffda7c);
+  --app-menu-action-fg: #351c50;
+  --app-menu-action-border: #fff0ae;
+  --app-menu-action-shadow: 0 6px 16px rgb(61 14 69 / 22%);
+  --app-menu-action-padding: 0.3rem clamp(0.9rem, 2vw, 1.55rem);
+  font-size: 0.93rem;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -419,6 +415,12 @@
   min-width: 0;
 }
 
+// Keep carousel controls below the sticky header without changing popup layers.
+.entry-how-smart-list,
+.entry-featured-list {
+  isolation: isolate;
+}
+
 .entry-how-smart-list {
   display: block;
   width: 100%;
@@ -427,6 +429,55 @@
   box-sizing: border-box;
   padding: 0 2rem 1.78rem;
   --smart-list-horizontal-dots-bottom: -1.34rem;
+}
+
+:host ::ng-deep .entry-how-smart-list .ui-warp-image-card {
+  border: none;
+  background: var(--deployment-surface-strong);
+
+  &::before { content: none; }
+
+  .ui-warp-image-card__index {
+    min-width: 34px;
+    min-height: 34px;
+    border-radius: 50%;
+    background: var(--deployment-hero-background);
+    color: var(--deployment-hero-text);
+  }
+
+  .ui-warp-image-card__headline {
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 1rem 1rem 0.25rem;
+  }
+}
+
+.entry-join {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  align-items: center;
+  text-align: center;
+  padding: clamp(1.4rem, 4vw, 3rem);
+  margin-block: 1.25rem;
+  border-radius: 1.4rem;
+  color: var(--deployment-hero-text);
+  background:
+    radial-gradient(circle at 78% 185%,
+      transparent 28%, #ffffff23 28.1%, transparent 28.4%,
+      transparent 38%, #ffffff1f 38.1%, transparent 38.4%),
+    var(--deployment-hero-background);
+
+  .entry-join-menu {
+    --app-menu-row-justify: center;
+  }
+
+  h2 {
+    margin: 0;
+    font: 600 clamp(1.7rem, 3vw, 2.5rem)/1.12 Georgia, 'Times New Roman', serif;
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+  }
 }
 
 .entry-footer {
@@ -444,6 +495,15 @@
   cursor: default;
 }
 
+.entry-featured-list {
+  --detail-card-title-font: Georgia, 'Times New Roman', serif;
+}
+
+// The horizontal scroll viewport clips the cards' shadows into a visible strip.
+.entry-ideas-carousel-smart-list {
+  --deployment-brand-shadow: transparent;
+}
+
 // The shared card can stretch, but its ordinary grid packs content at the top.
 // Article cards need the final action aligned across titles of different lengths.
 :host ::ng-deep .entry-idea-info-card .ui-info-card {
@@ -451,15 +511,10 @@
   flex-direction: column;
 }
 
-:host ::ng-deep .entry-idea-info-card .ui-info-card__title {
-  // Reserve both lines even when the title fits on one, aligning dates below.
-  line-height: 1.4;
-  height: 2.8em;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
+:host ::ng-deep .entry-idea-info-card .ui-info-card__media {
+  height: auto;
+  aspect-ratio: 16 / 9;
+  flex: none;
 }
 
 :host ::ng-deep .entry-idea-info-card .ui-info-card__footer-chips {
@@ -467,36 +522,24 @@
   padding-top: 0.32rem;
 }
 
+:host ::ng-deep .entry-featured-list .ui-detail-card__body {
+  color: color-mix(in srgb, var(--deployment-text-main) 62%, var(--deployment-text-muted));
+  text-wrap: pretty;
+
+  > p + p { margin-block-start: 0.8em; }
+}
+
 .entry-ideas-more-row {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding-top: 1rem;
-}
+  gap: 1rem;
+  margin-block: 0.25rem 1.5rem;
 
-.entry-ideas-more-btn {
-  min-height: 38px;
-  border: 1px solid var(--deployment-card-border);
-  border-radius: 999px;
-  background: var(--deployment-surface-strong);
-  color: var(--deployment-text-main);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.34rem;
-  padding: 0 0.86rem;
-  font: inherit;
-  font-size: 0.8rem;
-  font-weight: 900;
-  cursor: pointer;
-}
-
-.entry-ideas-more-btn .mat-icon {
-  width: 17px;
-  height: 17px;
-  font-size: 17px;
-  line-height: 17px;
-  color: #3b8352;
+  &::before, &::after {
+    content: '';
+    flex: 1;
+    border-top: 1px solid var(--deployment-line);
+  }
 }
 
 .entry-preview-guide-body {
@@ -1218,6 +1261,10 @@
 }
 
 .entry-footer-bottom {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
   border-top: 1px solid var(--deployment-footer-line);
   padding: 0.62rem 0.94rem 0.72rem;
   color: var(--deployment-footer-muted);
@@ -1227,8 +1274,8 @@
 /* Final landing parity overrides from the original app-level implementation. */
 .entry-hero-main {
   grid-template-columns: 1.12fr 0.88fr;
-  gap: 0.9rem;
-  align-items: start;
+  gap: clamp(0.9rem, 2.4vw, 2rem);
+  align-items: center;
 }
 
 .entry-hero-content {
@@ -1347,17 +1394,6 @@
   border-color: color-mix(in srgb, var(--deployment-card-pink) 32%, transparent);
 }
 
-.entry-shell-panel {
-  background: var(--deployment-panel-background);
-  border-color: var(--deployment-panel-border);
-  box-shadow: 0 16px 36px color-mix(in srgb, var(--deployment-brand-shadow) 38%, transparent);
-}
-
-.entry-auth-btn {
-  border-color: color-mix(in srgb, var(--deployment-brand-soft) 34%, transparent);
-  background: var(--deployment-hero-background);
-}
-
 .entry-hero {
   background: var(--deployment-hero-background);
 }
@@ -1414,19 +1450,12 @@
   }
 
   .entry-shell {
-    padding: 0.35rem;
-  }
-
-  .entry-shell-panel {
-    border-radius: 0;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    box-shadow: none;
+    --shell-inset: 0.35rem;
+    --panel-inset: 0rem;
   }
 
   .entry-shell-header {
-    padding: 0.25rem 0.1rem 0.8rem;
+    padding-inline: 0.1rem;
     gap: 0.4rem;
   }
 
@@ -1435,20 +1464,22 @@
     flex-shrink: 0;
   }
 
+  .entry-auth-btn,
+  .entry-ideas-more-btn {
+    --page-button-height: 38px;
+    --page-button-font-size: 0.76rem;
+    --page-button-icon-size: 16px;
+    padding: 0 0.55rem;
+    gap: 0.34rem;
+  }
+
   .entry-auth-btn {
-    padding-inline: 0.55rem;
-    font-size: 0.76rem;
+    border: 1px solid color-mix(in srgb, var(--deployment-brand-soft) 34%, transparent);
+    box-shadow: 0 8px 20px var(--deployment-brand-shadow);
   }
 
   .entry-header-actions {
     gap: 0.38rem;
-  }
-
-  .entry-version-label {
-    right: max(0.5rem, env(safe-area-inset-right));
-    bottom: max(0.5rem, env(safe-area-inset-bottom));
-    min-height: 24px;
-    font-size: 0.68rem;
   }
 
   .entry-hero {
@@ -1498,7 +1529,7 @@
   }
 
   .entry-ideas-more-row {
-    padding-top: 0;
+    margin-bottom: 0;
   }
 
   .entry-preview-guide-body {
@@ -1550,8 +1581,12 @@
   }
 
   .entry-brand app-deployment-brand {
-    font-size: clamp(1rem, 4.5vw, 1.45rem);
-    --deployment-brand-logo-size: clamp(22px, 6.5vw, 28px);
+    font-size: clamp(1rem, 8vw - 0.55rem, 1.6rem);
+    --deployment-brand-logo-size: 1.4em;
+    font-weight: 900;
+    line-height: 0.8;
+    letter-spacing: -0.02em;
+    color: var(--deployment-brand-text);
   }
 
   .entry-heritage-title {

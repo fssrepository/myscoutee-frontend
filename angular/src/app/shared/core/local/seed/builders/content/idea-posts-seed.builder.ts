@@ -72,7 +72,7 @@ export class SeedIdeaPostsBuilder {
     return UiDateUtils.rebaseDateTime(value, SEED_SCHEDULE_REFERENCE_DATE, environment.bootstrapOffsetInDays) ?? value;
   }
 
-  private static seedImageUrl(postId: string): string {
+  static seedImageUrl(postId: string): string {
     return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(this.seedImageSvg(postId))}`;
   }
 

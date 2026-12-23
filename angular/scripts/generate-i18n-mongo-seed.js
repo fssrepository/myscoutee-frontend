@@ -12,8 +12,8 @@ const bundlePaths = languages.map(({ lang }) => path.join(frontendRoot, `src/ass
 
 // Local/GitHub content uses the bundled illustration; HTTP content uses the
 // same illustration in the existing three-variant object-store layout.
-const images = require('../src/assets/articles/work-community-provenance.json').images;
-const urls = images.map(({ file }) => {
+const images = fs.readdirSync(path.join(frontendRoot, 'src/assets/articles')).filter(file => file.endsWith('.webp'));
+const urls = images.map(file => {
   const before = `assets/articles/${file}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return [new RegExp('(^|["\x27])/?' + before + '(?=$|[?#"\x27])', 'g'),
     `/media/public?key=images/system/idea-posts/${file.replace(/\.webp$/, '')}/v1/large.webp`];

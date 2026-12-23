@@ -31,7 +31,32 @@ export class WorkspaceHelpSeedRepository extends HelpCenterSeed<WorkspaceMemoryS
 
   protected override seedAdditionalGroups(language?: string): boolean {
     const work = this.ensureBaseSeeded('myscoutee-work', WORK_HELP, language);
-    return this.ensureBaseSeeded('myscoutee-community', COMMUNITY_HELP, language) || work;
+    const community = this.ensureBaseSeeded('myscoutee-community', COMMUNITY_HELP, language);
+    return this.refreshSystemPolicies(language) || work || community;
+  }
+
+  private refreshSystemPolicies(language?: string): boolean {
+    const current = this.memoryDb.read()[HELP_CENTER_TABLE_NAME];
+    const refresh = (table: HelpCenterTable): HelpCenterTable => {
+      let result = table;
+      for (const row of Object.values(table.revisionsById)) {
+        const kind = row.documentKind;
+        if ((kind !== 'terms' && kind !== 'privacy') || !row.active || (language && row.lang !== language)
+          || row.createdByUserId !== 'system' || row.updatedByUserId !== 'system') continue;
+        const seed = this.cloneRevision(this.seedBuilder.defaultRevision(kind, row.lang), kind);
+        if (row.version !== seed.version || row.updatedAtIso >= seed.updatedAtIso) continue;
+        if (result === table) result = { ...table, revisionsById: { ...table.revisionsById } };
+        result.revisionsById[row.id] = { ...row, sections: WorkspaceHelpMapper.toRecord(seed).sections,
+          updatedAtIso: seed.updatedAtIso };
+      }
+      return result;
+    };
+    const root = refresh(current);
+    const groups = Object.entries(current.baseGroups ?? {});
+    const baseGroups = Object.fromEntries(groups.map(([key, table]) => [key, refresh(table)]));
+    if (root === current && groups.every(([key, table]) => baseGroups[key] === table)) return false;
+    this.memoryDb.write(state => ({ ...state, [HELP_CENTER_TABLE_NAME]: { ...root, baseGroups } }));
+    return true;
   }
 
   protected override legacyRevision(kind: HelpCenterDocumentKind, language: string, context: string | null) {

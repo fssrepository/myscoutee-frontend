@@ -2,38 +2,42 @@
   {
     "id": "idea-why-priority-matching",
     "lang": "en",
-    "title": "How the 1–10 rating helps",
-    "excerpt": "A 1–10 rating signals interest and, together with other context, can support suggestions, event invitations, and grouping.",
-    "contentHtml": "<p>When you rate someone from 1 to 10, you signal how interested you are in meeting them. It is an early preference, not a promise or an automatic match. Mutual ratings can carry more weight, while profile details, distance, and recent activity can provide additional context.</p>\n          <p>These signals can help order profile suggestions. For published events, they can also support invitations to open places or the grouping of accepted participants when those options are enabled. The rating alone does not create an event or a group chat.</p>\n          <p>Feedback after taking part in an event is a separate step. It records the real event experience and can contribute to the impressions shown about a host or participant.</p>",
+    "title": "A few choices can get you to dinner",
+    "excerpt": "MyScoutee uses your private priority lists to form small groups around mutual interest.",
+    "contentHtml": "<p>Skip the hundred swipes. Pick a few people and rate how much you’d like to meet each one, from 1 to 10.</p>\n<p>MyScoutee uses your private priority lists to form small groups at an event. Put each other first and you’re more likely to share a table, even if few others picked you.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-29T10:00:00.000Z"
+    "submittedAtIso": "2026-04-29T10:00:00.000Z",
+    "imageUrl": "assets/articles/idea-why-priority-matching.webp"
   },
   {
     "id": "idea-social-first-dating",
     "lang": "en",
-    "title": "Meet through a shared activity",
-    "excerpt": "An event or group conversation gives the first message a clear, shared topic.",
-    "contentHtml": "<p>Starting a private conversation with a stranger can feel awkward. An event gives the introduction a real topic, such as a walk, game night, sport session, or another small local activity.</p>\n          <p>People can ask about the plan, time, and place instead of starting with an empty chat. When the event settings allow it, they can also see who is taking part before deciding whether to join.</p>\n          <figure>\n            <img src=\"@image_url\" alt=\"People talking at a small shared activity\">\n            <figcaption>A shared plan makes it easier to start a conversation.</figcaption>\n          </figure>",
+    "title": "Who messages first?",
+    "excerpt": "Your group gets one chat. You can plan the evening without starting five separate conversations.",
+    "contentHtml": "<p>One of you has a hundred messages. The other hasn’t had a single reply. It’s easy to miss each other that way.</p>\n<p>Your group gets a shared chat. Instead of five opening lines, you can start with “Does Friday at seven work for everyone?”</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-24T12:30:00.000Z"
+    "submittedAtIso": "2026-04-24T12:30:00.000Z",
+    "imageUrl": "assets/articles/idea-social-first-dating.webp"
   },
   {
     "id": "idea-host-use-case",
     "lang": "en",
-    "title": "Plan a small event in one place",
-    "excerpt": "Set the event details, capacity, visibility, and approval rules before people join.",
-    "contentHtml": "<p>Create an event with a description, date, place, and participant capacity. You can add topics or optional program parts so people know what is planned before they join.</p>\n          <ul>\n            <li>Choose public, friends-only, or invitation-only visibility.</li>\n            <li>Decide whether joining requests need approval.</li>\n            <li>Invite people directly or, when enabled, use automatic invitations for open places.</li>\n          </ul>\n          <p>The event keeps the main details in one place, so participants can check the same information before requesting a spot or accepting an invitation.</p>",
+    "title": "Five new people in one evening",
+    "excerpt": "At dinner for six, you can meet someone you might have swiped past.",
+    "contentHtml": "<p>Dinner for six lets you meet five people in one evening. The one who makes you laugh the hardest might be someone you’d have swiped past.</p>\n<p>You can leave the sales pitch out of your bio, too. They get to see what you’re like in person.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-20T09:15:00.000Z"
+    "submittedAtIso": "2026-04-20T09:15:00.000Z",
+    "imageUrl": "assets/articles/idea-host-use-case.webp"
   },
   {
     "id": "idea-trust-context",
     "lang": "en",
-    "title": "More context before you meet",
-    "excerpt": "Profiles, event roles, related chats, and impressions help people understand who they are meeting.",
-    "contentHtml": "<p>A profile can show details that a person chooses to share. An event adds the plan and each member's role or participation, while its event or group chat keeps the conversation connected to that plan.</p>\n          <p>After taking part, hosts and participants can give separate feedback. It can contribute to the impressions shown about a host or member, providing useful context without guaranteeing how a future meeting will go.</p>\n          <p>This information reduces guesswork, but everyone still decides for themselves whom they want to meet.</p>",
+    "title": "Who would you see again?",
+    "excerpt": "After you meet, you can move someone up your list. Your new priorities help shape the next group.",
+    "contentHtml": "<p>Find your dinner companions in People met. Invite someone for coffee or move them up your list.</p>\n<p>Your updated priorities help shape the next group. And a friend you make tonight might introduce you to someone you’d never have met online.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-16T16:45:00.000Z"
+    "submittedAtIso": "2026-04-16T16:45:00.000Z",
+    "imageUrl": "assets/articles/idea-trust-context.webp"
   },
   {
     "id": "idea-register-value",
@@ -47,38 +51,42 @@
   {
     "id": "idea-why-priority-matching-hu",
     "lang": "hu",
-    "title": "Hogyan segít az 1–10-es értékelés?",
-    "excerpt": "Az 1–10-es értékelés érdeklődést jelez, és más adatokkal együtt segítheti az ajánlást, az eseménymeghívást és a csoportosítást.",
-    "contentHtml": "<p>Amikor 1-től 10-ig értékelsz valakit, azt jelzed, mennyire szívesen találkoznál vele. Ez egy előzetes érdeklődési jel, nem ígéret és nem automatikus párosítás. A kölcsönös értékelés nagyobb súlyt kaphat, míg a profil adatai, a távolság és a legutóbbi aktivitás további hátteret adhatnak.</p>\n          <p>Ezek a jelek segíthetik a profilajánlások sorrendjét. Közzétett eseményeknél, ha a megfelelő lehetőség be van kapcsolva, az üres helyekre szóló meghívást vagy az elfogadott résztvevők csoportosítását is támogathatják. Az értékelés önmagában nem hoz létre eseményt vagy csoportos csevegést.</p>\n          <p>A tényleges eseményen való részvétel után külön visszajelzés adható. Ez a valós élményt rögzíti, és hozzájárulhat a szervezőről vagy résztvevőről megjelenő benyomásokhoz.</p>",
+    "title": "Pár választásból közös program",
+    "excerpt": "A MyScoutee a privát prioritási listáitokból állít össze kis csoportokat. A kölcsönös érdeklődés számít.",
+    "contentHtml": "<p>Jelöld 1-től 10-ig, kivel mennyire találkoznál. A MyScoutee a privát prioritási listáitok alapján osztja kis csoportokba a program résztvevőit.</p>\n<p>Ha egymást teszitek az első helyre, nagyobb eséllyel kerültök össze. Akkor is, ha mások alig vesznek észre.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-29T10:00:00.000Z"
+    "submittedAtIso": "2026-04-29T10:00:00.000Z",
+    "imageUrl": "assets/articles/idea-why-priority-matching.webp"
   },
   {
     "id": "idea-social-first-dating-hu",
     "lang": "hu",
-    "title": "Találkozzatok közös programon keresztül",
-    "excerpt": "Egy esemény vagy csoportos csevegés világos, közös témát ad az első üzenethez.",
-    "contentHtml": "<p>Egy idegennel nehéz lehet személyes beszélgetést kezdeni. Egy esemény konkrét témát ad a bemutatkozáshoz: lehet séta, társasjáték, sport vagy más kisebb helyi program.</p>\n          <p>A résztvevők az üres csevegőablak helyett a tervről, az időpontról és a helyszínről kérdezhetnek. Ha az esemény beállításai engedik, azt is láthatják, kik vesznek részt, mielőtt csatlakoznak.</p>",
+    "title": "Ki írjon először?",
+    "excerpt": "A csoport közös chatet kap. Öt külön beszélgetés helyett egyben szervezhetitek meg az estét.",
+    "contentHtml": "<p>Az egyikőtök száz üzenetet kap, a másik egyetlen választ sem. Így könnyű elkerülni egymást.</p>\n<p>A csoportotok rögtön közös chatet kap. Öt külön beszélgetés helyett együtt egyeztettek. „Péntek este hétkor jó mindenkinek?”</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-24T12:30:00.000Z"
+    "submittedAtIso": "2026-04-24T12:30:00.000Z",
+    "imageUrl": "assets/articles/idea-social-first-dating.webp"
   },
   {
     "id": "idea-host-use-case-hu",
     "lang": "hu",
-    "title": "Szervezz kis eseményt egy helyen",
-    "excerpt": "Állítsd be az esemény részleteit, létszámát, láthatóságát és jóváhagyási szabályait a csatlakozás előtt.",
-    "contentHtml": "<p>Hozz létre eseményt leírással, időponttal, helyszínnel és létszámkorláttal. Témákat vagy választható programelemeket is hozzáadhatsz, hogy mindenki előre lássa a tervet.</p>\n          <ul>\n            <li>Válassz nyilvános, csak barátoknak szóló vagy meghívásos láthatóságot.</li>\n            <li>Döntsd el, hogy a jelentkezéseket jóvá kell-e hagyni.</li>\n            <li>Hívj meg embereket közvetlenül, vagy bekapcsolt funkció esetén használj automatikus meghívást az üres helyekre.</li>\n          </ul>\n          <p>Az esemény egy helyen tartja a legfontosabb részleteket, így a résztvevők ugyanazokat az információkat látják jelentkezés vagy meghívás elfogadása előtt.</p>",
+    "title": "Egy este, öt új ismeretség",
+    "excerpt": "Egy hatfős vacsorán azt is megismerheted, akinek a fotóján átgörgettél volna.",
+    "contentHtml": "<p>Egy hatfős vacsorán öt emberrel találkozol. Lehet, hogy az nevettet meg a legjobban, akinek a fotóján átgörgettél volna.</p>\n<p>Neked sem kell kiszínezned a profilodat. Egy este alatt kiderül, milyen veled lenni.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-20T09:15:00.000Z"
+    "submittedAtIso": "2026-04-20T09:15:00.000Z",
+    "imageUrl": "assets/articles/idea-host-use-case.webp"
   },
   {
     "id": "idea-trust-context-hu",
     "lang": "hu",
-    "title": "Több háttér a találkozó előtt",
-    "excerpt": "A profil, az eseményen betöltött szerep, a kapcsolódó csevegés és a benyomások segítenek megérteni, kivel találkozol.",
-    "contentHtml": "<p>A profil megmutathatja azokat az adatokat, amelyeket valaki megoszt magáról. Az esemény ehhez hozzáadja a tervet, valamint a tag szerepét vagy részvételét, az esemény- és csoportos csevegés pedig a programhoz köti a beszélgetést.</p>\n          <p>A tényleges részvétel után a szervezők és a résztvevők külön esemény-visszajelzést adhatnak. Ez hozzájárulhat a szervezőről vagy tagról megjelenő benyomásokhoz, de nem garantálja, hogyan alakul egy későbbi találkozó.</p>\n          <p>Ez a háttér csökkenti a bizonytalanságot, de mindenki maga dönti el, kivel szeretne találkozni.</p>",
+    "title": "Kit látnál újra?",
+    "excerpt": "A találkozó után előrébb teheted a listádon, aki élőben megtetszett. Ez a következő csoportnál is számít.",
+    "contentHtml": "<p>A Találkozások között megtalálod az asztaltársaidat. Aki megtetszett, azt meghívhatod egy kávéra, vagy előrébb teheted a listádon.</p>\n<p>A következő csoportnál már az új sorrend számít. Közben barátokat is szerezhetsz, akik révén még több embert ismersz meg.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-16T16:45:00.000Z"
+    "submittedAtIso": "2026-04-16T16:45:00.000Z",
+    "imageUrl": "assets/articles/idea-trust-context.webp"
   },
   {
     "id": "idea-register-value-hu",
@@ -92,74 +100,82 @@
   {
     "id": "idea-why-priority-matching-de",
     "lang": "de",
-    "title": "Wie die Bewertung von 1–10 hilft",
-    "excerpt": "Eine Bewertung von 1–10 signalisiert Interesse und kann zusammen mit anderem Kontext Vorschläge, Einladungen zu Veranstaltungen und Gruppierung unterstützen.",
-    "contentHtml": "<p>Wenn Sie jemanden mit einer Note von 1 bis 10 bewerten, signalisieren Sie, wie sehr Sie daran interessiert sind, ihn kennenzulernen. Es handelt sich um eine frühzeitige Präferenz, nicht um ein Versprechen oder eine automatische Übereinstimmung. Gegenseitige Bewertungen können mehr Gewicht haben, während Profildetails, Entfernung und aktuelle Aktivitäten zusätzlichen Kontext liefern können.</p>\n          <p>Diese Signale können bei der Bestellung von Profilvorschlägen hilfreich sein. Bei veröffentlichten Veranstaltungen können sie auch Einladungen zu offenen Plätzen oder die Gruppierung akzeptierter Teilnehmer unterstützen, wenn diese Optionen aktiviert sind. Durch die Bewertung allein entsteht weder ein Event noch ein Gruppenchat.</p>\n          <p>Das Feedback nach der Teilnahme an einer Veranstaltung ist ein separater Schritt. Es erfasst das reale Veranstaltungserlebnis und kann zu den vermittelten Eindrücken eines Gastgebers oder Teilnehmers beitragen.</p>",
+    "title": "Wen möchtest du wirklich treffen?",
+    "excerpt": "MyScoutee bildet anhand eurer privaten Prioritätenlisten kleine Gruppen. Gegenseitiges Interesse zählt.",
+    "contentHtml": "<p>Wähle ein paar Leute aus, statt hundert Profile durchzuwischen. Gib von 1 bis 10 an, wie gern du sie treffen würdest.</p>\n<p>MyScoutee bildet aus den Teilnehmern eines Events kleine Gruppen nach euren privaten Prioritätenlisten. Wählt ihr euch gegenseitig zuerst, sitzt ihr eher am selben Tisch, auch wenn euch kaum jemand sonst wählt.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-29T10:00:00.000Z"
+    "submittedAtIso": "2026-04-29T10:00:00.000Z",
+    "imageUrl": "assets/articles/idea-why-priority-matching.webp"
   },
   {
     "id": "idea-why-priority-matching-es",
     "lang": "es",
-    "title": "Cómo ayuda la clasificación del 1 al 10",
-    "excerpt": "Una calificación de 1 a 10 indica interés y, junto con otro contexto, puede respaldar sugerencias, invitaciones a eventos y agrupaciones.",
-    "contentHtml": "<p>Cuando calificas a alguien del 1 al 10, indicas tu interés en conocerlo. Es una preferencia temprana, no una promesa o una coincidencia automática. Las calificaciones mutuas pueden tener más peso, mientras que los detalles del perfil, la distancia y la actividad reciente pueden proporcionar contexto adicional.</p>\n          <p>Estas señales pueden ayudar a ordenar sugerencias de perfiles. Para eventos publicados, también pueden admitir invitaciones a lugares abiertos o la agrupación de participantes aceptados cuando esas opciones están habilitadas. La calificación por sí sola no crea un evento o un chat grupal.</p>\n          <p>La retroalimentación después de participar en un evento es un paso independiente. Registra la experiencia real del evento y puede contribuir a las impresiones mostradas sobre un anfitrión o participante.</p>",
+    "title": "Elige con quién te apetece quedar",
+    "excerpt": "MyScoutee forma grupos pequeños según vuestras listas privadas de prioridades. El interés mutuo cuenta.",
+    "contentHtml": "<p>En vez de deslizar el dedo cien veces, elige a unas cuantas personas. Indica del 1 al 10 cuánto te apetece conocerlas.</p>\n<p>MyScoutee usa vuestras listas privadas de prioridades para formar grupos pequeños en un evento. Si os elegís en primer lugar, es más probable que compartáis mesa, aunque pocos más os hayan elegido.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-29T10:00:00.000Z"
+    "submittedAtIso": "2026-04-29T10:00:00.000Z",
+    "imageUrl": "assets/articles/idea-why-priority-matching.webp"
   },
   {
     "id": "idea-social-first-dating-de",
     "lang": "de",
-    "title": "Treffen Sie sich über eine gemeinsame Aktivität",
-    "excerpt": "Ein Ereignis oder eine Gruppenunterhaltung gibt der ersten Nachricht ein klares, gemeinsames Thema.",
-    "contentHtml": "<p>Ein privates Gespräch mit einem Fremden zu beginnen, kann sich unangenehm anfühlen. Eine Veranstaltung gibt der Einleitung ein reales Thema, etwa einen Spaziergang, einen Spieleabend, eine Sportveranstaltung oder eine andere kleine lokale Aktivität.</p>\n          <p>Die Leute können nach Plan, Zeit und Ort fragen, anstatt mit einem leeren Chat zu beginnen. Wenn die Veranstaltungseinstellungen dies zulassen, können sie auch sehen, wer teilnimmt, bevor sie sich für eine Teilnahme entscheiden.</p>\n          <figure>\n            <img src=\"/media/public?key=images/system/idea-posts/idea-social-first-dating/v1/large.webp\" alt=\"People talking at a small shared activity\">\n            <figcaption>Ein gemeinsamer Plan erleichtert den Beginn eines Gesprächs.</figcaption>\n          </figure>",
+    "title": "Wer schreibt zuerst?",
+    "excerpt": "Eure Gruppe bekommt einen gemeinsamen Chat. Darin plant ihr den Abend, ohne fünf einzelne Gespräche anzufangen.",
+    "contentHtml": "<p>Hundert Nachrichten im einen Postfach, keine einzige Antwort im anderen. So verpasst ihr euch leicht.</p>\n<p>Eure Gruppe bekommt einen gemeinsamen Chat. Für fünf Leute reicht eine Frage. „Passt euch allen Freitag um sieben?“</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-24T12:30:00.000Z"
+    "submittedAtIso": "2026-04-24T12:30:00.000Z",
+    "imageUrl": "assets/articles/idea-social-first-dating.webp"
   },
   {
     "id": "idea-social-first-dating-es",
     "lang": "es",
-    "title": "Conocer a través de una actividad compartida",
-    "excerpt": "Un evento o conversación grupal le da al primer mensaje un tema claro y compartido.",
-    "contentHtml": "<p>Iniciar una conversación privada con un extraño puede resultar incómodo. Un evento le da a la introducción un tema real, como una caminata, una noche de juegos, una sesión de deporte u otra pequeña actividad local.</p>\n          <p>Las personas pueden preguntar sobre el plan, la hora y el lugar en lugar de comenzar con un chat vacío. Cuando la configuración del evento lo permite, también pueden ver quién participa antes de decidir si unirse.</p>\n          <figure>\n            <img src=\"/media/public?key=images/system/idea-posts/idea-social-first-dating/v1/large.webp\" alt=\"People talking at a small shared activity\">\n            <figcaption>Un plan compartido facilita el inicio de una conversación.</figcaption>\n          </figure>",
+    "title": "¿Quién escribe primero?",
+    "excerpt": "El grupo tiene su propio chat. Podéis organizar la noche sin iniciar cinco conversaciones por separado.",
+    "contentHtml": "<p>Una persona recibe cien mensajes. Otra sigue esperando la primera respuesta. Así es fácil que nunca lleguéis a conoceros.</p>\n<p>Vuestro grupo tiene un chat común. En lugar de pensar en cinco formas de romper el hielo, basta con preguntar «¿Os viene bien el viernes a las siete?».</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-24T12:30:00.000Z"
+    "submittedAtIso": "2026-04-24T12:30:00.000Z",
+    "imageUrl": "assets/articles/idea-social-first-dating.webp"
   },
   {
     "id": "idea-host-use-case-de",
     "lang": "de",
-    "title": "Planen Sie eine kleine Veranstaltung an einem Ort",
-    "excerpt": "Legen Sie die Veranstaltungsdetails, die Kapazität, die Sichtbarkeit und die Genehmigungsregeln fest, bevor Personen beitreten.",
-    "contentHtml": "<p>Erstellen Sie eine Veranstaltung mit Beschreibung, Datum, Ort und Teilnehmerkapazität. Sie können Themen oder optionale Programmteile hinzufügen, damit die Teilnehmer vor dem Beitritt wissen, was geplant ist.</p>\n          <ul>\n            <li>Wählen Sie die Sichtbarkeit öffentlich, nur für Freunde oder nur auf Einladung.</li>\n            <li>Entscheiden Sie, ob Beitrittsanfragen genehmigt werden müssen.</li>\n            <li>Laden Sie Personen direkt ein oder nutzen Sie, sofern aktiviert, automatische Einladungen für offene Plätze.</li>\n          </ul>\n          <p>Die Veranstaltung speichert die wichtigsten Details an einem Ort, sodass Teilnehmer dieselben Informationen überprüfen können, bevor sie einen Platz beantragen oder eine Einladung annehmen.</p>",
+    "title": "Fünf neue Leute an einem Abend",
+    "excerpt": "Beim Essen zu sechst lernst du auch jemanden kennen, den du beim Wischen übersehen hättest.",
+    "contentHtml": "<p>Beim Essen zu sechst lernst du fünf Menschen kennen. Vielleicht bringt dich ausgerechnet die Person am meisten zum Lachen, deren Foto du weggewischt hättest.</p>\n<p>Auch du musst dein Profil nicht ausschmücken. Die anderen erleben direkt, wie du bist.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-20T09:15:00.000Z"
+    "submittedAtIso": "2026-04-20T09:15:00.000Z",
+    "imageUrl": "assets/articles/idea-host-use-case.webp"
   },
   {
     "id": "idea-host-use-case-es",
     "lang": "es",
-    "title": "Planifica un pequeño evento en un solo lugar",
-    "excerpt": "establezca los detalles del evento, la capacidad, la visibilidad y las reglas de aprobación antes de que las personas se unan.",
-    "contentHtml": "<p>Crear un evento con descripción, fecha, lugar y capacidad de participantes. Puede agregar temas o partes opcionales del programa para que las personas sepan lo que está planeado antes de unirse.</p>\n          <ul>\n            <li>elija visibilidad pública, solo para amigos o solo por invitación.</li>\n            <li>Decida si las solicitudes de unión necesitan aprobación.</li>\n            <li>Invite a personas directamente o, cuando esté habilitado, use invitaciones automáticas para lugares abiertos.</li>\n          </ul>\n          <p>El evento mantiene los detalles principales en un solo lugar, para que los participantes puedan verificar la misma información antes de solicitar un lugar o aceptar una invitación.</p>",
+    "title": "Cinco personas en una noche",
+    "excerpt": "En una cena para seis puedes conocer a alguien cuya foto habrías pasado de largo.",
+    "contentHtml": "<p>En una cena para seis conoces a cinco personas. Quizá quien más te haga reír sea alguien cuya foto habrías pasado de largo.</p>\n<p>Tampoco tienes que adornar tu perfil. Los demás descubren cómo eres en persona.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-20T09:15:00.000Z"
+    "submittedAtIso": "2026-04-20T09:15:00.000Z",
+    "imageUrl": "assets/articles/idea-host-use-case.webp"
   },
   {
     "id": "idea-trust-context-de",
     "lang": "de",
-    "title": "Mehr Kontext, bevor Sie sich treffen",
-    "excerpt": "Profile, Event-Rollen, verwandte Chats und Impressionen helfen Menschen zu verstehen, wen sie treffen.",
-    "contentHtml": "<p>Ein Profil kann Details anzeigen, die eine Person teilen möchte. Eine Veranstaltung fügt den Plan und die Rolle oder Teilnahme jedes Mitglieds hinzu, während die Veranstaltung oder der Gruppenchat die Konversation mit diesem Plan verknüpft hält.</p>\n          <p>Gastgeber und Teilnehmer können nach der Teilnahme getrennt Feedback geben. Es kann zu den Eindrücken beitragen, die über einen Gastgeber oder ein Mitglied vermittelt werden, und einen nützlichen Kontext liefern, ohne jedoch zu garantieren, wie ein zukünftiges Treffen verlaufen wird.</p>\n          <p>Diese Informationen reduzieren das Rätselraten, aber jeder entscheidet trotzdem selbst, wen er treffen möchte.</p>",
+    "title": "Wen willst du wiedersehen?",
+    "excerpt": "Nach dem Treffen kannst du deine Prioritäten für die nächste Gruppe ändern.",
+    "contentHtml": "<p>Unter „Personen getroffen“ findest du die anderen wieder. Lade jemanden zum Kaffee ein oder setze die Person auf deiner Liste nach oben.</p>\n<p>Für die nächste Gruppe zählt die neue Reihenfolge. Und über neue Freunde lernst du vielleicht jemanden kennen, dem du online nie begegnet wärst.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-16T16:45:00.000Z"
+    "submittedAtIso": "2026-04-16T16:45:00.000Z",
+    "imageUrl": "assets/articles/idea-trust-context.webp"
   },
   {
     "id": "idea-trust-context-es",
     "lang": "es",
-    "title": "Más contexto antes de reunirse",
-    "excerpt": "Los perfiles, roles de eventos, chats relacionados e impresiones ayudan a las personas a comprender con quién se están reuniendo.",
-    "contentHtml": "<p>Un perfil puede mostrar detalles que una persona elige compartir. Un evento agrega el plan y el rol o participación de cada miembro, mientras que su evento o chat grupal mantiene la conversación conectada a ese plan.</p>\n          <p>Después de participar, los anfitriones y los participantes pueden dar comentarios por separado. Puede contribuir a las impresiones mostradas sobre un anfitrión o miembro, proporcionando un contexto útil sin garantizar cómo se desarrollará una reunión futura.</p>\n          <p>Esta información reduce las conjeturas, pero cada uno decide por sí mismo a quién quiere conocer.</p>",
+    "title": "¿A quién volverías a ver?",
+    "excerpt": "Después de la cena puedes cambiar tus prioridades para el próximo grupo.",
+    "contentHtml": "<p>Busca a tus compañeros de mesa en «Gente conocida». Invita a alguien a tomar un café o súbelo en tu lista.</p>\n<p>El nuevo orden cuenta para el próximo grupo. Y una nueva amistad puede presentarte a alguien a quien nunca habrías conocido por internet.</p>",
     "featured": true,
-    "submittedAtIso": "2026-04-16T16:45:00.000Z"
+    "submittedAtIso": "2026-04-16T16:45:00.000Z",
+    "imageUrl": "assets/articles/idea-trust-context.webp"
   },
   {
     "id": "idea-register-value-de",

@@ -16,8 +16,23 @@ export class SeedIdeaPostsRepository {
     await this.memoryDb.whenReady();
     const table = this.memoryDb.read()[IDEA_POSTS_TABLE_NAME];
     const defaultPosts = SeedIdeaPostsBuilder.buildDefaultPosts();
-    const missingPosts = defaultPosts.filter(post => !table.byId[post.id]);
-    if (missingPosts.length === 0 && table.seeded === true) {
+    const changes: IdeaPostDto[] = [];
+    for (const post of defaultPosts) {
+      const current = table.byId[post.id];
+      if (!current) {
+        changes.push(post);
+      } else if (current.updatedByUserId === 'system' && current.imageUrl !== post.imageUrl
+        && current.imageUrls.length === 1 && current.imageUrls[0] === current.imageUrl
+        && current.imageUrl === SeedIdeaPostsBuilder.seedImageUrl(post.id)
+        && current.contentHtml.includes(current.imageUrl)) {
+        // Upgrade only the generated placeholder in a previously seeded article.
+        changes.push({
+          ...current, imageUrl: post.imageUrl, imageUrls: post.imageUrls,
+          contentHtml: current.contentHtml.replaceAll(current.imageUrl, post.imageUrl)
+        });
+      }
+    }
+    if (changes.length === 0 && table.seeded === true) {
       return false;
     }
 
@@ -27,11 +42,11 @@ export class SeedIdeaPostsRepository {
         seeded: true,
         byId: {
           ...state[IDEA_POSTS_TABLE_NAME].byId,
-          ...Object.fromEntries(missingPosts.map(post => [post.id, this.clonePost(post)]))
+          ...Object.fromEntries(changes.map(post => [post.id, this.clonePost(post)]))
         },
         ids: [...new Set([
           ...state[IDEA_POSTS_TABLE_NAME].ids,
-          ...missingPosts.map(post => post.id)
+          ...changes.map(post => post.id)
         ])]
       }
     }));

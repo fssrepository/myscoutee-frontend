@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Browser-local seed data is the canonical Work/Community demo/content source. This
+// Browser-local sources own landing articles and Work/Community demo content. This
 // updates versioned Mongo fixtures only; it never writes to a running database.
 const fs = require('node:fs');
 const { backendArticleImages } = require('./generate-i18n-mongo-seed');
@@ -10,6 +10,7 @@ const data = path.join(root, 'src/app/shared/core/local/seed/data');
 const mongo = path.resolve(root, '../../server/docker/conf/mongodb');
 const check = process.argv.includes('--check');
 const contentOnly = process.argv.includes('--content-only');
+const articlesOnly = process.argv.includes('--articles-only');
 const locationsOnly = process.argv.includes('--locations-only');
 const languages = require('../src/app/shared/core/common/content-languages.json');
 const languageCodes = languages.map(item => item.lang);
@@ -33,6 +34,11 @@ function write(file, value) {
 function flush() {
   // Validate every catalog before writing any file: Mongo's unique revision key must survive import.
   for (const [file, rows] of staged) if (file.endsWith('/helpCenterRevisions.json')) {
+    // Local catalogs contain the current tours. Keep archived Mongo revisions on re-sync.
+    const ids = new Set(rows.map(row => row._id));
+    if (fs.existsSync(file)) for (const row of JSON.parse(fs.readFileSync(file, 'utf8'))) {
+      if (row.baseGroupId && row.documentType === 'explanation' && !row.active && !ids.has(row._id)) rows.push(row);
+    }
     const identities = new Set();
     for (const row of rows) {
       const context = JSON.stringify([row.baseGroupId ?? null, row.documentType, row.lang, row.contextKey ?? null]);
@@ -42,6 +48,7 @@ function flush() {
     }
   }
   for (const [file, value] of staged) {
+    if (articlesOnly && !file.endsWith('/ideaPosts.json')) continue;
     if (locationsOnly && !file.endsWith('/users.json')) continue;
     if (contentOnly && !/(?:helpCenterRevisions|helpCenterGuideFields|ideaPosts|help-center-documents|(?:work|community)-help-center)\.json$/.test(file)) continue;
     if (file.endsWith('/helpCenterRevisions.json') && fs.existsSync(file)) {
@@ -104,17 +111,32 @@ for (const groupType of ['work', 'community']) {
   }
   write(file, rows);
 }
-const articles = read(path.join(data, 'work-articles.json')).map(({ id, ...post }) => ({
+function articleBody(post, imageUrl) {
+  const html = post.contentHtml.replaceAll('@image_url', imageUrl);
+  return html.includes(imageUrl) ? html
+    : `${html}\n<figure><img src="${imageUrl}" alt="${escapeHtml(post.title)}"></figure>`;
+}
+
+// Dating covers already live in the public media store. Keep their URLs and publication metadata.
+const datingArticles = new Map(read(path.join(data, 'dating-articles.json')).map(post => [post.id, post]));
+const articles = ['work', 'community'].flatMap(mode => read(path.join(data, `${mode}-articles.json`))).map(({ id, ...post }) => ({
   ...post, _id: id, contentKey: id.replace(/-(?:hu|de|es)$/, ''), languageLabel: languageLabel(post.lang),
-  contentHtml: `${post.contentHtml}\n<figure><img src="${post.imageUrl}" alt="${escapeHtml(post.title)}"></figure>`,
+  contentHtml: articleBody(post, post.imageUrl),
   imageUrls: [post.imageUrl], published: true, trashed: false, trashedAtIso: null, trashedByUserId: null,
   createdDate: '2026-10-05T00:00:00.000Z', createdUser: 'system', updatedDate: '2026-10-05T00:00:00.000Z', updatedUser: 'system'
 }));
+const articleGroups = new Set(articles.map(post => post.workspaceGroupId));
 const slides = ['dating', 'work', 'community'].flatMap(type => read(path.join(data, `landing-slides-${type}.json`))
   .map(slide => ({ _id: slide.id, ...slide, workspaceGroupId: type === 'dating' ? null : `myscoutee-${type}` })));
 for (const database of ['demo_db', 'e2e_db', 'myscoutee_db']) {
   const dir = path.join(mongo, database);
-  write(path.join(dir, 'ideaPosts.json'), [...read(path.join(dir, 'ideaPosts.json')).filter(post => post.workspaceGroupId !== group.id), ...articles]);
+  const postFile = path.join(dir, 'ideaPosts.json');
+  const existing = read(postFile).filter(row => !articleGroups.has(row.workspaceGroupId)).map(row => {
+    const post = datingArticles.get(row._id);
+    if (!post || !post.featured) return row;
+    return { ...row, title: post.title, excerpt: post.excerpt, contentHtml: articleBody(post, row.imageUrl) };
+  });
+  write(postFile, [...existing, ...articles]);
   write(path.join(dir, 'landingSlides.json'), slides);
   const configFile = path.join(dir, 'affinityConfigs.json');
   const configs = read(configFile).filter(config => config.key !== group.id);
@@ -286,14 +308,6 @@ const communityDefinitions = [
 const communityIds = new Set(communityDefinitions.map(item => item.id));
 for (const database of ['demo_db', 'e2e_db', 'myscoutee_db']) {
   const dir = path.join(mongo, database);
-  const communityArticles = read(path.join(data, 'community-articles.json')).map(({ id, ...post }) => ({
-    ...post, _id: id, contentKey: id.replace(/-(?:hu|de|es)$/, ''), languageLabel: languageLabel(post.lang),
-    contentHtml: `${post.contentHtml}\n<figure><img src="${post.imageUrl}" alt="${escapeHtml(post.title)}"></figure>`,
-    imageUrls: [post.imageUrl], published: true, trashed: false, trashedAtIso: null, trashedByUserId: null,
-    createdDate: '2026-10-05T00:00:00.000Z', createdUser: 'system', updatedDate: '2026-10-05T00:00:00.000Z', updatedUser: 'system'
-  }));
-  const postFile = path.join(dir, 'ideaPosts.json');
-  write(postFile, [...read(postFile).filter(post => post.workspaceGroupId !== community.id), ...communityArticles]);
   const helpFile = path.join(dir, 'helpCenterRevisions.json');
   write(helpFile, [...read(helpFile).filter(row => row.baseGroupId !== community.id), ...read(path.join(data, 'community-help-center.json'))]);
   for (const collection of ['affinityConfigs', 'exchangeRates', 'notificationRuleConfigs', 'emailTemplates', 'notificationTemplates', 'emailCampaignRules']) {
@@ -458,18 +472,34 @@ for (const database of ['demo_db', 'e2e_db']) {
   write(file, rows);
   write(path.join(dir, 'users.json'), users);
 }
-// Reuse the translated HTTP seed documents without loading other UI catalogs
-// in the browser. EN/HU retain their existing local source definitions.
-write(path.join(data, 'help-center-documents.json'),
- read(path.join(mongo, 'demo_db', 'helpCenterRevisions.json'))
-  .filter(row => !row.baseGroupId && row.active && row.documentType !== 'explanation'
-    && !['en', 'hu'].includes(row.lang))
+// Local policy seeds own every language. Only translated help pages originate in Mongo.
+const documents = path.join(data, 'help-center-documents.json');
+const policies = read(documents).filter(row => row.documentKind !== 'help');
+const helpPages = read(path.join(mongo, 'demo_db', 'helpCenterRevisions.json'))
+  .filter(row => !row.baseGroupId && row.active && row.documentType === 'help' && !['en', 'hu'].includes(row.lang))
   .map(row => ({ id: row._id, documentKind: row.documentType, lang: row.lang,
    languageLabel: row.languageLabel, version: row.version, active: row.active,
    title: row.title, summary: row.summary, description: row.description,
    headerColor: row.headerColor, sections: row.sections,
    createdAtIso: row.createdDate, createdByUserId: row.createdUser,
-   updatedAtIso: row.updatedDate, updatedByUserId: row.updatedUser })));
+   updatedAtIso: row.updatedDate, updatedByUserId: row.updatedUser }));
+write(documents, [...policies, ...helpPages]);
+
+// Scope IDs, audit history and guide revisions belong to each target catalog.
+const targets = ['work', 'community'].map(group => path.join(data, group + '-help-center.json'))
+  .concat(['demo_db', 'e2e_db', 'myscoutee_db'].map(db => path.join(mongo, db, 'helpCenterRevisions.json')));
+if (process.argv.includes('--policies-only')) staged.clear();
+for (const file of targets) {
+  const rows = read(file);
+  for (const row of rows) {
+    if (!row.active || !['terms', 'privacy'].includes(row.documentType)) continue;
+    const policy = policies.find(doc => doc.lang === row.lang && doc.documentKind === row.documentType);
+    if (!policy || policy.version !== row.version) throw new Error('Missing matching policy for ' + row._id);
+    row.sections = policy.sections;
+    row.updatedDate = policy.updatedAtIso;
+  }
+  write(file, rows);
+}
 flush();
 if (stale) process.exitCode = 1;
 else console.log(check ? 'Work and Community content and demo seeds are synchronized.' : 'Updated Work and Community content and demo seeds.');

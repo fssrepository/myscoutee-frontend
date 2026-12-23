@@ -1,4 +1,5 @@
 @use '@angular/material' as mat;
+@use '@fssrepository/myscoutee-components/styles' as ui;
 @use 'deployment-themes';
 
 html {
@@ -20,6 +21,94 @@ body {
   font: var(--mat-sys-body-medium);
   margin: 0;
   height: 100%;
+}
+
+:root[data-landing-mode] app-root {
+  background: var(--deployment-page-background);
+}
+
+// Keep the viewport as the landing header's sticky scroll container.
+app-root .content.content-public:has(app-entry-landing) {
+  overflow: clip;
+}
+
+app-entry-landing,
+app-home-header {
+  --page-button-height: 40px;
+  --page-button-font-size: 1rem;
+  --page-button-icon-size: 1.125rem;
+}
+
+@media (width > 760px) {
+  app-entry-landing .entry-brand app-deployment-brand,
+  app-home-header .game-brand app-deployment-brand {
+    --deployment-brand-logo-size: 34px;
+    font: 900 1.625rem/0.8 var(--deployment-font-family);
+    letter-spacing: -0.02em;
+    color: var(--deployment-brand-text);
+  }
+
+  // Keep the compact menu model for mobile and the dropdown panels.
+  app-entry-landing .entry-usage-menu .app-menu__button-row,
+  app-home-header .game-header-menu .app-menu__button-row {
+    --app-menu-compact-row-gap: 0.5rem;
+    --app-menu-compact-row-item-gap: 0.375rem;
+    --app-menu-compact-row-item-padding-inline: clamp(0.625rem, 1.2vw, 1rem);
+    --app-menu-compact-row-item-font-size: var(--page-button-font-size);
+    --app-menu-compact-row-item-icon-size: var(--page-button-icon-size);
+
+    .app-menu__button-row-item--labelled {
+      height: var(--page-button-height);
+      font-weight: 700;
+    }
+  }
+
+  app-home-header .game-actions {
+    min-width: 0;
+    padding-inline-end: 4rem;
+  }
+}
+
+@include ui.mobile {
+  // Match the visible viewport even when the browser toolbar is expanded.
+  :root:has(app-entry-page, .content-single .game-page) {
+    overscroll-behavior-y: none;
+
+    app-root, .main, .content-public, .content-area-public {
+      min-height: 100dvh;
+    }
+  }
+
+  // Home lists scroll independently. The document must stay at the top.
+  :root:has(.content-single .game-page) {
+    overflow-y: hidden;
+
+    .main {
+      height: 100dvh;
+    }
+  }
+}
+
+// Keep the status class on the home view and paint the full page behind it.
+app-root .main {
+  &:has(.game-page-status-public) {
+    background: linear-gradient(180deg, #e6f6ef 0%, #d9f0e6 100%);
+  }
+  &:has(.game-page-status-friends) {
+    background: linear-gradient(180deg, #e8f1fd 0%, #dfeaf9 100%);
+  }
+  &:has(.game-page-status-host) {
+    background: linear-gradient(180deg, #f6efe2 0%, #eee4d2 100%);
+  }
+  &:has(.game-page-status-inactive) {
+    background: linear-gradient(180deg, #f2f3f5 0%, #e8ebef 100%);
+  }
+  &:has(.game-page-status-blocked) {
+    background: linear-gradient(180deg, #fff2f2 0%, #f8dede 100%);
+  }
+  &:has(.game-page-status-offline) {
+    background: linear-gradient(180deg, #cbd0d7 0%, #aeb5bf 100%);
+  }
 }
 
 html.admin-document-no-scroll,

@@ -57,6 +57,11 @@ describe('EntryLandingComponent article lists', () => {
   ]);
 
   beforeEach(() => {
+    // jsdom does not load background images. Settle the preload before window teardown.
+    vi.stubGlobal('Image', class {
+      onload?: () => void;
+      set src(_url: string) { queueMicrotask(() => this.onload?.()); }
+    });
     loadPublishedIdeaCardsPage.mockReset();
     branding.set({ ...DEFAULT_DEPLOYMENT_BRANDING });
     i18nRevision.set(0);
@@ -100,6 +105,7 @@ describe('EntryLandingComponent article lists', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
+    vi.unstubAllGlobals();
   });
 
   it('keeps both content surfaces visible with their existing error state after a failed load', async () => {
@@ -114,7 +120,7 @@ describe('EntryLandingComponent article lists', () => {
     fixture.detectChanges();
     await vi.waitFor(() => {
       fixture.detectChanges();
-      for (const selector of ['.entry-how-smart-list', '.entry-ideas-carousel-smart-list']) {
+      for (const selector of ['.entry-how-smart-list', '.entry-featured-list']) {
         const surface = fixture.nativeElement.querySelector(selector);
         expect(surface).not.toBeNull();
         expect(surface.textContent).toContain('Unable to load content');
@@ -162,6 +168,84 @@ describe('EntryLandingComponent article lists', () => {
     expect(requested).not.toContain('Start exploring');
   });
 
+  it('uses the configured cover of a translated article on desktop, mobile and in the popup', async () => {
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    const component = view(fixture.componentInstance);
+    const item = card('idea-why-priority-matching-hu', true);
+    item.imageUrl = managedImageUrl('large');
+    item.eagerDetail = {
+      ...item.eagerDetail!, contentKey: 'idea-why-priority-matching', imageUrl: item.imageUrl,
+      contentHtml: `<p>Text</p><figure><img src="${managedImageUrl('medium')}"></figure>`
+    };
+    fixture.componentRef.setInput('ideaCards', [item]);
+    const desktop = component.featuredDetailConfig.detailCard!.data(item);
+    expect(desktop).toMatchObject({ imageUrl: item.imageUrl, contentHtml: '<p>Text</p>' });
+
+    fixture.componentRef.setInput('mobile', true);
+    const page = await firstValueFrom(component.entryFeaturedIdeaSmartListLoadPage({ page: 0, pageSize: 8 }));
+    expect(page.items[0].imageUrl).toBe(item.imageUrl);
+    component.onFeaturedIdeaCardAction(page.items[0], 'viewArticle');
+    fixture.detectChanges();
+    const images = fixture.nativeElement.querySelectorAll('.entry-ideas-article-html img');
+    expect(images).toHaveLength(1);
+    expect(images[0].getAttribute('src')).toBe(item.imageUrl);
+  });
+
+  it('switches the same featured data between four full desktop rows and mobile cards', async () => {
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    const items = Array.from({ length: 5 }, (_, i) => card('item-' + i, true));
+    items[0] = {
+      ...items[0], titleLines: 1, textSize: 'large', description: 'Short excerpt', descriptionLines: 3,
+      metaRows: ['Jul 20, 2026'],
+      mediaEnd: { variant: 'badge', label: 'Featured', tone: 'selected' }
+    };
+    const post = items[0].eagerDetail!;
+    post.imageUrl = managedImageUrl('large');
+    post.contentHtml = `<p>Complete text</p><p>Second paragraph</p><figure><img src="${managedImageUrl('medium')}"></figure><img src="diagram.webp">`;
+    fixture.componentRef.setInput('ideaCards', items);
+    const root = fixture.nativeElement as HTMLElement;
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(root.querySelectorAll('#articles app-detail-card')).toHaveLength(4);
+    });
+    const first = root.querySelector('#articles app-detail-card')!;
+    expect(first.textContent).toContain('Complete text');
+    expect(first.querySelectorAll('img')).toHaveLength(1);
+    expect(first.querySelector('img')?.getAttribute('src')).toBe('diagram.webp');
+    expect(first.querySelector('figure')).toBeNull();
+    expect(root.querySelector('#articles app-info-card')).toBeNull();
+    expect(root.querySelector('.entry-ideas-more-btn')).not.toBeNull();
+
+    fixture.componentRef.setInput('mobile', true);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(root.querySelector('#articles app-info-card')).not.toBeNull();
+    });
+    expect(root.querySelector('#articles app-detail-card')).toBeNull();
+    const mobile = root.querySelector('#articles app-info-card')!;
+    const title = mobile.querySelector<HTMLElement>('.ui-info-card__title')!;
+    expect(title.textContent?.trim()).toBe(post.title);
+    expect(title.style.getPropertyValue('--ui-info-card-title-lines')).toBe('1');
+    expect(mobile.querySelector('.ui-info-card--large-text')).not.toBeNull();
+    expect(mobile.querySelector('.ui-info-card__meta-row')).toBeNull();
+    expect(mobile.querySelector('.ui-info-card__leading')).toBeNull();
+    expect(mobile.querySelector('.ui-info-card__overlay-action--end')).toBeNull();
+    const description = mobile.querySelector<HTMLElement>('.ui-info-card__description')!;
+    expect(description.textContent?.trim()).toBe('Complete text Second paragraph');
+    expect(description.style.getPropertyValue('--ui-info-card-description-lines')).toBe('4');
+    expect(items[0].title).toBe(post.title);
+    expect(items[0].metaRows).toEqual(['Jul 20, 2026']);
+    expect(items[0].mediaEnd?.label).toBe('Featured');
+    fixture.componentRef.setInput('mobile', false);
+    fixture.componentRef.setInput('ideaCards', items.slice(0, 4));
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(root.querySelectorAll('#articles app-detail-card')).toHaveLength(4);
+    });
+    expect(root.querySelector('.entry-ideas-more-btn')).toBeNull();
+    expect(loadPublishedIdeaCardsPage).not.toHaveBeenCalled();
+  });
+
   it('keeps non-featured articles out of the horizontal list', () => {
     const fixture = TestBed.createComponent(EntryLandingComponent);
     const component = fixture.componentInstance;
@@ -175,7 +259,12 @@ describe('EntryLandingComponent article lists', () => {
     );
   });
 
-  it('loads popup pages through the service with header progress enabled', async () => {
+  it.each(['en', 'hu'])('requests More articles in the landing language (%s) with header progress enabled', async lang => {
+    TestBed.overrideProvider(I18nService, { useValue: {
+      currentLanguage: () => lang, revision: () => 0,
+      translate: (key: string) => translations[key] ?? key,
+      translateParams: (key: string) => translations[key] ?? key
+    } });
     const lazyCard = card('lazy-page-article', false);
     loadPublishedIdeaCardsPage.mockResolvedValue({
       items: [lazyCard],
@@ -196,7 +285,7 @@ describe('EntryLandingComponent article lists', () => {
       page: 0,
       pageSize: 10,
       cursor: null
-    }, { signal: undefined });
+    }, { lang, signal: undefined });
     expect(result).toEqual({ items: [lazyCard], total: 21, nextCursor: 'next-page' });
     expect(view(component).entryIdeaSmartListConfig.headerProgress?.enabled).toBe(true);
 
@@ -213,7 +302,7 @@ describe('EntryLandingComponent article lists', () => {
 
     expect(fixture.nativeElement.querySelector('#articles')).not.toBeNull();
     expect(fixture.nativeElement.querySelector('.entry-ideas-more-btn')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('.entry-ideas-carousel-smart-list')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.entry-featured-list')).toBeNull();
     view(component).openIdeasPopup();
     expect(view(component).ideasPopupOpen).toBe(true);
     expect(view(component).ideasPopupModel().subtitle).toBe('4 articles');
@@ -266,11 +355,15 @@ describe('EntryLandingComponent article lists', () => {
     ) as NodeListOf<HTMLButtonElement>;
     buttons[1].click();
     expect(authRequested).toHaveBeenCalledOnce();
+    const join = fixture.nativeElement.querySelector('.entry-join-menu [data-guide-item="join"]') as HTMLButtonElement;
+    join.click();
+    expect(authRequested).toHaveBeenCalledTimes(2);
     expect(demoRequested).not.toHaveBeenCalled();
 
     fixture.componentRef.setInput('authUnavailable', true);
     fixture.detectChanges();
     expect(buttons[1].disabled).toBe(true);
+    expect(join.disabled).toBe(true);
     expect(buttons[0].disabled).toBe(false);
     buttons[0].click();
     expect(demoRequested).toHaveBeenCalledOnce();
@@ -456,6 +549,8 @@ describe('EntryLandingComponent article lists', () => {
 });
 
 interface EntryLandingTestView {
+  entryFeaturedIdeaSmartListLoadPage: SmartListLoadPage<InfoCardData<IdeaArticleDetailDto>>;
+  featuredDetailConfig: SmartListConfig<InfoCardData<IdeaArticleDetailDto>>;
   entryHeroCtaItems(): Array<{ id: string; label: string; icon: string; disabled: boolean }>;
   featuredIdeaCards: () => InfoCardData<IdeaArticleDetailDto>[];
   entryIdeaSmartListLoadPage: SmartListLoadPage<InfoCardData<IdeaArticleDetailDto>>;

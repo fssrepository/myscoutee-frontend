@@ -30,7 +30,7 @@ export class SeedHelpCenterContentBuilder {
     if (kind === 'explanation' && context) {
       return this.explanationTourRevision(context, language, translate);
     }
-    if (kind !== 'explanation' && language !== 'en' && language !== 'hu') {
+    if (kind === 'terms' || kind === 'privacy' || (kind === 'help' && language !== 'en' && language !== 'hu')) {
       const revision = TRANSLATED_DOCUMENTS.find(row => row.documentKind === kind && row.lang === language);
       if (!revision) throw new Error(`Missing translated content seed: ${kind}:${language}`);
       return this.cloneRevision(revision as HelpCenterRevisionDto);
@@ -87,12 +87,6 @@ export class SeedHelpCenterContentBuilder {
     kind: HelpCenterDocumentKind,
     contextKey?: string | null
   ): { en: HelpCenterRevisionDto; hu: HelpCenterRevisionDto } {
-    if (kind === 'privacy') {
-      return APP_STATIC_DATA.defaultPrivacyCenterRevisionsByLang;
-    }
-    if (kind === 'terms') {
-      return APP_STATIC_DATA.defaultTermsCenterRevisionsByLang;
-    }
     if (kind === 'explanation') {
       const context = WorkspaceHelpContent.normalizeContextKey(APP_STATIC_DATA.explainableSurfaces, kind, contextKey, false) ?? 'home.game';
       return {

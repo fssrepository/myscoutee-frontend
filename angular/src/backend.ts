@@ -6,6 +6,10 @@ import { environment } from './environments/environment';
 import { productRoutes } from './app/shared/core/base/product-routes';
 
 async function demoUserIds(): Promise<Map<string, string>> {
+  // LAN HTTP can resume a server session without Web Crypto. Only pair
+  // it with a local demo account when the canonical mapping is available.
+  if (!globalThis.crypto?.subtle) return new Map();
+
   // Canonical Mongo seed conversion: SHA-1("users:uN").slice(0, 24).
   // This maps public demo identities; it is not authentication or a signature.
   return Promise.all(Array.from({ length: 50 }, async (_, index) => {

@@ -4,7 +4,7 @@ import { type HelpCenterSectionDto } from '@fssrepository/myscoutee-base/app/sha
 import catalog from './app-static-data.catalog.json';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { ASSET_TYPE_LABELS, ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE as ASSET_CATEGORY_OPTIONS_BY_TYPE, ACTIVITY_MEMBER_MET_PLACES, ACTIVITY_MEMBER_DEFAULTS } from './workspace-constants';
-import { DEFAULT_HELP_CENTER_DESCRIPTION_HU, DEFAULT_TERMS_CENTER_DESCRIPTION_HU, DEFAULT_EXPLANATION_HOME_DESCRIPTION_HU } from './help-center-options';
+import { DEFAULT_HELP_CENTER_DESCRIPTION_HU, DEFAULT_EXPLANATION_HOME_DESCRIPTION_HU } from './help-center-options';
 import SUPPORTED_CONTENT_LANGUAGES from './content-languages.json';
 import {
   CONTENT_LANGUAGES, HELP_CENTER_HEADER_COLORS, HELP_CENTER_HEADER_COLOR_OPTIONS,
@@ -52,7 +52,6 @@ import type {
   SubEventResourceFilter
 } from './workspace-constants';
 import type { AdminNotificationScheduleFrequency } from '../contracts/administration/admin.interface';
-import { GDPR_CONTENT } from './gdpr-data';
 import type {
   ExperienceEntry,
   InterestOptionGroup,
@@ -825,97 +824,7 @@ const FEEDBACK_LIST_FILTER_OPTIONS: Array<{ key: FeedbackListFilter; label: stri
 
 const HELP_CENTER_SECTIONS: HelpCenterSectionDto[] = catalog.HELP_CENTER_SECTIONS as HelpCenterSectionDto[];
 
-const htmlList = (items: readonly string[]): string => `<ul>${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
-
-
-
-const TERMS_CENTER_SECTIONS: HelpCenterSectionDto[] = catalog.TERMS_CENTER_SECTIONS as HelpCenterSectionDto[];
-
-const PRIVACY_CENTER_SECTIONS: HelpCenterSectionDto[] = [
-  {
-    id: 'privacy',
-    icon: 'policy',
-    title: GDPR_CONTENT.title,
-    blurb: GDPR_CONTENT.subtitle,
-    contentHtml: `
-      <p><strong>Last updated:</strong> February 1, 2026</p>
-    `
-  },
-  {
-    id: 'contact-details',
-    icon: 'contact_mail',
-    title: 'Contact details',
-    blurb: 'Who to contact about privacy and data protection.',
-    contentHtml: GDPR_CONTENT.contactDetailsHtml
-  },
-  {
-    id: 'legal-basis',
-    icon: 'gavel',
-    title: 'Legal basis',
-    blurb: 'Why MyScoutee processes data for product and safety workflows.',
-    contentHtml: htmlList(GDPR_CONTENT.legalBases)
-  },
-  {
-    id: 'your-rights',
-    icon: 'fact_check',
-    title: 'Your rights',
-    blurb: 'Rights available for your account and personal data.',
-    contentHtml: GDPR_CONTENT.rights
-      .map(section => `<h4>${section.title}</h4>${htmlList(section.items)}`)
-      .join('\n')
-  },
-  {
-    id: 'data-categories',
-    icon: 'category',
-    title: 'Data categories',
-    blurb: 'Types of data MyScoutee may process.',
-    contentHtml: GDPR_CONTENT.dataCategories
-      .map(section => `<h4>${section.category}</h4>${htmlList(section.items)}`)
-      .join('\n')
-  },
-  {
-    id: 'purposes',
-    icon: 'tips_and_updates',
-    title: 'Purposes',
-    blurb: 'How data supports profile, event, chat, and trust features.',
-    contentHtml: htmlList(GDPR_CONTENT.purposes)
-  },
-  {
-    id: 'retention',
-    icon: 'schedule',
-    title: 'Retention',
-    blurb: 'How long data is kept.',
-    contentHtml: htmlList(GDPR_CONTENT.retention)
-  },
-  {
-    id: 'account-data-deletion',
-    icon: 'manage_accounts',
-    title: 'Account and data deletion',
-    blurb: 'How account deletion, reactivation, and Meta/Facebook deletion requests are handled.',
-    contentHtml: htmlList(GDPR_CONTENT.accountControls)
-      + '{{deployment.privacy.deletionEmailRoute}}'
-  },
-  {
-    id: 'sharing',
-    icon: 'share',
-    title: 'Third-party sharing',
-    blurb: 'When data may be shared outside MyScoutee.',
-    contentHtml: htmlList(GDPR_CONTENT.sharing)
-  },
-  {
-    id: 'security',
-    icon: 'security',
-    title: 'Security',
-    blurb: 'Controls used to protect data.',
-    contentHtml: htmlList(GDPR_CONTENT.security)
-  }
-];
-
 const HELP_CENTER_SECTIONS_HU: HelpCenterSectionDto[] = catalog.HELP_CENTER_SECTIONS_HU as HelpCenterSectionDto[];
-
-const PRIVACY_CENTER_SECTIONS_HU: HelpCenterSectionDto[] = catalog.PRIVACY_CENTER_SECTIONS_HU as HelpCenterSectionDto[];
-
-const TERMS_CENTER_SECTIONS_HU: HelpCenterSectionDto[] = catalog.TERMS_CENTER_SECTIONS_HU as HelpCenterSectionDto[];
 
 const DEFAULT_HELP_CENTER_REVISION: HelpCenterRevisionDto = {
   "lang": "en",
@@ -951,64 +860,6 @@ const DEFAULT_HELP_CENTER_REVISION_HU: HelpCenterRevisionDto = {
   "updatedAtIso": "2026-10-07T00:00:00.000Z",
   "updatedByUserId": "system",
   sections: HELP_CENTER_SECTIONS_HU
-};
-
-const DEFAULT_PRIVACY_CENTER_REVISION: HelpCenterRevisionDto = {
-  id: 'privacy-default-v1',
-  documentKind: 'privacy',
-  lang: 'en',
-  languageLabel: 'English',
-  version: 1,
-  title: 'Data privacy',
-  summary: 'Privacy first',
-  description: DEFAULT_PRIVACY_CENTER_DESCRIPTION,
-  headerColor: 'amber',
-  sections: PRIVACY_CENTER_SECTIONS,
-  active: true,
-  createdAtIso: '2026-02-01T00:00:00.000Z',
-  createdByUserId: 'system',
-  updatedAtIso: '2026-02-01T00:00:00.000Z',
-  updatedByUserId: 'system'
-};
-
-const DEFAULT_PRIVACY_CENTER_REVISION_HU: HelpCenterRevisionDto = {
-  ...DEFAULT_PRIVACY_CENTER_REVISION,
-  id: 'privacy-default-hu-v1',
-  lang: 'hu',
-  languageLabel: 'Magyar',
-  title: 'Adatvédelem',
-  summary: 'Adatvédelem elsőként',
-  description: 'Folytatás előtt nézd át és fogadd el, hogyan használja a MyScoutee az adataidat.',
-  sections: PRIVACY_CENTER_SECTIONS_HU
-};
-
-const DEFAULT_TERMS_CENTER_REVISION: HelpCenterRevisionDto = {
-  id: 'terms-default-v1',
-  documentKind: 'terms',
-  lang: 'en',
-  languageLabel: 'English',
-  version: 1,
-  title: 'Terms of service',
-  summary: 'Usage terms',
-  description: DEFAULT_TERMS_CENTER_DESCRIPTION,
-  headerColor: 'slate',
-  sections: TERMS_CENTER_SECTIONS,
-  active: true,
-  createdAtIso: '2026-02-01T00:00:00.000Z',
-  createdByUserId: 'system',
-  updatedAtIso: '2026-02-01T00:00:00.000Z',
-  updatedByUserId: 'system'
-};
-
-const DEFAULT_TERMS_CENTER_REVISION_HU: HelpCenterRevisionDto = {
-  ...DEFAULT_TERMS_CENTER_REVISION,
-  id: 'terms-default-hu-v1',
-  lang: 'hu',
-  languageLabel: 'Magyar',
-  title: 'Felhasználási feltételek',
-  summary: 'Használati feltételek',
-  description: DEFAULT_TERMS_CENTER_DESCRIPTION_HU,
-  sections: TERMS_CENTER_SECTIONS_HU
 };
 
 const EXPLANATION_HOME_SECTIONS: HelpCenterSectionDto[] = catalog.EXPLANATION_HOME_SECTIONS as HelpCenterSectionDto[];
@@ -1637,16 +1488,6 @@ export const APP_STATIC_DATA = {
     en: HELP_CENTER_SECTIONS,
     hu: HELP_CENTER_SECTIONS_HU
   },
-  privacyCenterSections: PRIVACY_CENTER_SECTIONS,
-  privacyCenterSectionsByLang: {
-    en: PRIVACY_CENTER_SECTIONS,
-    hu: PRIVACY_CENTER_SECTIONS_HU
-  },
-  termsCenterSections: TERMS_CENTER_SECTIONS,
-  termsCenterSectionsByLang: {
-    en: TERMS_CENTER_SECTIONS,
-    hu: TERMS_CENTER_SECTIONS_HU
-  },
   defaultHelpCenterDescription: DEFAULT_HELP_CENTER_DESCRIPTION,
   defaultPrivacyCenterDescription: DEFAULT_PRIVACY_CENTER_DESCRIPTION,
   defaultTermsCenterDescription: DEFAULT_TERMS_CENTER_DESCRIPTION,
@@ -1654,16 +1495,6 @@ export const APP_STATIC_DATA = {
   defaultHelpCenterRevisionsByLang: {
     en: DEFAULT_HELP_CENTER_REVISION,
     hu: DEFAULT_HELP_CENTER_REVISION_HU
-  },
-  defaultPrivacyCenterRevision: DEFAULT_PRIVACY_CENTER_REVISION,
-  defaultPrivacyCenterRevisionsByLang: {
-    en: DEFAULT_PRIVACY_CENTER_REVISION,
-    hu: DEFAULT_PRIVACY_CENTER_REVISION_HU
-  },
-  defaultTermsCenterRevision: DEFAULT_TERMS_CENTER_REVISION,
-  defaultTermsCenterRevisionsByLang: {
-    en: DEFAULT_TERMS_CENTER_REVISION,
-    hu: DEFAULT_TERMS_CENTER_REVISION_HU
   },
   defaultExplanationHomeRevision: DEFAULT_EXPLANATION_HOME_REVISION,
   legacyActivityRatesRevisionsByLang: {

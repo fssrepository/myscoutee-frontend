@@ -17,6 +17,29 @@ describe('Integration guide seed upgrades', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
+  it('updates the shipped privacy text in place and preserves consent keys and edited terms', async () => {
+    const original = db.read()[HELP_CENTER_TABLE_NAME];
+    const id = original.activeRevisionIdsByKind!['privacy:en'];
+    const terms = original.activeRevisionIdsByKind!['terms:en'];
+    if (!id || !terms) throw new Error('Missing system documents');
+    const originalRow = original.revisionsById[id];
+    expect(originalRow.version).toBe(1);
+    expect(originalRow.sections[0].contentHtml).toContain('18');
+    db.write(state => ({ ...state, [HELP_CENTER_TABLE_NAME]: {
+      ...original, revisionsById: { ...original.revisionsById,
+        [id]: { ...originalRow, sections: [], updatedAtIso: originalRow.createdAtIso },
+        [terms]: { ...original.revisionsById[terms], sections: [], updatedAtIso: originalRow.createdAtIso,
+          updatedByUserId: 'admin' }
+      }
+    } }));
+    await seed.seedDefaults('en');
+    const next = db.read()[HELP_CENTER_TABLE_NAME];
+    expect(next.activeRevisionIdsByKind!['privacy:en']).toBe(id);
+    expect(next.revisionsById[id]).toEqual(originalRow);
+    expect(next.revisionsById[terms].sections).toEqual([]);
+    expect(next.revisionIds).toEqual(original.revisionIds);
+  });
+
   for (const edited of [true, false]) {
     it(`${edited ? 'retains administrator edits' : 'advances untouched system guides'} when a new seed arrives`, async () => {
       const key = 'explanation:en:profile.integration-help';

@@ -82,6 +82,7 @@ export interface IdeaPostSaveRequestDto {
 
 export interface IdeaArticleDetailDto {
   id: string;
+  contentKey?: string;
   title: string;
   excerpt: string;
   contentHtml: string;

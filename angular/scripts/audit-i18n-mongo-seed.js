@@ -14,6 +14,7 @@ const mongoRoot = path.join(repoRoot, 'server/docker/conf/mongodb');
 const languages = require('../src/app/shared/core/common/content-languages.json').map(item => item.lang);
 const seedDatabases = ['demo_db', 'e2e_db', 'myscoutee_db'];
 const issues = [];
+const datingArticles = require('../src/app/shared/core/local/seed/data/dating-articles.json');
 
 const bundles = new Map();
 for (const language of languages) {
@@ -25,6 +26,7 @@ for (const language of languages) {
 }
 
 if (bundles.size === languages.length) {
+  validateArticleImages();
   validateSourceKeySets();
   validateLiteralSourceReferences();
   validateUiModelReferences();
@@ -40,11 +42,35 @@ if (bundles.size === languages.length) {
   }
 }
 
+function validateArticleImages() {
+  for (const file of new Set(datingArticles.map(post => post.imageUrl).filter(Boolean))) {
+    const key = backendArticleImages(file).split('?key=')[1];
+    const local = path.join(frontendRoot, 'src', file);
+    if (!key) {
+      issues.push(`Missing article media path for ${file}`);
+      continue;
+    }
+    const media = path.join(repoRoot, 'server/docker/conf/minio/media', key);
+    if (!fs.existsSync(local) || !fs.existsSync(media) || !fs.readFileSync(local).equals(fs.readFileSync(media))) {
+      issues.push(`Standalone and MinIO cover differ for ${file}`);
+    }
+  }
+}
+
 function validateContentLanguages(databaseName) {
   for (const collection of ['helpCenterRevisions', 'ideaPosts']) {
     const file = path.join(mongoRoot, databaseName, `${collection}.json`);
     const result = readJson(file);
     if (!result.ok) continue;
+    if (collection === 'ideaPosts') {
+      for (const { id, imageUrl } of datingArticles.filter(post => post.imageUrl)) {
+        const row = result.value.find(post => post._id === id);
+        const expected = backendArticleImages(imageUrl);
+        if (row?.imageUrl !== expected || !row.imageUrls?.includes(expected) || !row.contentHtml?.includes(expected)) {
+          issues.push(`${relativePath(file)}: inconsistent cover for ${id}`);
+        }
+      }
+    }
     const families = new Map();
     for (const row of result.value) {
       if (collection === 'helpCenterRevisions' ? !row.active : !row.published || row.trashed) continue;

@@ -1,5 +1,315 @@
 [
   {
+    "id": "privacy-default-v1",
+    "documentKind": "privacy",
+    "lang": "en",
+    "languageLabel": "English",
+    "version": 1,
+    "active": true,
+    "title": "Data privacy",
+    "summary": "Privacy first",
+    "description": "Before continuing, please review and accept how your data is used in MyScoutee.",
+    "headerColor": "amber",
+    "sections": [
+      {
+        "id": "privacy",
+        "icon": "policy",
+        "title": "Privacy",
+        "blurb": "How MyScoutee handles personal data for profile, events, and social activity (including GDPR rights).",
+        "contentHtml": "<p><strong>Last updated:</strong> December 23, 2026</p><p>By continuing, you confirm that you are at least 18 and accept the Terms of Service. Read the terms before sharing any content.</p><p><a href=\"/terms\">Terms of service</a></p>"
+      },
+      {
+        "id": "contact-details",
+        "icon": "contact_mail",
+        "title": "Contact details",
+        "blurb": "Who to contact about privacy and data protection.",
+        "contentHtml": "{{deployment.privacy.contactDetails}}"
+      },
+      {
+        "id": "legal-basis",
+        "icon": "gavel",
+        "title": "Legal basis",
+        "blurb": "Why MyScoutee processes data for product and safety workflows.",
+        "contentHtml": "<ul><li>Contract performance for account and event features.</li><li>Legitimate interest for platform safety and abuse prevention.</li><li>Consent for optional profile details, precise location coordinates, and marketing communication.</li><li>Legal obligation for security logs and compliance records.</li></ul>"
+      },
+      {
+        "id": "your-rights",
+        "icon": "fact_check",
+        "title": "Your rights",
+        "blurb": "Rights available for your account and personal data.",
+        "contentHtml": "<h4>Access</h4><ul><li>Request a copy of your stored personal data.</li></ul><h4>Rectification</h4><ul><li>Correct inaccurate profile or account details.</li></ul><h4>Erasure</h4><ul><li>Request account and personal data deletion where legally possible.</li></ul><h4>Portability</h4><ul><li>Export your data in a commonly used machine-readable format.</li></ul><h4>Restriction / Objection</h4><ul><li>Limit or object to specific processing activities.</li></ul>"
+      },
+      {
+        "id": "data-categories",
+        "icon": "category",
+        "title": "Data categories",
+        "blurb": "Types of data MyScoutee may process.",
+        "contentHtml": "<h4>Account & Identity</h4><ul><li>Name</li><li>Birthday</li><li>Home city</li><li>Gender</li><li>Profile images</li></ul><h4>Location & Coordinates</h4><ul><li>Approximate location (city/region)</li><li>Precise GPS coordinates (latitude/longitude) when requested</li><li>Location update timestamps for event logistics</li></ul><h4>Activity Data</h4><ul><li>Chats</li><li>Invitations</li><li>Events</li><li>Hosting interactions</li><li>Ratings</li></ul><h4>Preference Data</h4><ul><li>Interests</li><li>Values</li><li>Visibility settings</li><li>Language preferences</li></ul><h4>Technical Data</h4><ul><li>Device/browser metadata</li><li>IP/log records</li><li>Session events</li></ul>"
+      },
+      {
+        "id": "purposes",
+        "icon": "tips_and_updates",
+        "title": "Purposes",
+        "blurb": "How data supports profile, event, chat, and trust features.",
+        "contentHtml": "<ul><li>Operate profile, chat, event, and hosting features.</li><li>Match relevant members and improve discovery quality.</li><li>Support location-based matching and distance-aware event coordination.</li><li>Detect abuse, spam, and suspicious platform activity.</li><li>Support account requests and compliance processes.</li></ul>"
+      },
+      {
+        "id": "retention",
+        "icon": "schedule",
+        "title": "Retention",
+        "blurb": "How long data is kept.",
+        "contentHtml": "<ul><li>Account profile data: retained while account is active.</li><li>Precise location coordinates: stored only for active location-enabled features and deleted when no longer required.</li><li>Safety and audit logs: retained based on legal/compliance needs.</li><li>Deleted accounts: data removed or anonymized after retention window.</li></ul>"
+      },
+      {
+        "id": "account-data-deletion",
+        "icon": "manage_accounts",
+        "title": "Account and data deletion",
+        "blurb": "How account deletion, reactivation, and Meta/Facebook deletion requests are handled.",
+        "contentHtml": "<ul><li>Delete account is available from the user settings menu. Confirming it schedules the account for deletion and signs the user out.</li><li>If the account has been deleted but not yet purged, signing in again can show a reactivation confirmation before the 30-day deletion window ends.</li><li>If deletion is requested from Meta/Facebook account settings after Facebook login, Meta sends the request to the MyScoutee backend callback and matching accounts follow the same deletion schedule.</li></ul>{{deployment.privacy.deletionEmailRoute}}"
+      },
+      {
+        "id": "sharing",
+        "icon": "share",
+        "title": "Third-party sharing",
+        "blurb": "When data may be shared outside MyScoutee.",
+        "contentHtml": "<ul><li>Service providers for hosting, analytics, and support operations.</li><li>Authorities only when required by applicable law.</li><li>No sale of personal data.</li></ul>"
+      },
+      {
+        "id": "security",
+        "icon": "security",
+        "title": "Security",
+        "blurb": "Controls used to protect data.",
+        "contentHtml": "<ul><li>Role-based access control for internal tools.</li><li>Encrypted transport for data in transit.</li><li>Operational monitoring and incident response procedures.</li></ul>"
+      }
+    ],
+    "createdAtIso": "2026-02-01T00:00:00.000Z",
+    "createdByUserId": "system",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
+    "updatedByUserId": "system"
+  },
+  {
+    "id": "privacy-default-hu-v1",
+    "documentKind": "privacy",
+    "lang": "hu",
+    "languageLabel": "Magyar",
+    "version": 1,
+    "active": true,
+    "title": "Adatvédelem",
+    "summary": "Adatvédelem elsőként",
+    "description": "Folytatás előtt nézd át és fogadd el, hogyan használja a MyScoutee az adataidat.",
+    "headerColor": "amber",
+    "sections": [
+      {
+        "id": "privacy",
+        "icon": "policy",
+        "title": "Adatvédelem",
+        "blurb": "Hogyan kezeli a MyScoutee a profilhoz, eseményekhez és közösségi aktivitáshoz kapcsolódó személyes adatokat.",
+        "contentHtml": "<p><strong>Utolsó frissítés:</strong> 2026. december 23.</p><p>A folytatással megerősíted, hogy betöltötted a 18. életévedet, és elfogadod a felhasználási feltételeket. Tartalom megosztása előtt olvasd el a feltételeket.</p><p><a href=\"/terms\">Felhasználási feltételek</a></p>"
+      },
+      {
+        "id": "contact-details",
+        "icon": "contact_mail",
+        "title": "Kapcsolati adatok",
+        "blurb": "Kihez fordulhatsz adatvédelemmel és adatkezeléssel kapcsolatban.",
+        "contentHtml": "{{deployment.privacy.contactDetails}}"
+      },
+      {
+        "id": "legal-basis",
+        "icon": "gavel",
+        "title": "Jogalap",
+        "blurb": "Miért kezel adatokat a MyScoutee a termék- és biztonsági folyamatokhoz.",
+        "contentHtml": "<ul><li>Szerződés teljesítése a fiók- és eseményfunkciókhoz.</li><li>Jogos érdek a platform biztonsága és a visszaélések megelőzése érdekében.</li><li>Hozzájárulás opcionális profiladatokhoz, pontos helykoordinátákhoz és marketingkommunikációhoz.</li><li>Jogi kötelezettség biztonsági naplókhoz és megfelelőségi nyilvántartásokhoz.</li></ul>"
+      },
+      {
+        "id": "your-rights",
+        "icon": "fact_check",
+        "title": "Jogaid",
+        "blurb": "A fiókoddal és személyes adataiddal kapcsolatos jogaid.",
+        "contentHtml": "<h4>Hozzáférés</h4><ul><li>Kérhetsz másolatot a tárolt személyes adataidról.</li></ul><h4>Helyesbítés</h4><ul><li>Javíthatod a pontatlan profil- vagy fiókadatokat.</li></ul><h4>Törlés</h4><ul><li>Kérheted a fiók és a személyes adatok törlését, ahol ezt jogszabály lehetővé teszi.</li></ul><h4>Adathordozhatóság</h4><ul><li>Exportálhatod az adataidat általánosan használt, géppel olvasható formátumban.</li></ul><h4>Korlátozás / tiltakozás</h4><ul><li>Korlátozhatod vagy kifogásolhatod egyes adatkezelési tevékenységeket.</li></ul>"
+      },
+      {
+        "id": "data-categories",
+        "icon": "category",
+        "title": "Adatkategóriák",
+        "blurb": "Milyen típusú adatokat kezelhet a MyScoutee.",
+        "contentHtml": "<h4>Fiók és azonosítás</h4><ul><li>Név</li><li>Születésnap</li><li>Lakóhely városa</li><li>Nem</li><li>Profilképek</li></ul><h4>Hely és koordináták</h4><ul><li>Hozzávetőleges hely (város/régió)</li><li>Pontos GPS-koordináták (szélesség/hosszúság), ha kéred</li><li>Helyfrissítési időbélyegek eseménylogisztikához</li></ul><h4>Aktivitási adatok</h4><ul><li>Csevegések</li><li>Meghívások</li><li>Események</li><li>Szervezési interakciók</li><li>Értékelések</li></ul><h4>Preferenciaadatok</h4><ul><li>Érdeklődési körök</li><li>Értékek</li><li>Láthatósági beállítások</li><li>Nyelvi preferenciák</li></ul><h4>Technikai adatok</h4><ul><li>Eszköz- és böngészőmetaadatok</li><li>IP- és naplórekordok</li><li>Munkamenetesemények</li></ul>"
+      },
+      {
+        "id": "purposes",
+        "icon": "tips_and_updates",
+        "title": "Célok",
+        "blurb": "Hogyan támogatják az adatok a profil-, esemény-, chat- és bizalmi funkciókat.",
+        "contentHtml": "<ul><li>Profil-, chat-, esemény- és szervezési funkciók működtetése.</li><li>Releváns tagok ajánlása és a felfedezés minőségének javítása.</li><li>Helyalapú párosítás és távolságtudatos eseménykoordináció támogatása.</li><li>Visszaélések, spam és gyanús platformaktivitás észlelése.</li><li>Fiókkérések és megfelelőségi folyamatok támogatása.</li></ul>"
+      },
+      {
+        "id": "retention",
+        "icon": "schedule",
+        "title": "Megőrzés",
+        "blurb": "Mennyi ideig őrizzük meg az adatokat.",
+        "contentHtml": "<ul><li>Fiókprofil-adatok: amíg a fiók aktív.</li><li>Pontos helykoordináták: csak az aktív helyalapú funkciókhoz szükséges ideig.</li><li>Biztonsági és auditnaplók: jogi vagy megfelelőségi igény szerint.</li><li>Törölt fiókok: az adatok a megőrzési idő után törlődnek vagy anonimizálódnak.</li></ul>"
+      },
+      {
+        "id": "account-data-deletion",
+        "icon": "manage_accounts",
+        "title": "Fiók és adatok törlése",
+        "blurb": "Hogyan működik a fióktörlés, az újraaktiválás és a Meta/Facebook törlési kérés.",
+        "contentHtml": "<ul><li>A fiók törlése a felhasználói beállítások menüben érhető el. A megerősítés után a fiók törlésre kerül ütemezésre, és a felhasználó kijelentkezik.</li><li>Ha a fiók törölt állapotban van, de még nem lett véglegesen törölve, az ismételt bejelentkezés újraaktiválási megerősítést jeleníthet meg a 30 napos törlési időszak lejárta előtt.</li><li>Ha a törlést Facebook-belépés után a Meta/Facebook fiókbeállításokból kérik, a Meta a MyScoutee backend callbacket hívja meg, és az egyező fiókok ugyanazt a törlési ütemezést követik.</li></ul>{{deployment.privacy.deletionEmailRoute}}"
+      },
+      {
+        "id": "sharing",
+        "icon": "share",
+        "title": "Harmadik felekkel megosztás",
+        "blurb": "Mikor kerülhetnek adatok a MyScoutee-n kívülre.",
+        "contentHtml": "<ul><li>Szolgáltatókkal tárhely, analitika és támogatási működés céljából.</li><li>Hatóságokkal csak akkor, ha alkalmazandó jog előírja.</li><li>Személyes adatot nem értékesítünk.</li></ul>"
+      },
+      {
+        "id": "security",
+        "icon": "security",
+        "title": "Biztonság",
+        "blurb": "Az adatok védelmét szolgáló kontrollok.",
+        "contentHtml": "<ul><li>Szerepköralapú hozzáférés belső eszközökhöz.</li><li>Titkosított adatátvitel.</li><li>Üzemeltetési monitorozás és incidenskezelési folyamatok.</li></ul>"
+      }
+    ],
+    "createdAtIso": "2026-02-01T00:00:00.000Z",
+    "createdByUserId": "system",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
+    "updatedByUserId": "system"
+  },
+  {
+    "id": "terms-default-v1",
+    "documentKind": "terms",
+    "lang": "en",
+    "languageLabel": "English",
+    "version": 1,
+    "active": true,
+    "title": "Terms of service",
+    "summary": "Usage terms",
+    "description": "Review the terms that apply when you use MyScoutee features, accounts, events, chats, and community tools.",
+    "headerColor": "slate",
+    "sections": [
+      {
+        "id": "terms",
+        "icon": "rule",
+        "title": "Terms of service",
+        "blurb": "The baseline rules for using MyScoutee.",
+        "contentHtml": "<p>These terms describe the rules for using MyScoutee accounts, profiles, events, chats, moderation tools, and related services.</p><p><strong>Last updated:</strong> December 23, 2026</p>"
+      },
+      {
+        "id": "account-access",
+        "icon": "manage_accounts",
+        "title": "Account access",
+        "blurb": "You are responsible for the account and sign-in method you use.",
+        "contentHtml": "<ul><li>You must be at least 18 to use MyScoutee, including Dating, Work and Community.</li><li>Use accurate account information and keep your sign-in method secure.</li><li>Do not impersonate another person or create accounts intended to mislead other members.</li><li>OAuth sign-in is also subject to the relevant provider terms.</li></ul>"
+      },
+      {
+        "id": "community-conduct",
+        "icon": "groups",
+        "title": "Community conduct",
+        "blurb": "Respectful behavior keeps events and chats usable for everyone.",
+        "contentHtml": "<ul><li>Do not harass, threaten, spam, scam, or intentionally mislead other members.</li><li>Do not post illegal, hateful, exploitative, or unsafe content.</li><li>Hosts and admins may moderate, limit, or remove content and accounts that violate these terms.</li></ul>"
+      },
+      {
+        "id": "events-and-content",
+        "icon": "event_note",
+        "title": "Events and content",
+        "blurb": "Hosts and members are responsible for the events and content they create.",
+        "contentHtml": "<ul><li>Only create events, invitations, chats, resources, and posts that you are allowed to share.</li><li>Respect other people&apos;s privacy, images, and intellectual property.</li><li>Event details, availability, and attendee behavior are managed by the relevant hosts and participants.</li></ul>"
+      },
+      {
+        "id": "safety-and-moderation",
+        "icon": "verified_user",
+        "title": "Safety and moderation",
+        "blurb": "MyScoutee may act when platform safety or policy compliance requires it.",
+        "contentHtml": "<ul><li>Reports, support cases, and automated signals may be reviewed for safety and abuse prevention.</li><li>Accounts may be warned, restricted, blocked, reactivated, or deleted according to platform policy and applicable law.</li><li>Critical operational and security actions may be logged for audit purposes.</li></ul>"
+      },
+      {
+        "id": "child-safety",
+        "icon": "shield",
+        "title": "Child safety",
+        "blurb": "MyScoutee prohibits child sexual abuse and exploitation (CSAE), including grooming, soliciting sexual images of minors and creating, sharing or requesting child sexual abuse material (CSAM).",
+        "contentHtml": "<p>MyScoutee prohibits child sexual abuse and exploitation (CSAE), including grooming, soliciting sexual images of minors and creating, sharing or requesting child sexual abuse material (CSAM).</p><p>Use Report on the message or member, or contact the operator listed in the Privacy Policy. Include the account, location in the app and time. Never download, copy or forward abusive material.</p><p>The operator reviews reports, removes confirmed material, restricts offending accounts and reports confirmed cases to the relevant child protection or law enforcement authority as required by law.</p>"
+      },
+      {
+        "id": "changes",
+        "icon": "history",
+        "title": "Changes to terms",
+        "blurb": "Published revisions define the active terms.",
+        "contentHtml": "<ul><li>MyScoutee may update these terms as features, legal requirements, or safety needs change.</li><li>The active published version is shown with the terms page and can be reviewed before continuing where required.</li></ul>"
+      }
+    ],
+    "createdAtIso": "2026-02-01T00:00:00.000Z",
+    "createdByUserId": "system",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
+    "updatedByUserId": "system"
+  },
+  {
+    "id": "terms-default-hu-v1",
+    "documentKind": "terms",
+    "lang": "hu",
+    "languageLabel": "Magyar",
+    "version": 1,
+    "active": true,
+    "title": "Felhasználási feltételek",
+    "summary": "Használati feltételek",
+    "description": "Tekintsd át a MyScoutee funkcióira, fiókjaira, eseményeire, csevegéseire és közösségi eszközeire vonatkozó feltételeket.",
+    "headerColor": "slate",
+    "sections": [
+      {
+        "id": "terms",
+        "icon": "rule",
+        "title": "Felhasználási feltételek",
+        "blurb": "A MyScoutee használatának alapvető szabályai.",
+        "contentHtml": "<p>Ezek a feltételek írják le a MyScoutee fiókok, profilok, események, csevegések, moderációs eszközök és kapcsolódó szolgáltatások használatának szabályait.</p><p><strong>Utolsó frissítés:</strong> 2026. december 23.</p>"
+      },
+      {
+        "id": "account-access",
+        "icon": "manage_accounts",
+        "title": "Fiókhozzáférés",
+        "blurb": "Te felelsz a használt fiókért és belépési módért.",
+        "contentHtml": "<ul><li>A MyScoutee minden funkcióját, így a társkeresést, a munkahelyi és a közösségi felületeket is csak a 18. életévüket betöltött személyek használhatják.</li><li>Használj pontos fiókadatokat, és tartsd biztonságban a belépési módodat.</li><li>Ne add ki magad más személynek, és ne hozz létre megtévesztő fiókot.</li><li>Az OAuth-belépésre az adott szolgáltató feltételei is vonatkoznak.</li></ul>"
+      },
+      {
+        "id": "community-conduct",
+        "icon": "groups",
+        "title": "Közösségi viselkedés",
+        "blurb": "A tiszteletteljes működés tartja használhatóan az eseményeket és csevegéseket.",
+        "contentHtml": "<ul><li>Ne zaklass, fenyegetőzz, spammelj, csalj, és ne vezesd félre szándékosan a tagokat.</li><li>Ne tegyél közzé jogellenes, gyűlöletkeltő, kizsákmányoló vagy veszélyes tartalmat.</li><li>A szervezők és adminok moderálhatják, korlátozhatják vagy eltávolíthatják a feltételeket sértő tartalmakat és fiókokat.</li></ul>"
+      },
+      {
+        "id": "events-and-content",
+        "icon": "event_note",
+        "title": "Események és tartalom",
+        "blurb": "A szervezők és tagok felelnek az általuk létrehozott eseményekért és tartalmakért.",
+        "contentHtml": "<ul><li>Csak olyan eseményt, meghívást, csevegést, erőforrást és bejegyzést hozz létre, amelyet jogosult vagy megosztani.</li><li>Tartsd tiszteletben mások magánszféráját, képeit és szellemi tulajdonát.</li><li>Az eseményrészleteket, elérhetőséget és résztvevői viselkedést az érintett szervezők és résztvevők kezelik.</li></ul>"
+      },
+      {
+        "id": "safety-and-moderation",
+        "icon": "verified_user",
+        "title": "Biztonság és moderáció",
+        "blurb": "A MyScoutee léphet, ha a platform biztonsága vagy a szabályok betartása ezt igényli.",
+        "contentHtml": "<ul><li>A jelentéseket, support ügyeket és automatikus jelzéseket biztonsági és visszaélés-megelőzési célból át lehet tekinteni.</li><li>A fiókok figyelmeztethetők, korlátozhatók, blokkolhatók, újraaktiválhatók vagy törölhetők a platformszabályok és az alkalmazandó jog szerint.</li><li>A kritikus működési és biztonsági műveletek audit célból naplózhatók.</li></ul>"
+      },
+      {
+        "id": "child-safety",
+        "icon": "shield",
+        "title": "Gyermekbiztonság",
+        "blurb": "A MyScoutee tiltja a gyermekek szexuális bántalmazását és kizsákmányolását (CSAE), a szexuális célú behálózást, a kiskorúaktól kért szexuális képeket, valamint a gyermekek szexuális bántalmazását ábrázoló anyagok (CSAM) előállítását, terjesztését és kérését.",
+        "contentHtml": "<p>A MyScoutee tiltja a gyermekek szexuális bántalmazását és kizsákmányolását (CSAE), a szexuális célú behálózást, a kiskorúaktól kért szexuális képeket, valamint a gyermekek szexuális bántalmazását ábrázoló anyagok (CSAM) előállítását, terjesztését és kérését.</p><p>Használd az üzenet vagy a tag melletti Jelentés lehetőséget, vagy írj az adatvédelmi tájékoztatóban szereplő üzemeltetőnek. Add meg a fiókot, az alkalmazáson belüli helyet és az időpontot. A kifogásolt anyagot ne töltsd le, ne másold és ne továbbítsd.</p><p>Az üzemeltető kivizsgálja a bejelentéseket, eltávolítja az igazoltan jogsértő tartalmat, korlátozza az érintett elkövetők fiókjait, és a jogszabályok szerint jelenti az igazolt eseteket az illetékes gyermekvédelmi vagy bűnüldöző hatóságnak.</p>"
+      },
+      {
+        "id": "changes",
+        "icon": "history",
+        "title": "A feltételek változása",
+        "blurb": "A közzétett verziók határozzák meg az aktív feltételeket.",
+        "contentHtml": "<ul><li>A MyScoutee frissítheti ezeket a feltételeket, ha a funkciók, jogi követelmények vagy biztonsági igények változnak.</li><li>Az aktív közzétett verzió megjelenik a feltételek oldalon, és szükség esetén folytatás előtt áttekinthető.</li></ul>"
+      }
+    ],
+    "createdAtIso": "2026-02-01T00:00:00.000Z",
+    "createdByUserId": "system",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
+    "updatedByUserId": "system"
+  },
+  {
     "id": "privacy-default-de-v1",
     "documentKind": "privacy",
     "lang": "de",
@@ -16,7 +326,7 @@
         "icon": "policy",
         "title": "Datenschutz",
         "blurb": "Wie MyScoutee mit personenbezogenen Daten für Profil, Veranstaltungen und soziale Aktivitäten umgeht (einschließlich DSGVO-Rechte).",
-        "contentHtml": "<p><strong>Letzte Aktualisierung:</strong> 1. Februar 2026</p>"
+        "contentHtml": "<p><strong>Letzte Aktualisierung:</strong> 23. Dezember 2026</p><p>Wenn du fortfährst, bestätigst du, dass du mindestens 18 Jahre alt bist, und akzeptierst die Nutzungsbedingungen. Lies sie, bevor du Inhalte teilst.</p><p><a href=\"/terms\">Nutzungsbedingungen</a></p>"
       },
       {
         "id": "contact-details",
@@ -84,7 +394,7 @@
     ],
     "createdAtIso": "2026-02-01T00:00:00.000Z",
     "createdByUserId": "system",
-    "updatedAtIso": "2026-02-01T00:00:00.000Z",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
     "updatedByUserId": "system"
   },
   {
@@ -104,7 +414,7 @@
         "icon": "policy",
         "title": "Privacidad",
         "blurb": "Cómo maneja MyScoutee los datos personales para perfil, eventos y actividad social (incluidos los derechos GDPR).",
-        "contentHtml": "<p><strong>Última actualización:</strong> 1 de febrero de 2026</p>"
+        "contentHtml": "<p><strong>Última actualización:</strong> 23 de diciembre de 2026</p><p>Al continuar, confirmas que tienes al menos 18 años y aceptas las condiciones de uso. Léelas antes de compartir contenido.</p><p><a href=\"/terms\">Condiciones de uso</a></p>"
       },
       {
         "id": "contact-details",
@@ -172,7 +482,7 @@
     ],
     "createdAtIso": "2026-02-01T00:00:00.000Z",
     "createdByUserId": "system",
-    "updatedAtIso": "2026-02-01T00:00:00.000Z",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
     "updatedByUserId": "system"
   },
   {
@@ -192,14 +502,14 @@
         "icon": "rule",
         "title": "Nutzungsbedingungen",
         "blurb": "Die Grundregeln für die Verwendung von MyScoutee.",
-        "contentHtml": "<p>Diese Bedingungen beschreiben die Regeln für die Nutzung von MyScoutee-Konten, Profilen, Ereignissen, Chats, Moderationstools und zugehörigen Diensten.</p><p><strong>Letzte Aktualisierung:</strong> 1. Februar 2026</p>"
+        "contentHtml": "<p>Diese Bedingungen beschreiben die Regeln für die Nutzung von MyScoutee-Konten, Profilen, Ereignissen, Chats, Moderationstools und zugehörigen Diensten.</p><p><strong>Letzte Aktualisierung:</strong> 23. Dezember 2026</p>"
       },
       {
         "id": "account-access",
         "icon": "manage_accounts",
         "title": "Kontozugriff",
         "blurb": "Sie sind für das von Ihnen verwendete Konto und die Anmeldemethode verantwortlich.",
-        "contentHtml": "<ul><li>Verwenden Sie genaue Kontoinformationen und achten Sie auf die Sicherheit Ihrer Anmeldemethode.</li><li>Nehmen Sie sich nicht als eine andere Person aus und erstellen Sie keine Konten mit der Absicht, andere Mitglieder in die Irre zu führen.</li><li>OAuth Die Anmeldung unterliegt ebenfalls dem Vorbehalt Es gelten die jeweiligen Anbieterbedingungen.</li></ul>"
+        "contentHtml": "<ul><li>MyScoutee ist ausschließlich für Personen ab 18 Jahren bestimmt. Das gilt auch für Dating, Arbeit und Community.</li><li>Verwenden Sie genaue Kontoinformationen und achten Sie auf die Sicherheit Ihrer Anmeldemethode.</li><li>Nehmen Sie sich nicht als eine andere Person aus und erstellen Sie keine Konten mit der Absicht, andere Mitglieder in die Irre zu führen.</li><li>OAuth Die Anmeldung unterliegt ebenfalls dem Vorbehalt Es gelten die jeweiligen Anbieterbedingungen.</li></ul>"
       },
       {
         "id": "community-conduct",
@@ -223,6 +533,13 @@
         "contentHtml": "<ul><li>Berichte, Supportfälle und automatisierte Signale können auf Sicherheit und Missbrauchsprävention überprüft werden.</li><li>Konten können gemäß den Plattformrichtlinien und geltendem Recht verwarnt, eingeschränkt, gesperrt, reaktiviert oder gelöscht werden.</li><li>Kritische Betriebs- und Sicherheitsaktionen können zu Prüfzwecken protokolliert werden.</li></ul>"
       },
       {
+        "id": "child-safety",
+        "icon": "shield",
+        "title": "Kinderschutz",
+        "blurb": "MyScoutee verbietet sexuellen Missbrauch und sexuelle Ausbeutung von Kindern (CSAE). Dies umfasst Grooming, das Anfordern sexueller Bilder von Minderjährigen und das Herstellen, Teilen oder Anfordern von Darstellungen sexuellen Kindesmissbrauchs (CSAM).",
+        "contentHtml": "<p>MyScoutee verbietet sexuellen Missbrauch und sexuelle Ausbeutung von Kindern (CSAE). Dies umfasst Grooming, das Anfordern sexueller Bilder von Minderjährigen und das Herstellen, Teilen oder Anfordern von Darstellungen sexuellen Kindesmissbrauchs (CSAM).</p><p>Nutze die Meldefunktion bei der Nachricht oder dem Mitglied oder schreibe dem Betreiber über die Kontaktdaten in der Datenschutzerklärung. Nenne das Konto, die Stelle in der App und die Uhrzeit. Lade das Material niemals herunter, kopiere es nicht und leite es nicht weiter.</p><p>Der Betreiber prüft Meldungen, entfernt bestätigte Inhalte, schränkt die verantwortlichen Konten ein und meldet bestätigte Fälle gemäß den gesetzlichen Vorgaben der zuständigen Kinderschutz- oder Strafverfolgungsbehörde.</p>"
+      },
+      {
         "id": "changes",
         "icon": "history",
         "title": "Änderungen an den Bedingungen",
@@ -232,7 +549,7 @@
     ],
     "createdAtIso": "2026-02-01T00:00:00.000Z",
     "createdByUserId": "system",
-    "updatedAtIso": "2026-02-01T00:00:00.000Z",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
     "updatedByUserId": "system"
   },
   {
@@ -252,14 +569,14 @@
         "icon": "rule",
         "title": "Términos de servicio",
         "blurb": "reglas básicas para usar MyScoutee.",
-        "contentHtml": "<p>estos términos describen las reglas para usar cuentas, perfiles, eventos, chats, herramientas de moderación y servicios relacionados de MyScoutee.</p><p><strong>Última actualización:</strong> 1 de febrero de 2026</p>"
+        "contentHtml": "<p>estos términos describen las reglas para usar cuentas, perfiles, eventos, chats, herramientas de moderación y servicios relacionados de MyScoutee.</p><p><strong>Última actualización:</strong> 23 de diciembre de 2026</p>"
       },
       {
         "id": "account-access",
         "icon": "manage_accounts",
         "title": "Acceso a cuenta",
         "blurb": "Usted es responsable de la cuenta y del método de inicio de sesión que utiliza.",
-        "contentHtml": "<ul><li>utilice información de cuenta precisa y mantenga seguro su método de inicio de sesión.</li><li>No se haga pasar por otra persona ni cree cuentas destinadas a engañar a otros miembros.</li><li>El inicio de sesión de OAuth también está sujeto a los términos del proveedor correspondiente.</li></ul>"
+        "contentHtml": "<ul><li>Debes tener al menos 18 años para usar MyScoutee, incluidas las secciones de citas, trabajo y comunidad.</li><li>utilice información de cuenta precisa y mantenga seguro su método de inicio de sesión.</li><li>No se haga pasar por otra persona ni cree cuentas destinadas a engañar a otros miembros.</li><li>El inicio de sesión de OAuth también está sujeto a los términos del proveedor correspondiente.</li></ul>"
       },
       {
         "id": "community-conduct",
@@ -283,6 +600,13 @@
         "contentHtml": "<ul><li>Es posible que se revisen informes, casos de soporte y señales automatizadas para fines de seguridad y prevención de abusos.</li><li>Las cuentas pueden ser advertidas, restringidas, bloqueadas, reactivadas o eliminadas de acuerdo con la política de la plataforma y la ley aplicable.</li><li>Es posible que se registren acciones operativas y de seguridad críticas con fines de auditoría.</li></ul>"
       },
       {
+        "id": "child-safety",
+        "icon": "shield",
+        "title": "Seguridad infantil",
+        "blurb": "MyScoutee prohíbe el abuso y la explotación sexual infantil (CSAE), incluida la captación de menores con fines sexuales, la solicitud de imágenes sexuales a menores y la creación, difusión o solicitud de material de abuso sexual infantil (CSAM).",
+        "contentHtml": "<p>MyScoutee prohíbe el abuso y la explotación sexual infantil (CSAE), incluida la captación de menores con fines sexuales, la solicitud de imágenes sexuales a menores y la creación, difusión o solicitud de material de abuso sexual infantil (CSAM).</p><p>Usa la opción de denuncia del mensaje o del miembro, o escribe al responsable indicado en la política de privacidad. Indica la cuenta, el lugar en la aplicación y la hora. Nunca descargues, copies ni reenvíes el material.</p><p>El responsable revisa las denuncias, retira el material confirmado, restringe las cuentas infractoras y comunica los casos confirmados a las autoridades competentes de protección de menores o policiales según la legislación aplicable.</p>"
+      },
+      {
         "id": "changes",
         "icon": "history",
         "title": "Cambios en los términos",
@@ -292,7 +616,7 @@
     ],
     "createdAtIso": "2026-02-01T00:00:00.000Z",
     "createdByUserId": "system",
-    "updatedAtIso": "2026-02-01T00:00:00.000Z",
+    "updatedAtIso": "2026-12-23T00:00:00.000Z",
     "updatedByUserId": "system"
   },
   {

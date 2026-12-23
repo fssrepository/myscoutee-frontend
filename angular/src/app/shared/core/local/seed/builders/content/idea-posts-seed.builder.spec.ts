@@ -4,6 +4,16 @@ import communityArticles from '../../data/community-articles.json';
 import { SeedIdeaPostsBuilder } from './idea-posts-seed.builder';
 
 describe('SeedIdeaPostsBuilder', () => {
+  it('uses the same four configured Dating illustrations across languages', () => {
+    const posts = SeedIdeaPostsBuilder.buildDefaultPosts().filter(post => !post.workspaceGroupId && post.featured);
+    expect(posts).toHaveLength(16);
+    expect(new Set(posts.map(post => post.imageUrl)).size).toBe(4);
+    for (const post of posts) {
+      expect(post.imageUrl).toMatch(/^assets\/articles\/[a-z0-9-]+\.webp$/);
+      expect(post.imageUrl).toBe(posts.find(other => other.id === post.contentKey)?.imageUrl);
+    }
+  });
+
   it('embeds each primary image in the article detail HTML', () => {
     const posts = SeedIdeaPostsBuilder.buildDefaultPosts();
 

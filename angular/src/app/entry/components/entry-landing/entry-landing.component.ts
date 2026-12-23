@@ -111,6 +111,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   });
 
   @Input({ required: true }) authMode: AuthMode = 'selector';
+  @Input() mobile = false;
   @Input() articlesLoading = false;
   @Input() contentError = '';
   readonly ideaCards = input<InfoCardData[]>([]);
@@ -251,16 +252,41 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   private readonly ideasPopupArticleCount = signal<number | null>(null);
   private ideasPopupLoadGeneration = 0;
 
-  protected readonly entryFeaturedIdeaSmartListConfig: SmartListConfig<IdeaInfoCard> = {
-    pageSize: 8,
-    initialPageSize: 8,
+  protected readonly desktopArticleLimit = 4;
+  private readonly featuredListDefaults: SmartListConfig<IdeaInfoCard> = {
     emptyLabel: 'landing.articles.empty.title',
     emptyDescription: 'landing.articles.empty.description',
     showStickyHeader: false,
     showFirstGroupMarker: false,
     showGroupMarker: () => false,
     groupBy: null,
-    trackBy: (_index, card) => card.id,
+    trackBy: (_index, card) => card.id
+  };
+
+  protected readonly featuredDetailConfig: SmartListConfig<IdeaInfoCard> = {
+    ...this.featuredListDefaults,
+    pageSize: this.desktopArticleLimit,
+    listLayout: 'stack',
+    snapMode: 'none',
+    headerProgress: { enabled: false },
+    detailCard: {
+      imagePosition: 'alternate',
+      data: card => {
+        const post = card.eagerDetail!;
+        const imageUrl = ActivityUtils.mediaImageVariantUrl(post.imageUrl, 'large');
+        return {
+          title: post.title,
+          imageUrl,
+          contentHtml: ActivityUtils.mediaImageVariantHtml(post.contentHtml, 'large', imageUrl)
+        };
+      }
+    }
+  };
+
+  protected readonly featuredCarouselConfig: SmartListConfig<IdeaInfoCard> = {
+    ...this.featuredListDefaults,
+    pageSize: 8,
+    initialPageSize: 8,
     listLayout: 'card-grid',
     orientation: 'horizontal',
     desktopColumns: 4,
@@ -327,7 +353,8 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     const prefix = mode === 'dating' ? 'landing.hero' : `landing.${mode}.hero`;
     return {
       graph: `${prefix}.graph`, history: `${prefix}.history`,
-      return: `${prefix}.return`, eventFormats: `${prefix}.event.formats`
+      return: `${prefix}.return`, eventFormats: `${prefix}.event.formats`,
+      joinPrompt: `${prefix}.join.prompt`
     };
   });
 
@@ -438,6 +465,8 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
       }
     ];
   });
+
+  protected readonly joinCtaItems = computed(() => this.entryHeroCtaItems().filter(item => item.id === 'join'));
 
   protected onEntryHeroCtaSelect(
     event: AppMenuItemSelectEvent<EntryHeroCtaId>
@@ -634,6 +663,16 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
       .map(card => ({ ...card, menuActions: [], menuTitle: null, clickable: false }));
   });
 
+  private readonly carouselIdeaCards = computed<IdeaInfoCard[]>(() =>
+    this.featuredIdeaCards().map(card => ({
+      ...card,
+      metaRows: [],
+      mediaEnd: null,
+      descriptionLines: 4,
+      description: ActivityUtils.htmlToText(card.eagerDetail!.contentHtml) || card.description
+    }))
+  );
+
   protected readonly publishedIdeaCards = computed<IdeaInfoCard[]>(() => {
     return [...(this.ideaCards() ?? [])]
       .map(card => this.asIdeaInfoCard(card))
@@ -809,8 +848,8 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   private featuredIdeaPageResult(query: ListQuery): PageResult<IdeaInfoCard> {
-    const cards = this.featuredIdeaCards();
-    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || Number(this.entryFeaturedIdeaSmartListConfig.pageSize) || 8));
+    const cards = this.mobile ? this.carouselIdeaCards() : this.featuredIdeaCards().slice(0, this.desktopArticleLimit);
+    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || cards.length));
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const start = page * pageSize;
     const items = cards.slice(start, start + pageSize);
@@ -835,7 +874,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
       pageSize,
       cursor: query.cursor ?? null,
       groupId: baseGroupId(this.landingMode())
-    }, { signal });
+    }, { lang: this.i18n.currentLanguage(), signal });
     if (this.ideasPopupOpen && loadGeneration === this.ideasPopupLoadGeneration) {
       this.ideasPopupArticleCount.set(result.total);
       this.cdr.markForCheck();

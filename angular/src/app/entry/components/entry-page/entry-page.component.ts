@@ -197,7 +197,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   private entryContentLoadPromise: Promise<void> | null = null;
 
   private entryConsentPopupOpen = false;
-  private entryConsentManuallyOpened = false;
   protected get showEntryConsentPopup(): boolean { return this.entryConsentPopupOpen; }
   protected set showEntryConsentPopup(open: boolean) {
     if (open !== this.entryConsentPopupOpen) {
@@ -412,9 +411,10 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       return;
     }
     await this.synchronizeDeploymentAuthMode();
-    if (!await this.ensureEntryConsent()) {
-      return;
-    }
+    const consumerLogin = this.authMode === 'firebase' && !options.bypassConsumerEligibility;
+    const consentReady = await this.ensureEntryConsent(consumerLogin ? 'setup' : 'consent');
+    if (!consentReady && (!consumerLogin || this.entryNetworkUnavailable
+      || this.entryPrivacyLoading || !this.entryConsentVersion())) return;
     if (this.authMode !== 'firebase' && !options.forceAuthPopup) {
       this.openDemoUserSelectorPopup();
       return;
@@ -424,11 +424,16 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
     this.firebaseEntryAccessApproved = false;
     if (!options.bypassConsumerEligibility) {
-      if (!await this.ensureHttpLoginAccessAllowed()) {
-        this.pendingFirebaseEntryCoordinates = null;
-        return;
+      this.loginEligibilityBusy = true;
+      try {
+        if (!await this.ensureHttpLoginAccessAllowed(!consentReady) || (!consentReady && !this.hasEntryConsent)) {
+          this.pendingFirebaseEntryCoordinates = null;
+          return;
+        }
+        this.firebaseEntryAccessApproved = true;
+      } finally {
+        this.loginEligibilityBusy = false;
       }
-      this.firebaseEntryAccessApproved = true;
     }
     if (this.firebaseAuthProfile && !options.forceAuthPopup) {
       void this.onFirebaseSessionContinueRequested();
@@ -550,7 +555,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       void this.loadEntryContent();
     }
     this.syncEntryPrivacyApprovalsForRevision();
-    this.entryConsentManuallyOpened = true;
     this.entryConsentViewOnly = viewOnly;
     this.showEntryConsentPopup = true;
   }
@@ -561,7 +565,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
     this.resumeExploreAfterConsent = false;
     this.showEntryConsentPopup = false;
-    this.entryConsentManuallyOpened = false;
     this.entryConsentViewOnly = false;
     this.entryPrivacySaveMessage = '';
     this.entryPrivacySaveError = '';
@@ -668,7 +671,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     localStorage.setItem(EntryPageComponent.ENTRY_CONSENT_KEY, JSON.stringify(consent));
     this.appendEntryConsentAudit('accepted', nowIso);
     this.showEntryConsentPopup = false;
-    this.entryConsentManuallyOpened = false;
     this.entryConsentViewOnly = false;
     this.entryPrivacySaving = false;
     this.onEntryConsentStateChanged(true);
@@ -686,7 +688,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     localStorage.removeItem(EntryPageComponent.ENTRY_CONSENT_KEY);
     this.appendEntryConsentAudit('rejected', nowIso);
     this.showEntryConsentPopup = false;
-    this.entryConsentManuallyOpened = false;
     this.entryConsentViewOnly = false;
     this.entryPrivacySaveMessage = '';
     this.entryPrivacySaveError = '';
@@ -697,7 +698,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.entryNetworkUnavailable = typeof navigator !== 'undefined' && navigator.onLine === false;
     this.entryConsentViewOnly = false;
     this.entryPrivacyLoading = this.privacyPolicy.state() === null;
-    this.showEntryConsentPopup = !this.entryPrivacyLoading && this.shouldPromptEntryConsent();
     this.landingArticlesLoading = true;
     this.syncLandingLoginAvailability(null, 'reset');
     this.showFirebaseAuthPopup = false;
@@ -715,7 +715,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.syncEntryAuthGateState();
   }
 
-  private async ensureEntryConsent(): Promise<boolean> {
+  private async ensureEntryConsent(prompt: 'setup' | 'consent' = 'consent'): Promise<boolean> {
     if (this.entryNetworkUnavailable && environment.activitiesDataSource === 'http') {
       return false;
     }
@@ -729,12 +729,16 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     if (this.hasEntryConsent) {
       return true;
     }
+    if (prompt === 'setup') {
+      this.appSetupStore.privacyMissing.set(true);
+      return false;
+    }
     this.entryConsentViewOnly = false;
     this.showEntryConsentPopup = true;
     return false;
   }
 
-  private async ensureHttpLoginAccessAllowed(): Promise<boolean> {
+  private async ensureHttpLoginAccessAllowed(needsConsent = false): Promise<boolean> {
     this.appSetupStore.guideRequested.set(false);
     this.landingGuide.closePopup();
     this.pendingFirebaseEntryCoordinates = null;
@@ -752,10 +756,10 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       this.pendingFirebaseEntryCoordinates = coordinates;
       return true;
     };
-    const coordinates = await this.appLocationService.loadSavedCoordinates();
+    const coordinates = needsConsent ? null : await this.appLocationService.loadSavedCoordinates();
     if (!current()) return false;
     let error = '';
-    if (coordinates) {
+    if (coordinates && !this.appSetupStore.locationSetupMissing()) {
       try {
         return await check(coordinates);
       } catch (failure) {
@@ -1388,11 +1392,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
   }
 
-  private shouldPromptEntryConsent(): boolean {
-    return automaticPrivacyConsentEnabled()
-      && this.entryConsentVersion().length > 0 && this.loadEntryConsentState() === null;
-  }
-
   protected changeLandingMode(mode: GroupType): void {
     if (mode === this.landingContent.mode()) return;
     this.landingContent.mode.set(mode);
@@ -1400,10 +1399,10 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.entryContentLoadPromise = null;
     this.landingIdeaCards = [];
     this.landingIdeaCount = 0;
-    void this.loadEntryContent({ promptConsent: false });
+    void this.loadEntryContent();
   }
 
-  private async loadEntryContent(options: { promptConsent?: boolean } = {}): Promise<void> {
+  private async loadEntryContent(): Promise<void> {
     if (this.entryContentLoadPromise) {
       return this.entryContentLoadPromise;
     }
@@ -1427,7 +1426,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
             && (displayState.state.loginAvailability || this.landingLoginAvailability === null)) {
             this.syncLandingLoginAvailability(displayState.state.loginAvailability, 'bundle');
           }
-          this.finishEntryPrivacyLoad(requestToken, options.promptConsent !== false);
+          this.finishEntryPrivacyLoad(requestToken);
           this.changeDetectorRef.markForCheck();
         });
       } catch {
@@ -1441,7 +1440,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
           this.landingSupportedCountries = [];
           this.markEntryNetworkUnavailable();
           markLandingDebug('landing.content.failed');
-          this.finishEntryPrivacyLoad(requestToken, options.promptConsent !== false);
+          this.finishEntryPrivacyLoad(requestToken);
         });
       }
     })().finally(() => {
@@ -1459,15 +1458,12 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     return this.entryContentLoadPromise;
   }
 
-  private finishEntryPrivacyLoad(requestToken: number, promptConsent: boolean): void {
+  private finishEntryPrivacyLoad(requestToken: number): void {
     if (requestToken !== this.landingContentRequestToken) {
       return;
     }
     this.endEntryPrivacyLoadingWindow();
     this.syncEntryPrivacyApprovalsForRevision();
-    if (promptConsent && !this.entryNetworkUnavailable && !this.entryConsentViewOnly && !this.entryConsentManuallyOpened) {
-      this.showEntryConsentPopup = this.shouldPromptEntryConsent();
-    }
     this.changeDetectorRef.markForCheck();
     this.onEntryConsentStateChanged(this.hasEntryConsent);
   }

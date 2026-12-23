@@ -84,11 +84,14 @@ describe('privacy consent after profile hydration', () => {
     component.currentRoutePathRef = () => '/';
     expect(component.isCurrentPrivacyConsentCheck('current', 1)).toBe(false);
   });
-  it('still requests a genuinely unaccepted revision', async () => {
+  it.each(['missing', 'outdated', 'failed'])('flags %s consent without interrupting the session', async outcome => {
     const component = controller();
+    if (outcome === 'outdated') component.privacyPolicy.loadConsent.mockResolvedValue({ revisionId: 'privacy', revisionVersion: 1 });
+    if (outcome === 'failed') component.privacyPolicy.loadConsent.mockRejectedValue(new Error('offline'));
     await component.ensureActivePrivacyConsent('backend-profile', { id: 'privacy', version: 2 }, 'current');
-    expect(component.privacyPolicy.syncAnonymousEntryConsent).toHaveBeenCalledOnce();
+    expect(component.privacyPolicy.syncAnonymousEntryConsent).toHaveBeenCalledTimes(outcome === 'failed' ? 0 : 1);
+    expect(component.appSetupStore.privacyMissing.set).toHaveBeenCalledWith(true);
     expect(component.profileStore.requirePrivacyConsent).toHaveBeenCalledWith('current');
-    expect(component.openSettingsPopup).toHaveBeenCalledWith('privacy');
+    expect(component.openSettingsPopup).not.toHaveBeenCalled();
   });
 });

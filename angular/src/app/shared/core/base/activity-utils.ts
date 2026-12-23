@@ -276,9 +276,20 @@ export class ActivityUtils extends AppUtils {
   }
 
 
+  static htmlToText(value: string): string {
+    if (typeof document === 'undefined') {
+      return value.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+    const template = document.createElement('template');
+    template.innerHTML = value;
+    template.content.querySelectorAll('p, br, li').forEach(node => node.after(' '));
+    return `${template.content.textContent ?? ''}`.replace(/\s+/g, ' ').trim();
+  }
+
   static mediaImageVariantHtml(
     html: string | null | undefined,
-    variant: 'small' | 'medium' | 'large'
+    variant: 'small' | 'medium' | 'large',
+    separateCoverUrl?: string
   ): string {
     const normalized = `${html ?? ''}`;
     if (!normalized || typeof document === 'undefined') {
@@ -289,7 +300,11 @@ export class ActivityUtils extends AppUtils {
     template.content.querySelectorAll<HTMLImageElement>('img[src]').forEach(image => {
       const sourceUrl = image.getAttribute('src');
       const variantUrl = this.mediaImageVariantUrl(sourceUrl, variant);
-      if (variantUrl) {
+      if (separateCoverUrl && variantUrl === separateCoverUrl) {
+        const figure = image.closest('figure');
+        image.remove();
+        if (figure && !figure.textContent?.trim() && !figure.childElementCount) figure.remove();
+      } else if (variantUrl) {
         image.setAttribute('src', variantUrl);
       }
     });

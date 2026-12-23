@@ -54,6 +54,20 @@ describe('Workspace failover', () => {
     expect(failover.demoFailoverLocalUser()).toBeNull();
   });
 
+  it('resumes a server demo over LAN HTTP without Web Crypto', async () => {
+    vi.stubGlobal('crypto', {});
+    vi.stubGlobal('location', { pathname: '/game', reload: vi.fn() });
+    const session = JSON.stringify({ kind: 'demo', userId: 'bf057de7c586eede7e84bdc7' });
+    localStorage.setItem('myscoutee.http.session.v1', session);
+    await failover.prepareDemoFailover();
+    await failover.checkDemoFailover();
+    expect(mode.activitiesDataSource).toBe('http');
+    expect(localStorage.getItem('myscoutee.http.session.v1')).toBe(session);
+    expect(localStorage.getItem('myscoutee.demo.session.v1')).toBeNull();
+    expect(fetchStatus).not.toHaveBeenCalled();
+    expect(location.reload).not.toHaveBeenCalled();
+  });
+
   it('leaves article image URLs alone when HTTP is healthy', async () => {
     await failover.prepareDemoFailover();
     const { WORKSPACE_IMAGE_URLS } = await import('./workspace-images');
@@ -74,7 +88,7 @@ describe('Workspace failover', () => {
     const fallback = 'assets/idea/article-fallback.svg';
     expect(WORKSPACE_IMAGE_URLS.resolveSourceUrl('/' + imageUrl)).toBe(fallback);
     const posts = SeedIdeaPostsBuilder.buildDefaultPosts().filter(post => post.imageUrl?.startsWith('assets/articles/'));
-    expect(new Set(posts.map(post => post.imageUrl)).size).toBe(8);
+    expect(new Set(posts.map(post => post.imageUrl)).size).toBe(12);
     for (const card of service.publishedIdeaInfoCards(posts)) {
       expect(card.imageUrl).toBe(fallback);
       expect(card.eagerDetail?.imageUrl).toBe(fallback);

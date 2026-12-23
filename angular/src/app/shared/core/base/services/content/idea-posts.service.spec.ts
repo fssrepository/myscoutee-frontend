@@ -26,7 +26,12 @@ describe('IdeaPostsService card captions', () => {
     const service = ideaPostsServiceWith(vi.fn());
     const post = { ...ideaPost('article'), featured: true, published: true, title: 'Cancel' };
     const [card] = service.publishedIdeaInfoCards([post]);
-    expect(card.title).toBe('Cancel');
+    expect(card).toMatchObject({ title: 'Cancel', titleLines: 1, textSize: 'large' });
+    expect(card.leadingIcon).toBeUndefined();
+    expect(card.metaRows).toHaveLength(1);
+    const [adminCard] = service.adminIdeaInfoCards([post]);
+    expect(adminCard.titleLines).toBeUndefined();
+    expect(adminCard.textSize).toBeUndefined();
     expect(card.description).toBe(post.excerpt);
     expect(card.placeholderLabel).toBe('no.image');
     expect(card.footerChips).toEqual([{ label: 'read.more', actionId: 'viewArticle' }]);
