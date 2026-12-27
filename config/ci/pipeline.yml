@@ -10,8 +10,13 @@ include:
     file: /ci/matrix.gitlab-ci.yml
     rules:
       - if: '$LAB_MATRIX_CHECK == "true"'
+    inputs:
+      targets: ["web", "android"]
 variables:
+  FRONTEND_FRAMEWORK: "angular"
   LAB_APPLICATION: "false"
   LAB_FRONTEND: "true"
   LAB_GITHUB_REPOSITORY: "fssrepository/myscoutee-frontend"
   LAB_HEAVY_BUILD: "false"
+  MOBILE_TARGETS: "[\"android\"]"
+  SERVER_LANGUAGE: "go"

@@ -9,5 +9,13 @@
     "LAB_GITHUB_REPOSITORY": "fssrepository/myscoutee-frontend"
   },
   "release_notes": "guides/releases/v{version}.md",
-  "release_name": "MyScoutee Frontend"
+  "release_name": "MyScoutee Frontend",
+  "base_snapshot": "136c65ea35b9b75ce3ed2fcd8a2163fb825cae69",
+  "matrix": {
+    "server": "go",
+    "frontend": "angular",
+    "mobile": [
+      "android"
+    ]
+  }
 }
