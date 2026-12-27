@@ -45,8 +45,9 @@ export function projectPairRateRecords(records: readonly UserRateRecord[], membe
     return false;
   };
   for (const [key, votes] of groups) {
-    const latest = [...votes.values()].reduce((a, b) => a.updatedAtIso > b.updatedAtIso
-      || (a.updatedAtIso === b.updatedAtIso && a.id > b.id) ? a : b);
+    const [first, ...others] = votes.values();
+    const latest = others.reduce((a, b) => a.updatedAtIso > b.updatedAtIso
+      || (a.updatedAtIso === b.updatedAtIso && a.id > b.id) ? a : b, first);
     const [a, b] = [latest.fromUserId, latest.toUserId].sort(AppUtils.compareCodeUnits);
     const connections = new Set<string>();
     const criteria: Record<string, number> = {};

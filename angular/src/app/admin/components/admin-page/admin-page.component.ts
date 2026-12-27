@@ -157,18 +157,14 @@ export class AdminPageComponent implements OnInit, OnDestroy {
   }
 
   private async initializeWorkspace(): Promise<void> {
-    if (!this.workspace.dashboard()) {
-      const session = await this.sessionService.ensureSession();
-      if (session) {
-        this.restoringWorkspace.set(true);
-        const dashboard = await this.bootstrapAdmin(
-          this.userProfiles.activeUserProfile()?.admin ? this.userProfiles.activeUserId() : session.kind === 'demo' ? session.userId : undefined
-        );
-        this.restoringWorkspace.set(false);
-        if (dashboard) {
-          return;
-        }
-      }
+    const session = this.workspace.dashboard() ? null : await this.sessionService.ensureSession();
+    if (session) {
+      this.restoringWorkspace.set(true);
+      const dashboard = await this.bootstrapAdmin(
+        this.userProfiles.activeUserProfile()?.admin ? this.userProfiles.activeUserId() : session.kind === 'demo' ? session.userId : undefined
+      );
+      this.restoringWorkspace.set(false);
+      if (dashboard || (session.kind === 'demo' && session !== this.sessionService.currentSession())) return;
     }
     if (!this.isAdminShellRoute() || this.workspace.dashboard()) {
       this.restoringWorkspace.set(false);
@@ -178,6 +174,13 @@ export class AdminPageComponent implements OnInit, OnDestroy {
     const restored = await this.restoreAdminSession();
     this.restoringWorkspace.set(false);
     if (!restored) {
+      if (session?.kind === 'demo') {
+        if (session !== this.sessionService.currentSession()) return;
+        // The entry guard would otherwise send the failed demo back to this dashboard.
+        this.clearAdminSession();
+        await this.sessionService.logout();
+        if (this.sessionService.currentSession()) return;
+      }
       await this.router.navigate(['/entry'], {
         queryParams: { redirect: this.router.url },
         replaceUrl: true

@@ -173,10 +173,7 @@ export class LocalActivityMembersBuilder {
       normalizedRecords,
       record => record.status === 'accepted' && record.organizerOnly !== true
     );
-    const capacityOccupyingAcceptedMemberUserIds = this.memberUserIds(
-      normalizedRecords,
-      record => record.status === 'accepted' && record.organizerOnly !== true
-    );
+    const capacityOccupyingAcceptedMemberUserIds = [...acceptedMemberUserIds];
     const pendingMemberUserIds = this.memberUserIds(normalizedRecords, record => record.status === 'pending');
     return {
       ownerType: normalizedOwner.ownerType,

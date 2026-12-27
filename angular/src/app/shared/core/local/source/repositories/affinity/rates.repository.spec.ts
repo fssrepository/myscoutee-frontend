@@ -7,7 +7,24 @@ import type { ActivityRateDTO } from '../../../../contracts/common/activity.inte
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 import { USER_RATES_TABLE_NAME } from '../../entity/affinity/rate.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { projectPairRateRecords } from '../../../../base/pair-rate-aggregation';
 import { LocalRatesRepository } from './rates.repository';
+
+describe('pair vote projections', () => {
+  it('keeps the only vote and resolves the latest metadata independently of input order', () => {
+    const vote = BaseUserRatesMapper.toRecord({
+      kind: 'game-card-pair', raterUserId: 'v1', firstRatedUserId: 'a', secondRatedUserId: 'b',
+      rating: 7, socialContext: 'separated-friends'
+    })!;
+    const later = { ...vote, id: 'z', ownerUserId: 'v2', distanceMetersExact: 75 };
+    const earlier = { ...vote, id: 'a', distanceMetersExact: 10 };
+    expect(projectPairRateRecords([], [])).toEqual([]);
+    expect(projectPairRateRecords([earlier], [])).toMatchObject([{ voteCount: 1, distanceMetersExact: 10 }]);
+    for (const votes of [[earlier, later], [later, earlier]]) {
+      expect(projectPairRateRecords(votes, [])).toMatchObject([{ voteCount: 2, distanceMetersExact: 75 }]);
+    }
+  });
+});
 
 describe('LocalRatesRepository Met rating lifecycle', () => {
   let db: WorkspaceLocalMemoryDb;

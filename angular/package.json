@@ -30,6 +30,11 @@
     "watch:pcores": "npm run watch:dev",
     "watch:log": "bash -lc 'mkdir -p .agent/logs; NG_BUILD_MAX_WORKERS=12 ng build myscoutee --watch --configuration dev 2>&1 | tee .agent/logs/ng-watch-dev.log'",
     "test": "ng test myscoutee",
+    "test:group": "ng test myscoutee --watch=false --reporters=default",
+    "test:features": "npm run test:group -- --exclude=\"app/shared/**/*.spec.ts\"",
+    "test:ui": "npm run test:group -- --include=app/shared/ui",
+    "test:core": "npm run test:group -- --include=app/shared/core --exclude=\"app/shared/core/local/**/*.spec.ts\"",
+    "test:local": "npm run test:group -- --include=app/shared/core/local",
     "test:coverage": "npm test -- --watch=false --coverage"
   },
   "prettier": {

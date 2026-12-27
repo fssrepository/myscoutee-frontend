@@ -511,6 +511,91 @@ describe('EntryPageComponent browser location permission gate', () => {
   });
 });
 
+describe('EntryPageComponent demo workspace transitions', () => {
+  function demo(localModeEnabled: boolean, mode = 'admin') {
+    const userId = mode + '-demo-1';
+    const session = { kind: 'demo', userId, sessionId: 'selected' };
+    const selection = { userId, mode, complete: vi.fn(), fail: vi.fn() };
+    const admin = {
+      prepareSelectedAdminSession: vi.fn((id: string) => id),
+      readStoredAdminId: vi.fn(() => userId),
+      clearAdminSessionState: vi.fn(), clearStoredAdminSession: vi.fn()
+    };
+    const sessionService = {
+      currentSession: vi.fn().mockReturnValueOnce(null).mockReturnValue(session),
+      startDemoSession: vi.fn(() => session), startTrackedDemoSession: vi.fn(async () => session),
+      logout: vi.fn().mockResolvedValue(undefined), authNotice: () => ''
+    };
+    const router = { url: '/admin', navigateByUrl: vi.fn().mockResolvedValue(true) };
+    const usersService = { localModeEnabled, loadProfileExtById: vi.fn().mockResolvedValue({ profile: { id: userId, admin: true } }) };
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      injector: { get: () => admin }, usersService, sessionService, router, landingContent: { mode: () => 'dating' }
+    });
+    return { component, admin, usersService, router, selection, sessionService, session };
+  }
+
+  it.each([true, false])('enters the admin workspace after reading the selected profile (local=%s)', async local => {
+    const { component, usersService, router, selection, sessionService } = demo(local);
+    await component.onDemoUserSelected(selection);
+    expect(local ? sessionService.startDemoSession : sessionService.startTrackedDemoSession).toHaveBeenCalledWith(selection.userId);
+    expect(usersService.loadProfileExtById).toHaveBeenCalledWith(selection.userId, undefined, null);
+    expect(router.navigateByUrl).toHaveBeenCalledExactlyOnceWith('/admin');
+    expect(selection.complete).toHaveBeenCalledOnce();
+    expect(selection.fail).not.toHaveBeenCalled();
+    expect(sessionService.logout).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'error', 'cancelled', 'redirected'])('releases the new admin login on %s', async reason => {
+    const { component, admin, usersService, router, selection, sessionService } = demo(false);
+    if (reason === 'missing') usersService.loadProfileExtById.mockResolvedValue(null);
+    if (reason === 'error') usersService.loadProfileExtById.mockRejectedValue(new Error('Offline'));
+    if (reason === 'cancelled') router.navigateByUrl.mockResolvedValue(false);
+    if (reason === 'redirected') router.url = '/entry?redirect=%2Fadmin';
+    await component.onDemoUserSelected(selection);
+    expect(selection.complete).not.toHaveBeenCalled();
+    expect(selection.fail).toHaveBeenCalledOnce();
+    expect(admin.clearAdminSessionState).toHaveBeenCalledOnce();
+    expect(sessionService.logout).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a reused tracked demo active when retrying the navigation fails', async () => {
+    const { component, admin, router, selection, sessionService, session } = demo(false);
+    sessionService.currentSession.mockReset().mockReturnValueOnce({ ...session }).mockReturnValue(session);
+    router.navigateByUrl.mockResolvedValue(false);
+    await component.onDemoUserSelected(selection);
+    expect(selection.fail).toHaveBeenCalledOnce();
+    expect(admin.clearAdminSessionState).not.toHaveBeenCalled();
+    expect(sessionService.logout).not.toHaveBeenCalled();
+  });
+
+  it('rejects a failed registration without storing an admin or navigating', async () => {
+    const { component, admin, router, selection, sessionService } = demo(false);
+    sessionService.startTrackedDemoSession.mockRejectedValue(new Error('Offline'));
+    await component.onDemoUserSelected(selection);
+    expect(selection.fail).toHaveBeenCalledOnce();
+    expect(admin.prepareSelectedAdminSession).not.toHaveBeenCalled();
+    expect(router.navigateByUrl).not.toHaveBeenCalled();
+    expect(sessionService.logout).not.toHaveBeenCalled();
+  });
+
+  it('does not replace a more recent login while reading a demo profile', async () => {
+    const { component, router, selection, sessionService } = demo(false);
+    sessionService.currentSession.mockReturnValue({ kind: 'authenticated', sessionId: 'next-login' });
+    await component.onDemoUserSelected(selection);
+    expect(router.navigateByUrl).not.toHaveBeenCalled();
+    expect(selection.fail).toHaveBeenCalledOnce();
+    expect(sessionService.logout).not.toHaveBeenCalled();
+  });
+
+  it('releases a demo operator session on navigation errors', async () => {
+    const { component, selection, sessionService, router } = demo(false, 'operator');
+    router.navigateByUrl.mockRejectedValue(new Error('Workspace unavailable'));
+    await component.onDemoUserSelected(selection);
+    expect(sessionService.logout).toHaveBeenCalledOnce();
+    expect(selection.fail).toHaveBeenCalledOnce();
+  });
+});
+
 describe('EntryPageComponent demo session routing', () => {
   function completedOnboarding(localModeEnabled: boolean) {
     return Object.assign(Object.create(EntryPageComponent.prototype), {
@@ -574,6 +659,7 @@ describe('EntryPageComponent demo session routing', () => {
         peekCachedUserById: ReturnType<typeof vi.fn>;
       };
       sessionService: {
+        currentSession: () => null;
         startDemoSession: typeof startDemoSession;
         startTrackedDemoSession: typeof startTrackedDemoSession;
         authNotice: ReturnType<typeof vi.fn>;
@@ -593,6 +679,7 @@ describe('EntryPageComponent demo session routing', () => {
       peekCachedUserById: vi.fn().mockReturnValue(null)
     };
     component.sessionService = {
+      currentSession: () => null,
       startDemoSession,
       startTrackedDemoSession,
       authNotice: vi.fn().mockReturnValue('')
@@ -640,6 +727,7 @@ describe('EntryPageComponent demo session routing', () => {
     const component = Object.create(EntryPageComponent.prototype) as {
       usersService: { localModeEnabled: boolean };
       sessionService: {
+        currentSession: () => null;
         startDemoSession: typeof startDemoSession;
         startTrackedDemoSession: typeof startTrackedDemoSession;
         authNotice: ReturnType<typeof vi.fn>;
@@ -654,6 +742,7 @@ describe('EntryPageComponent demo session routing', () => {
     };
     component.usersService = { localModeEnabled: false };
     component.sessionService = {
+      currentSession: () => null,
       startDemoSession,
       startTrackedDemoSession,
       authNotice: vi.fn().mockReturnValue('')
@@ -690,6 +779,8 @@ describe('Demo location admission before session creation', () => {
         loadUserById: vi.fn().mockResolvedValue(user)
       },
       sessionService: {
+        currentSession: vi.fn().mockReturnValueOnce(null).mockReturnValue(session),
+        logout: vi.fn().mockResolvedValue(undefined),
         startDemoSession: vi.fn().mockReturnValue(session),
         startTrackedDemoSession: vi.fn().mockResolvedValue(session),
         authNotice: () => ''
@@ -773,6 +864,7 @@ describe('Demo location admission before session creation', () => {
       const { component, selection } = fixture(local);
       component.router.navigateByUrl.mockResolvedValue(false);
       await component.onDemoUserSelected(selection);
+      expect(component.sessionService.logout).toHaveBeenCalledOnce();
       expect(selection.complete).not.toHaveBeenCalled();
       expect(selection.fail).toHaveBeenCalledOnce();
     });

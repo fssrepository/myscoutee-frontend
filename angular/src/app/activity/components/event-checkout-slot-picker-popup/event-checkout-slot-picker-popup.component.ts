@@ -613,6 +613,7 @@ export class EventCheckoutSlotPickerPopupComponent {
       limit: query.pageSize || 15,
       cursor: query.cursor ?? null
     });
+    if (this.popupState()?.id !== state.id) return { items: [], total: 0 };
     this.applyCheckoutSlotsContext(state.record, result);
     return {
       items: result?.slots ?? [],
@@ -634,6 +635,7 @@ export class EventCheckoutSlotPickerPopupComponent {
       limit: query.pageSize || 15,
       cursor: query.cursor ?? null
     });
+    if (this.popupState()?.id !== state.id) return { items: [], total: 0 };
     this.applyCheckoutSlotsContext(state.record, result);
     const mergedById = new Map<string, EventCheckoutSlot>();
     for (const slot of result?.slots ?? []) {
@@ -731,6 +733,7 @@ export class EventCheckoutSlotPickerPopupComponent {
       rangeEnd,
       limit: 1
     });
+    if (this.popupState()?.id !== state.id) return { items: [], total: 0 };
     this.applyCheckoutSlotsContext(state.record, result);
     return {
       items: result?.days ?? [],
@@ -1041,6 +1044,7 @@ export class EventCheckoutSlotPickerPopupComponent {
       }
       const request = this.buildCheckoutRequest(state.userId, state.record);
       const savedBasket = await this.eventsService.saveCheckoutBasket(request);
+      if (this.popupState()?.id !== state.id) return;
       this.checkoutDraftStore.save({
         userId: state.userId,
         sourceId: state.record.id,
@@ -1063,16 +1067,20 @@ export class EventCheckoutSlotPickerPopupComponent {
         updatedAtMs: Date.now()
       });
       await state.onSave?.(savedBasket, request.basketItems ?? []);
+      if (this.popupState()?.id !== state.id) return;
       this.refreshBaselineSelection();
       this.store.close();
     } catch (error) {
+      if (this.popupState()?.id !== state.id) return;
       this.errorMessage = error instanceof Error && error.message.trim()
         ? error.message.trim()
         : 'Unable to save checkout basket.';
     } finally {
-      this.saving = false;
-      this.refreshSelectionControls();
-      this.cdr.markForCheck();
+      if (!this.popupState() || this.popupState()?.id === state.id) {
+        this.saving = false;
+        this.refreshSelectionControls();
+        this.cdr.markForCheck();
+      }
     }
   }
 

@@ -8,6 +8,7 @@ import {
   Component,
   OnDestroy,
   Pipe,
+  type PipeTransform,
   ViewChild,
   computed,
   effect,
@@ -608,7 +609,7 @@ function processStatus(rule: AdminNotificationRule, localRun: boolean) {
 }
 
 @Pipe({ name: 'processRow', standalone: true })
-export class ProcessRowPipe {
+export class ProcessRowPipe implements PipeTransform {
   transform(rule: AdminNotificationRule, localRun: boolean, action: string) {
     return {
       ...processStatus(rule, localRun),

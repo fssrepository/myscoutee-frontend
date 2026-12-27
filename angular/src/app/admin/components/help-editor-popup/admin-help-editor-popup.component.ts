@@ -15,6 +15,7 @@ import {
 import {
   computed,
   Pipe,
+  type PipeTransform,
   untracked,
   ChangeDetectorRef,
   Component,
@@ -159,7 +160,7 @@ interface HelpEditorContextMenuContext {
 type HelpEditorPopupMenuContext = HelpEditorDocumentMenuContext | HelpEditorLanguageMenuContext;
 
 @Pipe({ name: 'helpPreviewHtml' })
-export class HelpPreviewHtmlPipe {
+export class HelpPreviewHtmlPipe implements PipeTransform {
   transform(content: string | null | undefined, image: string | null | undefined, title: string | null | undefined): string {
     const html = content?.trim() ?? '';
     const url = image?.trim();

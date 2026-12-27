@@ -13,6 +13,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   Pipe,
+  type PipeTransform,
   DestroyRef,
   ViewChild,
   computed,
@@ -99,7 +100,7 @@ function claimEligibilityLabel(
 }
 
 @Pipe({ name: 'safeExternalUrl', standalone: true })
-class SafeExternalUrlPipe {
+class SafeExternalUrlPipe implements PipeTransform {
   transform(value: string): string | null {
     try {
       const url = new URL(value);
@@ -113,7 +114,7 @@ class SafeExternalUrlPipe {
 }
 
 @Pipe({ name: 'deploymentRow', standalone: true })
-export class DeploymentRowPipe {
+export class DeploymentRowPipe implements PipeTransform {
   private readonly i18n = inject(I18nService);
 
   transform(
@@ -238,7 +239,7 @@ export class DeploymentRowPipe {
 }
 
 @Pipe({ name: 'revenueReport', standalone: true })
-class RevenueReportPipe {
+class RevenueReportPipe implements PipeTransform {
   private readonly i18n = inject(I18nService);
 
   transform(report: OperatorRevenueReportDto, _revision: number, busy: boolean, requeueing: boolean) {
@@ -299,7 +300,7 @@ class RevenueReportPipe {
 }
 
 @Pipe({ name: 'settlementRow', standalone: true })
-export class SettlementRowPipe {
+export class SettlementRowPipe implements PipeTransform {
   private readonly i18n = inject(I18nService);
 
   transform(settlement: OperatorSettlementDto, _revision: number) {

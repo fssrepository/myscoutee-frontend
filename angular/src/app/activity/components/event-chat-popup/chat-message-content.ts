@@ -1,4 +1,4 @@
-import { Pipe, inject } from '@angular/core';
+import { Pipe, type PipeTransform, inject } from '@angular/core';
 import { type Observable, of, from, map, shareReplay } from 'rxjs';
 import { ChatVoiceClipsService } from '../../../shared/core';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
@@ -28,7 +28,7 @@ interface ChatTextSegment {
 }
 
 @Pipe({ name: 'chatTextSegments' })
-export class ChatTextSegmentsPipe {
+export class ChatTextSegmentsPipe implements PipeTransform {
   transform(text: string): ChatTextSegment[] {
     const value = `${text ?? ''}`;
     const urlPattern = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/gi;
@@ -139,7 +139,7 @@ export function parsePollState(attachment: ContractTypes.ChatMessageAttachment):
 }
 
 @Pipe({ name: 'chatPoll' })
-export class ChatPollPipe {
+export class ChatPollPipe implements PipeTransform {
   transform(attachment: ContractTypes.ChatMessageAttachment, members: number, userId: string) {
     const poll = parsePollState(attachment);
     const total = Math.max(1, members, poll.options.reduce((n, option) => n + option.votes.length, 0));
@@ -156,7 +156,7 @@ export class ChatPollPipe {
 }
 
 @Pipe({ name: 'chatDeletedLabel' })
-export class ChatDeletedLabelPipe {
+export class ChatDeletedLabelPipe implements PipeTransform {
   transform(message: ContractTypes.ChatMessageDto): string {
     if (message.deliveryState === 'pending') {
       return 'Deleting message';
@@ -168,14 +168,14 @@ export class ChatDeletedLabelPipe {
 }
 
 @Pipe({ name: 'chatEmojiSuggestions' })
-export class ChatEmojiSuggestionsPipe {
+export class ChatEmojiSuggestionsPipe implements PipeTransform {
   transform(text: string) {
     return AppUtils.asciiEmojiSuggestionsForToken(AppUtils.trailingAsciiEmojiToken(text), 6);
   }
 }
 
 @Pipe({ name: 'chatVoiceSource' })
-export class ChatVoiceSourcePipe {
+export class ChatVoiceSourcePipe implements PipeTransform {
   private readonly clips = inject(ChatVoiceClipsService);
 
   transform(source: string | null | undefined, cache: Map<string, Observable<string>>): Observable<string> {

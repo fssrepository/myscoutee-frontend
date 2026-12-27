@@ -92,3 +92,118 @@ describe('ActivityUtils media image variants', () => {
 function managedImageUrl(variant: 'small' | 'medium' | 'large'): string {
   return `/api/media/public?key=${encodeURIComponent(`images/owner/article/upload-1/${variant}.webp`)}`;
 }
+
+describe('ActivityUtils locations and directions', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('distinguishes an unknown location from a valid point on the equator', () => {
+    const origin = { latitude: 0, longitude: 0 };
+    expect(ActivityUtils.normalizeLocationCoordinates({ latitude: '0', longitude: '0' })).toEqual(origin);
+    expect(ActivityUtils.normalizeLocationCoordinates({ latitude: 0 })).toBeNull();
+    expect(ActivityUtils.normalizeLocationCoordinates(null)).toBeNull();
+    expect(ActivityUtils.normalizeLocationCoordinates({ latitude: Infinity, longitude: 1 })).toBeNull();
+    expect(ActivityUtils.distanceMeters(origin, undefined)).toBeNull();
+    expect(ActivityUtils.distanceMeters(origin, origin)).toBe(0);
+  });
+
+  it('uses the shorter path across the date line in both directions', () => {
+    const west = { latitude: 0, longitude: -179.9 };
+    const east = { latitude: 0, longitude: 179.9 };
+    const distance = ActivityUtils.distanceMeters(west, east)!;
+    expect(distance).toBeCloseTo(22239, 0);
+    expect(ActivityUtils.distanceMeters(east, west)).toBeCloseTo(distance, 5);
+  });
+
+  it('does not open a window for blank stops and opens a search for a single usable address', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    ActivityUtils.openGoogleMapsDirections(['  ', '']);
+    ActivityUtils.openGoogleMapsSearch(' ');
+    expect(open).not.toHaveBeenCalled();
+    ActivityUtils.openGoogleMapsDirections([' ', ' A & B tér ', '']);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      'https://www.google.com/maps/search/?api=1&query=A%20%26%20B%20t%C3%A9r', '_blank', 'noopener,noreferrer'
+    );
+  });
+
+  it('preserves intermediate stops and keeps address punctuation out of the query structure', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    ActivityUtils.openGoogleMapsDirections([' A ', 'B + C', '', 'D & E', ' F #2 ']);
+    const url = new URL(String(open.mock.calls[0][0]));
+    expect(url.pathname).toBe('/maps/dir/');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      api: '1', travelmode: 'driving', origin: 'A', destination: 'F #2', waypoints: 'B + C|D & E'
+    });
+    ActivityUtils.openGoogleMapsDirections(['A', 'B']);
+    expect(new URL(String(open.mock.calls[1][0])).searchParams.has('waypoints')).toBe(false);
+  });
+});
+
+describe('ActivityUtils display and identity', () => {
+  it('keeps the first header spelling and drops blank and duplicate resource labels', () => {
+    expect(ActivityUtils.joinDistinctResourcePopupHeaderLabels([' Boat ', 'boat', '  ', 'A', 'BOAT']))
+      .toBe('Boat - A');
+  });
+
+  it('matches accents and hashtags consistently without changing the catalog', () => {
+    const entries = [{ aliases: ['Kerékpár'] }, { aliases: ['Víz'] }];
+    expect(ActivityUtils.uniqueAffinityTokens(['## TÚRA', 'tura', '#Víz', '', '#'])).toEqual(['tura', 'viz']);
+    expect(ActivityUtils.findByAlias(entries, 'KEREKPAR trip')).toBe(entries[0]);
+    expect(ActivityUtils.findByAlias(entries, '')).toBeNull();
+    expect(ActivityUtils.findByAlias(entries, 'unknown')).toBeNull();
+    expect(entries[0].aliases).toEqual(['Kerékpár']);
+  });
+
+  it('keeps explicit zero filter counts and falls back only when every entry is unusable', () => {
+    expect(ActivityUtils.normalizeFilterCounts({ ' open ': 3.8, closed: -1, invalid: NaN }, 9))
+      .toEqual({ open: 3, closed: 0 });
+    expect(ActivityUtils.normalizeFilterCounts({ ' ': 2, bad: Infinity }, 9)).toEqual({ all: 9 });
+    expect(ActivityUtils.normalizeFilterCounts(undefined, 4)).toEqual({ all: 4 });
+  });
+
+  it('resolves an asset request by stable user id, then matching initials, name or request id', () => {
+    const first = ActivityUtils.chatUser('first', 'Renée', 'RA', 'woman');
+    const second = ActivityUtils.chatUser('second', 'Renée', 'RB', 'woman');
+    const users = [first, second];
+    const request = { id: 'request', name: 'Renée', initials: 'RB', gender: 'woman', status: 'pending', note: '' } as const;
+    expect(ActivityUtils.resolveAssetRequestUserId({ ...request, userId: 'owner' }, users)).toBe('owner');
+    expect(ActivityUtils.resolveAssetRequestUserId(request, users)).toBe('second');
+    expect(ActivityUtils.resolveAssetRequestUserId({ ...request, initials: '?' }, users)).toBe('first');
+    expect(ActivityUtils.resolveAssetRequestUserId(request, [])).toBe('request');
+    expect(ActivityUtils.findUserByName(users, 'RENEE')).toBe(first);
+  });
+
+  it('isolates copied user coordinates, images, languages and activity counts', () => {
+    const user = ActivityUtils.createFallbackUser(' demo ');
+    user.locationCoordinates = { latitude: 47, longitude: 19 };
+    user.languages = ['hu'];
+    user.images = ['old.png'];
+    const copy = ActivityUtils.cloneUser(user);
+    copy.locationCoordinates!.latitude = 48;
+    copy.images!.pop();
+    copy.languages.push('en');
+    copy.activities.game = 7;
+    expect(user).toMatchObject({
+      id: 'demo', languages: ['hu'], images: ['old.png'], activities: { game: 0 },
+      locationCoordinates: { latitude: 47, longitude: 19 }
+    });
+  });
+
+  it('normalizes links to one application path without fragment or query parameters', () => {
+    expect(ActivityUtils.normalizeRoutePath(' events/42?from=profile#chat')).toBe('/events/42');
+    expect(ActivityUtils.normalizeRoutePath('/events/42#chat')).toBe('/events/42');
+    expect(ActivityUtils.normalizeRoutePath('?redirect=account')).toBe('/');
+    expect(ActivityUtils.normalizeRoutePath(null)).toBe('/');
+  });
+
+  it('preserves word boundaries and decoded entities when flattening rich-text descriptions', () => {
+    expect(ActivityUtils.htmlToText('<p>Food &amp; drinks</p><p>Bring<br>a cup</p><ul><li>A</li><li>B</li></ul>'))
+      .toBe('Food & drinks Bring a cup A B');
+  });
+
+  it('groups activities by the local week and uses the supplied fallback for an invalid date', () => {
+    const labels = { weekPrefix: 'Hét', dateUnavailable: 'Nincs dátum' };
+    expect(ActivityUtils.activityGroupLabel({ dateIso: '2026-10-12T12:00:00' }, 'week', labels)).toBe('Hét 42, 2026');
+    expect(ActivityUtils.activityGroupLabel({ dateIso: 'invalid' }, 'month', labels)).toBe(labels.dateUnavailable);
+    expect(ActivityUtils.activityGroupLabel({}, 'day', labels)).toBe(labels.dateUnavailable);
+  });
+});

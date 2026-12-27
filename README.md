@@ -27,6 +27,28 @@ The site uses `/myscoutee-frontend/`, including deep-link redirects.
 
 ---
 
+## Angular test groups
+
+From `angular/`, run one group for a local change. Each group uses the same
+Angular test environment as the full suite and leaves the Sonar reports intact.
+
+| Command | Scope |
+| --- | --- |
+| `npm run test:features` | Application entry points and features outside `app/shared` |
+| `npm run test:ui` | Shared components, stores and converters |
+| `npm run test:core` | Shared core services, contracts and HTTP, excluding local data |
+| `npm run test:local` | Local data sources and demo fixtures |
+
+Use multiple includes to run related areas in one Angular build. Append
+`--list-tests` to preview the files without compiling or executing them.
+
+```sh
+npm run test:group -- --include=app/asset --include=app/shared/ui/context/stores/app
+npm run test:core -- --list-tests
+```
+
+Use `npm run test:coverage` for the complete Sonar execution and coverage reports.
+
 ## Independent frontend build
 
 Run `make web` in this directory to build the selected web application.

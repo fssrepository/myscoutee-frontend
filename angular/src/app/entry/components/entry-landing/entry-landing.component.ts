@@ -26,7 +26,7 @@ import { groupTypeMenuItems, groupTypeTrigger } from '../../../shared/ui/convert
 import { LandingGuideSurfaceDirective } from '@fssrepository/myscoutee-base/app/entry/components/entry-landing/landing-guide-surface.directive';
 import { DOCUMENT } from '@angular/common';
 import { CdkTrapFocus } from '@angular/cdk/a11y';
-import { Pipe, input, signal, afterNextRender, ChangeDetectorRef, Component, EventEmitter, HostListener, Input, OnChanges, OnDestroy, OnInit, Output, SimpleChanges, computed, effect, inject, ChangeDetectionStrategy } from '@angular/core';
+import { Pipe, type PipeTransform, input, signal, afterNextRender, ChangeDetectorRef, Component, EventEmitter, HostListener, Input, OnChanges, OnDestroy, OnInit, Output, SimpleChanges, computed, effect, inject, ChangeDetectionStrategy } from '@angular/core';
 import { MatRippleModule } from '@angular/material/core';
 import { MatIconModule } from '@angular/material/icon';
 import { BehaviorSubject, Observable, filter, from, map, of, take } from 'rxjs';
@@ -60,7 +60,7 @@ interface PartnerRoleOverview {
 }
 
 @Pipe({ name: 'landingArticleCard', standalone: true })
-class LandingArticleCardPipe {
+class LandingArticleCardPipe implements PipeTransform {
   transform(card: InfoCardData, groupLabel?: string | null, state?: SmartListItemRenderState | null): InfoCardData {
     return {
       ...card, groupLabel: groupLabel ?? card.groupLabel ?? null,

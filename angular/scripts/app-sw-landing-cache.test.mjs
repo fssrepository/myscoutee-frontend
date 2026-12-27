@@ -12,12 +12,15 @@ const community = `${dating}&groupId=myscoutee-community`;
 function runtime(entries = [], network = async () => new Response('NEW CONTENT')) {
   const cache = new Map(entries.map(([path, body]) => [origin + path, new Response(body)]));
   const handlers = new Map(), fetched = [], pending = [];
-  let scans = 0;
+  let scans = 0, storageFull = false;
   const context = vm.createContext({
     URL, Request, Response,
     caches: { open: async () => ({
       match: async request => cache.get(request.url)?.clone(),
-      put: async (request, response) => { cache.set(request.url, response.clone()); },
+      put: async (request, response) => {
+        if (storageFull) throw new Error('Quota exceeded');
+        cache.set(request.url, response.clone());
+      },
       keys: async () => { scans++; return [...cache.keys()].map(url => new Request(url)); }
     }) },
     fetch: async request => { fetched.push(request.url); return network(request); },
@@ -29,6 +32,7 @@ function runtime(entries = [], network = async () => new Response('NEW CONTENT')
   vm.runInContext(source, context);
   return {
     fetched,
+    fillStorage() { storageFull = true; },
     get scans() { return scans; },
     settled: () => Promise.all(pending),
     async load(path) {
@@ -102,4 +106,14 @@ test('an uncached group’s server error is not disguised as a successful differ
   await app.settled();
   assert.equal(app.fetched.length, 1);
   assert.equal(app.scans, 0);
+});
+
+test('cache quota failure leaves the network response usable and the refresh settled', async () => {
+  const app = runtime();
+  app.fillStorage();
+  assert.equal(await (await app.load(work)).text(), 'NEW CONTENT');
+  await app.settled();
+  assert.equal(await (await app.load(work)).text(), 'NEW CONTENT');
+  await app.settled();
+  assert.equal(app.fetched.length, 2);
 });

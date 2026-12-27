@@ -15,7 +15,7 @@ import {
   type SmartListLoadPage,
   I18nPipe
 } from '@fssrepository/myscoutee-components';
-import { Pipe, DestroyRef } from '@angular/core';
+import { Pipe, type PipeTransform, DestroyRef } from '@angular/core';
 import { NgComponentOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
@@ -65,7 +65,7 @@ function canOpenLeaderboardDeployments(
 }
 
 @Pipe({ name: 'leaderboardEntry', standalone: true })
-export class LeaderboardEntryPipe {
+export class LeaderboardEntryPipe implements PipeTransform {
   private readonly i18n = inject(I18nService);
   private readonly rowConverter = new OperatorLeaderboardSingleRowConverter();
 

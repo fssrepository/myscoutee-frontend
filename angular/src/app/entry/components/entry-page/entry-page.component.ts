@@ -846,28 +846,46 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       selection.complete();
       return;
     }
-    const session = usersService.localModeEnabled
-      ? this.sessionService.startDemoSession(normalizedUserId)
-      : await this.sessionService.startTrackedDemoSession(normalizedUserId);
-    if (!session) {
-      selection.fail(this.sessionService.authNotice());
-      return;
-    }
-    try {
+    await this.enterDemoWorkspace(selection, normalizedUserId, usersService, () => {
       // The destination's existing avatar hydration owns profile loading.
       if (usersService.localModeEnabled || (this.landingContent.mode() !== 'dating'
         && selection.user?.baseGroupTypes?.includes(this.landingContent.mode()))) {
         usersService.stageInitialWorkspace(baseGroupId(this.landingContent.mode()));
       }
-      const navigated = await navigateDemoMember(this.router, this.memberRedirectUrl(), usersService.localModeEnabled);
-      if (!navigated) {
-        selection.fail();
+      return navigateDemoMember(this.router, this.memberRedirectUrl(), usersService.localModeEnabled);
+    });
+  }
+
+  private async enterDemoWorkspace(
+    selection: EntryDemoUserSelectionEvent,
+    userId: string,
+    users: WorkspaceUsersService,
+    open: (session: AppSession) => Promise<boolean>,
+    clearWorkspace?: () => void
+  ): Promise<void> {
+    const previous = this.sessionService.currentSession();
+    let session: AppSession | null = null;
+    try {
+      session = users.localModeEnabled
+        ? this.sessionService.startDemoSession(userId)
+        : await this.sessionService.startTrackedDemoSession(userId);
+      if (!session) {
+        selection.fail(this.sessionService.authNotice());
         return;
       }
-      selection.complete();
+      if (await open(session)) {
+        selection.complete();
+        return;
+      }
     } catch {
-      selection.fail();
+      // Failed profile reads and cancelled routes leave the selector open for retry.
     }
+    if (session?.kind === 'demo' && session === this.sessionService.currentSession()
+        && (!previous || previous.sessionId !== session.sessionId)) {
+      try { clearWorkspace?.(); } catch { /* Browser storage can be unavailable. */ }
+      await this.sessionService.logout().catch(() => undefined);
+    }
+    selection.fail();
   }
 
   protected async onDemoNewProfileRequested(request: EntryDemoNewProfileRequestEvent): Promise<void> {
@@ -890,27 +908,15 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   ): Promise<void> {
     try {
       const { AdminWorkspaceStore } = await import('../../../shared/ui/context/stores/admin/admin-workspace.store');
-      const normalizedAdminUserId = this.injector.get(AdminWorkspaceStore).prepareSelectedAdminSession(adminUserId);
-      if (!normalizedAdminUserId) {
-        selection.fail();
-        return;
-      }
+      const workspace = this.injector.get(AdminWorkspaceStore);
       const usersService = await this.loadUsersService();
-      const session = usersService.localModeEnabled
-        ? this.sessionService.startDemoSession(normalizedAdminUserId)
-        : await this.sessionService.startTrackedDemoSession(normalizedAdminUserId);
-      if (!session) {
-        selection.fail(this.sessionService.authNotice());
-        return;
-      }
-      const profile = await usersService.loadProfileExtById(normalizedAdminUserId, undefined, baseGroupId(this.landingContent.mode()));
-      if (!profile) { selection.fail(); return; }
-      const navigated = await this.router.navigateByUrl('/admin');
-      if (!navigated) {
-        selection.fail();
-        return;
-      }
-      selection.complete();
+      await this.enterDemoWorkspace(selection, adminUserId, usersService, async session => {
+        workspace.prepareSelectedAdminSession(adminUserId);
+        const profile = await usersService.loadProfileExtById(adminUserId, undefined, baseGroupId(this.landingContent.mode()));
+        if (!profile || session !== this.sessionService.currentSession()) return false;
+        // A guard redirect can complete successfully while returning the user to entry.
+        return await this.router.navigateByUrl('/admin') && this.router.url.split(/[?#]/, 1)[0] !== '/entry';
+      }, () => workspace.clearAdminSessionState());
     } catch {
       selection.fail();
     }
@@ -921,23 +927,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     operatorUserId: string
   ): Promise<void> {
     const usersService = await this.loadUsersService();
-    const session = usersService.localModeEnabled
-      ? this.sessionService.startDemoSession(operatorUserId)
-      : await this.sessionService.startTrackedDemoSession(operatorUserId);
-    if (!session) {
-      selection.fail(this.sessionService.authNotice());
-      return;
-    }
-    try {
-      const navigated = await this.router.navigateByUrl('/operator');
-      if (!navigated) {
-        selection.fail();
-        return;
-      }
-      selection.complete();
-    } catch {
-      selection.fail();
-    }
+    await this.enterDemoWorkspace(selection, operatorUserId, usersService, () => this.router.navigateByUrl('/operator'));
   }
 
   protected async onFirebaseAuthRequested(request: FirebaseAuthRequestDto): Promise<void> {
