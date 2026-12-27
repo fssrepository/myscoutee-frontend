@@ -18,6 +18,7 @@ import {
 } from '@fssrepository/myscoutee-components';
 
 import { EntryLandingComponent } from './entry-landing.component';
+import enBundle from '../../../../assets/i18n/en.json';
 import huBundle from '../../../../assets/i18n/hu.json';
 
 describe('EntryLandingComponent article lists', () => {
@@ -25,7 +26,7 @@ describe('EntryLandingComponent article lists', () => {
   const branding = signal({ ...DEFAULT_DEPLOYMENT_BRANDING });
   const i18nRevision = signal(0);
   const translations: Readonly<Record<string, string>> = {
-    'landing.login': 'Login',
+    'landing.login': enBundle.messages['landing.login'],
     'landing.articles.title': '{productName} articles',
     'landing.articles.count.one': '{count} article',
     'landing.articles.count.many': '{count} articles',
@@ -346,7 +347,8 @@ describe('EntryLandingComponent article lists', () => {
     component.demoRequested.subscribe(demoRequested);
     fixture.detectChanges();
     const headerLogin = fixture.nativeElement.querySelector('.entry-auth-btn') as HTMLButtonElement;
-    expect(headerLogin.textContent).toContain('Login');
+    expect(headerLogin.textContent).toContain('Login | Sign Up');
+    expect(headerLogin.getAttribute('aria-label')).toBe('Login | Sign Up');
     expect(headerLogin.querySelector('mat-icon')?.textContent).toBe('login');
     expect(headerLogin.classList.contains('entry-auth-btn-avatar')).toBe(false);
     expect(headerLogin.querySelector('.entry-auth-avatar')).toBeNull();

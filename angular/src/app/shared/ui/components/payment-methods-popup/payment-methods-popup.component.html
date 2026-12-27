@@ -55,6 +55,9 @@
           [src]="providerRegistration.logo"
           [alt]="providerRegistration.label"
         />
+        @if (providerRegistration.holdNotice) {
+          <p class="payment-methods-popup__hold">{{ providerRegistration.holdNotice }}</p>
+        }
       </div>
       <iframe
         class="payment-methods-popup__provider-frame"

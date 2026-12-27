@@ -147,11 +147,8 @@ export class HttpPaymentMethodsService implements PaymentMethodDataService {
     };
   }
 
-  private normalizeCurrentProvider(value: unknown): 'stripe' | 'barion' | 'none' | null {
-    const provider = `${value ?? ''}`.trim().toLowerCase();
-    return provider === 'stripe' || provider === 'barion' || provider === 'none'
-      ? provider
-      : null;
+  private normalizeCurrentProvider(value: unknown): string | null {
+    return typeof value === 'string' ? value.trim().toLowerCase() || null : null;
   }
 
   private pageParams(userId: string, query: ListQuery): HttpParams {
@@ -199,6 +196,10 @@ export class HttpPaymentMethodsService implements PaymentMethodDataService {
         error.name = 'AbortError';
         reject(error);
       };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
       signal?.addEventListener('abort', onAbort, { once: true });
       subscription = request.subscribe({
         next: value => {

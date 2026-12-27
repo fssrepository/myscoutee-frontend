@@ -5,6 +5,16 @@ import de from '../../../../../../../assets/i18n/de.json';
 import es from '../../../../../../../assets/i18n/es.json';
 
 describe('localized default help seeds', () => {
+  it.each(['en', 'hu', 'de', 'es'])('shows the child safety introduction once in %s', lang => {
+    const revision = SeedHelpCenterContentBuilder.defaultRevision('terms', lang);
+    const sections = revision.sections.filter(section => section.id === 'child-safety');
+    expect(sections).toHaveLength(1);
+    expect(sections[0].title).toBeTruthy();
+    expect(sections[0].blurb).toBe('');
+    expect(sections[0].contentHtml).toContain('CSAM');
+    expect(sections[0].contentHtml?.match(/<p>/g)).toHaveLength(3);
+  });
+
   for (const bundle of [de, es]) {
     it(`seeds complete ${bundle.lang} documents without English fallbacks`, () => {
       const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();

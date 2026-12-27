@@ -31,6 +31,7 @@ import {
   SeedUsersRatingsRepository,
   SeedUsersRepository
 } from '../..';
+import { WorkspaceHelpSeedRepository } from '../../repositories/help/workspace-help-center-seed.repository';
 import { SeedActivityMembersRepository } from '../../repositories/events/activity-members-seed.repository';
 import { SeedOperatorRegistryBuilder } from '../../builders/operator/operator-registry-seed.builder';
 import { LocalOperatorRegistryMapper } from '../../../source/mappers/operator/operator-registry.mapper';
@@ -564,11 +565,19 @@ describe('Demo bootstrap seeding', () => {
     expect(flushedTables).not.toContain(CHATS_TABLE_NAME);
   });
 
+  function useEnglishHelpFixture(): void {
+    // Bootstrap needs real help records. The help repository specs cover all languages.
+    const help = TestBed.inject(WorkspaceHelpSeedRepository);
+    const seed = help.seedDefaults.bind(help);
+    vi.spyOn(help, 'seedDefaults').mockImplementation(language => seed(language ?? 'en'));
+  }
+
   describe.each([
     ['operator-demo-dev', 'operator', 3],
     ['admin-demo-ava', 'admin', 4]
   ] as const)('Selected %s demo session', (userId, mode, count) => {
     beforeEach(async () => {
+      if (mode === 'admin') useEnglishHelpFixture();
       await TestBed.inject(SeedDemoBootstrapService).ensureDemoSelectorReady(mode);
     });
 
@@ -589,6 +598,7 @@ describe('Demo bootstrap seeding', () => {
 
   describe('Admin workspace bootstrap', () => {
     beforeEach(async () => {
+      useEnglishHelpFixture();
       await TestBed.inject(SeedDemoBootstrapService).ensureDemoSelectorReady('union');
     });
 
@@ -603,6 +613,7 @@ describe('Demo bootstrap seeding', () => {
       const flushedTables = tableWriteSpy.mock.calls.map(([tableName]: [string, unknown]) => tableName);
       expect(state[CHATS_TABLE_NAME].ids).toContain('admin-demo-ava:c-admin-service-help-u1');
       expect(state[HELP_CENTER_TABLE_NAME].revisionIds.length).toBeGreaterThan(0);
+      expect(state[HELP_CENTER_TABLE_NAME].activeRevisionIdsByKind?.['privacy:en']).toBeTruthy();
       expect(state[IDEA_POSTS_TABLE_NAME].ids.length).toBeGreaterThan(0);
       expect(state[SHARE_TOKENS_TABLE_NAME].tokens.length).toBeGreaterThan(0);
       expect(flushedTables).toContain(HELP_CENTER_TABLE_NAME);

@@ -226,7 +226,7 @@
         "id": "child-safety",
         "icon": "shield",
         "title": "Child safety",
-        "blurb": "MyScoutee prohibits child sexual abuse and exploitation (CSAE), including grooming, soliciting sexual images of minors and creating, sharing or requesting child sexual abuse material (CSAM).",
+        "blurb": "",
         "contentHtml": "<p>MyScoutee prohibits child sexual abuse and exploitation (CSAE), including grooming, soliciting sexual images of minors and creating, sharing or requesting child sexual abuse material (CSAM).</p><p>Use Report on the message or member, or contact the operator listed in the Privacy Policy. Include the account, location in the app and time. Never download, copy or forward abusive material.</p><p>The operator reviews reports, removes confirmed material, restricts offending accounts and reports confirmed cases to the relevant child protection or law enforcement authority as required by law.</p>"
       },
       {
@@ -293,7 +293,7 @@
         "id": "child-safety",
         "icon": "shield",
         "title": "Gyermekbiztonság",
-        "blurb": "A MyScoutee tiltja a gyermekek szexuális bántalmazását és kizsákmányolását (CSAE), a szexuális célú behálózást, a kiskorúaktól kért szexuális képeket, valamint a gyermekek szexuális bántalmazását ábrázoló anyagok (CSAM) előállítását, terjesztését és kérését.",
+        "blurb": "",
         "contentHtml": "<p>A MyScoutee tiltja a gyermekek szexuális bántalmazását és kizsákmányolását (CSAE), a szexuális célú behálózást, a kiskorúaktól kért szexuális képeket, valamint a gyermekek szexuális bántalmazását ábrázoló anyagok (CSAM) előállítását, terjesztését és kérését.</p><p>Használd az üzenet vagy a tag melletti Jelentés lehetőséget, vagy írj az adatvédelmi tájékoztatóban szereplő üzemeltetőnek. Add meg a fiókot, az alkalmazáson belüli helyet és az időpontot. A kifogásolt anyagot ne töltsd le, ne másold és ne továbbítsd.</p><p>Az üzemeltető kivizsgálja a bejelentéseket, eltávolítja az igazoltan jogsértő tartalmat, korlátozza az érintett elkövetők fiókjait, és a jogszabályok szerint jelenti az igazolt eseteket az illetékes gyermekvédelmi vagy bűnüldöző hatóságnak.</p>"
       },
       {
@@ -536,7 +536,7 @@
         "id": "child-safety",
         "icon": "shield",
         "title": "Kinderschutz",
-        "blurb": "MyScoutee verbietet sexuellen Missbrauch und sexuelle Ausbeutung von Kindern (CSAE). Dies umfasst Grooming, das Anfordern sexueller Bilder von Minderjährigen und das Herstellen, Teilen oder Anfordern von Darstellungen sexuellen Kindesmissbrauchs (CSAM).",
+        "blurb": "",
         "contentHtml": "<p>MyScoutee verbietet sexuellen Missbrauch und sexuelle Ausbeutung von Kindern (CSAE). Dies umfasst Grooming, das Anfordern sexueller Bilder von Minderjährigen und das Herstellen, Teilen oder Anfordern von Darstellungen sexuellen Kindesmissbrauchs (CSAM).</p><p>Nutze die Meldefunktion bei der Nachricht oder dem Mitglied oder schreibe dem Betreiber über die Kontaktdaten in der Datenschutzerklärung. Nenne das Konto, die Stelle in der App und die Uhrzeit. Lade das Material niemals herunter, kopiere es nicht und leite es nicht weiter.</p><p>Der Betreiber prüft Meldungen, entfernt bestätigte Inhalte, schränkt die verantwortlichen Konten ein und meldet bestätigte Fälle gemäß den gesetzlichen Vorgaben der zuständigen Kinderschutz- oder Strafverfolgungsbehörde.</p>"
       },
       {
@@ -603,7 +603,7 @@
         "id": "child-safety",
         "icon": "shield",
         "title": "Seguridad infantil",
-        "blurb": "MyScoutee prohíbe el abuso y la explotación sexual infantil (CSAE), incluida la captación de menores con fines sexuales, la solicitud de imágenes sexuales a menores y la creación, difusión o solicitud de material de abuso sexual infantil (CSAM).",
+        "blurb": "",
         "contentHtml": "<p>MyScoutee prohíbe el abuso y la explotación sexual infantil (CSAE), incluida la captación de menores con fines sexuales, la solicitud de imágenes sexuales a menores y la creación, difusión o solicitud de material de abuso sexual infantil (CSAM).</p><p>Usa la opción de denuncia del mensaje o del miembro, o escribe al responsable indicado en la política de privacidad. Indica la cuenta, el lugar en la aplicación y la hora. Nunca descargues, copies ni reenvíes el material.</p><p>El responsable revisa las denuncias, retira el material confirmado, restringe las cuentas infractoras y comunica los casos confirmados a las autoridades competentes de protección de menores o policiales según la legislación aplicable.</p>"
       },
       {

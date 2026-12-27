@@ -1,6 +1,7 @@
-import type { ListQuery, PageResult } from '@fssrepository/myscoutee-components';
+import type { ListQuery, PageResult, PaymentCardData } from '@fssrepository/myscoutee-components';
 
-export type PaymentProvider = 'stripe' | 'barion';
+// The installed card component owns the display type for saved and pending cards.
+export type PaymentProvider = PaymentCardData['provider'];
 export type PaymentHistoryDirection = 'all' | 'expenses' | 'income';
 export type PaymentMethodRegistrationStatus = 'pending' | 'completed' | 'failed' | 'cancelled' | 'expired';
 
@@ -22,15 +23,16 @@ export interface SavedPaymentMethodDto {
 export interface SavedPaymentMethodsPageDto extends PageResult<SavedPaymentMethodDto> {
   canAdd: boolean;
   pendingRegistration: PaymentMethodRegistrationDto | null;
-  currentProvider: PaymentProvider | 'none' | null;
+  currentProvider: string | null;
 }
 
 export interface PaymentMethodRegistrationRequestDto {
-  provider?: PaymentProvider | null;
+  provider?: string | null;
   replacesPaymentMethodId?: string | null;
 }
 
 export interface PaymentMethodRegistrationDto {
+  verificationHold?: { amount: number; currency: string; simulated?: boolean };
   id: string;
   provider: PaymentProvider;
   status: PaymentMethodRegistrationStatus;

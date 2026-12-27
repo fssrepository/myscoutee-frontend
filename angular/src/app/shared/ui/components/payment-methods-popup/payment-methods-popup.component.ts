@@ -92,6 +92,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     id: string;
     url: string;
     safeUrl: SafeResourceUrl;
+    verificationHold?: PaymentMethodRegistrationDto['verificationHold'];
     provider: PaymentProvider;
     expiresAtIso: string;
     replacesPaymentMethodId: string | null;
@@ -125,8 +126,9 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     const current = this.registrationRef();
     return current && {
       safeUrl: current.safeUrl,
+      holdNotice: this.holdNotice(current.verificationHold),
       logo: `assets/payment-providers/${current.provider}.svg`,
-      label: current.provider === 'barion' ? 'Barion' : 'Stripe'
+      label: current.provider.charAt(0).toUpperCase() + current.provider.slice(1)
     };
   });
   protected readonly registrationFrameOpen = this.registrationFrameOpenRef.asReadonly();
@@ -674,6 +676,15 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     }
   }
 
+  private holdNotice(hold: PaymentMethodRegistrationDto['verificationHold']): string | null {
+    if (!hold) return null;
+    this.i18n.revision();
+    return this.i18n.translateParams(
+      hold.simulated ? 'payment.registration.hold.simulated' : 'payment.registration.hold',
+      { amount: PricingBuilder.formatMoney(hold.amount, hold.currency, '') }
+    );
+  }
+
   private trackRegistration(registration: PaymentMethodRegistrationDto, openFrame: boolean): void {
     if (registration.status !== 'pending') {
       this.finishRegistration(registration.status);
@@ -687,6 +698,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
         id: registration.id,
         url: paymentUrl,
         safeUrl: this.sanitizer.bypassSecurityTrustResourceUrl(paymentUrl), // NOSONAR S6268: authenticated registration response, normalized to HTTP(S).
+        verificationHold: registration.verificationHold,
         provider: registration.provider,
         expiresAtIso: registration.expiresAtIso,
         replacesPaymentMethodId: registration.replacesPaymentMethodId?.trim() || null
