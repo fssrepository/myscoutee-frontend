@@ -15,7 +15,7 @@
     (itemSelect)="onHomeHeaderMenuSelect($event)"
   ></app-home-header>
 
-  @if (isSeparatedFriendsMode) {
+  @if (isSeparatedFriendsMode && !isGameVisibilityPaused && !homeCardsPaused) {
     <section class="game-social-query-bar">
       <label class="game-social-query-field">
         <input
@@ -76,6 +76,12 @@
         <h2>{{ gameVisibilityPausedTitle | i18n }}</h2>
         <p>{{ gameVisibilityPausedDescription | i18n }}</p>
       </div>
+    } @else if (homeCardsPaused) {
+      <div class="game-blocked-panel game-visibility-panel">
+        <mat-icon>sports_esports</mat-icon>
+        <h2>{{ (gameOff ? 'game.settings.off' : 'game.settings.metOnly') | i18n }}</h2>
+        <p>{{ (gameOff ? 'game.settings.resume' : 'game.settings.metOnlyDescription') | i18n }}</p>
+      </div>
     } @else if (!memberActionsAvailable) {
       <div class="game-blocked-panel">
         <mat-icon>{{ locationRequired ? 'location_off' : 'cloud_off' }}</mat-icon>
@@ -130,4 +136,25 @@
       (closed)="onGameFilterPopupClosed($event)"
     ></app-home-game-filter-popup>
   }
+}
+
+@if (!isAccountReactivationPending && localPopup === 'game' && !isGameVisibilityPaused) {
+  <app-popup [model]="gamePopup()" [zIndex]="10020">
+    <div class="game-settings">
+      <fieldset>
+        <legend>{{ 'game.settings.weekly' | i18n }}</legend>
+        @for (choice of gameChoices(); track choice.id) {
+          <app-menu kind="inline" [class.repeat-setting]="choice.id === 'excludeAfterSecondMeeting'"
+            [items]="[choice]" (itemSelect)="toggleGameChoice($event)"></app-menu>
+        }
+      </fieldset>
+      <p class="game-hint">{{ 'game.settings.hint' | i18n }}</p>
+      @if (gameModeItems().length) {
+        <app-menu kind="inline" [items]="gameModeItems()" (itemSelect)="onHomeHeaderMenuSelect($event)"></app-menu>
+      }
+      @if (gameSaveError()) {
+        <p role="alert">{{ 'game.settings.failed' | i18n }}</p>
+      }
+    </div>
+  </app-popup>
 }

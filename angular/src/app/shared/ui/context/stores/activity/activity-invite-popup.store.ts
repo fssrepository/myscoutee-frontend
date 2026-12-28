@@ -69,7 +69,7 @@ export class ActivityInvitePopupStore {
       updatedMs: Date.now(),
       ownerId: normalizedOwnerId,
       purpose:payload.purpose,
-      ownerType: payload.ownerType === 'community' || payload.ownerType === 'asset' || payload.ownerType === 'group' || payload.ownerType === 'subEvent'
+      ownerType: payload.ownerType === 'chat' || payload.ownerType === 'community' || payload.ownerType === 'asset' || payload.ownerType === 'group' || payload.ownerType === 'subEvent'
         ? payload.ownerType
         : 'event',
       parentOwner: payload.parentOwner?.ownerId?.trim()

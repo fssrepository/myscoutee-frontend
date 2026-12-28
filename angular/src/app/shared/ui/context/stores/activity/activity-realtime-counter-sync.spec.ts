@@ -90,7 +90,7 @@ describe('realtime activity counter synchronization', () => {
     expect(activityStore.getUserCounterOverride('user-1', 'tickets')).toBeNull();
   });
 
-  it('keeps the active Chats branch and applies only inactive Rates and Events counters', () => {
+  it('updates pending requests independently of the active Chats unread counters', () => {
     activityStore.signalUserChatCounterSnapshot('user-1', 8, {
       all: 8,
       event: 3,
@@ -101,13 +101,19 @@ describe('realtime activity counter synchronization', () => {
     });
     const token = activityStore.captureUserCounterSyncToken('user-1');
 
-    expect(activityStore.applyInactiveActivitiesCounterSnapshot(token, menuCounters(), 'chats')).toBe(true);
+    const counters = { ...menuCounters(), contactRequestsPending: 1 };
+    expect(activityStore.applyInactiveActivitiesCounterSnapshot(token, counters, 'chats')).toBe(true);
     expect(activityStore.getUserCounterOverrides('user-1')).toMatchObject({
+      contactRequestsPending: 1,
       game: 2,
       chats: 8,
       events: 4,
       chat: { all: 8, group: 1 },
       event: { all: 7, active: 4 }
+    });
+    activityStore.applyInactiveActivitiesCounterSnapshot(token, { ...counters, contactRequestsPending: 0 }, 'chats');
+    expect(activityStore.getUserCounterOverrides('user-1')).toMatchObject({
+      contactRequestsPending: 0, chats: 8, chat: { all: 8, group: 1 }
     });
   });
 

@@ -1,3 +1,6 @@
+import { LocalActivityMembersRepository } from '../../../local/source/repositories/events/activity-members.repository';
+import { WorkspaceUsersRepository } from '../../../local/source/repositories/accounts/workspace-users.repository';
+import { LocalActivityMembersService } from '../../../local/source/services/events/activity-members.service';
 import { TestBed } from '@angular/core/testing';
 
 import { environment } from '../../../../../../environments/environment';
@@ -79,6 +82,26 @@ describe('ActivityInviteCandidatesService', () => {
     TestBed.resetTestingModule();
   });
 
+  it.each(['event', 'subEvent', 'group'] as const)('keeps one pending %s invitation when reopened from chat', async ownerType => {
+    const ownerId = ownerType === 'event' ? 'event' : 'event:stage';
+    const candidate = member('guest', 'accepted');
+    let members = [manager];
+    replaceMembersByOwner.mockImplementation((_owner, next) => { members = next; });
+    TestBed.overrideProvider(ActivityMembersService, { useValue: {
+      usesLocalDataSource: () => true,
+      peekMembersByOwner: () => members, peekSummaryByOwner: () => ({ capacityTotal: 4 }), replaceMembersByOwner
+    } });
+    TestBed.overrideProvider(EventsService, { useValue: { peekKnownRecordById: () => ({ capacityTotal: 4 }) } });
+    const service = TestBed.inject(ActivityInviteCandidatesService);
+    const first = await service.applyInvites(ownerId, [candidate], ownerType);
+    const retry = await service.applyInvites(ownerId, [candidate], ownerType);
+    expect(first.invitedUserIds).toEqual(['guest']);
+    expect(retry.invitedUserIds).toEqual([]);
+    expect(retry.members.filter(row => row.status === 'pending')).toMatchObject([{ userId: 'guest', requestKind: 'invite' }]);
+    expect(replaceMembersByOwner).toHaveBeenCalledTimes(1);
+    expect(replaceMembersByOwner.mock.calls[0][0]).toEqual({ ownerId, ownerType });
+  });
+
   it('uses the account identity for a community invite query from a group profile', async () => {
     const queryCandidates = vi.fn().mockResolvedValue({ items: [], total: 0 });
     TestBed.overrideProvider(GroupWorkspaceContextService, { useValue: { accountId: () => 'account' } });
@@ -102,6 +125,34 @@ describe('ActivityInviteCandidatesService', () => {
       pendingInviteUserIds: [], sort: 'recent', page: 0, pageSize: 16 });
     expect(page.items).toEqual([]);
     expect(page.total).toBe(0);
+  });
+
+  it('filters blocked event invitees before paging and rechecks new invitations without removing current members', async () => {
+    const blocks: Record<string, string[]> = { a: ['member'], member: ['b', 'host'] };
+    const users = Object.assign(Object.create(WorkspaceUsersRepository.prototype), {
+      queryUserById: (id: string) => ({ id, name: id, initials: id, images: [], languages: [], activities: {}, blockedUserIds: blocks[id] })
+    });
+    const records = [member('member', 'accepted')];
+    const members = Object.assign(Object.create(LocalActivityMembersRepository.prototype), {
+      localUsersRepository: users, normalizeOwnerRef: (owner: unknown) => owner,
+      peekRecordsByOwner: () => records, replaceRecordsByOwner: vi.fn()
+    });
+    const repository = Object.assign(Object.create(LocalActivityInviteCandidatesRepository.prototype), {
+      usersRepository: users, activityMembersRepository: members,
+      queryMetRateItems: async () => ['a', 'b', 'visible'].map(userId => ({ userId, happenedAt: '2026-01-01T00:00:00Z' }))
+    });
+    const owner = { ownerType: 'event', ownerId: 'party' };
+    const page = await repository.queryCandidateRecords({ activeUserId: 'host', owner, existingMemberUserIds: [],
+      pendingInviteUserIds: [], sort: 'recent', page: 0, pageSize: 1 });
+    expect(page.total).toBe(1);
+    expect(page.items[0].user.id).toBe('visible');
+    blocks['visible'] = ['member'];
+    const service = Object.assign(Object.create(LocalActivityMembersService.prototype), {
+      localUsersRepository: users, activityMembersRepository: members, entriesFromRecords: () => records
+    });
+    await expect(service.writeMembersByOwner(owner, [{ ...member('visible', 'pending'), requestKind: 'invite' }], 4, 'host'))
+      .rejects.toThrow('Forbidden');
+    expect(members.replaceRecordsByOwner).not.toHaveBeenCalled();
   });
 
   it('keeps the runtime Event and Sub Event scope when inviting an assigned Asset member', async () => {

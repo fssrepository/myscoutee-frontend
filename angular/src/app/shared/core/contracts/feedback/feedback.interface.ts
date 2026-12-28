@@ -198,9 +198,7 @@ export class FeedbackPageResultDto {
       const resolved = attendeeIds
         .map(userId => usersById.get(userId))
         .filter((user): user is T => Boolean(user));
-      if (resolved.length > 0) {
-        return resolved.slice(0, Math.min(5, resolved.length));
-      }
+      return resolved.slice(0, 5);
     }
     const candidates = users.filter(user => user.id !== activeUserId && user.id !== hostId);
     if (candidates.length === 0) {

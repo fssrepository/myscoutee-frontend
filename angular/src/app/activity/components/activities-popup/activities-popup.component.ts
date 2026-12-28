@@ -1,3 +1,6 @@
+import { BlockedContactsPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/blocked-contacts-popup/blocked-contacts-popup.component';
+import { ChatRequestsPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/chat-requests-popup/chat-requests-popup.component';
+import { ContactChatAccessStore } from '../../../shared/ui/context/stores/chat/contact-chat-access.store';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { isMobileViewport } from '@fssrepository/myscoutee-components/foundation';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
@@ -70,7 +73,9 @@ import {
   APP_STATIC_DATA,
   type RateFilterEntry
 } from '../../../shared/core/common/app-static-data';
+import { CHAT_REQUEST_MESSAGE_MAX_LENGTH } from '@fssrepository/myscoutee-base/app/shared/core/contracts/accounts/contact.interface';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
+import { chatMemberOwnerType } from '../../../shared/core/contracts/chat/event-chat.interface';
 import {
   type ActivityEventDTO,
   type EventCheckoutBasket,
@@ -146,7 +151,7 @@ import {
 import { shouldApplyActivitiesEventBucketLoad } from './activities-event-bucket-state-policy';
 import { POPUP_ADAPTERS, POPUP_WARMUP } from '../../../shared/ui/context/popup-adapter-loaders';
 
-import { ActivityMembersBuilder, ActivitiesService, ActivityMembersService, ActivityResourcesService, EventChatsService, EventsService, RatesService, WorkspaceUsersService } from '../../../shared/core';
+import { ActivityMembersBuilder, ActivitiesService, ActivityInviteCandidatesService, ActivityMembersService, ActivityResourcesService, EventChatsService, EventsService, RatesService, WorkspaceUsersService } from '../../../shared/core';
 import {
   I18nService
 } from '../../../shared/core';
@@ -205,6 +210,7 @@ type ActivitiesPopupMenuContext =
     ActivitiesEventTemplateComponent,
     ActivitiesChatTemplateComponent,
     ActivitiesRateTemplateComponent,
+    BlockedContactsPopupComponent, ChatRequestsPopupComponent,
     EventCheckoutPopupComponent,
     PopupComponent,
   ],
@@ -218,10 +224,14 @@ export class ActivitiesPopupComponent implements OnDestroy {
   private static readonly ACTIVITY_LIST_POLL_INTERVAL_MS = 30000;
 
   // ── injected ──────────────────────────────────────────────────────────────
+  private readonly activityInviteCandidatesService = inject(ActivityInviteCandidatesService);
   readonly externalInvites = inject(ActivityInvitePopupStore);
   private readonly followingStore = inject(FollowingStore);
   protected readonly cdr = inject(ChangeDetectorRef);
   protected readonly activitiesStore = inject(ActivitiesPopupStore);
+  protected readonly chatAccess = inject(ContactChatAccessStore);
+  protected blockedOpen = false;
+  protected requestsOpen = false;
   private readonly activitiesService = inject(ActivitiesService);
   protected readonly eventEditorStore = inject(EventEditorPopupStore);
   protected readonly ratesService = inject(RatesService);
@@ -264,7 +274,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     getActivitiesListScrollElement: () => this.activitiesSmartList?.scrollElement() ?? null,
     getPaginationMenuHeight: () => this.activitiesSmartList?.paginationMenuHeightPx() ?? 0,
     isPaginationMenuTarget: target => this.activitiesSmartList?.isPaginationMenuTarget(target) ?? false,
-    isMobileView: () => this.isMobileView,
+    isMobileView: () => this.isMobileView(),
     isCalendarLayoutView: () => this.isCalendarLayoutView(),
     shouldShowFullscreenToggle: () => this.shouldShowRatesFullscreenToggle(),
     isFullscreenPaginationAnimating: () => this.activitiesSmartList?.isFullscreenPaginationAnimating() ?? false,
@@ -300,13 +310,13 @@ export class ActivitiesPopupComponent implements OnDestroy {
   readonly activitiesChats = new ActivitiesChatsController(this as never);
   protected readonly activitiesRateTemplateContext: ActivitiesRateTemplateContext = this.activitiesRates.templateContext;
   // ── Self-contained data state (no host inputs) ───────────────────────────
-  protected isMobileView = false;
+  private readonly isMobileView = signal(false);
   protected get activeUser(): UserDto {
     return this.userProfileStore.activeUserProfile() as UserDto | null
       ?? this.createFallbackActiveUser();
   }
 
-  protected get chatBadge(): number { return this.activityCounterValue('chats'); }
+  protected get chatBadge(): number { return this.userProfileStore.liteChatCount() ?? this.activityCounterValue('chats'); }
   protected get eventsBadge(): number { return this.activityCounterValue('events'); }
   protected get allEventsScopeBadge(): number { return this.eventCounterValue('all'); }
   protected get pendingBadge(): number { return this.eventCounterValue('pending'); }
@@ -651,8 +661,30 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   protected onActivityMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
-    const chat = event.context as { menu?: string; sourceItem?: unknown } | undefined;
+    const chat = event.context as { menu?: string; sourceItem?: unknown; card?: ActivityChatListItem } | undefined;
     if (chat?.menu === 'activity-chat') {
+      if (event.id === 'inviteMembers') {
+        const room = this.chatRecordForSourceItem(chat.sourceItem);
+        if (room?.channelType === 'contact') this.openChatRequestPicker(room);
+        else if (room) this.openEventChatInvite(room);
+        return;
+      }
+      if (event.id === 'leaveResource') {
+        const room = this.chatRecordFromSourceItem(chat.sourceItem);
+        if (room?.canLeave && chat.card?.smartListKey) {
+          this.activitiesEvents.leaveEventFromChat(room, chat.card.smartListKey);
+          return;
+        }
+      }
+      if (event.id === 'blockUser' || event.id === 'leaveResource') {
+        this.chatAccess.confirmChannelAction(event, this.dialogStore, this.chatsService, (row, counters) => {
+          if (counters) {
+            this.activityStore.signalUserChatCounterSnapshot(this.activeUser.id, counters.chats, counters.chatCounters);
+          }
+          if (row.smartListKey) this.activitiesSmartList?.removeVisibleItemByIdentity(row.smartListKey);
+        }, () => { void this.activitiesSmartList?.refreshVisibleItems().catch(() => undefined); });
+        return;
+      }
       const action = this.supportCaseActionForMenuAction(event.id);
       if (action) this.onSupportCaseAction(chat.sourceItem, action);
       return;
@@ -832,6 +864,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
       if (store.activitiesChatContextFilter() !== this.activitiesChatContextFilter()) {
         store.setActivitiesChatContextFilter('all');
       }
+      this.requestsOpen = this.chatAccess.requestsOpen();
+      this.blockedOpen = this.chatAccess.blockedOpen();
       this.showActivitiesViewPicker      = store.activitiesShowViewPicker();
       this.showActivitiesSecondaryPicker = store.activitiesShowSecondaryPicker();
       this.activitiesStickyValue         = store.activitiesStickyValue();
@@ -1220,10 +1254,9 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (this.isAdminServiceChatMode()) {
       return this.doesChatMatchActiveSupportCaseFilter(chat);
     }
-    if (this.activitiesChatContextFilter() === 'all') {
-      return this.doesChatMatchActiveSupportCaseFilter(chat);
-    }
-    return this.activitiesChats.activityChatContextFilterKey(chat) === this.activitiesChatContextFilter()
+    const filter = this.chatPageContextFilter();
+    const context = this.activitiesChats.activityChatContextFilterKey(chat);
+    return (Array.isArray(filter) ? !!context && filter.includes(context) : filter === 'all' || context === filter)
       && this.doesChatMatchActiveSupportCaseFilter(chat);
   }
 
@@ -1237,20 +1270,28 @@ export class ActivitiesPopupComponent implements OnDestroy {
   });
 
   private activitiesPopupModel(): PopupModel<ActivitiesPopupMenuContext> {
-    const liteChats = this.activitiesStore.liteEventChats();
+    const headerControls = this.activitiesPopupHeaderControls();
+    const toolbarControls = this.activitiesPopupToolbarControls();
+    if (this.activitiesStore.activitiesPrimaryFilter() === 'chats' && !this.activitiesStore.activitiesAdminServiceOnly()) {
+      toolbarControls.push({
+        id: 'request-chat', align: 'end', icon: 'add_comment', label: 'chat.request', ariaLabel: 'chat.request',
+        palette: 'green', compactOnMobile: true
+      });
+      headerControls.push(this.chatAccess.incomingControl(), this.chatAccess.blockedControl());
+    }
     const campaign = this.activitiesHeaderLineTwo();
     return {
-      title: liteChats ? 'chats' : 'activities',
-      subtitle: liteChats ? this.activitiesChatContextFilterLabel() : campaign || this.activitiesHeaderLineOne(),
+      title: 'activities',
+      subtitle: campaign || this.activitiesHeaderLineOne(),
       secondarySubtitle: campaign ? this.activitiesHeaderLineOne() : '',
-      ariaLabel: liteChats ? 'chats' : 'activities',
+      ariaLabel: 'activities',
       closeAriaLabel: 'activity.popup.close.aria',
       size: 'wide',
       height: 'full',
       headerTone: 'accent',
       bodyLayout: 'fill',
-      headerControls: liteChats ? [] : this.activitiesPopupHeaderControls(),
-      toolbarControls: liteChats ? [] : this.activitiesPopupToolbarControls(),
+      headerControls,
+      toolbarControls,
       onClose: () => this.closeActivitiesPopup(),
       onAction: event => this.onActivitiesPopupAction(event),
       onMenuSelect: event => this.onActivitiesPopupMenuSelect(event)
@@ -1259,6 +1300,15 @@ export class ActivitiesPopupComponent implements OnDestroy {
 
   private onActivitiesPopupAction(event: PopupActionEvent): void {
     switch (event.action.id) {
+      case 'request-chat':
+        this.openChatRequestPicker();
+        return;
+      case 'chat-blocked':
+        this.chatAccess.blockedOpen.set(true);
+        return;
+      case 'chat-requests':
+        this.chatAccess.requestsOpen.set(true);
+        return;
       case 'campaign-filter':
         void this.campaigns.open(campaign => this.campaigns.activityCampaign.set(campaign), this.campaigns.activityCampaign()?.id);
         return;
@@ -1313,6 +1363,69 @@ export class ActivitiesPopupComponent implements OnDestroy {
       default:
         return;
     }
+  }
+
+  protected onChatAvailable(chat: ChatDTO | undefined): void {
+    if (this.activitiesPrimaryFilter() !== 'chats') return;
+    if (!chat) {
+      const filter = this.activitiesChatContextFilter();
+      if (!this.isAdminServiceChatMode() && (filter === 'all' || filter === 'contacts')) {
+        void this.activitiesSmartList?.refreshVisibleItems().catch(() => undefined);
+      }
+    } else if (this.doesChatMatchActiveContextFilter(chat)) {
+      this.activitiesSmartList?.upsertConvertedVisibleItem(chat, { loadedRange: 'before-or-within' });
+    }
+  }
+
+  private openEventChatInvite(room: ChatDTO): void {
+    const ownerType = chatMemberOwnerType(room.channelType);
+    const ownerId = room.ownerId?.trim();
+    if (!ownerType || !ownerId || !room.memberIds.includes(this.activeUser.id)) return;
+    const eventId = ownerType === 'event' ? ownerId : room.eventId || room.navigationContext?.eventId;
+    this.externalInvites.openActivityInvitePopup({
+      ownerType, ownerId, title: room.title,
+      parentOwner: ownerType !== 'event' && eventId ? { ownerType: 'event', ownerId: eventId } : null,
+      onApply: selected => this.activityInviteCandidatesService.applyInvites(
+        ownerId, selected, ownerType, { eventId, subEventId: room.subEventId }
+      ),
+      closeOwnerPopupOnClose: false
+    });
+  }
+
+  private openChatRequestPicker(room?: ChatDTO): void {
+    const actor = this.chatAccess.accountUserId();
+    if (!actor) return;
+    this.externalInvites.openActivityInvitePopup({
+      ownerId: room?.id ?? actor, ownerType: 'chat', title: room?.title,
+      headerTitle: room ? 'invite.members' : 'chat.request',
+      onApply: async selected => {
+        if (!selected.length || actor !== this.chatAccess.accountUserId()) return;
+        const recipients = selected.filter(peer => peer.userId && peer.userId !== actor);
+        if (!recipients.length) return;
+        if (room) {
+          const updated = await this.chatsService.addContactChatMembers(room.id, recipients.map(peer => peer.userId));
+          if (actor === this.chatAccess.accountUserId()) this.onChatAvailable(updated);
+          return;
+        }
+        const roomId = recipients.length > 1 ? crypto.randomUUID() : null;
+        this.dialogStore.open({
+          title: 'chat.request.question', message: recipients.map(peer => peer.name).join(', '),
+          input: { label: 'chat.request.message', maxLength: CHAT_REQUEST_MESSAGE_MAX_LENGTH },
+          confirmLabel: 'chat.request', cancelLabel: 'cancel', confirmPalette: 'green',
+          failureMessage: 'contact.chat.error',
+          onConfirm: async text => {
+            if (actor !== this.chatAccess.accountUserId()) return;
+            const message = text.trim() || undefined;
+            const chat = roomId
+              ? (await this.activityMembersService.inviteEventMembers(
+                  { ownerType: 'chat', ownerId: roomId }, recipients.map(peer => peer.userId), message
+                )).chat
+              : await this.chatAccess.change(undefined, recipients[0].userId, 'request', message);
+            if (chat && actor === this.chatAccess.accountUserId()) this.onChatAvailable(chat);
+          }
+        });
+      }
+    });
   }
 
   private activitiesPopupHeaderControls(): PopupControl<ActivitiesPopupMenuContext>[] {
@@ -1532,9 +1645,16 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private isChatContextAvailable(filter: ContractTypes.ActivitiesChatContextFilter): boolean {
+    const contexts = this.userProfileStore.liteChatContexts();
+    if (contexts) return filter === 'all' || contexts.includes(filter);
     if (filter === 'campaign') return this.workspace.isWork();
     if (filter === 'cases') return this.workspace.isCommunity();
     return true;
+  }
+
+  private chatPageContextFilter() {
+    const filter = this.activitiesChatContextFilter();
+    return filter === 'all' ? this.userProfileStore.liteChatContexts() ?? filter : filter;
   }
 
   private activitiesRateMenuTrigger(): AppMenuTrigger {
@@ -1552,10 +1672,11 @@ export class ActivitiesPopupComponent implements OnDestroy {
       headerActions?: AppMenuItem<string, ActivitiesPopupMenuContext>[];
     };
     const groups: RateMenuGroup[] = [];
+    const preferencesOnly = this.workspace.isWork() || this.userProfileStore.datingLite();
     const rateItems = this.currentRateCounters() ? undefined : this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id);
     let currentGroup: RateMenuGroup | null = null;
     for (const option of APP_STATIC_DATA.rateFilterEntries as RateFilterEntry[]) {
-      if (this.workspace.isWork() && (option.kind === 'group' ? this.rateSocialGroupForLabel(option.label) === 'pair' : option.key.startsWith('pair-'))) continue;
+      if (preferencesOnly && (option.kind === 'group' ? this.rateSocialGroupForLabel(option.label) === 'pair' : option.key.startsWith('pair-'))) continue;
       if (option.kind === 'group') {
         const groupLabel = option.label;
         const groupPalette = this.activitiesRateGroupPalette(groupLabel);
@@ -1591,7 +1712,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     }
     return {
       groups,
-      headerActions: this.workspace.isWork() ? [] : [{
+      headerActions: preferencesOnly ? [] : [{
         id: 'rate-social',
         label: 'social',
         icon: 'diversity_3',
@@ -1704,11 +1825,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private activitiesPrimaryFilters(): Array<{ key: ContractTypes.ActivitiesPrimaryFilter; label: string; icon: string }> {
-    return [
+    const filters: Array<{ key: ContractTypes.ActivitiesPrimaryFilter; label: string; icon: string }> = [
       { key: 'rates', label: 'rates', icon: 'star' },
-      { key: 'chats', label: 'chats', icon: 'chat' },
-      { key: 'events', label: 'events', icon: 'event' }
+      { key: 'chats', label: 'chats', icon: 'chat' }
     ];
+    if (!this.userProfileStore.datingLite()) filters.push({ key: 'events', label: 'events', icon: 'event' });
+    return filters;
   }
 
   private activitiesEventScopeFilters(): ReadonlyArray<{ key: ContractTypes.ActivitiesEventScope; label: string; icon: string }> {
@@ -1927,7 +2049,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       case 'service':
         return 'slate';
       case 'contacts':
-        return 'teal';
+        return 'purple';
       case 'groupSupport':
         return 'green';
       case 'appSupport':
@@ -2074,7 +2196,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     const overrides = this.activityStore.getUserCounterOverrides(activeUserId);
     const profile = overrides.chat ?? activeUser.activities?.chat;
     return {
-      all: this.normalizeBadgeCounter(profile?.all),
+      all: this.userProfileStore.liteChatCount() ?? this.normalizeBadgeCounter(profile?.all),
       event: this.normalizeBadgeCounter(profile?.event),
       subEvent: this.normalizeBadgeCounter(profile?.subEvent),
       group: this.normalizeBadgeCounter(profile?.group),
@@ -2783,16 +2905,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private syncMobileViewFromViewport(): void {
-    if (typeof window === 'undefined') {
-      this.isMobileView = false;
-      return;
-    }
-    const next = isMobileViewport();
-    if (next === this.isMobileView) {
-      return;
-    }
-    this.isMobileView = next;
-    this.cdr.markForCheck();
+    this.isMobileView.set(typeof window !== 'undefined' && isMobileViewport());
   }
 
   // =========================================================================
@@ -2800,6 +2913,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
   // =========================================================================
 
   protected closeActivitiesPopup(): void {
+    this.chatAccess.blockedOpen.set(false);
+    this.chatAccess.requestsOpen.set(false);
     this.activitiesStore.closeActivities();
   }
 
@@ -3134,7 +3249,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   openMobileActivitiesPrimaryFilterSelector(event: Event): void {
-    if (!this.isMobileView) {
+    if (!this.isMobileView()) {
       return;
     }
     event.stopPropagation();
@@ -3148,7 +3263,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   openMobileActivitiesEventScopeSelector(event: Event): void {
-    if (!this.isMobileView || !this.isEventActivitiesPrimaryFilter()) {
+    if (!this.isMobileView() || !this.isEventActivitiesPrimaryFilter()) {
       return;
     }
     event.stopPropagation();
@@ -3162,7 +3277,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   openMobileActivitiesChatContextFilterSelector(event: Event): void {
-    if (!this.isMobileView || this.activitiesPrimaryFilter() !== 'chats') {
+    if (!this.isMobileView() || this.activitiesPrimaryFilter() !== 'chats') {
       return;
     }
     event.stopPropagation();
@@ -3177,7 +3292,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
 
   openMobileActivitiesRateFilterSelector(event: Event): void {
     event.stopPropagation();
-    if (!this.isMobileView || this.activitiesPrimaryFilter() !== 'rates') {
+    if (!this.isMobileView() || this.activitiesPrimaryFilter() !== 'rates') {
       return;
     }
     this.showActivitiesPrimaryPicker = false;
@@ -3844,7 +3959,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       primaryFilter: this.activitiesPrimaryFilter(),
       eventScopeFilter: this.activitiesEventScope(),
       secondaryFilter: this.activitiesSecondaryFilter(),
-      chatContextFilter: this.activitiesChatContextFilter(),
+      chatContextFilter: this.activitiesPrimaryFilter() === 'chats' ? this.chatPageContextFilter() : this.activitiesChatContextFilter(),
       supportCaseFilter: this.activitiesSupportCaseFilter(),
       hostingPublicationFilter: this.hostingPublicationFilter(),
       rateFilter: this.activitiesRateFilter(),
@@ -3961,15 +4076,20 @@ export class ActivitiesPopupComponent implements OnDestroy {
         nextCursor: page.nextCursor ?? null
       };
     }
+    const userId = this.activeUser.id;
+    const before = this.activityStore.getUserCounterOverrides(userId);
     const page = await this.activitiesService.loadActivityChats(query, { signal: context?.signal });
+    const current = this.activityStore.getUserCounterOverrides(userId);
     if (
       context?.signal?.aborted !== true
+      && this.activeUser.id === userId
       && this.activitiesPrimaryFilter() === requestedPrimaryFilter
+      && current.chats === before.chats && current.chat === before.chat
       && Number.isFinite(page.context?.chats)
       && page.context?.chatCounters
     ) {
       this.activityStore.signalUserChatCounterSnapshot(
-        this.activeUser.id,
+        userId,
         page.context.chats,
         page.context.chatCounters
       );

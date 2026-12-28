@@ -322,7 +322,7 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
   }
 
   private nextRunAtIso(rule: AdminNotificationRule): string {
-    if (!rule.enabled || rule.timing?.mode !== 'interval') {
+    if (!rule.enabled || rule.timing?.mode !== 'interval' || rule.scheduleSlots?.length) {
       return '';
     }
     const amount = Math.max(1, Math.trunc(Number(rule.timing.intervalAmount) || 1));
@@ -449,6 +449,7 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
   private demoScheduledRunCount(ruleKey: string): number {
     switch (ruleKey) {
       case 'event-random-groups':
+      case 'event-met-groups':
         return 1;
       case 'event-auto-inviter':
         return 3;

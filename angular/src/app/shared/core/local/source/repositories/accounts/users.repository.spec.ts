@@ -25,6 +25,43 @@ describe('WorkspaceUsersRepository demo selector', () => {
     TestBed.resetTestingModule();
   });
 
+  it.each([['man', 'woman'], ['woman', 'man']] as const)('stores the initial Home filter once for a %s', async (gender, expected) => {
+    const current = repository.upsertUser(user('new', 'New', { gender }));
+    await repository.flushToIndexedDb();
+    expect(repository.queryUserFilterPreferences(current.id)).toMatchObject({
+      genders: [expected], ageMin: 18, ageMax: 120, heightMinCm: 40, heightMaxCm: 250
+    });
+    repository.upsertUserFilterPreferences(current.id, { genders: [], ageMin: 26 });
+    repository.upsertUser({ ...current, name: 'Updated' });
+    expect(repository.queryUserFilterPreferences(current.id)).toMatchObject({ genders: [], ageMin: 26 });
+  });
+
+  it('keeps Meet again active without showing new cards in either direction', () => {
+    repository.upsertUser(user('actor', 'Actor'));
+    repository.upsertUser(user('second', 'Second'));
+    const settings = { enabled: true, newContacts: false, met: true, excludeAfterSecondMeeting: false };
+    repository.updateGameSettings('actor', settings);
+    expect(repository.queryUserById('actor')?.gameSettings).toEqual(settings);
+    expect(repository.queryGameStackUsers('actor')).toEqual([]);
+    expect(repository.queryGameStackUsers('second').some(user => user.id === 'actor')).toBe(false);
+  });
+
+  it('preserves Game off and the room choices across stale visibility changes', async () => {
+    const current = repository.upsertUser(user('actor', 'Actor'));
+    expect(current.gameSettings).toEqual({ enabled: true, newContacts: true, met: false, excludeAfterSecondMeeting: false });
+    repository.upsertUser(user('second', 'Second'));
+    const saved = { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: true };
+    repository.updateGameSettings(current.id, saved);
+    for (const profileStatus of ['friends only', 'inactive', 'public'] as const) {
+      repository.upsertUser({ ...current, profileStatus });
+      await repository.flushToIndexedDb();
+      expect(repository.queryUserById(current.id)?.gameSettings).toEqual(saved);
+      expect(repository.queryGameStackUsers(current.id)).toEqual([]);
+      expect(repository.queryGameStackUsers('second').some(u => u.id === current.id)).toBe(false);
+      if (profileStatus !== 'public') expect(() => repository.updateGameSettings(current.id, saved)).toThrow();
+    }
+  });
+
   it('starts in Lite and preserves a mode change across a stale profile save', async () => {
     const original = repository.upsertUser(user('new-member', 'New member', {}));
     expect(original.interfaceMode).toBe('lite');
@@ -80,6 +117,23 @@ describe('WorkspaceUsersRepository demo selector', () => {
     expect(repository.queryGameStackUsers('a-self').map(user => user.id)).toEqual(['a-peer']);
     expect(repository.queryGameStackUsers('b-self').map(user => user.id)).toEqual(['b-peer']);
     expect(repository.queryGameStackUsers('missing')).toEqual([]);
+  });
+
+  it('excludes blocks before Home counts singles, mutual contacts and pairs', async () => {
+    seedUsers([user('me', 'Me', { blockedUserIds: ['out'] }), user('in', 'In', { blockedUserIds: ['me'] }),
+      user('out', 'Out'), user('ok', 'OK'), user('other', 'Other', { blockedUserIds: ['ok'] })]);
+    expect(repository.queryGameStackUsers('me').map(u => u.id)).toEqual(['ok', 'other']);
+    const service = TestBed.inject(LocalGameService);
+    vi.spyOn(service as any, 'waitForRouteDelay').mockResolvedValue(undefined);
+    vi.spyOn(TestBed.inject(LocalActivityMembersRepository), 'queryGameSocialCards').mockReturnValue([
+      { id: 'out', userId: 'out', bridgeUserId: 'ok', socialContext: 'friends-in-common' },
+      { id: 'in', userId: 'ok', bridgeUserId: 'in', socialContext: 'friends-in-common' },
+      { id: 'pair', userId: 'ok', secondaryUserId: 'in', socialContext: 'separated-friends' }
+    ]);
+    for (const mode of ['friends-in-common', 'separated-friends'] as const) {
+      const result = await service.queryUserGameCardsByFilter({ userId: 'me', mode });
+      expect(result.cards?.filterCount).toBe(0);
+    }
   });
 
   it('uses the requested profile for social cards when the saved workspace differs', async () => {

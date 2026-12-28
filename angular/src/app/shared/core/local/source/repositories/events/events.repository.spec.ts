@@ -7,8 +7,10 @@ import type { ActivityEventRecord } from '../../../../contracts/common/activity.
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { EVENTS_TABLE_NAME } from '../../entity/events/event.entity';
 
+import { LocalFollowingService } from '../../services/accounts/following.service';
 import { LocalEventsRepository } from './events.repository';
 
 describe('LocalEventsRepository event membership pages', () => {
@@ -24,6 +26,95 @@ describe('LocalEventsRepository event membership pages', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
+  });
+
+  it('returns only the tournament room actually left with the parent event', () => {
+    seedUsers([user('owner-1', 'Owner'), user('viewer-1', 'Guest')]);
+    seedEvents([
+      eventRecord({ id: 'parent', capacityTotal: 6 }),
+      ...['joined', 'other'].map(id => eventRecord({
+        id, parentEventId: 'parent', generated: true, eventType: 'tournament-room', capacityTotal: 6
+      }))
+    ]);
+    repository.requestJoin('viewer-1', 'parent', 'joined', true);
+    const leave = () => repository.leaveEvent('viewer-1', 'parent', { removeMembershipOnly: true });
+    const result = leave();
+    expect(result?.rooms.map(room => room.id)).toEqual(['joined']);
+    expect(result?.rooms[0].acceptedMemberUserIds).not.toContain('viewer-1');
+    expect(leave()?.rooms).toEqual([]);
+  });
+
+  it('restores only rooms left with the parent after capacity becomes available', () => {
+    seedUsers([user('owner-1', 'Owner'), user('viewer-1', 'Guest'), user('viewer-2', 'Peer')]);
+    seedEvents([eventRecord({ id: 'parent', capacityTotal: 1 })]);
+    repository.requestJoin('viewer-1', 'parent', null, true);
+    const owner = { ownerType: 'subEvent' as const, ownerId: 'parent:stage' };
+    memoryDb.write(state => {
+      const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
+      const parent = table.byId[table.idsByOwnerKey['event:parent'][0]];
+      const child = { ...parent, ...owner, id: 'stage', ownerKey: 'subEvent:parent:stage' };
+      const other = { ...child, id: 'earlier', ownerId: 'parent:earlier', ownerKey: 'subEvent:parent:earlier', status: 'deleted' as const };
+      return { ...state, [ACTIVITY_MEMBERS_TABLE_NAME]: {
+        byId: { ...table.byId, stage: child, earlier: other }, ids: [...table.ids, 'stage', 'earlier'],
+        idsByOwnerKey: { ...table.idsByOwnerKey, [child.ownerKey]: ['stage'], [other.ownerKey]: ['earlier'] }
+      } };
+    });
+    const left = repository.leaveEvent('viewer-1', 'parent', { removeMembershipOnly: true });
+    expect(left?.childRooms).toEqual([owner]);
+    repository.requestJoin('viewer-2', 'parent', null, true);
+    expect(repository.restoreItem('viewer-1', 'parent')).toBeNull();
+    expect(memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME].byId['stage'].status).toBe('deleted');
+    repository.leaveEvent('viewer-2', 'parent', { removeMembershipOnly: true });
+    expect(repository.restoreItem('viewer-1', 'parent')).toEqual([owner]);
+    const members = memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    expect(members.byId['stage'].status).toBe('accepted');
+    expect(members.byId['earlier'].status).toBe('deleted');
+  });
+
+  it('keeps the existing follow private until the organizer unblocks the viewer', async () => {
+    const owner = user('owner-1', 'Owner');
+    const viewer = { ...user('viewer-1', 'Guest'), following: { organizerIds: [owner.id], eventCount: 0 } };
+    seedUsers([owner, viewer]);
+    seedEvents([eventRecord()]);
+    const following = TestBed.inject(LocalFollowingService);
+    const count = () => memoryDb.read()[USERS_TABLE_NAME].byId[viewer.id].following?.eventCount;
+    expect(count()).toBe(1);
+    const block = (ids: string[]) => memoryDb.write(state => {
+      const users = state[USERS_TABLE_NAME];
+      return { ...state, [USERS_TABLE_NAME]: { ...users, byId: { ...users.byId,
+        [owner.id]: { ...users.byId[owner.id], blockedUserIds: ids } } } };
+    });
+    block([viewer.id]);
+    expect(count()).toBe(0);
+    expect(await following.members(viewer.id)).toEqual([]);
+    await expect(following.change(viewer.id, owner.id, true)).rejects.toThrow();
+    block([]);
+    expect(count()).toBe(1);
+    expect((await following.members(viewer.id))[0].id).toBe(owner.id);
+  });
+
+  it('filters blocked organizers before Explore paging and prevents direct reads and new joins', () => {
+    const owner = user('owner-1', 'Owner');
+    const viewer = user('viewer-1', 'Guest');
+    const third = user('third', 'Third');
+    seedUsers([owner, viewer, third]);
+    seedEvents([eventRecord()]);
+    const total = (userId: string) => repository.queryEventExplorePage({
+      userId, order: 'upcoming', view: 'day', friendsOnly: false, openSpotsOnly: false, topic: '', mode: '', limit: 1
+    }).total;
+    expect(total(viewer.id)).toBe(1);
+    for (const [actor, peer] of [[owner, viewer], [viewer, owner]]) {
+      seedUsers([{ ...actor, blockedUserIds: [peer.id] } as UserDto, peer, third]);
+      expect(total(viewer.id)).toBe(0);
+      expect(total(third.id)).toBe(1);
+      expect(repository.queryEventRecordById(viewer.id, 'event-1')).toBeNull();
+      expect(repository.requestJoin(viewer.id, 'event-1')).toBeNull();
+    }
+    seedUsers([owner, viewer, third]);
+    expect(total(viewer.id)).toBe(1);
+    repository.requestJoin(viewer.id, 'event-1', null, true);
+    seedUsers([{ ...owner, blockedUserIds: [viewer.id] } as UserDto, viewer, third]);
+    expect(repository.queryEventRecordById(viewer.id, 'event-1')?.id).toBe('event-1');
   });
 
   it('filters event formats before counting and paginating Explore', () => {
@@ -71,7 +162,7 @@ describe('LocalEventsRepository event membership pages', () => {
       removeMembershipOnly: true
     });
 
-    expect(leaveResult?.pendingRequestMemberUserIds ?? []).not.toContain('viewer-1');
+    expect(leaveResult?.record.pendingRequestMemberUserIds ?? []).not.toContain('viewer-1');
     expect(repository.queryActivitiesEventRecordPage('viewer-1', eventsPage('pending')).records.map(item => item.id))
       .toEqual([]);
     expect(repository.queryActivitiesEventRecordPage('viewer-1', eventsPage('all')).records.map(item => item.id))

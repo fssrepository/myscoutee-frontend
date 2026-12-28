@@ -1,3 +1,4 @@
+import { personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { ActivityUtils } from '../../../../base/activity-utils';
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
 import { GROUP_COUNTER_BUCKETS, groupMembershipBucket } from '../../../../contracts/groups/community-group.interface';
@@ -66,7 +67,7 @@ export class LocalActivityMembersRepository {
           statusText,
           pendingSource: null,
           requestKind: null,
-          invitedByUserId: null,
+          invitedByUserId: nextStatus === 'accepted' ? record.invitedByUserId : null,
           invitedByActiveUser: false,
           actionAtIso: nowIso,
           updatedAtIso: nowIso,
@@ -113,6 +114,20 @@ export class LocalActivityMembersRepository {
     edgeEventNameByKey: Map<string, string>;
   } | null = null;
   private readonly gameSocialCardsByUserId = new Map<string, LocalGameSocialCardsByMode>();
+
+  eventInviteConflict(records: readonly ActivityMemberRecord[], additions: readonly string[] = []): (id: string) => boolean {
+    const participants = new Set(additions);
+    for (const row of records) {
+      if (row.status === 'accepted' || (row.status === 'pending' && (row.requestKind === 'invite' || row.requestKind === 'waitlist-invite' || row.pendingSource === 'admin'))) {
+        participants.add(row.userId);
+      }
+    }
+    const blocked = new Set<string>();
+    for (const id of participants) {
+      for (const peer of this.localUsersRepository.queryUserById(id)?.blockedUserIds ?? []) blocked.add(peer);
+    }
+    return id => blocked.has(id) || !!this.localUsersRepository.queryUserById(id)?.blockedUserIds?.some(peer => participants.has(peer));
+  }
 
   peekRecordsByOwner(owner: ActivityMemberOwnerRef, includeDeleted = false): ActivityMemberRecord[] {
     return this.readRecordsByOwner(owner, undefined, includeDeleted);
@@ -306,7 +321,10 @@ export class LocalActivityMembersRepository {
 
   private ensureGameSocialCardsCache(activeUserId: string): void {
     const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const token = this.gameSocialCardsCacheTokenForTable(table);
+    const { ids, byId } = this.localUsersRepository.usersTable();
+    const blocks = ids.filter(id => byId[id]?.blockedUserIds?.length)
+      .map(id => [id, byId[id].blockedUserIds]);
+    const token = this.gameSocialCardsCacheTokenForTable(table) + JSON.stringify(blocks);
     if (token !== this.gameSocialCardsCacheToken) {
       this.gameSocialCardsByUserId.clear();
       this.gameSocialCardsCacheToken = token;
@@ -318,7 +336,11 @@ export class LocalActivityMembersRepository {
 
   private refreshGameSocialCardsCache(activeUserId: string): void {
     const graph = this.queryAcceptedMemberGraph();
-    const usersById = new Map(this.localActivityMemberUsers.map(user => [user.id, user] as const));
+    const { byId } = this.localUsersRepository.usersTable();
+    const viewer = byId[activeUserId];
+    const usersById = new Map(this.localActivityMemberUsers
+      .filter(user => viewer && !personalBlockBetween(viewer, byId[user.id]))
+      .map(user => [user.id, user] as const));
     const graphUserIds = [...graph.neighborsByUserId.keys()].sort(ActivityUtils.compareCodeUnits);
     const gameUserIds = [...usersById.keys()].sort(ActivityUtils.compareCodeUnits);
     if (!UserProfileState.isPublicGameProfile(usersById.get(activeUserId))) {
@@ -340,7 +362,8 @@ export class LocalActivityMembersRepository {
       for (let rightIndex = leftIndex + 1; rightIndex < activeNeighbors.length; rightIndex += 1) {
         const rightUserId = activeNeighbors[rightIndex];
         const key = this.sortedPairKey(leftUserId, rightUserId);
-        if (graph.neighborsByUserId.get(leftUserId)?.has(rightUserId)) {
+        if (graph.neighborsByUserId.get(leftUserId)?.has(rightUserId)
+          || personalBlockBetween(byId[leftUserId], byId[rightUserId])) {
           continue;
         }
         cards['separated-friends'].push({
@@ -365,7 +388,7 @@ export class LocalActivityMembersRepository {
       }
       const candidateNeighbors = graph.neighborsByUserId.get(candidateUserId) ?? new Set<string>();
       const bridgeUserIds = activeNeighbors
-        .filter(bridgeUserId => candidateNeighbors.has(bridgeUserId))
+        .filter(bridgeUserId => candidateNeighbors.has(bridgeUserId) && !personalBlockBetween(byId[candidateUserId], byId[bridgeUserId]))
         .filter(bridgeUserId => UserProfileState.isInsideNetworkGameProfile(usersById.get(bridgeUserId)))
         .sort(ActivityUtils.compareCodeUnits);
       if (bridgeUserIds.length === 0) {
@@ -399,6 +422,7 @@ export class LocalActivityMembersRepository {
           || activeNeighborIds.has(rightUserId)
           || graph.neighborsByUserId.get(leftUserId)?.has(rightUserId)
           || !UserProfileState.isPublicGameProfile(usersById.get(rightUserId))
+          || personalBlockBetween(byId[leftUserId], byId[rightUserId])
         ) {
           continue;
         }

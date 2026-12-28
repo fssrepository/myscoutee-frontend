@@ -205,21 +205,24 @@ export class ActivityMembersService extends BaseRouteModeService {
 
   async inviteEventMembers(
     owner: ActivityMemberOwnerRef,
-    userIds: readonly string[]
+    userIds: readonly string[],
+    message?: string
   ): Promise<ActivityMembersInviteResultDTO> {
     const normalizedOwner = this.ownerRef(owner.ownerType, owner.ownerId.trim());
-    if (!['event', 'community'].includes(normalizedOwner.ownerType) || !normalizedOwner.ownerId) {
+    if (!['event', 'community', 'chat'].includes(normalizedOwner.ownerType) || !normalizedOwner.ownerId) {
       return { members: [], invitedUserIds: [], rejections: [] };
     }
     const profileId = this.userProfileStore.activeUserId().trim();
-    const actorUserId = normalizedOwner.ownerType === 'community' ? this.workspace.accountId(profileId) : profileId;
+    const actorUserId = normalizedOwner.ownerType === 'event' ? profileId : this.workspace.accountId(profileId);
+    if (normalizedOwner.ownerType === 'chat' && this.usesLocalDataSource()) {
+      return this.localActivityMembersService.inviteChatMembers(actorUserId, normalizedOwner.ownerId, userIds, message);
+    }
     const result = this.localCommunity(normalizedOwner)
       ? await this.localGroups.invite(actorUserId, normalizedOwner.ownerId, userIds)
       : await this.httpActivityMembersService.inviteEventMembers(
-      normalizedOwner,
-      actorUserId,
-      userIds
-    );
+        normalizedOwner, actorUserId, userIds, message
+      );
+    if (normalizedOwner.ownerType === 'chat') return result;
     if (result.group) this.groupChanges.publish(actorUserId, result.group);
     const members = this.presentMembers(result.members);
     this.emitActivityMembersSyncForOwner(normalizedOwner);

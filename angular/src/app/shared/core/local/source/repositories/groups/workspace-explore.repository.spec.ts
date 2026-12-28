@@ -58,6 +58,25 @@ describe('Workspace explore boundaries', () => {
     }
   });
 
+  it('keeps public assets independent of Game and enforces blocks before paging and on direct access', async () => {
+    const assets = TestBed.inject(LocalAssetsRepository);
+    const query = { userId: 'viewer-a', type: 'Supplies' as const };
+    db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+      owner: { ...state.users.byId['owner'], gameSettings: { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: false } }
+    } } }));
+    expect((await assets.queryVisibleAssets(query)).map(a => a.id)).toEqual(['public']);
+    for (const outgoing of [true, false]) {
+      db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+        viewer: { ...state.users.byId['viewer'], blockedUserIds: outgoing ? ['owner'] : [] },
+        owner: { ...state.users.byId['owner'], blockedUserIds: outgoing ? [] : ['viewer'] }
+      } } }));
+      expect(await assets.queryVisibleAssets(query)).toEqual([]);
+      expect(assets.queryVisibleAssetsPage({ ...query, page: 0, pageSize: 1 }).total).toBe(0);
+      expect(assets.peekOwnedAssetDetailById('viewer', 'public')).toBeNull();
+      expect(assets.peekOwnedAssetById('owner', 'public')?.id).toBe('public');
+    }
+  });
+
   it('stores a new asset on the base profile even when it is created while a group is selected', async () => {
     const assets = TestBed.inject(LocalAssetsRepository);
     const template = db.read()[ASSETS_TABLE_NAME].byId['public'];

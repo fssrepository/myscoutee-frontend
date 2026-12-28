@@ -3,6 +3,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 
+import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import { IdeaPostsService } from '../../../shared/core/base/services/content/idea-posts.service';
 import { LandingContentService } from '../../../shared/core/base/services/content/landing-content.service';
 import { WorkspaceDeploymentConfigurationService } from '../../../shared/core/base/services/platform/workspace-deployment-configuration.service';
@@ -80,6 +81,7 @@ describe('EntryLandingComponent article lists', () => {
           useValue: {
             branding,
             socialLinks,
+            loading: signal(false),
             initialize: vi.fn().mockResolvedValue(DEFAULT_DEPLOYMENT_BRANDING)
           }
         },
@@ -107,6 +109,19 @@ describe('EntryLandingComponent article lists', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
     vi.unstubAllGlobals();
+  });
+
+  it('hides just the workspace selector when only Lite is offered', () => {
+    const enabled = TestBed.inject(GroupWorkspaceContextService).interfaceModeSwitchEnabled;
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    fixture.componentRef.setInput('authMode', 'firebase');
+    for (const visible of [false, true, false]) {
+      enabled.set(visible);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelectorAll('.entry-usage-menu')).toHaveLength(visible ? 1 : 0);
+      expect(fixture.nativeElement.querySelector('.entry-auth-btn')).not.toBeNull();
+    }
+    fixture.destroy();
   });
 
   it('keeps both content surfaces visible with their existing error state after a failed load', async () => {
@@ -525,6 +540,56 @@ describe('EntryLandingComponent article lists', () => {
     expect(fixture.nativeElement.textContent).not.toContain(
       'github.com/fssrepository/myscoutee-frontend/issues'
     );
+  });
+
+  it('opens the selected featured article and follows the SmartList cursor without another request', async () => {
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    const component = view(fixture.componentInstance);
+    const items = ['first', 'middle', 'last'].map(id => card(id, true));
+    items.forEach(item => { item.eagerDetail!.dateLabel = item.title + ' date'; });
+    fixture.componentRef.setInput('mobile', true);
+    fixture.componentRef.setInput('ideaCards', [...items, card('other', false)]);
+    component.onFeaturedIdeaCardAction(items[1], 'viewArticle');
+    const root: HTMLElement = fixture.nativeElement;
+    fixture.detectChanges();
+    const viewer = () => root.querySelector('.entry-article-viewer')!;
+    // jsdom provides no native Element.scrollTo.
+    const scrollTo = vi.fn();
+    Object.assign(viewer().querySelector('.smart-list--horizontal')!, { scrollTo });
+    const arrow = (direction: string) => viewer().querySelector<HTMLButtonElement>('[data-guide-field=pagination-' + direction + ']');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(viewer().querySelectorAll('.entry-ideas-article-html')).toHaveLength(3);
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'instant' }));
+      expect(arrow('prev')).toBeTruthy();
+      expect(arrow('next')).toBeTruthy();
+    });
+    const panel = viewer();
+    expect(component.selectedIdeaDetail()?.id).toBe('middle');
+    for (const [direction, id] of [['next', 'last'], ['prev', 'middle'], ['prev', 'first']]) {
+      arrow(direction)!.click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(component.selectedIdeaDetail()?.id).toBe(id);
+        expect(panel.closest('app-popup')?.textContent).toContain(id + ' excerpt');
+        expect(panel.closest('app-popup')?.textContent).toContain(id + ' date');
+      });
+      expect(viewer()).toBe(panel);
+    }
+    expect(loadPublishedIdeaCardsPage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the single article body when a featured item opens inside More articles', () => {
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    const component = view(fixture.componentInstance);
+    const items = [card('first', true), card('last', true)];
+    fixture.componentRef.setInput('mobile', true);
+    fixture.componentRef.setInput('ideaCards', items);
+    component.openIdeasPopup();
+    component.onFeaturedIdeaCardAction(items[1], 'viewArticle');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.entry-article-viewer')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.entry-ideas-article-html').textContent).toBe('last');
   });
 
   it('renders article body images without repeating the card cover', () => {

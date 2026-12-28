@@ -1,3 +1,4 @@
+import { partitionEventInvitesByCapacity } from '../../../../base/services/events/activity-invite-capacity.policy';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { PartnerIntegrationRepository } from '../../repositories/integrations/partner-integration.repository';
@@ -15,8 +16,10 @@ import { LocalAssetsRepository } from '../../repositories/assets/assets.reposito
 import { LocalEventsRepository } from '../../repositories/events/events.repository';
 import { LocalEventCheckoutBasketsRepository } from '../../repositories/events/event-checkout-baskets.repository';
 import { WorkspaceNotificationsRepository } from '../../repositories/notifications/workspace-notifications.repository';
+import { WorkspaceContactsRepository } from '../../repositories/accounts/workspace-contacts.repository';
 import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chats.repository';
 import { LocalAssetTicketsRepository } from '../../repositories/assets/asset-tickets.repository';
+import { WorkspaceUserProfileStore } from '../../../../../ui/context/stores/profile/workspace-user-profile.store';
 import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
 import { LocalActivityResourcesService } from './activity-resources.service';
 import {
@@ -40,6 +43,7 @@ import type {
   providedIn: 'root'
 })
 export class LocalActivityMembersService extends LocalRouteDelayService {
+  private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly affiliateRepository = inject(PartnerIntegrationRepository);
   private static readonly MEMBERS_ROUTE = '/activities/events/members';
   private readonly activityMembersRepository = inject(LocalActivityMembersRepository);
@@ -49,11 +53,25 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
   private readonly eventCheckoutBasketsRepository = inject(LocalEventCheckoutBasketsRepository);
   private readonly notificationsRepository = inject(WorkspaceNotificationsRepository);
   private readonly chatsRepository = inject(WorkspaceChatsRepository);
+  private readonly contacts = inject(WorkspaceContactsRepository);
+
+  async inviteChatMembers(actor: string, roomId: string, userIds: readonly string[], message?: string) {
+    return this.withRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE, async () => {
+      const invited = this.contacts.inviteChatMembers(actor, roomId, userIds, message);
+      await this.contacts.flushToIndexedDb();
+      return { ...invited, members: [], rejections: [] };
+    });
+  }
+
   private readonly assetTicketsRepository = inject(LocalAssetTicketsRepository);
   private readonly activityResourcesService = inject(LocalActivityResourcesService);
 
+  private visibleMembers(members: ActivityMemberDTO[], actor = this.userProfileStore.activeUserId()): ActivityMemberDTO[] {
+    return members.filter(member => !this.localUsersRepository.isHiddenPeer(actor, member.userId));
+  }
+
   peekMembersByOwner(owner: ActivityMemberOwnerRef): ActivityMemberDTO[] {
-    return this.entriesFromRecords(this.activityMembersRepository.peekRecordsByOwner(owner), owner);
+    return this.visibleMembers(this.entriesFromRecords(this.activityMembersRepository.peekRecordsByOwner(owner), owner));
   }
 
   async queryMembersByOwner(
@@ -108,9 +126,9 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
   ): Promise<ActivityMemberDTO[]> {
     const scopedAssetMembers = this.scopedAssetMembers(owner, options);
     if (scopedAssetMembers) {
-      return LocalActivityMembersBuilder.sortEntriesForManagement(scopedAssetMembers);
+      return this.visibleMembers(LocalActivityMembersBuilder.sortEntriesForManagement(scopedAssetMembers));
     }
-    return this.entriesFromRecords(await this.activityMembersRepository.queryRecordsByOwner(owner, options), owner);
+    return this.visibleMembers(this.entriesFromRecords(await this.activityMembersRepository.queryRecordsByOwner(owner, options), owner));
   }
 
   peekSummaryByOwner(owner: ActivityMemberOwnerRef): ActivityMembersSummaryDto | null {
@@ -157,7 +175,21 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     }
 
     const previousRecords = this.activityMembersRepository.peekRecordsByOwner(normalizedOwner);
+    const hidden = (userId: string) => this.localUsersRepository.isHiddenPeer(actorUserId, userId);
+    if (members.some(member => hidden(member.userId))) throw new Error('Forbidden');
+    const retainedHidden = previousRecords.filter(record => hidden(record.userId));
     const previousMembers = this.entriesFromRecords(previousRecords, normalizedOwner);
+    if (normalizedOwner.ownerType === 'event') {
+      const existing = new Set(previousRecords.map(record => record.userId));
+      const additions = members.filter(member => member.status === 'pending' && member.requestKind === 'invite' && !existing.has(member.userId));
+      if (additions.length) {
+        const conflicts = this.activityMembersRepository.eventInviteConflict(previousRecords, additions.map(member => member.userId));
+        if (additions.some(member => conflicts(member.userId))) throw new Error('Forbidden');
+        if (retainedHidden.length && partitionEventInvitesByCapacity(previousMembers, additions, capacityTotal ?? 0).rejections.length) {
+          throw new Error('capacity-full');
+        }
+      }
+    }
     const existingRecordsById = new Map(previousRecords.map(record => [record.id, record] as const));
     const organizerInvitation = normalizedOwner.ownerType === 'event'
       && this.canManageOwnerMembers(normalizedOwner, previousMembers, actorUserId, options);
@@ -166,7 +198,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     if (organizerInvitation) {
       const retained = new Set(members.filter(member => !['deleted', 'removed', 'suppressed'].includes(member.status)).map(member => member.userId));
       for (const member of previousMembers) {
-        if (member.userId !== actorUserId && !retained.has(member.userId)) {
+        if (member.userId !== actorUserId && !retained.has(member.userId) && !hidden(member.userId)) {
           this.affiliateRepository.cancelEventPayments(normalizedOwner.ownerId, member.userId, true);
         }
       }
@@ -197,6 +229,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
       }
       return next;
     });
+    records.push(...retainedHidden);
     const ownerSnapshot = this.ownerSnapshotFromOwner(normalizedOwner);
     this.activityMembersRepository.replaceRecordsByOwner(
       normalizedOwner,
@@ -267,6 +300,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     reason?: string | null,
     options?: ActivityMembersQueryOptions
   ): Promise<ActivityMemberActionResultDTO> {
+    if (this.localUsersRepository.isHiddenPeer(actorUserId, targetUserId)) throw new Error('Forbidden');
     const members = await this.applyMemberActionEntries(
       owner,
       actorUserId,
@@ -277,7 +311,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     );
     const actor = this.localUsersRepository.queryUserById(actorUserId.trim());
     return {
-      members,
+      members: this.visibleMembers(members, actorUserId),
       counterOverrides: actor
         ? LocalUserRealtimeSnapshotBuilder.menuCountersForUser(WorkspaceUsersMapper.toDto(actor))
         : null
@@ -599,9 +633,14 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
             normalizedActorUserId
           );
           if (refreshedEvent && systemMessage) {
-            this.chatsRepository.syncPublishedMainEventChat(refreshedEvent);
+            if (action === 'accept') {
+              this.chatsRepository.syncPublishedMainEventChat(refreshedEvent);
+            } else {
+              this.chatsRepository.syncExistingEventChat(refreshedEvent);
+            }
             this.chatsRepository.appendEventSystemMessage(
               normalizedOwner.ownerId,
+              normalizedTargetUserId,
               systemMessage.text,
               systemMessage.kind,
               nowIso
@@ -652,6 +691,16 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
             normalizedOwner.ownerId
           );
         }
+        if (normalizedOwner.ownerType === 'group' || normalizedOwner.ownerType === 'subEvent') {
+          if (action === 'remove' && targetMember.status === 'accepted') {
+            this.chatsRepository.leaveActivityRoom(normalizedOwner, normalizedTargetUserId, nowIso);
+            await this.chatsRepository.flushToIndexedDb();
+          } else if (action === 'accept' && nextMembers.some(member =>
+            member.userId === normalizedTargetUserId && member.status === 'accepted')) {
+            this.chatsRepository.joinActivityRooms([normalizedOwner], normalizedTargetUserId);
+            await this.chatsRepository.flushToIndexedDb();
+          }
+        }
         if (normalizedOwner.ownerType === 'group') {
           this.eventsRepository.syncTournamentStagePending(
             `${options?.eventId ?? ''}`.trim(),
@@ -682,14 +731,13 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
       return;
     }
     const affectedRoomIds = new Set(removedRoomRecords.map(record => record.ownerId.trim()).filter(Boolean));
-    const removedUser = this.localUsersRepository.queryUserById(removedMember.userId);
-    const removedMemberName = `${removedUser?.name ?? removedMember.name ?? removedMember.userId}`.trim();
     for (const room of rooms.filter(candidate => affectedRoomIds.has(candidate.id))) {
       const refreshedRoom = this.eventsRepository.synchronizeEventMemberProjection(room.id) ?? room;
-      this.chatsRepository.syncPublishedMainEventChat(refreshedRoom);
+      this.chatsRepository.syncExistingEventChat(refreshedRoom);
       this.chatsRepository.appendEventSystemMessage(
         room.id,
-        `${removedMemberName} was removed from the tournament group.`,
+        removedMember.userId,
+        'was removed from the tournament group.',
         'member-removed',
         removedAtIso
       );
@@ -719,14 +767,14 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
       return;
     }
     const affectedRoomIds = new Set(changedRoomRecords.map(record => record.ownerId.trim()).filter(Boolean));
-    const user = this.localUsersRepository.queryUserById(member.userId);
-    const memberName = `${user?.name ?? member.name ?? member.userId}`.trim();
     const actionText = action === 'disqualify' ? 'disqualified from' : 'reinstated to';
     for (const room of rooms.filter(candidate => affectedRoomIds.has(candidate.id))) {
-      this.eventsRepository.synchronizeEventMemberProjection(room.id);
+      const refreshedRoom = this.eventsRepository.synchronizeEventMemberProjection(room.id) ?? room;
+      this.chatsRepository.syncExistingEventChat(refreshedRoom);
       this.chatsRepository.appendEventSystemMessage(
         room.id,
-        `${memberName} was ${actionText} the tournament group.`,
+        member.userId,
+        `was ${actionText} the tournament group.`,
         `member-${action}`,
         changedAtIso
       );
@@ -903,24 +951,19 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     nextMember: ActivityMemberDTO | null,
     actorUserId: string
   ): { text: string; kind: string } | null {
-    const user = this.localUsersRepository.queryUserById(previousMember.userId);
-    const displayName = `${user?.name ?? previousMember.name ?? previousMember.userId}`.trim();
-    if (!displayName) {
-      return null;
-    }
     if (action === 'accept' && previousMember.status !== 'accepted' && nextMember?.status === 'accepted') {
-      return { text: `${displayName} joined the event.`, kind: 'member-joined' };
+      return { text: 'joined the event.', kind: 'member-joined' };
     }
     if (action === 'remove' && previousMember.status === 'accepted' && !nextMember) {
       return previousMember.userId === actorUserId
-        ? { text: `${displayName} left the event.`, kind: 'member-left' }
-        : { text: `${displayName} was removed from the event.`, kind: 'member-removed' };
+        ? { text: 'left the event.', kind: 'member-left' }
+        : { text: 'was removed from the event.', kind: 'member-removed' };
     }
     if (action === 'disqualify' && previousMember.status === 'accepted' && nextMember?.status === 'disqualified') {
-      return { text: `${displayName} was disqualified from the event.`, kind: 'member-disqualify' };
+      return { text: 'was disqualified from the event.', kind: 'member-disqualify' };
     }
     if (action === 'reinstate' && previousMember.status === 'disqualified' && nextMember?.status === 'accepted') {
-      return { text: `${displayName} was reinstated to the event.`, kind: 'member-reinstate' };
+      return { text: 'was reinstated to the event.', kind: 'member-reinstate' };
     }
     return null;
   }

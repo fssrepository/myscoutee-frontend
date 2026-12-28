@@ -69,6 +69,21 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
     repository.upsertGameCardRatings([record!]);
   }
 
+  it('rejects a new Game vote with Game off but allows rating an existing meeting', () => {
+    db.write(state => {
+      const table = state[USERS_TABLE_NAME];
+      const b = { ...table.byId['b'], gameSettings: { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: false } };
+      return { ...state, [USERS_TABLE_NAME]: { ...table, byId: { ...table.byId, b } } };
+    });
+    const pair = BaseUserRatesMapper.toRecord({
+      kind: 'game-card-pair', raterUserId: 'v1', firstRatedUserId: 'a', secondRatedUserId: 'b',
+      rating: 7, socialContext: 'separated-friends'
+    })!;
+    expect(repository.upsertGameCardRatings([pair])).toEqual([]);
+    rate('a', item('a'), 7);
+    expect(item('a').scoreGiven).toBe(7);
+  });
+
   it('keeps meeting evidence visible without reconstructing current event membership', () => {
     expect(item('a').direction).toBe('met');
     expect(item('b').direction).toBe('met');
@@ -105,6 +120,31 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
           mode: 'single', displayDirection: direction, sort: 'happenedAt', limit: 10 });
         expect(page.total).toBe(direction === 'met' ? 1 : 0);
       }
+    }
+  });
+
+  it('hides blocked Suggestions in both directions without losing stored ratings', async () => {
+    const users = ['a', 'b', 'x'];
+    db.write(state => ({ ...state,
+      users: { ids: users, byId: Object.fromEntries(users.map(id => [id, { id, profileStatus: 'public' } as UserDto])) },
+      userRates: { ids: [], byId: {}, idsByRelevantUserId: {} }
+    }));
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'game-card-pair', raterUserId: 'x',
+      firstRatedUserId: 'a', secondRatedUserId: 'b', rating: 7, socialContext: 'separated-friends' })!;
+    repository.upsertGameCardRatings([vote]);
+    const savedVote = db.read().userRates.byId[vote.id];
+    for (const blocked of [true, false]) {
+      db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+        a: { ...state.users.byId['a'], blockedUserIds: blocked ? ['x'] : [] }
+      } } }));
+      for (const [ownerUserId, displayDirection] of [['x', 'given'], ['a', 'received']] as const) {
+        const page = await repository.queryActivityRateItemsPage({ ownerUserId, displayDirection,
+          mode: 'pair', sort: 'happenedAt', socialBadgeEnabled: true, limit: 1 });
+        expect(page.total).toBe(blocked ? 0 : 1);
+      }
+      if (blocked) expect(repository.upsertGameCardRatings([vote])).toEqual([]);
+      expect(db.read().userRates.byId[vote.id]).toEqual(savedVote);
+      expect(db.read().userRates.byId['pair-average:a:b']).toMatchObject({ voteCount: 1, scoreReceived: 7 });
     }
   });
 

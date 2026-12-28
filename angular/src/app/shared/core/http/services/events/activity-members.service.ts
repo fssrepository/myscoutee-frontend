@@ -177,11 +177,12 @@ export class HttpActivityMembersService {
   async inviteEventMembers(
     owner: ActivityMemberOwnerRef,
     actorUserId: string,
-    userIds: readonly string[]
+    userIds: readonly string[],
+    message?: string
   ): Promise<ActivityMembersInviteResultDTO> {
     const normalizedOwner = this.normalizeOwnerRef(owner);
     const normalizedUserIds = [...new Set(userIds.map(userId => userId.trim()).filter(Boolean))];
-    if (!normalizedOwner || !['event', 'community'].includes(normalizedOwner.ownerType) || normalizedUserIds.length === 0) {
+    if (!normalizedOwner || !['event', 'community', 'chat'].includes(normalizedOwner.ownerType) || normalizedUserIds.length === 0) {
       return {
         members: normalizedOwner ? this.peekMembersByOwner(normalizedOwner) : [],
         invitedUserIds: [],
@@ -194,10 +195,12 @@ export class HttpActivityMembersService {
         {
           owner: normalizedOwner,
           actorUserId: actorUserId.trim(),
-          userIds: normalizedUserIds
+          userIds: normalizedUserIds,
+          ...(message ? { message } : {})
         }
       )
       .toPromise();
+    if (normalizedOwner.ownerType === 'chat' && response && !Array.isArray(response)) return response;
     const legacyMembers = Array.isArray(response) ? response : null;
     const structuredResponse: ActivityMembersInviteResultDTO | null = response && !Array.isArray(response)
       ? response
@@ -305,7 +308,7 @@ export class HttpActivityMembersService {
   private normalizeOwnerRef(owner: ActivityMemberOwnerRef | null | undefined): ActivityMemberOwnerRef | null {
     const ownerType = owner?.ownerType;
     const ownerId = owner?.ownerId?.trim() ?? '';
-    if ((ownerType !== 'event' && ownerType !== 'subEvent' && ownerType !== 'group' && ownerType !== 'asset' && ownerType !== 'community') || !ownerId) {
+    if ((ownerType !== 'event' && ownerType !== 'subEvent' && ownerType !== 'group' && ownerType !== 'asset' && ownerType !== 'community' && ownerType !== 'chat') || !ownerId) {
       return null;
     }
     return {

@@ -39,3 +39,13 @@ function plan(userIds: string[], groupSize: number) {
    const tables=planMingleTables({userIds:['a','b','c','d','e','f'],genders:new Map(),groupSize:2,roundNumber:1,requireGenderBalance:false,previousTables:[],randomMixing:true,affinity});
    expect(tables.flatMap(t=>t.memberUserIds).sort()).toEqual(['a','b','c','d','e','f']);expect(affinity).not.toHaveBeenCalled();
  });
+
+it('keeps blocked players apart even with a strong shared connection', () => {
+  const request = { userIds: ['a', 'b', 'c', 'd'], groupSize: 2, roundNumber: 1, previousTables: [],
+    genders: new Map<string, string>(), requireGenderBalance: false, affinity: () => 10,
+    blocked: (a: string, b: string) => [a, b].sort().join('') === 'ab' };
+  const rooms = planMingleTables(request);
+  expect(rooms.flatMap(room => room.memberUserIds).sort()).toEqual(request.userIds);
+  expect(rooms.some(room => room.memberUserIds.includes('a') && room.memberUserIds.includes('b'))).toBe(false);
+  expect(planMingleTables({ ...request, groupSize: 4 })).toEqual([]);
+});

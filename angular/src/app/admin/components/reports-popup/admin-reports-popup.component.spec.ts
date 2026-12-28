@@ -1,3 +1,4 @@
+import { LocalAdminSupportSessionService } from '../../../shared/core/local/source/services/accounts/admin-support-session.service';
 import { signal } from '@angular/core';
 import { reviewStatusControl } from '../review-status';
 import { AdminReportsPopupComponent } from './admin-reports-popup.component';
@@ -25,7 +26,7 @@ describe('admin review', () => {
   it('only shows the selected local message when the target is a member and the author', () => {
     const workspace = Object.create(LocalAdminWorkspaceService.prototype);
     const findChatMessage = vi.fn(() => ({ messageId: 'old', senderAvatar: { userId: 'b' } }));
-    workspace.supportSession = { findChatById: () => ({ memberIds: ['a', 'b', 'c'] }), findChatMessage };
+    workspace.supportSession = Object.assign(Object.create(LocalAdminSupportSessionService.prototype), { findChatById: () => ({ memberIds: ['a', 'b', 'c'] }), findChatMessage });
     const report = { reporterUserId: 'a', targetUserId: 'b', chatId: 'chat', messageId: 'old' };
     expect(workspace.demoChatMessages(report)).toMatchObject([{ id: 'old', senderUserId: 'b' }]);
     expect(workspace.demoChatMessages({ ...report, targetUserId: 'c' })).toEqual([]);

@@ -43,7 +43,7 @@ import {
 import {
   MatIconModule
 } from '@angular/material/icon';
-import { profileStatusMenu, type ProfileEditorMenuContext } from '@fssrepository/myscoutee-base/app/shared/ui/converters/profile/profile-status-menu';
+import type { ProfileEditorMenuContext } from '@fssrepository/myscoutee-base/app/shared/ui/converters/profile/profile-status-menu';
 import {
   ActivityUtils
 } from '../../../shared/core/base/activity-utils';
@@ -319,9 +319,6 @@ export class ProfileEditorComponent implements OnDestroy {
 
   protected profileEditorHeaderControls(): readonly PopupControl<ProfileEditorMenuContext>[] {
     const controls: PopupControl<ProfileEditorMenuContext>[] = [];
-    if (!this.activeUserUsesCompactProfile()) {
-      controls.push(profileStatusMenu(this.profileEditorData().profile.profileStatus));
-    }
     controls.push({
       id: 'profile-actions',
       kind: 'menu',
@@ -357,7 +354,7 @@ export class ProfileEditorComponent implements OnDestroy {
     if (this.panel() !== 'profile' || this.isProfileSaving()) {
       return;
     }
-    await this.commitProfileForm(false);
+    if (!await this.commitProfileForm(false)) return;
     this.profileStore.closeProfileEditor();
     this.resetTransientUiState();
   }
@@ -417,16 +414,12 @@ export class ProfileEditorComponent implements OnDestroy {
       void this.saveProfileFromHeader(event.sourceEvent);
       return;
     }
-    if (context.kind === 'profileStatus') {
-      this.profileEditorData.set({
-        ...this.profileEditorData(),
-        profile: {
-          ...this.profileEditorData().profile,
-          profileStatus: context.status
-        }
-      });
-      this.refreshProfileEditorFlowModel();
-    }
+  }
+
+  protected updateProfile(change: Pick<UserDto, 'profileStatus'>): void {
+    if (this.activeUserUsesCompactProfile() || this.isProfileSaving()) return;
+    this.profileEditorData.update(data => ({ ...data, profile: { ...data.profile, ...change } }));
+    this.refreshProfileEditorFlowModel();
   }
 
   protected onProfileEditorDispatchedMenuSelect(
@@ -572,20 +565,20 @@ export class ProfileEditorComponent implements OnDestroy {
     this.refreshProfileEditorFlowModel();
   }
 
-  private async commitProfileForm(showAlert: boolean): Promise<void> {
+  private async commitProfileForm(showAlert: boolean): Promise<boolean> {
     if (!this.profileEditorData().profile.id) {
-      return;
+      return false;
     }
     const saved = await this.usersService.saveUserProfileExt(this.profileEditorData());
-    if (saved && saved.id === this.userProfileStore.activeUserId()) {
-      this.loadProfileEditorState(saved.id, this.userProfileStore.activeUserProfileExt());
-    }
+    if (!saved || saved.id !== this.userProfileStore.activeUserId()) return false;
+    this.loadProfileEditorState(saved.id, this.userProfileStore.activeUserProfileExt());
     if (showAlert) {
       this.dialogStore.openInfo('Profile saved', {
         title: 'profile.save.success.title',
         confirmTone: 'neutral'
       });
     }
+    return true;
   }
 
   private resetTransientUiState(): void {

@@ -1,6 +1,11 @@
 import { TestBed } from '@angular/core/testing';
+import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
+import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 
 import { TRANSPORT_ADAPTERS, ADAPTER_LOADERS, cachedAdapterType, HTTP_ADAPTER, LOCAL_ADAPTER } from '../../product-adapters';
+import { ContactsService } from '../accounts/contacts.service';
+import { WorkspaceContactsRepository } from '../../../local/source/repositories/accounts/workspace-contacts.repository';
+import { WorkspaceUsersRepository } from '../../../local/source/repositories/accounts/workspace-users.repository';
 import { HttpUserExperiencesService } from '../../../http/services/accounts/user-experiences.service';
 import { LocalUserExperiencesService } from '../../../local/source/services/accounts/user-experiences.service';
 
@@ -18,6 +23,38 @@ describe('Workspace adapter registrations', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     TestBed.resetTestingModule();
+  });
+
+  it('uses the local chat request snapshot and persists decisions without loading HTTP', async () => {
+    const records = [{ id: 'request', status: 'pending', requestedBy: 'peer', version: 3 }];
+    const contacts = {
+      queryContactRecordsByUser: vi.fn().mockReturnValue([]),
+      queryChatAccess: vi.fn().mockReturnValue(records),
+      changeChatAccess: vi.fn(),
+      flushToIndexedDb: vi.fn().mockResolvedValue(undefined)
+    };
+    const users = { queryUserById: vi.fn().mockReturnValue({ activities: { contactRequestsPending: 1 } }) };
+    const delay = vi.fn().mockResolvedValue(undefined);
+    TestBed.configureTestingModule({ providers: [
+      { provide: SessionService, useValue: { activeUserId: () => 'member' } },
+      { provide: WorkspaceContactsRepository, useValue: contacts },
+      { provide: WorkspaceUsersRepository, useValue: users },
+      { provide: RouteDelayService, useValue: { waitForRouteDelay: delay } }
+    ] });
+    const httpLoader = vi.spyOn(ADAPTER_LOADERS, HTTP_ADAPTER.CONTACTS);
+    const service = TestBed.inject(ContactsService);
+    expect(await service.loadChatAccess()).toEqual({ records, contacts: [], pendingCount: 1 });
+    expect(contacts.queryChatAccess).toHaveBeenCalledExactlyOnceWith('member');
+    expect(contacts.flushToIndexedDb).not.toHaveBeenCalled();
+
+    users.queryUserById.mockReturnValue({ activities: { contactRequestsPending: 0 } });
+    const approved = [{ ...records[0], status: 'approved', version: 4 }];
+    contacts.queryChatAccess.mockReturnValue(approved);
+    expect(await service.changeChatAccess('peer', 'approve', 3)).toEqual({ records: approved, contacts: [], pendingCount: 0 });
+    expect(contacts.changeChatAccess).toHaveBeenCalledExactlyOnceWith('member', 'peer', 'approve', 3);
+    expect(contacts.flushToIndexedDb).toHaveBeenCalledTimes(1);
+    expect(delay).toHaveBeenCalledTimes(2);
+    expect(httpLoader).not.toHaveBeenCalled();
   });
 
   it('binds local experiences through the workspace registry without loading HTTP', async () => {

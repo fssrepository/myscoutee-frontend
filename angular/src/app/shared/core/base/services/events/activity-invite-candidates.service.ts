@@ -29,7 +29,7 @@ import type * as AppConstants from '../../../common/workspace-constants';
 import { WorkspaceUserProfileStore } from '../../../../ui/context/stores/profile/workspace-user-profile.store';
 import { partitionEventInvitesByCapacity } from './activity-invite-capacity.policy';
 import { GroupWorkspaceContextService } from '../groups/group-workspace-context.service';
-const ACTIVITY_INVITE_CANDIDATES_ROUTE = '/activities/events/invite-candidates';
+import { inviteCandidatesRoute } from '../../../contracts/common/activity.interface';
 
 @Injectable({
   providedIn: 'root'
@@ -42,9 +42,9 @@ export class ActivityInviteCandidatesService extends BaseRouteModeService implem
   private readonly eventsService = inject(EventsService);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly workspace = inject(GroupWorkspaceContextService);
-  private get inviteCandidatesService(): IActivityInviteCandidatesService {
+  private inviteCandidatesService(ownerType: AppConstants.ActivityMemberOwnerType): IActivityInviteCandidatesService {
     return this.resolveRouteService(
-      ACTIVITY_INVITE_CANDIDATES_ROUTE,
+      inviteCandidatesRoute(ownerType),
       this.localActivityInviteCandidatesService,
       this.httpActivityInviteCandidatesService
     );
@@ -57,7 +57,7 @@ export class ActivityInviteCandidatesService extends BaseRouteModeService implem
     // The Contacts picker uses the account itself as its asset-owner context.
     const isContactPicker = query.purpose !== 'payment' && query.owner.ownerType === 'asset'
       && query.owner.ownerId === accountUserId;
-    return this.inviteCandidatesService.queryCandidates(query.owner.ownerType === 'community' || isContactPicker
+    return this.inviteCandidatesService(query.owner.ownerType).queryCandidates(query.owner.ownerType === 'community' || query.owner.ownerType === 'chat' || isContactPicker
       ? { ...query, activeUserId: accountUserId }
       : query);
   }
@@ -84,7 +84,7 @@ export class ActivityInviteCandidatesService extends BaseRouteModeService implem
       ownerId: normalizedOwnerId
     };
     const owner = this.resolveOwnerContext(activeUserId, ownerRef, fallbackTitle);
-    const resolvedExistingMemberUserIds = existingMemberUserIds.length > 0
+    const resolvedExistingMemberUserIds = ownerType === 'chat' || existingMemberUserIds.length > 0
       ? [...new Set(existingMemberUserIds.map(userId => userId.trim()).filter(Boolean))]
       : [...new Set(this.activityMembersService.peekMembersByOwner(ownerRef).map(member => member.userId.trim()).filter(Boolean))];
     return this.queryCandidates({

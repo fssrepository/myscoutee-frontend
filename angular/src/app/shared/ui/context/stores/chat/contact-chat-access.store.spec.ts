@@ -15,7 +15,7 @@ describe('Contact chat live store', () => {
   const service = { loadChatAccess: vi.fn(), changeChatAccess: vi.fn() };
   let store: ContactChatAccessStore;
   beforeEach(() => {
-    actor.set('recipient'); open.set(false); counters.set({ contacts: 14, contactRequestsPending: 2 });
+    actor.set('recipient'); open.set(false); counters.set({ contacts: 14, contactRequestsPending: 2, blockedCount: 3 });
     service.loadChatAccess.mockReset(); service.changeChatAccess.mockReset();
     TestBed.configureTestingModule({ providers: [
       { provide: ContactsService, useValue: service },
@@ -32,7 +32,33 @@ describe('Contact chat live store', () => {
   it('shows the canonical pending count, independent of saved contacts or loaded request rows', () => {
     expect(store.pendingCount()).toBe(2);
     expect(store.contactCount()).toBe(14);
+    expect(store.blockedCount()).toBe(3);
+    counters.update(value => ({ ...value, blockedCount: 0 }));
+    expect(store.blockedCount()).toBe(0);
+    expect(store.pendingCount()).toBe(2);
+    expect(service.loadChatAccess).not.toHaveBeenCalled();
     expect(store.records()).toEqual([]);
+  });
+  it('shares an in-flight read with Contacts and respects a newer zero without a count request', async () => {
+    let finish!: (value: ContactChatAccessSnapshot) => void;
+    service.loadChatAccess.mockReturnValueOnce(new Promise(resolve => finish = resolve));
+    const loading = store.ensureLoaded();
+    open.set(true);
+    TestBed.tick();
+    expect(store.ensureLoaded()).toBe(loading);
+    finish({ records: [], pendingCount: 2, contacts: [] });
+    await loading;
+    TestBed.tick();
+    await store.ensureLoaded();
+    expect(service.loadChatAccess).toHaveBeenCalledTimes(1);
+    open.set(false);
+    counters.update(value => ({ ...value, contactRequestsPending: 0 }));
+    TestBed.tick();
+    expect(store.pendingCount()).toBe(0);
+    expect(service.loadChatAccess).toHaveBeenCalledTimes(1);
+    service.loadChatAccess.mockResolvedValueOnce({ records: [], pendingCount: 0, contacts: [] });
+    await store.ensureLoaded();
+    expect(service.loadChatAccess).toHaveBeenCalledTimes(2);
   });
   it('applies a confirmed mutation immediately without another load', async () => {
     service.changeChatAccess.mockResolvedValue({ records: [], pendingCount: 1, contacts: [] });

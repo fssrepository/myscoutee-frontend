@@ -6,6 +6,47 @@ import type { UserDto } from '../../../core/contracts/accounts/workspace-user.in
 import { WorkspaceChatRowConverter } from './workspace-chat-row.converter';
 
 describe('WorkspaceChatRowConverter group context', () => {
+  it('offers departure only to an eligible participant in linked rooms', () => {
+    const room = { ...groupChat(), channelType: 'mainEvent' as const, ownerId: 'ev', canLeave: true };
+    const actions = (dto: ChatDTO) => WorkspaceChatRowConverter.convert(dto, { activeUser: { id: 'viewer' } as UserDto }).menuActions;
+    expect(actions(room)).toEqual(['inviteMembers', 'leaveResource']);
+    expect(actions({ ...room, canLeave: false })).not.toContain('leaveResource');
+    expect(actions({ ...room, memberIds: [] })).not.toContain('leaveResource');
+    expect(actions({ ...groupChat(), canLeave: true })).toEqual(['inviteMembers', 'leaveResource']);
+  });
+
+  it.each(['mainEvent', 'optionalSubEvent', 'groupSubEvent'] as const)('uses the real inviter for %s', channelType => {
+    const room = { ...groupChat(), channelType, memberIds: ['viewer', 'member-1', 'host'],
+      members: [{ id: 'host', name: 'Dana', initials: 'D', gender: 'woman' as const }] };
+    const convert = (dto: ChatDTO) => WorkspaceChatRowConverter.convert(dto, { activeUser: { id: 'viewer' } as UserDto });
+    expect(convert(room).menuActions).toEqual(['inviteMembers']);
+    expect(convert({ ...room, invitedByUserId: 'host', canLeave: true })).toMatchObject({
+      blockTarget: { id: 'host', name: 'Dana', inviter: true }, menuActions: ['inviteMembers', 'blockUser', 'leaveResource']
+    });
+    expect(convert({ ...room, memberIds: ['host'] }).menuActions).toEqual([]);
+  });
+
+  it('preserves direct block actions in the workspace list', () => {
+    const peer = { id: 'peer', name: 'Bob', initials: 'B', gender: 'man' as const };
+    const row = WorkspaceChatRowConverter.convert({
+      ...groupChat(), channelType: 'contact', memberIds: ['viewer','peer'], members: [peer]
+    }, { activeUser: { id: 'viewer' } as UserDto });
+    expect(row.palette).toBe('purple');
+    expect(row.menuActions).toEqual(['inviteMembers', 'blockUser', 'leaveResource']);
+    const group = WorkspaceChatRowConverter.convert({
+      ...groupChat(), channelType: 'contact', contactGroup: true, memberIds: ['viewer','peer','third']
+    }, { activeUser: { id: 'viewer' } as UserDto });
+    expect(group.palette).toBe('purple');
+    expect(WorkspaceChatRowConverter.convert(groupChat(), { activeUser: { id: 'viewer' } as UserDto }).surfaceTone).toBe('success');
+    expect(group.menuActions).toEqual(['inviteMembers', 'leaveResource']);
+    const invited = WorkspaceChatRowConverter.convert({
+      ...groupChat(), channelType: 'contact', contactGroup: true, memberIds: ['viewer','third','peer'],
+      invitedByUserId: 'peer', members: [peer], lastSenderId: 'third'
+    }, { activeUser: { id: 'viewer' } as UserDto });
+    expect(invited).toMatchObject({ blockTarget: { id: 'peer', name: 'Bob', inviter: true } });
+    expect(invited.menuActions).toEqual(['inviteMembers', 'blockUser', 'leaveResource']);
+  });
+
   it('uses the group name without the channel suffix and keeps its parent context on a separate row', () => {
     const row = WorkspaceChatRowConverter.convert(groupChat(), {
       activeUser: {

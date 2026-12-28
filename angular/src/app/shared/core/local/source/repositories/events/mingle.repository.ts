@@ -9,7 +9,7 @@ import type { MingleStateDTO } from '../../../../contracts/events/event.interfac
 import { ACTIVITY_MEMBERS_TABLE_NAME, type ActivityMemberRecord } from '../../entity/common/activity.entity';
 import { MINGLE_SESSIONS_TABLE_NAME, type LocalMingleSession, type LocalMingleRound, type LocalMingleTable } from '../../entity/events/mingle.entity';
 import { USER_RATES_TABLE_NAME } from '../../entity/affinity/rate.entity';
-import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { planMingleTables } from '../../planners/events/mingle-table-planner';
 import { LocalEventsRepository } from './events.repository';
 import { LocalRatesRepository } from '../affinity/rates.repository';
@@ -111,7 +111,9 @@ export class LocalMingleRepository {
         const key = [rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n');
         scores.set(key, Math.max(scores.get(key) ?? 0, LocalUserRatesMapper.affinityWeight(rate)));
       }
+      const users = this.db.read()[USERS_TABLE_NAME].byId;
       const tables = planMingleTables({
+        blocked: (left, right) => !!users[left] && !!users[right] && personalBlockBetween(users[left], users[right]),
         userIds: members.map(member => member.userId),
         genders: new Map(members.map(member => [member.userId, member.gender])),
         groupSize: config.groupSize, roundNumber: next.roundNumber + 1,

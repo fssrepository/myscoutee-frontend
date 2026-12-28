@@ -60,30 +60,32 @@
                 [card]="view.reportedUserImageCard"
               ></app-image-card>
 
-              <button
-                type="button"
-                class="admin-report-context-card"
-                [disabled]="item.report.sourceType !== 'community' && !reportSourceShareUrl"
-                (click)="item.report.sourceType === 'community' ? reviewReport(item.report) : openSharedUrl(reportSourceShareUrl, $event)"
-                >
-                <span class="admin-report-context-head">
-                  <span class="admin-report-context-avatar admin-report-context-source-avatar">
-                    <mat-icon>{{ view.reportSourceIcon }}</mat-icon>
+              @if (view.showSourceCard) {
+                <button
+                  type="button"
+                  class="admin-report-context-card"
+                  [disabled]="item.report.sourceType !== 'community' && !reportSourceShareUrl"
+                  (click)="item.report.sourceType === 'community' ? reviewReport(item.report) : openSharedUrl(reportSourceShareUrl, $event)"
+                  >
+                  <span class="admin-report-context-head">
+                    <span class="admin-report-context-avatar admin-report-context-source-avatar">
+                      <mat-icon>{{ view.reportSourceIcon }}</mat-icon>
+                    </span>
+                    <span class="admin-report-context-copy">
+                      <strong>{{ view.sourceCardTitle }}</strong>
+                      <small>{{ view.sourceCardMeta || view.reportSourceLabel }}</small>
+                      @if (view.eventDateLabel) {
+                        <small class="admin-report-context-date">{{ view.eventDateLabel }}</small>
+                      }
+                    </span>
                   </span>
-                  <span class="admin-report-context-copy">
-                    <strong>{{ view.sourceCardTitle }}</strong>
-                    <small>{{ view.sourceCardMeta || view.reportSourceLabel }}</small>
-                    @if (view.eventDateLabel) {
-                      <small class="admin-report-context-date">{{ view.eventDateLabel }}</small>
-                    }
+                  <span class="admin-report-context-detail">{{ view.sourceCardSubtitle }}</span>
+                  <span class="admin-report-context-foot">
+                    <mat-icon>{{ item.report.sourceType === 'community' ? 'visibility' : 'open_in_new' }}</mat-icon>
+                    <span>{{ (item.report.sourceType === 'community' ? 'view' : 'open.shared.source') | i18n }}</span>
                   </span>
-                </span>
-                <span class="admin-report-context-detail">{{ view.sourceCardSubtitle }}</span>
-                <span class="admin-report-context-foot">
-                  <mat-icon>{{ item.report.sourceType === 'community' ? 'visibility' : 'open_in_new' }}</mat-icon>
-                  <span>{{ (item.report.sourceType === 'community' ? 'view' : 'open.shared.source') | i18n }}</span>
-                </span>
-              </button>
+                </button>
+              }
             </div>
           </div>
         </article>

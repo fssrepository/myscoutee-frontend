@@ -12,6 +12,7 @@ import {
   type SmartListConfig,
   type SmartListItemRenderState,
   type SmartListLoadPage,
+  type SmartListStateChange,
   PopupComponent,
   type PopupModel,
   AppMenuComponent,
@@ -24,7 +25,7 @@ import { LandingContentService } from '../../../shared/core/base/services/conten
 import { baseGroupId, type GroupType } from '../../../shared/core/contracts/groups/group-type';
 import { groupTypeMenuItems, groupTypeTrigger } from '../../../shared/ui/converters/community/group-type-menu';
 import { LandingGuideSurfaceDirective } from '@fssrepository/myscoutee-base/app/entry/components/entry-landing/landing-guide-surface.directive';
-import { DOCUMENT } from '@angular/common';
+import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
 import { CdkTrapFocus } from '@angular/cdk/a11y';
 import { Pipe, type PipeTransform, input, signal, afterNextRender, ChangeDetectorRef, Component, EventEmitter, HostListener, Input, OnChanges, OnDestroy, OnInit, Output, SimpleChanges, computed, effect, inject, ChangeDetectionStrategy } from '@angular/core';
 import { MatRippleModule } from '@angular/material/core';
@@ -37,6 +38,7 @@ import type { IdeaArticleDetailDto } from '../../../shared/core/contracts/conten
 import { ActivityUtils } from '../../../shared/core/base/activity-utils';
 import { IdeaPostsService } from '../../../shared/core/base/services/content/idea-posts.service';
 import { WorkspaceDeploymentConfigurationService } from '../../../shared/core/base/services/platform/workspace-deployment-configuration.service';
+import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { PwaService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/pwa.service';
 
@@ -74,6 +76,7 @@ class LandingArticleCardPipe implements PipeTransform {
   selector: 'app-entry-landing',
   standalone: true,
   imports: [
+    NgTemplateOutlet,
     LandingArticleCardPipe,LandingGuideSurfaceDirective,
     DeploymentBrandComponent,
     InfoCardComponent,
@@ -243,6 +246,10 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   protected partnersPopupOpen = false;
   protected ideasPopupOpen = false;
   protected ideaArticlePopupOpen = false;
+  protected articleViewer: {
+    config: SmartListConfig<IdeaInfoCard>;
+    loadPage: SmartListLoadPage<IdeaInfoCard>;
+  } | null = null;
   protected readonly selectedIdeaId = signal('');
   protected readonly appVersionLabel = inject(PwaService).appVersionLabel;
   protected readonly howSmartListQuery = computed(() => ({ filters: { groupId: baseGroupId(this.landingMode()) } }));
@@ -352,6 +359,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     const mode = this.landingMode();
     const prefix = mode === 'dating' ? 'landing.hero' : `landing.${mode}.hero`;
     return {
+      usageModeItems: this.buildUsageModeItems(mode),
       graph: `${prefix}.graph`, history: `${prefix}.history`,
       return: `${prefix}.return`, eventFormats: `${prefix}.event.formats`,
       joinPrompt: `${prefix}.join.prompt`
@@ -360,13 +368,15 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
 
   protected readonly usageModeMenuModel: AppMenuModel = { density: 'compact' };
 
-  protected readonly usageModeItems = computed<AppMenuItem[]>(() => {
-    const selected = this.landingMode();
+  private readonly workspace = inject(GroupWorkspaceContextService);
+
+  private buildUsageModeItems(selected: GroupType): AppMenuItem[] | null {
+    if (this.deploymentConfiguration.loading() || !this.workspace.interfaceModeSwitchEnabled()) return null;
     const trigger = groupTypeTrigger(selected);
     return [{ id: 'usage-mode', kind: 'select-trigger', label: trigger.label, icon: trigger.icon,
       palette: trigger.palette, layout: 'pill', surface: 'tinted',
       items: groupTypeMenuItems(selected) }];
-  });
+  }
 
   protected selectUsageMode(event: AppMenuItemSelectEvent): void {
     if (event.item.id === 'dating' || event.item.id === 'work' || event.item.id === 'community') this.modeSelected.emit(event.item.id);
@@ -708,7 +718,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     this.i18n.revision();
     return {
       post, popup: this.ideaArticlePopupModel(post),
-      html: ActivityUtils.mediaImageVariantHtml(post.contentHtml ?? '', 'large')
+      html: this.articleViewer ? '' : ActivityUtils.mediaImageVariantHtml(post.contentHtml ?? '', 'large')
     };
   });
 
@@ -744,6 +754,23 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     if (!detail) {
       return;
     }
+    const featured = this.mobile && !this.ideasPopupOpen ? this.featuredIdeaCards() : [];
+    const initialIndex = featured.findIndex(item => item.eagerDetail?.id === detail.id);
+    if (initialIndex >= 0 && featured.length > 1) {
+      const items = featured.map(item => ({
+        ...item, html: ActivityUtils.mediaImageVariantHtml(item.eagerDetail!.contentHtml ?? '', 'large')
+      }));
+      this.articleViewer = {
+        config: {
+          ...this.featuredCarouselConfig,
+          snapMode: 'mandatory',
+          desktopColumns: 1,
+          headerProgress: { enabled: false },
+          pagination: { mode: 'arrows', initialIndex }
+        },
+        loadPage: () => of({ items, total: items.length, nextCursor: null })
+      };
+    }
     this.selectedIdeaId.set(detail.id);
     this.selectedIdeaDetailRef.set(detail);
     this.ideaArticlePopupOpen = true;
@@ -761,8 +788,16 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     this.syncLandingPopupScrollLock();
   }
 
+  protected onArticlePage(state: SmartListStateChange<IdeaInfoCard>): void {
+    const post = state.items[state.cursorIndex]?.eagerDetail;
+    if (!post || post.id === this.selectedIdeaId()) return;
+    this.selectedIdeaId.set(post.id);
+    this.selectedIdeaDetailRef.set(post);
+  }
+
   protected closeIdeaArticlePopup(): void {
     this.ideaArticlePopupOpen = false;
+    this.articleViewer = null;
     if (!this.ideasPopupOpen) {
       this.selectedIdeaId.set('');
       this.selectedIdeaDetailRef.set(null);

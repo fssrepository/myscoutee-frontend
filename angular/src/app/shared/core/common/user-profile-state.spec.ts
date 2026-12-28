@@ -10,6 +10,15 @@ describe('UserProfileState operator visibility', () => {
     expect(UserProfileState.isActivityRateVisibleProfile(operator)).toBe(false);
   });
 
+  it('keeps profiles with Game off out of discovery and preserves activity rating eligibility', () => {
+    for (const status of ['public', 'friends only', 'inactive'] as const) {
+      const paused = { ...profile(status), gameSettings: { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: false } };
+      expect(UserProfileState.isPublicGameProfile(paused)).toBe(false);
+      expect(UserProfileState.isInsideNetworkGameProfile(paused)).toBe(false);
+      expect(UserProfileState.isActivityRateVisibleProfile(paused)).toBe(status !== 'inactive');
+    }
+  });
+
   it('preserves ordinary Member and Admin status semantics', () => {
     const member = profile('public');
     const friendsOnlyMember = profile('friends only');

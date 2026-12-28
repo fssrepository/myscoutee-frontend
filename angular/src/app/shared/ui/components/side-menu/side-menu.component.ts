@@ -162,6 +162,7 @@ interface NavigatorAvatarState {
 
 interface SideMenuUiState {
   open: boolean;
+  showWorkspaceSelector: boolean;
 }
 
 interface AdminNavigatorBadgeActivities {
@@ -444,7 +445,9 @@ export class SideMenuComponent implements OnDestroy {
     };
   });
   protected readonly menuUiState = computed<SideMenuUiState>(() => ({
-    open: this.menuOpenRef()
+    open: this.menuOpenRef(),
+    showWorkspaceSelector: this.groupWorkspaces.context.interfaceModeSwitchEnabled()
+      && !this.isOperatorMode() && !this.datingLite()
   }));
   protected readonly floatingLauncherZIndex = computed(() =>
     Math.max(24060, this.popupPresenceStore.topLayer() + 2)
@@ -620,7 +623,7 @@ export class SideMenuComponent implements OnDestroy {
     const eventCounters = activityOverrides.event ?? activeUser.activities?.event;
     const mergedActivities: ActivityCounters = {
       game: activityOverrides.game ?? activeUser.activities?.game ?? 0,
-      chats: activityOverrides.chats ?? activeUser.activities?.chats ?? 0,
+      chats: this.userProfileStore.liteChatCount() ?? activityOverrides.chats ?? activeUser.activities?.chats ?? 0,
       invitations: activityOverrides.invitations ?? activeUser.activities?.invitations ?? 0,
       events: activityOverrides.events ?? activeUser.activities?.events ?? 0,
       hosting: activityOverrides.hosting ?? activeUser.activities?.hosting ?? 0,
@@ -665,8 +668,19 @@ export class SideMenuComponent implements OnDestroy {
       memberImpressionTitle: traitPresentation.memberTitle ?? 'Attendee'
     };
   });
-  protected readonly settingsMenuItems = computed<readonly AppMenuItem<NavigatorHeaderActionMenuItemId>[]>(() => {
+  private readonly settingsMenuItems = computed(() => this.buildSettingsMenuItems());
+
+  private buildSettingsMenuItems(): readonly AppMenuItem<NavigatorHeaderActionMenuItemId>[] {
+    const setupCount = this.appSetupStore.missingCount();
     const items: AppMenuItem<NavigatorHeaderActionMenuItemId>[] = [];
+    items.push({
+      id: 'permissions',
+      label: 'app.setup.title',
+      icon: this.appSetupStore.launcherIcon(),
+      palette: this.appSetupStore.launcherPalette(), surface: 'tinted',
+      counter: setupCount > 0 ? { value: setupCount } : null,
+      ariaLabel: 'app.setup.title'
+    });
     if (!this.isPrivilegedWorkspaceMode()) {
       items.push({
         id: 'share',
@@ -732,15 +746,17 @@ export class SideMenuComponent implements OnDestroy {
       ariaLabel: 'logout'
     });
     return items;
-  });
+  }
+
   private readonly accountLocationMissing = computed(() => {
     const user = this.userProfileStore.getUserProfile(this.groupWorkspaces.context.accountId(this.userProfileStore.activeUserId()));
     return !!user && !this.isPrivilegedWorkspaceMode() && (!Number.isFinite(user.locationCoordinates?.latitude) || !Number.isFinite(user.locationCoordinates?.longitude));
   });
-  protected readonly navigatorHeaderActionMenuModel = computed<AppMenuModel<NavigatorHeaderActionMenuItemId>>(() => {
+  protected readonly navigatorHeaderActionMenuModel = computed(() => this.buildNavigatorHeaderActionMenuModel());
+
+  private buildNavigatorHeaderActionMenuModel(): AppMenuModel<NavigatorHeaderActionMenuItemId> {
     const notificationCount = this.notificationCenterStore.unreadCount();
     const notificationsMuted = this.notificationCenterStore.muted();
-    const setupCount = this.appSetupStore.missingCount();
     const items: AppMenuItem<NavigatorHeaderActionMenuItemId>[] = [];
     {
       items.push({
@@ -759,14 +775,6 @@ export class SideMenuComponent implements OnDestroy {
           ? ' — ' + this.i18n.translate('game.location.required.title') : '')
       });
     }
-    items.push({
-      id: 'permissions',
-      label: 'app.setup.title',
-      icon: this.appSetupStore.launcherIcon(),
-      palette: this.appSetupStore.launcherPalette(),
-      counter: setupCount > 0 ? { value: setupCount } : null,
-      ariaLabel: 'app.setup.title'
-    });
     {
       items.push(
         {
@@ -798,7 +806,8 @@ export class SideMenuComponent implements OnDestroy {
         }
       ]
     };
-  });
+  }
+
   protected readonly navigatorMenuValues = computed<AppMenuValueMap<NavigatorMenuShortcutId>>(() => {
     const user = this.menuUser();
     if (!user) {
@@ -1990,7 +1999,6 @@ export class SideMenuComponent implements OnDestroy {
     switch (user.previousProfileStatus) {
       case 'blocked':
       case 'friends only':
-      case 'host only':
       case 'inactive':
       case 'public':
         return user.previousProfileStatus;

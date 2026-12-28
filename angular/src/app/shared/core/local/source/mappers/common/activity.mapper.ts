@@ -104,7 +104,7 @@ export class LocalActivityMembersBuilder {
       pendingSource: record.pendingSource,
       requestKind: record.requestKind,
       invitedByActiveUser: record.invitedByActiveUser,
-      invitedByUserId: record.invitedByUserId ?? null,
+      invitedByUserId: record.status === 'accepted' && !record.eventVipInvitation ? null : record.invitedByUserId ?? null,
       metAtIso: record.metAtIso,
       actionAtIso: record.actionAtIso,
       metWhere: record.metWhere,
@@ -145,7 +145,10 @@ export class LocalActivityMembersBuilder {
         : null;
     return {
       ...persistedMember,
-      invitedByUserId: existingRecord?.eventVipInvitation ? existingRecord.invitedByUserId : invitedByUserId,
+      invitedByUserId: existingRecord?.eventVipInvitation || (
+        normalizedOwner.ownerType !== 'asset' && (existingRecord?.status === 'pending' || existingRecord?.status === 'accepted')
+        && (member.status === 'accepted' || member.requestKind === 'payment')
+      ) ? existingRecord.invitedByUserId : invitedByUserId,
       eventVipInvitation: existingRecord?.eventVipInvitation === true,
       eventVipAcceptedAtIso: existingRecord?.eventVipAcceptedAtIso ?? null,
       eventVipOfferedAtIso: existingRecord?.eventVipOfferedAtIso ?? null,
@@ -273,6 +276,7 @@ export class LocalActivityMembersBuilder {
 
   private static ownerTypeLabel(ownerType: ActivityMemberOwnerRef['ownerType']): string {
     switch (ownerType) {
+      case 'chat': return 'Chat';
       case 'case': return 'Case';
       case 'event':
         return 'Event';

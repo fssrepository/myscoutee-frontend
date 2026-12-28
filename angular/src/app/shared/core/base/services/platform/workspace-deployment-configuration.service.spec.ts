@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { GroupWorkspaceContextService } from '../groups/group-workspace-context.service';
 import { Router } from '@angular/router';
 import { EMPTY } from 'rxjs';
 import { DEFAULT_PAYMENT_DEPLOYMENT } from '../../../contracts/platform/payment-deployment-configuration.interface';
@@ -28,6 +29,25 @@ describe('WorkspaceDeploymentConfigurationService', () => {
     await service.initialize();
     expect(service.paymentProviderId()).toBe('stripe');
     expect(loadLocalBranding).toHaveBeenCalledOnce();
+  });
+
+  it('loads the workspace switch once with branding and keeps its value on a failed refresh', async () => {
+    const service = TestBed.inject(WorkspaceDeploymentConfigurationService);
+    const enabled = TestBed.inject(GroupWorkspaceContextService).interfaceModeSwitchEnabled;
+    loadLocalBranding.mockResolvedValueOnce({ ...DEFAULT_PAYMENT_DEPLOYMENT, interfaceModeSwitchEnabled: false })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...DEFAULT_PAYMENT_DEPLOYMENT, interfaceModeSwitchEnabled: true })
+      .mockResolvedValueOnce(DEFAULT_PAYMENT_DEPLOYMENT);
+    await Promise.all([service.initialize(), service.initialize()]);
+    expect(loadLocalBranding).toHaveBeenCalledOnce();
+    expect(enabled()).toBe(false);
+    await service.reload();
+    expect(enabled()).toBe(false);
+    await service.reload();
+    expect(enabled()).toBe(true);
+    enabled.set(false);
+    await service.reload();
+    expect(enabled()).toBe(true);
   });
 
   it('applies a provider-change response directly without reloading configuration', () => {

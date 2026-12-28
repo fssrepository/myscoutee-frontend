@@ -1,9 +1,8 @@
 import { ProfileExperiencesMapper } from '../../../base/mappers/accounts/profile-experiences.mapper';
-import type { ContactChatAccessAction, ContactChatAccessSnapshot } from '../../../contracts/accounts/contact.interface';
-import { HttpClient, HttpParams } from '@angular/common/http';
-import { Injectable, inject } from '@angular/core';
+import { HttpParams } from '@angular/common/http';
+import { Injectable } from '@angular/core';
 
-import { environment } from '../../../../../../environments/environment';
+import { HttpContactsService as SharedHttpContactsService } from '@fssrepository/myscoutee-base/app/shared/core/http/services/accounts/contacts.service';
 import type { ProfileViewData } from '../../../contracts/accounts/profile.interface';
 import type { UserDto } from '../../../contracts/accounts/workspace-user.interface';
 import type * as ContactContracts from '../../../contracts/accounts/contact.interface';
@@ -17,18 +16,7 @@ interface ContactsSaveRequest {
 @Injectable({
   providedIn: 'root'
 })
-export class HttpContactsService {
-  private readonly http = inject(HttpClient);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-
-  async loadChatAccess(): Promise<ContactChatAccessSnapshot> {
-    return (await this.http.get<ContactChatAccessSnapshot>(`${this.apiBaseUrl}/navigator/contacts/chat-access`).toPromise())!;
-  }
-
-  async changeChatAccess(userId: string, action: ContactChatAccessAction, version?: number): Promise<ContactChatAccessSnapshot> {
-    return (await this.http.put<ContactChatAccessSnapshot>(`${this.apiBaseUrl}/navigator/contacts/${encodeURIComponent(userId)}/chat-access`, { action, version }).toPromise())!;
-  }
-
+export class HttpContactsService extends SharedHttpContactsService {
   async loadContacts(userId: string): Promise<ContactContracts.StoredContact[]> {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {

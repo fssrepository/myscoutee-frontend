@@ -38,6 +38,14 @@ export class LocalAdminSupportSessionService {
     return this.chatsRepository.queryChatMessage(chat, messageId);
   }
 
+  reportEvidence(reporter: string, target: string, chatId: string, messageId: string) {
+    if (!chatId || !messageId || !target || !reporter) return null;
+    const chat = this.findChatById(reporter, chatId);
+    if (!chat?.memberIds.includes(target)) return null;
+    const message = this.findChatMessage(chat, messageId);
+    return message?.senderAvatar?.userId === target ? { chat, message } : null;
+  }
+
   async appendChatMessage(chat: ChatRecord, message: ChatMessageDto): Promise<ChatMessageDto | null> {
     const saved = this.chatsRepository.appendChatMessage(chat, message);
     await this.chatsRepository.flushToIndexedDb();

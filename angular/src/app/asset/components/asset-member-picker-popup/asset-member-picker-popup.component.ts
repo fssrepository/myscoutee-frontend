@@ -1,7 +1,9 @@
+import { inviteCandidateCard } from '@fssrepository/myscoutee-base/app/shared/ui/converters/profile/invite-candidate-card';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
+  I18nPipe,
   ImageCardComponent,
   PopupComponent,
   SmartListComponent,
@@ -79,6 +81,7 @@ type AssetMemberPickerMenuContext =
   standalone: true,
   imports: [
     RowViewPipe,
+    I18nPipe,
     PopupComponent,
     SmartListComponent,
     ImageCardComponent
@@ -450,7 +453,7 @@ export class AssetMemberPickerPopupComponent {
       this.openInviteRejectionNotice(result);
     } catch {
       this.isConfirmPending.set(false);
-      this.confirmErrorMessage.set('Unable to invite selected members.');
+      this.confirmErrorMessage.set('event.members.invite.not.sent.message');
       this.cdr.markForCheck();
     }
   }
@@ -514,19 +517,7 @@ export class AssetMemberPickerPopupComponent {
   }
 
   protected readonly inviteCandidateCard = (candidate: ActivityContracts.ActivityMemberDTO): ImageCardData => {
-    return {
-      id: candidate.id,
-      title: candidate.name,
-      subtitle: this.inviteMetLabel(candidate),
-      imageUrl: candidate.avatarUrl,
-      aspectRatio: '3 / 4',
-      mediaFit: 'contain',
-      placeholderIcon: 'highlight_off',
-      placeholderLabel: candidate.initials,
-      layout: 'overlay',
-      toneClass: 'subevent-member-image-card activity-member-image-card asset-invite-candidate-card',
-      mediaActions: this.inviteCandidateMediaActions(candidate)
-    };
+    return inviteCandidateCard(candidate, this.inviteMetLabel(candidate), this.inviteCandidateMediaActions(candidate));
   };
 
   private inviteCandidateMediaActions(candidate: ActivityContracts.ActivityMemberDTO): readonly ImageCardMediaAction[] {
@@ -658,7 +649,7 @@ export class AssetMemberPickerPopupComponent {
         };
         const cachedMembers = this.activityMembersService.peekMembersByOwner(ownerRef);
         const hasCachedMemberState = cachedMembers.length > 0 || !!this.activityMembersService.peekSummaryByOwner(ownerRef);
-        let currentMembers = this.purpose==='payment'?[]:hasCachedMemberState
+        const currentMembers = this.purpose === 'payment' || ownerRef.ownerType === 'chat' ? [] : hasCachedMemberState
           ? cachedMembers
           : await this.activityMembersService.queryMembersByOwner(ownerRef);
 

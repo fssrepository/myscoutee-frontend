@@ -37,7 +37,7 @@ export function profileMenuBadgeCount(
   // event.all already contains invitations/hosting; those menu shortcuts must not be added again.
   return Number(impressions.host) + Number(impressions.member)
     + ['game', 'chats', 'feedback', 'paymentRefundsPending',
-      ...(scope === 'group' ? [] : ['cars', 'accommodation', 'supplies', 'tickets', 'contactRequestsPending'])]
+      ...(scope === 'group' ? [] : ['cars', 'accommodation', 'supplies', 'tickets', 'contactRequestsPending', 'blockedCount'])]
       .reduce((total, key) => total + normalizeCounterValue(counters[key as keyof ActivityCounters]), 0)
     + normalizeCounterValue(counters.event?.all);
 }
@@ -218,6 +218,7 @@ export function cloneUserProfile(user: UserDto): UserDto {
       notifications: user.activities?.notifications ?? 0,
       paymentRefundsPending: user.activities?.paymentRefundsPending ?? 0,
       contactRequestsPending: user.activities?.contactRequestsPending ?? 0,
+      blockedCount: user.activities?.blockedCount ?? 0,
       chat: cloneChatCounters(user.activities?.chat),
       event: cloneEventCounters(user.activities?.event),
       asset: cloneAssetCounters(user.activities?.asset),

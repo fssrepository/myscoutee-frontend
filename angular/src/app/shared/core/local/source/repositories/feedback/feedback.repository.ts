@@ -45,7 +45,7 @@ export class LocalFeedbackRepository {
       submittedAtIso: record.submittedAtIso ?? '',
       removedAtIso: record.removedAtIso ?? '',
       organizerNote: record.organizerNote,
-      answersByCardId: this.cloneFeedbackAnswersByCardId(record.answersByCardId)
+      answersByCardId: this.visibleAnswers(normalizedUserId, record)
     }));
   }
 
@@ -67,7 +67,8 @@ export class LocalFeedbackRepository {
       if (!record || record.userId === normalizedUserId || !ownedEventIds.has(record.eventId)) {
         continue;
       }
-      const answers = Object.values(this.cloneFeedbackAnswersByCardId(record.answersByCardId));
+      if (this.usersRepository.isHiddenPeer(normalizedUserId, record.userId)) continue;
+      const answers = Object.values(this.visibleAnswers(normalizedUserId, record));
       const organizerNote = record.organizerNote.trim();
       if (!organizerNote && answers.length === 0) {
         continue;
@@ -117,7 +118,8 @@ export class LocalFeedbackRepository {
       if (!record || record.userId === normalizedUserId || record.eventId !== normalizedEventId) {
         continue;
       }
-      const answers = Object.values(this.cloneFeedbackAnswersByCardId(record.answersByCardId));
+      if (this.usersRepository.isHiddenPeer(normalizedUserId, record.userId)) continue;
+      const answers = Object.values(this.visibleAnswers(normalizedUserId, record));
       const organizerNote = record.organizerNote.trim();
       if (!organizerNote && answers.length === 0) {
         continue;
@@ -231,11 +233,7 @@ export class LocalFeedbackRepository {
     const table = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME];
     return table.ids
       .map(id => table.byId[id])
-      .filter((record): record is FeedbackStateRecord => Boolean(record) && record.userId === normalizedUserId)
-      .map(record => ({
-        ...record,
-        answersByCardId: this.cloneFeedbackAnswersByCardId(record.answersByCardId)
-      }));
+      .filter((record): record is FeedbackStateRecord => Boolean(record) && record.userId === normalizedUserId);
   }
 
   private ownedEventIds(userId: string, ownedEventIdsInput?: Iterable<string>): Set<string> {
@@ -401,6 +399,14 @@ export class LocalFeedbackRepository {
 
   private feedbackStateRecordId(userId: string, eventId: string): string {
     return `${userId.trim()}::${eventId.trim()}`;
+  }
+
+  private visibleAnswers(userId: string, record: FeedbackStateRecord): FeedbackStateRecord['answersByCardId'] {
+    const answers = this.cloneFeedbackAnswersByCardId(record.answersByCardId);
+    for (const [key, answer] of Object.entries(answers)) {
+      if (answer.targetUserId && this.usersRepository.isHiddenPeer(userId, answer.targetUserId)) delete answers[key];
+    }
+    return answers;
   }
 
   private cloneFeedbackAnswersByCardId(

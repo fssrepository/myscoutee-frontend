@@ -18,6 +18,7 @@ import type {
   UserFeedbackSubmitRequestDto,
   UserDto,
   InterfaceMode,
+  UserGameSettings,
   UserMenuCounterDeltasDto,
   UserMenuCountersDto,
   UserReportUserSubmitRequestDto,
@@ -259,6 +260,7 @@ export class WorkspaceUsersService extends AccountActions {
       if (response.accountProfile) this.userProfileStore.setUserProfile(response.accountProfile);
       this.workspace.accountUserId.set(response.accountProfile?.id ?? user.id);
       this.workspace.active.set(response.workspace ?? null);
+      if (response.gameSettings) user.gameSettings = response.gameSettings;
       this.userProfileStore.setProfileExt(profileExt);
       if (resolvedUserId) {
         this.userProfileStore.setActiveUserId(resolvedUserId);
@@ -325,6 +327,13 @@ export class WorkspaceUsersService extends AccountActions {
     await this.userService.saveUserFilterPreferences(normalizedUserId, preferences);
   }
 
+  async saveGameSettings(settings: UserGameSettings): Promise<void> {
+    const profile = this.userProfileStore.activeUserProfile();
+    if (profile?.profileStatus !== 'public') return;
+    await this.userService.saveGameSettings(profile.id, settings);
+    this.userProfileStore.patchProfilePreference(profile.id, { gameSettings: { ...settings } });
+  }
+
   readonly savingInterfaceMode = signal(false);
 
   async saveInterfaceMode(interfaceMode: InterfaceMode): Promise<boolean> {
@@ -352,7 +361,6 @@ export class WorkspaceUsersService extends AccountActions {
     }
 
     const previousUser = this.userProfileStore.getUserProfile(user.id);
-    this.userProfileStore.setUserProfile(user);
     this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'loading');
 
     try {
@@ -360,8 +368,10 @@ export class WorkspaceUsersService extends AccountActions {
       if (savedUser) {
         this.userProfileStore.setUserProfile(savedUser);
         this.userProfileStore.emitProfileSaved(savedUser, previousUser);
+        this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'success');
+      } else {
+        this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'error', 'Unable to save profile.');
       }
-      this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'success');
       return savedUser;
     } catch (error) {
       if (this.isTimeoutError(error, 'Profile save request timeout.')) {
@@ -415,7 +425,6 @@ export class WorkspaceUsersService extends AccountActions {
     const session = this.session.identity();
     const account = this.session.currentSession();
     const previousUser = this.userProfileStore.getUserProfile(profile.id);
-    this.userProfileStore.setProfileExt(request);
     this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'loading');
 
     try {
@@ -435,8 +444,10 @@ export class WorkspaceUsersService extends AccountActions {
           experienceEntries: request.experienceEntries
         });
         this.userProfileStore.emitProfileSaved(savedUser, previousUser);
+        this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'success');
+      } else {
+        this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'error', 'Unable to save profile.');
       }
-      this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'success');
       return savedUser;
     } catch (error) {
       if (this.isTimeoutError(error, 'Profile save request timeout.')) {

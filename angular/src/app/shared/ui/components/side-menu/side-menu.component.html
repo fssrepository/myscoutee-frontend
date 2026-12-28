@@ -101,7 +101,7 @@
         }
         @if (groupWorkspaces.error()) { <p role="alert">{{ groupWorkspaces.error() | i18n }}</p> }
         <div class="navigator-header-toolbar">
-          @if (!isOperatorMode() && !datingLite()) {
+          @if (ui.showWorkspaceSelector) {
             <app-menu data-guide-field="navigation-workspace" class="navigator-workspace-selector" kind="select" panelAlign="start"
               [model]="{ density: 'compact' }"
               [trigger]="workspaceTrigger()" [items]="workspaceItems()"

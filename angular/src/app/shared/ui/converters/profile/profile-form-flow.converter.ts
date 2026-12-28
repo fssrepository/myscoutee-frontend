@@ -268,7 +268,7 @@ export class ProfileFormFlowDataConverter {
   }
 
   private static normalizeProfileStatus(value: unknown): ProfileStatus {
-    if (value === 'friends only' || value === 'host only' || value === 'inactive') {
+    if (value === 'friends only' || value === 'inactive') {
       return value;
     }
     return 'public';

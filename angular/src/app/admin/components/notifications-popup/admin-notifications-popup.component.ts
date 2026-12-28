@@ -374,6 +374,7 @@ const PROCESS_ICON = {
 
 const PROCESS_RULE_ICONS: Record<string, string> = {
   'event-random-groups': 'hub',
+  'event-met-groups': 'handshake',
   'event-auto-inviter': 'person_add',
   'event-tournament-review': 'emoji_events',
   'event-counter-expiry': 'event_available',
@@ -387,6 +388,7 @@ const PROCESS_RULE_ICONS: Record<string, string> = {
 
 const PROCESS_RULE_PALETTES: Record<string, string> = {
   'event-random-groups': 'blue',
+  'event-met-groups': 'green',
   'event-auto-inviter': 'purple',
   'event-tournament-review': 'gold',
   'event-counter-expiry': 'blue',

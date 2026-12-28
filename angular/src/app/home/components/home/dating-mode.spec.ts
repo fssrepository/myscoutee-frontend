@@ -7,6 +7,7 @@ import { GroupWorkspaceContextService } from '../../../shared/core/base/services
 import { ProfileExtDto, UserDto } from '../../../shared/core/contracts/accounts/workspace-user.interface';
 import type { GroupWorkspace } from '../../../shared/core/contracts/groups/community-group.interface';
 import { WorkspaceLocalUsersService } from '../../../shared/core/local/source/services/accounts/workspace-users.service';
+import guideFields from '../../../shared/core/local/seed/data/help-center-guide-fields.json';
 import { datingGuideFields } from '../../../shared/ui/components/explanation-popup/dating-guide-fields';
 import { ActivitiesPopupStore } from '../../../shared/ui/context/stores/activity/activities-popup.store';
 import { ActivityStore } from '../../../shared/ui/context/stores/activity/activity.store';
@@ -39,6 +40,86 @@ describe('Dating interface mode', () => {
     expect(profile.datingModeAvailable()).toBe(false);
   });
 
+  it.each(['dating', 'work', 'community'] as const)('keeps the active %s workspace when only Lite is offered', groupType => {
+    const workspace = TestBed.inject(GroupWorkspaceContextService);
+    const active = groupType === 'dating' ? null : { groupType, profileId: member.id } as GroupWorkspace;
+    workspace.active.set(active);
+    profile.patchProfilePreference(member.id, { interfaceMode: 'advanced' });
+    workspace.interfaceModeSwitchEnabled.set(false);
+    expect(profile.datingLite()).toBe(true);
+    expect(profile.datingModeAvailable()).toBe(false);
+    const extra = groupType === 'dating' ? [] : ['event', 'groupSupport', groupType === 'work' ? 'campaign' : 'cases'];
+    expect(profile.liteChatContexts()).toEqual(['contacts', 'appSupport', ...extra]);
+    expect(workspace.active()).toBe(active);
+    expect(profile.getProfileExt(member.id)?.profile.interfaceMode).toBe('advanced');
+    workspace.interfaceModeSwitchEnabled.set(true);
+    expect(profile.datingLite()).toBe(false);
+    expect(profile.datingModeAvailable()).toBe(groupType === 'dating');
+    expect(workspace.active()).toBe(active);
+  });
+
+  it('leaves blocked support and administrator actions outside the member interface', () => {
+    TestBed.inject(GroupWorkspaceContextService).interfaceModeSwitchEnabled.set(false);
+    for (const role of [{ profileStatus: 'blocked' }, { admin: true }, { operator: true }] as const) {
+      profile.setActiveUserProfile({ ...member, ...role });
+      expect(profile.datingLite()).toBe(false);
+      expect(profile.datingModeAvailable()).toBe(false);
+    }
+  });
+
+  it('forces Lite without saving over Advanced and restores the original mode when enabled', async () => {
+    const enabled = TestBed.inject(GroupWorkspaceContextService).interfaceModeSwitchEnabled;
+    profile.patchProfilePreference(member.id, { interfaceMode: 'advanced' });
+    const saveInterfaceMode = vi.fn();
+    const users = Object.assign(Object.create(WorkspaceUsersService.prototype), {
+      userProfileStore: profile, savingInterfaceMode: signal(false)
+    });
+    Object.defineProperty(users, 'userService', { value: { saveInterfaceMode } });
+    enabled.set(false);
+    expect(profile.datingModeAvailable()).toBe(false);
+    expect(profile.datingLite()).toBe(true);
+    expect(await users.saveInterfaceMode('lite')).toBe(false);
+    expect(saveInterfaceMode).not.toHaveBeenCalled();
+    expect(profile.getProfileExt(member.id)?.profile.interfaceMode).toBe('advanced');
+    enabled.set(true);
+    expect(profile.datingModeAvailable()).toBe(true);
+    expect(profile.datingLite()).toBe(false);
+  });
+
+  it('uses the same preferences-only menu for selected and forced Lite and restores Advanced filters', () => {
+    const workspace = TestBed.inject(GroupWorkspaceContextService);
+    const store = TestBed.inject(ActivitiesPopupStore);
+    const popup = Object.assign(Object.create(ActivitiesPopupComponent.prototype), {
+      workspace, userProfileStore: profile, i18nService: { translate: (key: string) => key },
+      currentRateCounters: () => ({ regular: {}, social: {} }),
+      activitiesRateFilter: store.activitiesRateFilter,
+      activitiesIndividualRateSocialBadgeEnabled: store.activitiesIndividualRateSocialBadgeEnabled,
+      activitiesPairRateSocialBadgeEnabled: store.activitiesPairRateSocialBadgeEnabled
+    });
+    const primary = () => popup.activitiesPrimaryFilters().map((option: { key: string }) => option.key);
+    for (const forced of [false, true]) {
+      workspace.interfaceModeSwitchEnabled.set(!forced);
+      if (forced) profile.patchProfilePreference(member.id, { interfaceMode: 'advanced' });
+      store.openActivities('rates', undefined, 'pair-received', true);
+      expect(store.activitiesRateFilter()).toBe('individual-given');
+      expect(store.activitiesRateSocialBadgeEnabled()).toBe(false);
+      expect(primary()).toEqual(['rates', 'chats']);
+      const menu = popup.activitiesRateMenuModel();
+      expect(menu.headerActions).toEqual([]);
+      expect(menu.groups).toHaveLength(1);
+      expect(menu.groups[0].items.map((item: { id: string }) => item.id)).toEqual([
+        'rate:individual-given', 'rate:individual-received', 'rate:individual-mutual', 'rate:individual-met'
+      ]);
+    }
+    workspace.interfaceModeSwitchEnabled.set(true);
+    store.openActivities('rates', undefined, 'pair-received', true);
+    expect(store.activitiesRateFilter()).toBe('pair-received');
+    expect(store.activitiesRateSocialBadgeEnabled()).toBe(true);
+    expect(primary()).toContain('events');
+    expect(popup.activitiesRateMenuModel().groups).toHaveLength(2);
+    expect(popup.activitiesRateMenuModel().headerActions[0].id).toBe('rate-social');
+  });
+
   it('uses the server total, updates both profile views immediately and rolls back a failed save', async () => {
     const activity = TestBed.inject(ActivityStore);
     activity.patchUserCounterOverrides(member.id, { game: 30, menuCounters: { datingAdvanced: 8 } });
@@ -65,14 +146,80 @@ describe('Dating interface mode', () => {
     expect(profile.advancedBadgeCount()).toBe(0);
   });
 
-  it('places Contacts after Chat on Lite Home and opens event conversations without the toolbar', () => {
+  it.each([true, false])('keeps Game settings across visibility changes with enabled=%s', async enabled => {
+    const settings = { enabled, newContacts: false, met: enabled, excludeAfterSecondMeeting: true };
+    const home = Object.assign(Object.create(HomeComponent.prototype), {});
+    let visibility = 'public';
+    Object.defineProperties(home, {
+      avatarLoadedUser: { value: { id: member.id, gameSettings: settings } },
+      isAvatarProfileSettled: { value: true }, isBlockedUser: { value: false },
+      homeHeaderControlsReady: { value: true }
+    });
+    Object.assign(home, {
+      workspace: { isCommunity: () => false }, resolvedActiveProfileStatus: () => visibility,
+      gameDraft: signal({}), draftMode: signal('single'), selectedHomeMode: () => 'single',
+      savingGame: signal(false), gameSaveError: signal(false), activeUserId: () => member.id,
+      usersService: { saveGameSettings: vi.fn() }, reloadHomeSmartListAfterProfileSave: vi.fn(),
+      closeLocalPopup: () => { home.localPopup = null; }
+    });
+    const open = () => home.onHomeHeaderMenuSelect({ context: { action: 'game' } });
+    open();
+    home.toggleGameChoice({ id: 'newContacts' });
+    for (visibility of ['friends only', 'inactive']) {
+      await home.applyGameSettings();
+      home.closeLocalPopup();
+      open();
+      expect(home.localPopup).toBeNull();
+    }
+    expect(home.usersService.saveGameSettings).not.toHaveBeenCalled();
+    visibility = 'public';
+    open();
+    expect(home.gameDraft()).toEqual(settings);
+    home.toggleGameChoice({ id: 'enabled' });
+    expect(home.gameDraft()).toEqual(settings);
+    home.toggleGameChoice({ id: 'met' });
+    await home.applyGameSettings();
+    expect(home.usersService.saveGameSettings).toHaveBeenCalledExactlyOnceWith({ ...settings, enabled: !enabled, met: !enabled });
+    expect(home.reloadHomeSmartListAfterProfileSave).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes paused discovery from Game off', () => {
+    const home = Object.create(HomeComponent.prototype);
+    const gameSettings = { enabled: true, newContacts: false, met: true, excludeAfterSecondMeeting: false };
+    Object.defineProperty(home, 'avatarLoadedUser', { value: { gameSettings } });
+    expect(home.gameOff).toBe(false);
+    expect(home.homeCardsPaused).toBe(true);
+    gameSettings.newContacts = true;
+    expect(home.homeCardsPaused).toBe(false);
+  });
+
+  it('derives Game from either weekly choice, never the nested repeat limit', () => {
+    const home = Object.assign(Object.create(HomeComponent.prototype), {
+      savingGame: signal(false),
+      gameDraft: signal({ enabled: true, newContacts: true, met: false, excludeAfterSecondMeeting: false })
+    });
+    const toggle = (id: string) => home.toggleGameChoice({ id });
+    toggle('excludeAfterSecondMeeting');
+    expect(home.gameDraft().excludeAfterSecondMeeting).toBe(false);
+    toggle('met');
+    toggle('excludeAfterSecondMeeting');
+    expect(home.gameDraft()).toEqual({ enabled: true, newContacts: true, met: true, excludeAfterSecondMeeting: true });
+    toggle('newContacts');
+    expect(home.gameDraft().enabled).toBe(true);
+    toggle('met');
+    expect(home.gameDraft()).toEqual({ enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: true });
+    toggle('newContacts');
+    expect(home.gameDraft().enabled).toBe(true);
+  });
+
+  it('limits Lite All, launcher counts and live rows to the same visible chat contexts', () => {
     const activitiesStore = TestBed.inject(ActivitiesPopupStore);
+    const activityStore = TestBed.inject(ActivityStore);
+    const counts = { all: 12, event: 3, service: 6, contacts: 2, appSupport: 1 };
+    activityStore.signalUserChatCounterSnapshot(member.id, 12, counts);
     const home = {
-      userProfileStore: profile, activitiesStore, activeUserId: () => member.id,
-      activityStore: { getUserCounterOverrides: () => ({
-        chats: 9, chat: { event: 3 }, contacts: 7, contactRequestsPending: 2
-      }) },
-      profileStore: { openContactsPopup: vi.fn() },
+      userProfileStore: profile, activitiesStore, activeUserId: () => member.id, activityStore,
+      canOpenHistory: true, historyBadgeCount: 6, openHistory: vi.fn(),
       avatarLoadedUser: { activities: { contactRequestsPending: 4 } },
       memberActionsAvailable: true, isBlockedUser: false, homeHeaderControlsReady: true,
       selectedHomeMode: () => 'single', homeSmartListQueryReady: () => true, isGameVisibilityPaused: false, isAvatarProfileSettled: true,
@@ -80,26 +227,59 @@ describe('Dating interface mode', () => {
     };
     const header = HomeComponent.prototype as any;
     const items = header.homeHeaderMenuItems.call(home);
-    expect(items.map((item: { id: string }) => item.id)).toEqual(['home-filter', 'home-chat', 'home-contacts']);
-    expect(items[1].counter.value).toBe(3);
-    expect(items[2].counter.value).toBe(2);
+    expect(items.map((item: { id: string }) => item.id)).toEqual(['home-game', 'home-filter', 'home-history', 'home-chat']);
+    expect(items[0].counter.value).toBe(1);
+    expect(items[2].counter.value).toBe(6);
+    expect(items[3].counter.value).toBe(3);
     header.onHomeHeaderMenuSelect.call(home, items[2]);
-    header.onHomeHeaderMenuSelect.call({ ...home, homeHeaderControlsReady: false }, items[2]);
-    expect(home.profileStore.openContactsPopup).toHaveBeenCalledTimes(1);
-    const cleared = { ...home, activityStore: { getUserCounterOverrides: () => ({ contactRequestsPending: 0 }) } };
-    expect(header.homeHeaderMenuItems.call(cleared)[2].counter).toBeNull();
+    expect(home.openHistory).toHaveBeenCalledOnce();
+    activityStore.signalUserChatCounterSnapshot(member.id, 9, { all: 9, event: 3, service: 6 });
+    expect(header.homeHeaderMenuItems.call(home)[3].counter).toBeNull();
+    activityStore.signalUserChatCounterSnapshot(member.id, 12, counts);
     const paused = { ...home, isGameVisibilityPaused: true, homeSmartListQueryReady: () => false };
     const ready = Object.getOwnPropertyDescriptor(HomeComponent.prototype, 'homeHeaderControlsReady')!.get!;
     expect(ready.call(paused)).toBe(true);
-    expect(header.homeHeaderMenuItems.call(paused).map((item: { id: string }) => item.id)).toEqual(['home-chat', 'home-contacts']);
-    header.onHomeHeaderMenuSelect.call(home, items[1]);
+    expect(header.homeHeaderMenuItems.call(paused)).toMatchObject([{ id: 'home-game', disabled: true }]);
+    expect(items[0]).toMatchObject({ label: 'game.settings.button', icon: 'settings', ariaLabel: 'game.settings.title' });
+    const gameSettings = { enabled: true, newContacts: true, met: true, excludeAfterSecondMeeting: true };
+    const gameButton = () => header.homeHeaderMenuItems.call({ ...home, avatarLoadedUser: { gameSettings } })[0];
+    expect(gameButton().counter.value).toBe(3);
+    gameSettings.met = false;
+    expect(gameButton().counter.value).toBe(1);
+    const off = { ...home, avatarLoadedUser: { gameSettings: { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: true } } };
+    expect(header.homeHeaderMenuItems.call(off)[0]).toMatchObject({ disabled: false, counter: null });
+    header.onHomeHeaderMenuSelect.call(home, items[3]);
     expect(activitiesStore.activitiesOpen()).toBe(true);
-    expect(activitiesStore.activitiesChatContextFilter()).toBe('event');
-    const popup = (ActivitiesPopupComponent.prototype as any).activitiesPopupModel.call({
-      activitiesStore, activitiesChatContextFilterLabel: () => 'Events', activitiesHeaderLineTwo: () => ''
+    expect(activitiesStore.activitiesChatContextFilter()).toBe('all');
+    const popup = Object.assign(Object.create(ActivitiesPopupComponent.prototype), {
+      userProfileStore: profile, workspace: { isWork: () => false, isCommunity: () => false },
+      activitiesPrimaryFilter: () => 'chats',
+      activityStore, activitiesStore,
+      activitiesChats: { activityChatContextFilterKey: (item: { key: string }) => item.key }
     });
-    expect(popup.headerControls).toEqual([]);
-    expect(popup.toolbarControls).toEqual([]);
+    const primary = () => popup.activitiesPrimaryFilters().map((filter: {key: string}) => filter.key);
+    expect(primary()).toEqual(['rates', 'chats']);
+    for (const key of ['all', 'contacts', 'appSupport'] as const) {
+      expect(popup.isChatContextAvailable(key)).toBe(true);
+      activitiesStore.setActivitiesChatContextFilter(key);
+      expect(activitiesStore.activitiesChatContextFilter()).toBe(key);
+    }
+    for (const key of ['event', 'subEvent', 'group', 'service', 'groupSupport']) {
+      expect(popup.isChatContextAvailable(key)).toBe(false);
+    }
+    expect(popup.activitiesChatContextFilterCount('all')).toBe(3);
+    expect(popup.chatBadge).toBe(3);
+    expect(popup.activitiesChatContextFilterCount('event')).toBe(0);
+    popup.activitiesChatContextFilter = () => activitiesStore.activitiesChatContextFilter();
+    const chatMenu = () => popup.activitiesChatContextMenuItems();
+    expect(chatMenu().map((item: {label: string}) => item.label)).toEqual(['all', 'private', 'app.support']);
+    expect(chatMenu()[1]).toMatchObject({ icon: 'handshake', palette: 'purple', context: { value: 'contacts' } });
+    expect(popup.activitiesChatContextFilterCount('service')).toBe(0);
+    activitiesStore.setActivitiesChatContextFilter('all');
+    expect(popup.chatPageContextFilter()).toEqual(['contacts', 'appSupport']);
+    expect(popup.doesChatMatchActiveContextFilter({ key: 'event' })).toBe(false);
+    expect(popup.doesChatMatchActiveContextFilter({ key: 'contacts' })).toBe(true);
+    expect(popup.doesChatMatchActiveContextFilter({ key: 'appSupport' })).toBe(true);
     const chat = Object.assign(Object.create(EventChatPopupComponent.prototype), {
       userProfileStore: profile, session: () => null, isAdminRoleActive: () => false, isAppSupportChat: () => false
     });
@@ -107,11 +287,21 @@ describe('Dating interface mode', () => {
     const actions = () => chat.buildComposerMenuItems().map((item: { id: string }) => item.id);
     expect(actions()).toEqual(['chat-composer-image', 'chat-composer-voice', 'chat-composer-poll']);
     profile.patchProfilePreference(member.id, { interfaceMode: 'advanced' });
+    expect(primary()).toEqual(['rates', 'chats', 'events']);
+    for (const key of ['event', 'subEvent', 'group', 'service', 'groupSupport']) {
+      expect(popup.isChatContextAvailable(key)).toBe(true);
+    }
+    expect(popup.activitiesChatContextFilterCount('all')).toBe(12);
+    expect(popup.chatPageContextFilter()).toBe('all');
+    expect(popup.doesChatMatchActiveContextFilter({ key: 'event' })).toBe(true);
+    expect(chatMenu().slice(0, 3).map((item: {label: string}) => item.label)).toEqual(['all', 'private', 'event']);
+    expect(popup.activitiesChatContextFilterCount('event')).toBe(3);
+    expect(popup.activitiesChatContextFilterCount('service')).toBe(6);
     expect(actions()).toContain('chat-composer-asset');
     expect(actions()).toContain('chat-composer-event');
     expect(activitiesStore.activitiesChatContextFilter()).toBe('all');
     expect(header.homeHeaderMenuItems.call(home).map((item: { id: string }) => item.id))
-      .toEqual(['home-mode', 'home-filter', 'home-history']);
+      .toEqual(['home-game', 'home-filter', 'home-history', 'home-chat']);
   });
 
   it('excludes event chats and contact requests and counts invitations once in the local adapter', () => {
@@ -125,12 +315,17 @@ describe('Dating interface mode', () => {
     expect(counters.contactRequestsPending).toBe(3);
   });
 
-  it('skips only Calendar and Affiliate in the Lite profile guide', () => {
-    const fields = ['profile-photo', 'profile-calendar-export', 'profile-api-integration', 'profile-status', 'full-name']
-      .map((id, order) => ({ id, order, screenKey: 'profile.editor', group: 'menus', i18nKey: id }));
-    expect(datingGuideFields(fields, true).map(field => field.id))
-      .toEqual(['profile-photo', 'profile-status', 'full-name']);
-    expect(datingGuideFields(fields, false)).toEqual(fields);
+  it.each([true, false])('uses the visible profile and chat guide targets with Lite=%s', lite => {
+    const ids = (screen: 'profile.editor' | 'profile.view' | 'contacts' | 'chats') =>
+      datingGuideFields(guideFields[screen], lite).map(field => field.id);
+    expect(ids('profile.editor')).toContain('profile-visibility');
+    expect(ids('profile.editor')).not.toContain('profile-status:trigger');
+    expect(ids('profile.view')).toContain('report-user');
+    expect(ids('contacts')).not.toContain('contacts-buckets:trigger');
+    expect(ids('chats')).toEqual(expect.arrayContaining(['chat-requests', 'chat-requests-list', 'chat-blocked']));
+    for (const id of ['profile-calendar-export', 'profile-api-integration']) {
+      expect(ids('profile.editor').includes(id)).toBe(!lite);
+    }
   });
 
   it('adapts guide text and adds the new controls without mutating the Advanced guide', () => {
@@ -138,11 +333,13 @@ describe('Dating interface mode', () => {
       screenKey: 'home.game', group: 'menus', order, id: key, i18nKey: 'guide.home.game.' + key
     }));
     expect(datingGuideFields(fields, true).map(field => field.i18nKey))
-      .toEqual(['guide.dating.lite.home', 'guide.home.game.home-filter', 'guide.dating.lite.chat', 'guide.navigation.menu.contacts']);
-    expect(datingGuideFields(fields, false)).toEqual(fields);
+      .toEqual(['guide.dating.lite.home', 'guide.home.game.home-filter', 'guide.dating.lite.chat']);
+    expect(datingGuideFields(fields, false).map(field => field.id)).toEqual(['header', 'home-filter', 'home-chat']);
+    expect(fields).toHaveLength(2);
     const menu = ['navigation-profile', 'navigation-workspace'].map(id => ({
       ...fields[0], screenKey: 'navigation.menu', id
     }));
+    expect(datingGuideFields(menu, true, false).map(field => field.id)).toEqual(['navigation-profile']);
     expect(datingGuideFields(menu, true).map(field => field.id)).toEqual(['navigation-profile', 'interface-mode']);
     expect(datingGuideFields(menu, false).map(field => field.id))
       .toEqual(['navigation-profile', 'interface-mode', 'navigation-workspace']);

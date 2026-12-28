@@ -1167,6 +1167,7 @@ export class EventMembersPopupComponent implements OnDestroy {
 
   private memberInvolvementIcon(entry: ActivityContracts.ActivityMemberInvolvementDTO): string {
     switch (entry.ownerType) {
+      case 'chat': return 'chat';
       case 'case': return 'view_kanban';
       case 'event':
         return 'event';

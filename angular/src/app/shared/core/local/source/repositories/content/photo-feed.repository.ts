@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { PHOTO_FEED_TABLE_NAME, type PhotoFeedRecord } from '../../entity/content/photo-feed.entity';
-import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { LocalPhotoFeedMapper } from '../../mappers/content/photo-feed.mapper';
 import type { PhotoFeedPost, PhotoFeedFilters } from '../../../../contracts/content/photo-feed.interface';
 import { MODERATION_STATUSES } from '../../../../contracts/content/content-moderation.interface';
@@ -21,8 +21,17 @@ export class LocalPhotoFeedRepository {
   async seenIds(userId: string): Promise<string[]> {
     return await this.db.readIndexedDbTableEntry<string[]>(`${APP_INDEXED_DB_KEYS.photoFeedViewsPrefix}:${userId}`) ?? [];
   }
+  private visibleTo(viewerId: string, row: PhotoFeedRecord): boolean {
+    const viewer = this.user(viewerId);
+    const creator = this.user(row.creatorUserId);
+    return !row.deleted && (creator?.workspaceGroupId ?? null) === (viewer?.workspaceGroupId ?? null)
+      && !(viewer && creator && personalBlockBetween(viewer, creator));
+  }
   async markSeen(userId: string, ids: string[]): Promise<string[]> {
-    const allowed = ids.filter(id => { const row = this.find(id); return row && (this.user(row.creatorUserId)?.workspaceGroupId ?? null) === (this.user(userId)?.workspaceGroupId ?? null) && row.creatorUserId !== userId && !row.deleted && row.moderationStatus === 'accepted'; });
+    const allowed = ids.filter(id => {
+      const row = this.find(id);
+      return row && row.creatorUserId !== userId && row.moderationStatus === 'accepted' && this.visibleTo(userId, row);
+    });
     await this.db.updateIndexedDbTableEntry<string[]>(`${APP_INDEXED_DB_KEYS.photoFeedViewsPrefix}:${userId}`,
       previous => [...new Set([...(previous ?? []), ...allowed])]);
     return [...new Set(ids)];
@@ -56,7 +65,7 @@ export class LocalPhotoFeedRepository {
     const status = query.filters?.status ?? 'public';
     if (status !== 'public' && status !== 'seen' && !MODERATION_STATUSES.includes(status)) throw new Error('Invalid feed status.');
     const discovery = status === 'public' || status === 'seen';
-    const items = table.ids.map(id => table.byId[id]).filter(record => (this.user(record.creatorUserId)?.workspaceGroupId ?? null) === (this.user(viewer)?.workspaceGroupId ?? null) && !record.deleted && record.moderationStatus === (discovery ? 'accepted' : status)
+    const items = table.ids.map(id => table.byId[id]).filter(record => this.visibleTo(viewer, record) && record.moderationStatus === (discovery ? 'accepted' : status)
       && (discovery ? record.creatorUserId !== viewer && seen.has(record.id) === (status === 'seen') : record.creatorUserId === viewer))
       .map(record => LocalPhotoFeedMapper.toDto(record, origin))
       .sort((a, b) => Math.floor(a.distanceKm / 5) - Math.floor(b.distanceKm / 5)

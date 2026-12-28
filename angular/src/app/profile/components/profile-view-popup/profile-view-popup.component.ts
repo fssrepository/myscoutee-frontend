@@ -14,6 +14,7 @@ import {
 } from '@fssrepository/myscoutee-components';
 
 import { ContactsService, I18nService, type ExperienceEntry, type ProfileViewData, type ProfileDetailFormGroup, type ProfileDetailFormRow, type UserDto } from '../../../shared/core';
+import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { WorkspaceProfileStore, type ProfileViewTarget } from '../../../shared/ui/context/stores/profile/workspace-profile.store';
 
 interface ProfileViewRow {
@@ -44,6 +45,7 @@ interface ProfileViewDetailGroup extends ProfileDetailFormGroup {
 })
 export class ProfileViewPopupComponent implements OnDestroy {
   private readonly profileStore = inject(WorkspaceProfileStore);
+  private readonly viewer = inject(WorkspaceUserProfileStore);
   private readonly contactsService = inject(ContactsService);
   private readonly i18nService = inject(I18nService);
   private readonly explanationGuide = inject(ExplanationGuideService);
@@ -144,7 +146,7 @@ export class ProfileViewPopupComponent implements OnDestroy {
 
   @HostListener('window:keydown.escape', ['$event'])
   protected onEscape(event: Event): void {
-    if (this.embedded() || !this.target()) {
+    if (this.embedded() || !this.target() || this.profileStore.settingsPopup() === 'report-user') {
       return;
     }
     event.preventDefault();
@@ -174,6 +176,14 @@ export class ProfileViewPopupComponent implements OnDestroy {
     this.explanationContextActive = false;
   }
 
+  private readonly reportSubject = computed(() => {
+    const user = this.user();
+    const actor = this.viewer.activeUserId();
+    if (!actor || !user || user.id === actor || this.embedded()) return null;
+    return { targetUserId: user.id, targetName: user.name.trim() || this.target()?.label || this.displayTitle(user),
+      sourceType: 'profile', sourceId: user.id };
+  });
+
   protected readonly profileViewPopupModel = computed<PopupModel>(() => {
     this.i18nService.revision();
     const user = this.user();
@@ -190,6 +200,13 @@ export class ProfileViewPopupComponent implements OnDestroy {
       mobilePresentation: 'fullscreen',
       headerTone: 'accent',
       bodyLayout: 'flush',
+      headerControls: this.reportSubject() ? [{ kind: 'menu', id: 'report-user', menuKind: 'inline', items: [
+        { id: 'report-user', kind: 'action', icon: 'shield', palette: 'red', ariaLabel: 'report.user' }
+      ] }] : [],
+      onMenuSelect: event => {
+        const subject = this.reportSubject();
+        if (event.itemSelect.id === 'report-user' && subject) this.profileStore.openReportUserPopup(subject);
+      },
       onClose: event => this.closePopup(event)
     };
   });

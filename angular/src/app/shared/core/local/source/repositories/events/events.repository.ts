@@ -8,7 +8,7 @@ import { MINGLE_SESSIONS_TABLE_NAME } from '../../entity/events/mingle.entity';
 import { EVENTS_TABLE_NAME } from '../../entity/events/event.entity';
 import { FEEDBACK_STATES_TABLE_NAME } from '../../entity/feedback/feedback.entity';
 import type { ActivityEventRecordCollection } from '../../entity/events/event.entity';
-import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { Injectable, inject } from '@angular/core';
 import { environment } from '../../../../../../../environments/environment';
 
@@ -73,6 +73,12 @@ interface ActivityEventActivitiesPageOptions {
   secondaryFilter: ContractTypes.ActivitiesSecondaryFilter;
   sort: ContractTypes.ActivityEventActivitiesSort;
   view: ContractTypes.ActivitiesView;
+}
+
+interface LocalEventRemoval {
+  childRooms: ActivityContracts.ActivityMemberOwnerRef[];
+  record: ActivityEventRecord;
+  rooms: ActivityEventRecord[];
 }
 
 interface ActivityEventSubEventsRecordResult {
@@ -735,6 +741,9 @@ export class LocalEventsRepository {
     if (userId.trim()) {
       const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
       const viewer = users[userId.trim()];
+      if (viewer && this.organizerHidden(userId.trim(), record.creatorUserId)
+        && this.withCurrentUserMembershipStatus(record, userId).currentUserMembershipStatus !== 'accepted'
+        && !record.adminIds?.includes(userId.trim())) return null;
       if (!viewer || users[record.creatorUserId]?.workspaceGroupId !== viewer.workspaceGroupId) {
         return null;
       }
@@ -1334,12 +1343,38 @@ export class LocalEventsRepository {
     });
   }
 
-  restoreItem(userId: string, sourceId: string): void {
+  restoreItem(userId: string, sourceId: string): ActivityContracts.ActivityMemberOwnerRef[] | null | undefined {
+    const state = this.memoryDb.read();
+    const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
+    const suppressed = (table.idsByOwnerKey[`event:${sourceId}`] ?? [])
+      .some(id => table.byId[id]?.userId === userId && table.byId[id].status === 'deleted'
+        && table.byId[id].suppressionRootOwnerId === sourceId);
+    if (suppressed) {
+      const current = this.findItem(userId, sourceId);
+      if (!current || current.status !== 'T' || (current.capacityTotal > 0 && current.acceptedMembers >= current.capacityTotal)) {
+        return null;
+      }
+    }
     this.updateItemStateFromCurrent(userId, sourceId, current => ({
       status: this.restoredStatusForRecord(current),
       statusBeforeSuppression: null,
       trashedAtIso: null
     }));
+    if (!suppressed) return;
+    this.requestJoin(userId, sourceId, null, true);
+    const childRooms: ActivityContracts.ActivityMemberOwnerRef[] = [];
+    this.memoryDb.write(current => {
+      const members = this.normalizeActivityMembersCollection(current[ACTIVITY_MEMBERS_TABLE_NAME]);
+      for (const id of members.ids) {
+        const row = members.byId[id];
+        if (row.userId !== userId || row.status !== 'deleted' || row.suppressionRootOwnerId !== sourceId
+            || (row.ownerType !== 'subEvent' && row.ownerType !== 'group')) continue;
+        members.byId[id] = { ...row, status: 'accepted', suppressionRootOwnerId: undefined };
+        childRooms.push({ ownerType: row.ownerType, ownerId: row.ownerId });
+      }
+      return { ...current, [ACTIVITY_MEMBERS_TABLE_NAME]: members };
+    });
+    return childRooms;
   }
 
   private updateItemState(
@@ -2168,7 +2203,7 @@ export class LocalEventsRepository {
 
     const preferredRecord = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
       .find(record => record.id === normalizedSourceId);
-    if (!preferredRecord) {
+    if (!preferredRecord || this.organizerHidden(normalizedUserId, preferredRecord.creatorUserId)) {
       return null;
     }
     const acceptedStatus = accepted && !approvalRequested;
@@ -2271,7 +2306,7 @@ export class LocalEventsRepository {
       slotSourceId?: string | null;
       removeMembershipOnly?: boolean;
     } = {}
-  ): ActivityEventRecord | null {
+  ): LocalEventRemoval | null {
     const normalizedUserId = userId.trim();
     const normalizedSourceId = sourceId.trim();
     if (!normalizedUserId || !normalizedSourceId) {
@@ -2287,19 +2322,25 @@ export class LocalEventsRepository {
     }
 
     this.trashItem(normalizedUserId, normalizedSourceId);
-    return this.findItem(normalizedUserId, normalizedSourceId);
+    const record = this.findItem(normalizedUserId, normalizedSourceId);
+    return record ? { record, rooms: [], childRooms: [] } : null;
   }
 
   private removeEventActivityMembership(
     normalizedUserId: string,
     normalizedSourceId: string,
     normalizedSlotSourceId: string | null
-  ): ActivityEventRecord | null {
+  ): LocalEventRemoval | null {
     const preferredRecord = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
       .find(record => record.id === normalizedSourceId);
     if (!preferredRecord) {
       return null;
     }
+    const rooms = new Map<string, ActivityEventRecord>();
+    const childRooms: ActivityContracts.ActivityMemberOwnerRef[] = [];
+    const joined = preferredRecord.acceptedMemberUserIds?.includes(normalizedUserId)
+      && !this.isEventAdminRecord(preferredRecord, normalizedUserId);
+    if (joined) this.trashItem(normalizedUserId, normalizedSourceId);
     this.memoryDb.write(state => {
       const eventTable = state[EVENTS_TABLE_NAME];
       const nextMembersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
@@ -2311,7 +2352,17 @@ export class LocalEventsRepository {
         normalizedSlotSourceId
       );
       for (const eventId of idsToLeave) {
-        this.deleteEventActivityMember(nextMembersTable, eventId, normalizedUserId);
+        this.deleteEventActivityMember(nextMembersTable, eventId, normalizedUserId, joined && eventId === normalizedSourceId);
+      }
+      if (joined) {
+        for (const id of nextMembersTable.ids) {
+          const row = nextMembersTable.byId[id];
+          if (row.userId !== normalizedUserId || row.status !== 'accepted'
+              || (row.ownerType !== 'subEvent' && row.ownerType !== 'group')
+              || !row.ownerId.startsWith(normalizedSourceId + ':')) continue;
+          nextMembersTable.byId[id] = { ...row, status: 'deleted', suppressionRootOwnerId: normalizedSourceId };
+          childRooms.push({ ownerType: row.ownerType, ownerId: row.ownerId });
+        }
       }
 
       const nextById = { ...eventTable.byId };
@@ -2345,6 +2396,10 @@ export class LocalEventsRepository {
           capacityTotal: Math.max(acceptedMembers, current.capacityTotal),
           full: this.directRecordFull(acceptedMembers, Math.max(acceptedMembers, current.capacityTotal))
         };
+        if (current.id !== normalizedSourceId && current.generated && current.eventType === 'tournament-room'
+            && current.acceptedMemberUserIds?.includes(normalizedUserId) && !acceptedMemberUserIds.includes(normalizedUserId)) {
+          rooms.set(current.id, nextById[recordKey]);
+        }
       }
 
       return {
@@ -2361,7 +2416,7 @@ export class LocalEventsRepository {
     const refreshed = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
       .find(record => record.id === normalizedSourceId)
       ?? preferredRecord;
-    return this.buildMembershipProjectionRecord(normalizedUserId, refreshed);
+    return { record: this.buildMembershipProjectionRecord(normalizedUserId, refreshed), rooms: [...rooms.values()], childRooms };
   }
 
   isItemTrashed(userId: string, sourceId: string): boolean {
@@ -3134,9 +3189,15 @@ export class LocalEventsRepository {
     return value * (Math.PI / 180);
   }
 
+  private organizerHidden(viewerId: string, organizerId: string): boolean {
+    const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
+    return !!users[viewerId] && !!users[organizerId] && personalBlockBetween(users[viewerId], users[organizerId]);
+  }
+
   private shouldIncludeExploreRecord(record: ActivityEventRecord, activeUserId: string, includeTracked = false): boolean {
     const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
-    if (users[record.creatorUserId]?.workspaceGroupId !== users[activeUserId]?.workspaceGroupId) return false;
+    if (users[record.creatorUserId]?.workspaceGroupId !== users[activeUserId]?.workspaceGroupId
+      || this.organizerHidden(activeUserId, record.creatorUserId)) return false;
     if (this.isTrashStatus(record) || (!includeTracked && this.isInvitationRecordForUser(record, activeUserId))) {
       return false;
     }
@@ -3368,7 +3429,7 @@ export class LocalEventsRepository {
       pendingSource: pending ? 'member' : null,
       requestKind: pending ? (waitingList ? 'waitlist' : approvalRequested ? 'approval' : 'join') : null,
       invitedByActiveUser: false,
-      invitedByUserId: existing?.eventVipInvitation ? existing.invitedByUserId : null,
+      invitedByUserId: existing?.status === 'pending' || existing?.status === 'accepted' ? existing.invitedByUserId : null,
       eventVipInvitation: existing?.eventVipInvitation === true
         && (existing.status === 'pending' || existing.status === 'accepted'),
       eventVipAcceptedAtIso: existing?.eventVipInvitation === true
@@ -3403,7 +3464,8 @@ export class LocalEventsRepository {
   private deleteEventActivityMember(
     table: ActivityMembersRecordCollection,
     eventId: string,
-    userId: string
+    userId: string,
+    suppress = false
   ): void {
     const normalizedEventId = eventId.trim();
     const normalizedUserId = userId.trim();
@@ -3418,6 +3480,7 @@ export class LocalEventsRepository {
     }
     table.byId[memberId] = {
       ...table.byId[memberId],
+      ...(suppress ? { suppressionRootOwnerId: normalizedEventId } : {}),
       status: 'deleted',
       pendingSource: null,
       requestKind: null,

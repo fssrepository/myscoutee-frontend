@@ -1,7 +1,7 @@
 import type { ListQuery as SharedListQuery } from '@fssrepository/myscoutee-components';
 import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
 import type { StoredContact } from '../../../../contracts/accounts/contact.interface';
-import { CHATS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
+import { CHAT_MESSAGES_TABLE_NAME, CHATS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import type { ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import type { WorkspaceUserRecord } from '../../entity/accounts/workspace-user.entity';
@@ -11,7 +11,12 @@ import type * as ContractTypes from '../../../../contracts';
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 
+import { EventChatMessageMapper } from '../../mappers/chat/event-chat-message.mapper';
+import { LocalContactsMapper } from '../../mappers/accounts/contacts.mapper';
 import { WorkspaceContactsRepository } from '../accounts/workspace-contacts.repository';
+import { LocalContactsService } from '../../services/accounts/contacts.service';
+import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
+import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 import { WorkspaceChatsRepository } from './workspace-chats.repository';
 
 describe('WorkspaceChatsRepository chat pages', () => {
@@ -27,6 +32,81 @@ describe('WorkspaceChatsRepository chat pages', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
+  });
+
+  it('restricts the local blocked list and direct profile reads to the correct viewer', async () => {
+    for (const id of ['one', 'two', 'third']) seedUser(user(id));
+    const service = TestBed.inject(LocalContactsService);
+    const viewer = vi.spyOn(TestBed.inject(SessionService), 'activeUserId');
+    vi.spyOn(TestBed.inject(RouteDelayService), 'waitForRouteDelay').mockResolvedValue(undefined);
+    repository.setPersonalBlock('one', 'two', true);
+    for (const [actor, peer] of [['one', 'two'], ['two', 'one']]) {
+      viewer.mockReturnValue(actor);
+      const page = await service.blockedPage(pageRequest({}));
+      expect(page.total).toBe(actor === 'one' ? 1 : 0);
+      if (actor === 'one') {
+        expect(page.items[0].id).toBe('two');
+        expect(Object.keys(page.items[0]).sort()).toEqual(['avatarUrl', 'city', 'id', 'initials', 'name']);
+      }
+      expect(await service.loadContactProfile(peer)).toEqual({ user: null, experiences: [] });
+    }
+    viewer.mockReturnValue('third');
+    expect((await service.loadContactProfile('two')).user?.id).toBe('two');
+    repository.setPersonalBlock('one', 'two', false);
+    viewer.mockReturnValue('one');
+    expect((await service.blockedPage(pageRequest({}))).total).toBe(0);
+    expect((await service.loadContactProfile('two')).user?.id).toBe('two');
+  });
+
+  it('hides saved contacts both ways and keeps private edits independent of a block', () => {
+    const contacts = TestBed.inject(WorkspaceContactsRepository);
+    for (const id of ['one', 'two', 'third']) seedUser(user(id));
+    const pairs = [['one', 'two'], ['two', 'one'], ['third', 'one']];
+    for (const [owner, peer] of pairs) {
+      contacts.replaceContactRecordsForUser(owner, LocalContactsMapper.toStoredContacts([{ id: 'entry', userId: peer }]));
+    }
+    const count = (id: string) => memoryDb.read()[USERS_TABLE_NAME].byId[id].activities.contacts;
+    repository.setPersonalBlock('one', 'two', true);
+    for (const id of ['one', 'two']) {
+      expect(contacts.queryContactRecordsByUser(id)).toEqual([]);
+      expect(count(id)).toBe(0);
+    }
+    expect(contacts.queryContactRecordsByUser('third')[0].userId).toBe('one');
+    contacts.replaceContactRecordsForUser('one', LocalContactsMapper.toStoredContacts([{ id: 'manual' }]));
+    contacts.deleteContactRecord('two', 'entry');
+    expect(repository.isHiddenPeer('one', 'two')).toBe(true);
+    repository.setPersonalBlock('one', 'two', false);
+    expect(contacts.queryContactRecordsByUser('one').map(row => row.id)).toEqual(['manual', 'entry']);
+    expect(count('one')).toBe(2);
+    expect(count('two')).toBe(0);
+  });
+
+  it('pages archived messages with equal timestamps without repeating boundary rows', () => {
+    for (const id of ['host', 'guest']) seedUser(user(id));
+    const at = '2026-03-10T12:00:00Z';
+    const rows = ['host', 'guest'].map(owner => chat('child', owner, 'optionalSubEvent', at,
+      { ownerId: 'stage', memberIds: ['host', 'guest'] }));
+    seedChats(rows);
+    const ids = ['03', '01', '05', '02', '04'];
+    // Seed a stored tie. Live local sends advance a stale clock before persistence.
+    memoryDb.write(state => ({
+      ...state,
+      [CHAT_MESSAGES_TABLE_NAME]: ids.reduce((table, id) => EventChatMessageMapper.upsertMessageRecord(
+        table, EventChatMessageMapper.toRecord('guest', 'child', {
+          id, sender: 'host', senderAvatar: { id: 'host', initials: 'H', gender: 'woman' },
+          mine: false, text: id, time: '12:00', sentAtIso: at, readBy: []
+        })
+      ), state[CHAT_MESSAGES_TABLE_NAME])
+    }));
+    repository.leaveActivityRoom({ ownerType: 'subEvent', ownerId: 'stage' }, 'guest', at);
+    const archived = repository.queryChatItemById('guest', 'child', true)!;
+    const page = (cursor: string | null) => repository.queryChatMessagesPage(archived, pageRequest({ pageSize: 2, cursor }));
+    const first = page(null);
+    const second = page(first.nextCursor);
+    const last = page(second.nextCursor);
+    expect(first.items.concat(second.items, last.items).map(row => row.id)).toEqual(['05', '04', '03', '02', '01']);
+    expect(last.nextCursor).toBeNull();
+    expect(archived.unread).toBe(0);
   });
 
   it('opens account contacts across group selection without exposing account event or support chats', () => {
@@ -50,7 +130,28 @@ describe('WorkspaceChatsRepository chat pages', () => {
     expect(repository.queryActivitiesChatPage('group-a', pageRequest({})).items).toEqual([]);
   });
 
-  it('opens one eventless conversation for saved contacts and limits member invitations to that list', () => {
+  it('deletes only the owner’s contact and rejects stale approval after leaving', () => {
+    seedUser(user('contact-a'));
+    seedUser(user('contact-b'));
+    const access = TestBed.inject(WorkspaceContactsRepository);
+    access.replaceContactRecordsForUser('contact-a', LocalContactsMapper.toStoredContacts([{ id: 'entry-b', userId: 'contact-b' }]));
+    access.replaceContactRecordsForUser('contact-b', LocalContactsMapper.toStoredContacts([{ id: 'entry-a', userId: 'contact-a' }]));
+    const pending = access.changeChatAccess('contact-a', 'contact-b', 'request');
+    access.changeChatAccess('contact-b', 'contact-a', 'approve', pending.version);
+    const room = repository.ensureContactChat('contact-a', 'contact-b');
+
+    expect(access.deleteContactRecord('contact-a', 'entry-b')).toEqual([]);
+    expect(access.queryContactRecordsByUser('contact-b')[0].userId).toBe('contact-a');
+    expect(access.isChatApproved('contact-a', 'contact-b')).toBe(true);
+    expect(repository.ensureContactChat('contact-a', 'contact-b').id).toBe(room.id);
+
+    repository.leaveChat('contact-b', room.id);
+    expect(() => access.changeChatAccess('contact-b', 'contact-a', 'approve', pending.version)).toThrow();
+    expect(repository.queryChatItemById('contact-b', room.id)).toBeNull();
+    expect(repository.queryChatItemById('contact-a', room.id)?.id).toBe(room.id);
+  });
+
+  it('keeps a second approved direct chat separate when adding its peer to a conversation', () => {
     for (const id of ['contact-a', 'contact-b', 'contact-c', 'contact-d', 'outsider']) seedUser(user(id));
     const contacts = ['contact-b', 'contact-c', 'contact-d'].map(id => ({ userId: id } as StoredContact));
     memoryDb.write(state => ({ ...state, [CONTACTS_TABLE_NAME]: {
@@ -64,23 +165,39 @@ describe('WorkspaceChatsRepository chat pages', () => {
     expect(direct.eventId).toBeUndefined();
     expect(repository.queryChatItemById('contact-b', direct.id)?.memberIds).toEqual(['contact-a', 'contact-b']);
     expect(repository.ensureContactChat('contact-a', 'contact-b').id).toBe(direct.id);
-    expect(() => repository.addContactChatMembers('contact-a', direct.id, ['outsider'])).toThrow();
-    expect(repository.queryChatItemById('outsider', direct.id)).toBeNull();
-    expect(() => repository.addContactChatMembers('contact-a', direct.id, ['contact-c'])).toThrowError(/approval/);
     const invitationConsent = access.changeChatAccess('contact-a', 'contact-c', 'request');
-    expect(() => repository.addContactChatMembers('contact-a', direct.id, ['contact-c'])).toThrowError(/approval/);
-    expect(repository.queryChatItemById('contact-c', direct.id)).toBeNull();
-    expect(repository.queryChatItemById('contact-a', direct.id)?.memberIds).toEqual(['contact-a', 'contact-b']);
     access.changeChatAccess('contact-c', 'contact-a', 'approve', invitationConsent.version);
-    expect(() => repository.addContactChatMembers('contact-a', direct.id, ['contact-c', 'contact-d'])).toThrowError(/approval/);
+    const requested = repository.addContactChatMembers('contact-a', direct.id, ['contact-c', 'outsider']);
+    expect(requested.memberIds).toEqual(['contact-a', 'contact-b']);
+    expect(requested.pendingMemberIds).toEqual(['contact-c','outsider']);
+    expect(repository.queryChatItemById('outsider', direct.id)).toBeNull();
     expect(repository.queryChatItemById('contact-c', direct.id)).toBeNull();
-    expect(repository.queryChatItemById('contact-d', direct.id)).toBeNull();
-    expect(repository.queryChatItemById('contact-a', direct.id)?.memberIds).toEqual(['contact-a', 'contact-b']);
-    const updated = repository.addContactChatMembers('contact-a', direct.id, ['contact-c']);
+    repository.addContactChatMembers('contact-b',direct.id,['outsider']);
+    const pending = access.queryChatAccess('outsider').filter(row=>row.groupChatId===direct.id);
+    expect(pending).toHaveLength(1);
+    const invite = access.queryChatAccess('contact-c').find(row => row.groupChatId === direct.id)!;
+    access.changeChatAccess('contact-c','contact-a','approve',invite.version,{ groupChatId:direct.id });
+    const updated = repository.queryChatItemById('contact-a',direct.id)!;
+    expect(updated.contactGroup).toBe(true);
+    expect(updated.pendingMemberIds).toEqual(['outsider']);
     expect(updated.memberIds).toEqual(['contact-a', 'contact-b', 'contact-c']);
     expect(repository.queryChatItemById('contact-c', direct.id)?.memberIds).toEqual(updated.memberIds);
     const page = repository.queryActivitiesChatPage('contact-a', pageRequest({ filters: {chatContextFilter: 'contacts'} }));
-    expect(page.items.map(item => item.id)).toEqual([direct.id]);
+    expect(page.items).toHaveLength(2);
+    expect(page.items.find(item => item.id === direct.id)?.memberIds).toEqual(updated.memberIds);
+    const second = page.items.find(item => item.id !== direct.id)!;
+    expect(second.memberIds).toEqual(['contact-a', 'contact-c']);
+    expect(repository.ensureContactChat('contact-c', 'contact-a').id).toBe(second.id);
+    expect(repository.queryChatItemById('contact-b', second.id)).toBeNull();
+    const created = memoryDb.read()[CHATS_TABLE_NAME].byId['contact-a:' + direct.id];
+    repository.addContactChatMembers('contact-c', direct.id, ['contact-d']);
+    const last = access.queryChatAccess('contact-d').find(row => row.groupChatId === direct.id)!;
+    access.changeChatAccess('contact-d', 'contact-c', 'approve', last.version, { groupChatId: direct.id });
+    const copy = memoryDb.read()[CHATS_TABLE_NAME].byId['contact-d:' + direct.id];
+    expect(copy).toMatchObject({
+      createdBy: 'contact-a', createdAtIso: request.requestedAtIso, groupCreatedBy: 'contact-a',
+      groupCreatedAtIso: created.groupCreatedAtIso, invitedByUserId: 'contact-c', invitedAtIso: last.requestedAtIso
+    });
   });
 
   it('sends one persisted share to both contact members and deletes the old message in both copies', () => {
@@ -118,6 +235,8 @@ describe('WorkspaceChatsRepository chat pages', () => {
     const invitationConsent = access.changeChatAccess('share-a', 'share-c', 'request');
     access.changeChatAccess('share-c', 'share-a', 'approve', invitationConsent.version);
     repository.addContactChatMembers('share-a', direct.id, ['share-c']);
+    const invite = access.queryChatAccess('share-c').find(row => row.groupChatId === direct.id)!;
+    access.changeChatAccess('share-c','share-a','approve',invite.version,{ groupChatId:direct.id });
     const invited = repository.queryChatItemById('share-c', direct.id)!;
     expect(invited.unread).toBe(0);
     expect(repository.queryChatMessagesPage(invited, pageRequest({})).items[0].deletedAtIso).toBe(deleted.deletedAtIso);
@@ -193,6 +312,24 @@ describe('WorkspaceChatsRepository chat pages', () => {
     expect(firstPage.total).toBe(5);
     expect(firstPage.items.map(item => item.id)).toEqual(['chat-general', 'chat-service']);
     expect(secondPage.items.map(item => item.id)).toEqual(['chat-group', 'chat-sub-event']);
+  });
+
+  it('keeps hidden channels out of Lite All before counting and paging the SmartList', () => {
+    const types: NonNullable<ChatThreadRecord['channelType']>[] = [
+      'mainEvent', 'contact', 'groupSubEvent', 'appSupport', 'serviceEvent', 'optionalSubEvent',
+      'supportCase', 'groupSupport', 'campaign', 'case', 'general'
+    ];
+    seedChats(types.map((type, i) => chat(type, 'user-1', type, new Date(2026, 0, i + 1).toISOString())));
+    const all = pageRequest({ pageSize: 2, filters: { chatContextFilter: ['contacts', 'appSupport'] } });
+    const first = repository.queryActivitiesChatPage('user-1', all);
+    expect(first.total).toBe(3);
+    expect(first.items.map(item => item.id)).toEqual(['supportCase', 'appSupport']);
+    expect(first.nextCursor).toBeTruthy();
+    const last = repository.queryActivitiesChatPage('user-1', { ...all, page: 1, cursor: first.nextCursor! });
+    expect(last.total).toBe(3);
+    expect(last.items.map(item => item.id)).toEqual(['contact']);
+    expect(last.nextCursor).toBeNull();
+    expect(repository.queryActivitiesChatPage('user-1', pageRequest({})).total).toBe(types.length);
   });
 
   it('filters the IndexedDB chat page by service category only', () => {
@@ -310,10 +447,37 @@ describe('WorkspaceChatsRepository chat pages', () => {
     expect(publishedOwner.activities.chat?.event).toBe(originalEventChats);
   });
 
+  it('adds an invitee to the event chat only after acceptance, even when the channel already exists', () => {
+    seedUser(user('host'));
+    seedUser(user('guest'));
+    const event = {
+      id: 'chat-invitation', title: 'Invitation', adminIds: ['host'],
+      acceptedMemberUserIds: ['host'], pendingMemberUserIds: ['guest']
+    } as ActivityEventRecord;
+    const chatId = 'c-context-main-chat-invitation';
+    const members = () => repository.queryChatMembersPage(repository.queryChatItemById('host', chatId)!, { page: 0, pageSize: 10 }).items.map(row => row.userId);
+
+    repository.syncPublishedMainEventChat(event);
+    expect(repository.queryChatItemById('guest', chatId)).toBeNull();
+    expect(members()).toEqual(['host']);
+
+    repository.syncPublishedMainEventChat({ ...event, acceptedMemberUserIds: ['host', 'guest'], pendingMemberUserIds: [] });
+    expect(repository.queryChatItemById('guest', chatId)?.memberIds).toEqual(['guest', 'host']);
+    expect(members()).toEqual(['guest', 'host']);
+    repository.setPersonalBlock('guest', 'host', true);
+    expect(members()).toEqual(['host']);
+    const guest = repository.queryChatItemById('guest', chatId)!;
+    expect(guest.title).toBe('Invitation');
+    expect(repository.queryChatMembersPage(guest, { page: 0, pageSize: 1 }))
+      .toMatchObject({ total: 1, nextCursor: null, items: [{ userId: 'guest' }] });
+    repository.setPersonalBlock('guest', 'host', false);
+    expect(members()).toEqual(['guest', 'host']);
+  });
+
   it('appends one event system message to every owner copy and updates stored attention counters once', () => {
     const eventId = 'event-member-approval-chat-test';
     const casey = user('casey');
-    const riley = user('riley');
+    const riley = { ...user('riley'), name: 'Riley' };
     seedUser(casey);
     seedUser(riley);
     repository.syncPublishedMainEventChat({
@@ -326,13 +490,15 @@ describe('WorkspaceChatsRepository chat pages', () => {
     const sentAtIso = '2026-08-14T13:31:15.045Z';
     expect(repository.appendEventSystemMessage(
       eventId,
-      'Riley joined the event.',
+      'riley',
+      'joined the event.',
       'member-joined',
       sentAtIso
     )).toBe(2);
     expect(repository.appendEventSystemMessage(
       eventId,
-      'Riley joined the event.',
+      'riley',
+      'joined the event.',
       'member-joined',
       sentAtIso
     )).toBe(0);
@@ -350,6 +516,159 @@ describe('WorkspaceChatsRepository chat pages', () => {
       expect(storedUser.activities.chat?.event).toBe((user(userId).activities.chat?.event ?? 0) + 1);
       expect(repository.queryChatMessagesPage(chatRecord!, pageRequest({ pageSize: 10 })).total).toBe(1);
     }
+  });
+
+  it('shows names on active membership notices and hides them from a blocked peer after departure', () => {
+    for (const id of ['alex', 'bea', 'chris']) seedUser({ ...user(id), name: id });
+    const id = 'notice-check';
+    const sync = (members: string[]) => repository.syncPublishedMainEventChat({
+      id, title: 'Event', acceptedMemberUserIds: members, adminIds: ['chris']
+    } as ActivityEventRecord);
+    sync(['alex', 'bea', 'chris']);
+    repository.appendEventSystemMessage(id, 'alex', 'joined the event.', 'member-joined', '2026-08-14T13:31:15.045Z');
+    repository.setPersonalBlock('bea', 'alex', true);
+    const room = (viewer: string) => repository.queryChatItemById(viewer, 'c-context-main-' + id)!;
+    const history = (viewer: string) => repository.queryChatMessagesPage(room(viewer), pageRequest({})).items;
+    expect(room('bea').lastMessage).toBe('alex joined the event.');
+    const notice = history('bea')[0];
+    expect(notice.text).toBe('alex joined the event.');
+    repository.appendChatMessage(room('chris'), {
+      id: 'welcome', sender: 'chris', senderAvatar: { id: 'chris', initials: 'C', gender: 'man' },
+      mine: true, text: 'Welcome', time: '13:32', sentAtIso: '2026-08-14T13:32:00.000Z', readBy: [],
+      replyTo: { id: notice.id, sender: 'System', text: notice.text }
+    });
+    sync(['bea', 'chris']);
+    repository.appendEventSystemMessage(id, 'alex', 'left the event.', 'member-left', '2026-08-14T13:33:00.000Z');
+    for (const [viewer, subject] of [['bea', 'A member'], ['chris', 'alex']]) {
+      expect(room(viewer).lastMessage).toBe(subject + ' left the event.');
+      const rows = history(viewer);
+      expect(rows.find(row => row.id === notice.id)?.text).toBe(subject + ' joined the event.');
+      expect(rows.find(row => row.id === 'welcome')?.replyTo?.text).toBe(subject + ' joined the event.');
+    }
+  });
+
+  it('keeps an old membership action readable without the embedded name in archived messages and quotes', () => {
+    for (const id of ['alex', 'bea']) seedUser(user(id));
+    const eventId = 'legacy';
+    const at = '2026-03-10T12:00:00Z';
+    const body = 'Alex Morgan joined the event.';
+    const room = chat('room', 'bea', 'mainEvent', at, { ownerId: eventId, memberIds: ['alex', 'bea'] });
+    seedChats([room]);
+    repository.appendEventSystemMessage(eventId, '', body, 'member-joined', at);
+    const notice = repository.queryChatMessagesPage(room, pageRequest({})).items[0];
+    expect(notice.text).toBe(body);
+    repository.appendChatMessage(room, {
+      id: 'welcome', sender: 'bea', senderAvatar: { id: 'bea', initials: 'B', gender: 'woman' },
+      mine: true, text: 'Welcome', time: '12:01', sentAtIso: '2026-03-10T12:01:00Z', readBy: [],
+      replyTo: { id: notice.id, sender: 'System', text: body }
+    });
+    repository.syncExistingEventChat({ id: eventId, acceptedMemberUserIds: ['alex'], adminIds: ['alex'] } as ActivityEventRecord);
+    const archived = repository.queryChatItemById('bea', room.id, true)!;
+    expect(archived.archivedAtIso).toBeTruthy();
+    const rows = repository.queryChatMessagesPage(archived, pageRequest({})).items;
+    expect(rows.find(row => row.id === notice.id)?.text).toBe('A member joined the event.');
+    expect(rows.find(row => row.id === 'welcome')?.replyTo?.text).toBe('A member joined the event.');
+  });
+
+  it('joins only the accepted child room once and starts with no unread messages', () => {
+    const now = '2026-03-10T12:00:00Z';
+    seedChats(['stage', 'other'].map(id => chat(id, 'peer', 'optionalSubEvent', now,
+      { ownerId: id, memberIds: ['peer'], unread: 4, lastMessage: 'Welcome' })));
+    for (let i = 0; i < 2; i++) {
+      repository.joinActivityRooms([{ ownerType: 'subEvent', ownerId: 'stage' }], 'me');
+    }
+    expect(memoryDb.read()[CHATS_TABLE_NAME].ids).toHaveLength(3);
+    expect(repository.queryChatItemById('me', 'stage')).toMatchObject({
+      lastMessage: 'Welcome', unread: 0, memberIds: ['peer', 'me']
+    });
+    expect(repository.queryChatItemById('peer', 'stage')?.memberIds).toEqual(['peer', 'me']);
+    expect(repository.queryChatItemById('me', 'other')).toBeNull();
+  });
+
+  it('leaves a child room once without changing the parent chat', () => {
+    for (const id of ['me', 'peer']) seedUser(user(id));
+    const owners = ['me', 'peer'];
+    const now = '2026-03-10T12:00:00Z';
+    seedChats(owners.flatMap(id => [
+      chat('parent', id, 'mainEvent', now, { ownerId: 'event', memberIds: owners }),
+      chat('child', id, 'groupSubEvent', now, { ownerId: 'stage', memberIds: owners, unread: 2 })
+    ]));
+    const before = memoryDb.read()[CHATS_TABLE_NAME].byId['me:parent'];
+    const leave = () => repository.leaveActivityRoom({ ownerType: 'group', ownerId: 'stage' }, 'me', now);
+    leave();
+    const archived = memoryDb.read()[CHATS_TABLE_NAME].byId['me:child'];
+    expect(archived).toMatchObject({ archivedAtIso: now, unread: 0 });
+    expect(repository.queryChatItemById('peer', 'child')?.memberIds).toEqual(['peer']);
+    expect(repository.queryChatItemById('me', 'child')).toBeNull();
+    leave();
+    expect(memoryDb.read()[CHATS_TABLE_NAME].byId['me:child']).toEqual(archived);
+    expect(memoryDb.read()[CHATS_TABLE_NAME].byId['me:parent']).toEqual(before);
+    repository.joinActivityRooms([{ ownerType: 'group', ownerId: 'stage' }], 'me');
+    expect(repository.queryChatItemById('me', 'child')?.memberIds).toEqual(['peer', 'me']);
+    expect(repository.queryChatItemById('peer', 'child')?.memberIds).toEqual(['peer', 'me']);
+    expect(memoryDb.read()[CHATS_TABLE_NAME].byId['me:parent']).toEqual(before);
+  });
+
+  it('keeps the original room ID when the linked event has a different ID', () => {
+    const owners = ['host', 'guest'];
+    const room = 'stored-room';
+    const id = 'event-1';
+    seedChats(owners.map(owner => chat(room, owner, 'mainEvent', '2026-03-10T12:00:00Z',
+      { ownerId: id, eventId: id, memberIds: owners })));
+    const event = { id, title: 'Event', acceptedMemberUserIds: ['host'], adminIds: ['host'] } as ActivityEventRecord;
+    repository.syncExistingEventChat(event);
+    expect(repository.queryChatItemById('guest', room)).toBeNull();
+    expect(repository.queryChatItemById('host', room)?.memberIds).toEqual(['host']);
+    repository.syncPublishedMainEventChat({ ...event, acceptedMemberUserIds: owners });
+    expect(repository.queryChatItemById('guest', room)?.memberIds).toContain('host');
+    expect(memoryDb.read()[CHATS_TABLE_NAME].ids).toHaveLength(2);
+  });
+
+  it('leaves an event without a chat unchanged when the roster shrinks', () => {
+    repository.syncExistingEventChat({
+      id: 'no-chat', title: 'No chat', adminIds: ['host'], acceptedMemberUserIds: ['host']
+    } as ActivityEventRecord);
+    expect(repository.queryChatItemById('host', 'c-context-main-no-chat')).toBeNull();
+  });
+
+  it('freezes the departing owner copy until acceptance and restores missed history on rejoin', () => {
+    for (const id of ['host', 'guest']) seedUser(user(id));
+    const id = 'archive-check';
+    const chatId = 'c-context-main-' + id;
+    const event = (accepted: boolean) => ({
+      id, title: 'Event', acceptedMemberUserIds: accepted ? ['guest'] : [], adminIds: ['host'],
+      pendingMemberUserIds: accepted ? [] : ['guest']
+    } as ActivityEventRecord);
+    const sync = (accepted: boolean) => repository.syncPublishedMainEventChat(event(accepted), 'guest');
+    const stored = () => Object.values(memoryDb.read()[CHATS_TABLE_NAME].byId)
+      .filter(row => row.id === chatId && row.ownerUserId === 'guest');
+    const unread = () => memoryDb.read()[USERS_TABLE_NAME].byId['guest'].activities.chats ?? 0;
+    const initial = unread();
+    expect(sync(true)).toBe(true);
+    repository.appendEventSystemMessage(id, 'guest', 'joined the event.', 'member-joined', '2026-08-14T13:31:00.000Z');
+    const original = repository.queryChatItemById('guest', chatId)!;
+    expect(unread()).toBe(initial + 1);
+    repository.syncExistingEventChat(event(false));
+    const frozen = stored()[0];
+    expect(frozen).toMatchObject({ archivedAtIso: expect.any(String), unread: 0, lastMessage: 'joined the event.' });
+    expect(repository.queryChatItemById('guest', chatId)).toBeNull();
+    expect(repository.queryChatItemById('host', chatId)?.memberIds).toEqual(['host']);
+    expect(repository.appendEventSystemMessage(id, 'guest', 'left the event.', 'member-left', '2026-08-14T13:32:00.000Z')).toBe(1);
+    expect(sync(false)).toBe(false);
+    expect(repository.queryChatMessagesPage(original, pageRequest({})).items).toHaveLength(0);
+    const history = repository.queryChatItemById('guest', chatId, true)!;
+    expect(repository.queryChatMessagesPage(history, pageRequest({})).items).toHaveLength(1);
+    expect(repository.updateChatMessage(history, 'message', { text: 'Invalid' })).toBeNull();
+    expect(repository.updateEventChatOwnerStatus(id, 'DR')).toBe(1);
+    expect(stored()).toEqual([frozen]);
+    expect(unread()).toBe(initial);
+    expect(sync(true)).toBe(true);
+    expect(sync(true)).toBe(false);
+    expect(stored()).toHaveLength(1);
+    const restored = repository.queryChatItemById('guest', chatId)!;
+    expect(restored.lastMessage).toContain('left the event.');
+    expect(repository.queryChatMessagesPage(restored, pageRequest({})).items).toHaveLength(2);
+    expect(unread()).toBe(initial);
   });
 
   it('updates every physical chat copy for an event without replacing chat identity or content', () => {

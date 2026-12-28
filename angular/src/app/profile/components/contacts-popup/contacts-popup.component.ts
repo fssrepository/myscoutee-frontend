@@ -118,7 +118,6 @@ export class ContactsPopupComponent implements OnDestroy {
   protected readonly contactSmartListQuery = computed<Partial<ListQuery<ContactListFilters>>>(() => ({
     filters: {
       search: this.searchText(),
-      requestsOnly: this.chatAccess.requestsOnly(),
       refreshToken: this.manualRefreshRevision()
     }
   }));
@@ -204,8 +203,8 @@ export class ContactsPopupComponent implements OnDestroy {
   protected readonly contactSmartListConfig = computed<SmartListConfig<ContactListItem, ContactListFilters>>(() => ({
     pageSize: 10,
     defaultView: 'list',
-    emptyLabel: this.chatAccess.requestsOnly() ? 'contact.chat.requests.empty' : 'contacts.empty.title',
-    emptyDescription: this.chatAccess.requestsOnly() ? '' : 'contacts.empty.description',
+    emptyLabel: 'contacts.empty.title',
+    emptyDescription: 'contacts.empty.description',
     emptyStickyLabel: 'contacts.empty.sticky.label',
     headerProgress: {
       enabled: true,
@@ -220,27 +219,9 @@ export class ContactsPopupComponent implements OnDestroy {
       'contacts-scroll-list': true
     },
     trackBy: (_index, contact) => contact.id,
-    groupBy: contact => this.chatAccess.requestsOnly() ? this.i18n.translate('contact.chat.requests') : contact.groupLabel,
+    groupBy: contact => contact.groupLabel,
     onDelete: (contact: ContactListItem, event?: Event) => { if (contact.saved !== false) this.confirmDelete(contact, event); }
   }));
-
-  protected readonly bucketMenuItems = computed<AppMenuItem[]>(() => [
-    { id: 'contacts', label: 'contacts', icon: 'contacts', palette: 'sky', surface: 'tinted',
-      active: !this.chatAccess.requestsOnly(), counter: this.chatAccess.contactCount() },
-    { id: 'requests', label: 'contact.chat.requests', icon: 'mark_chat_unread', palette: 'orange', surface: 'tinted',
-      active: this.chatAccess.requestsOnly(), counter: this.chatAccess.pendingCount(), counterTone: 'alert' }
-  ]);
-
-  protected readonly bucketMenuTrigger = computed<AppMenuTrigger>(() => ({
-    label: this.chatAccess.requestsOnly() ? 'contact.chat.requests' : 'contacts',
-    icon: this.chatAccess.requestsOnly() ? 'mark_chat_unread' : 'contacts',
-    palette: this.chatAccess.requestsOnly() ? 'orange' : 'sky', layout: 'pill', collapsible: false,
-    counter: this.chatAccess.pendingCount()
-  }));
-
-  protected selectBucket(event: AppMenuItemSelectEvent): void {
-    this.chatAccess.requestsOnly.set(event.id === 'requests');
-  }
 
   protected readonly contactsPopupModel = computed<PopupModel<ContactsMenuContext>>(() => {
     return {
@@ -451,7 +432,7 @@ export class ContactsPopupComponent implements OnDestroy {
       confirmLabel: `contact.chat.${action}`, cancelLabel: 'cancel',
       confirmPalette: action === 'approve' ? 'green' : 'red',
       failureMessage: 'contact.chat.error',
-      onConfirm: () => this.chatAccess.change(contact.chatAccess, contact.userId, action) });
+      onConfirm: async () => { await this.chatAccess.change(contact.chatAccess, contact.userId, action); } });
   }
 
   private reconcileContactRows(): void {
@@ -461,14 +442,12 @@ export class ContactsPopupComponent implements OnDestroy {
     this.contactsSmartList.replaceVisibleItems(rows.slice(0, loaded), { total: rows.length });
   }
 
-  private filteredContacts(searchValue = this.searchText(), requestsOnly = this.chatAccess.requestsOnly()): ContactListItem[] {
+  private filteredContacts(searchValue = this.searchText()): ContactListItem[] {
     const search = ActivityUtils.normalizeText(searchValue);
     return this.contactListItems()
       .filter(contact => !search || contact.searchText.includes(search))
-      .filter(contact => requestsOnly ? (contact.chatAccess?.status === 'pending' && contact.chatAccess.requestedBy !== this.activeUserId()) : contact.saved !== false)
-      .sort((a, b) => requestsOnly
-        ? (b.chatAccess!.requestedAtIso.localeCompare(a.chatAccess!.requestedAtIso) || a.id.localeCompare(b.id))
-        : this.compareContacts(a, b));
+      .filter(contact => contact.saved !== false)
+      .sort((a, b) => this.compareContacts(a, b));
   }
 
   protected viewContactProfile(contact: ContactListItem, event?: Event): void {
@@ -704,7 +683,7 @@ export class ContactsPopupComponent implements OnDestroy {
     this.activityInviteStore.openActivityInvitePopup({
       ownerId: activeUserId,
       ownerType: 'asset',
-      title: 'create.contact',
+      headerTitle: 'create.contact',
       onApply: async selectedCandidates => {
         await this.addContacts(selectedCandidates);
       }
@@ -715,7 +694,7 @@ export class ContactsPopupComponent implements OnDestroy {
     query: ListQuery<ContactListFilters>
   ): Promise<PageResult<ContactListItem>> {
     await this.ensureContactsLoadedForActiveUser();
-    const contacts = this.filteredContacts(query.filters?.search ?? '', query.filters?.requestsOnly ?? false);
+    const contacts = this.filteredContacts(query.filters?.search ?? '');
     const pageSize = Math.max(1, Number(query.pageSize) || 24);
     const startIndex = Math.max(0, Number(query.page) || 0) * pageSize;
     return {
@@ -727,8 +706,9 @@ export class ContactsPopupComponent implements OnDestroy {
   private contactListItems(): ContactListItem[] {
     const byUser = new Map(this.contactsRef().map(contact => [contact.userId || contact.id, this.toListItem(contact)]));
     for (const access of this.chatAccess.records()) {
-      const item = byUser.get(access.contact.userId) ?? { ...this.toListItem(access.contact), saved: false };
-      byUser.set(access.contact.userId, { ...item, chatAccess: access });
+      if (access.groupChatId) continue;
+      const item = byUser.get(access.contact.userId);
+      if (item) byUser.set(access.contact.userId, { ...item, chatAccess: access });
     }
     return [...byUser.values()];
   }

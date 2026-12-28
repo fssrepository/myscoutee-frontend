@@ -51,9 +51,19 @@ export class LocalFeedbackService extends LocalRouteDelayService implements IFee
   private rows():FeedbackEvaluation[] {return this.evaluations.rows();}
   private async evaluationWindow(userId: string, bucket: FeedbackBucket, offset: number, size: number) {
     const actor = await this.actor(userId);
-    const rows = this.rows().filter(row => bucket === 'received'
-      ? row.providerAccountId === actor && row.status === 'feedbacked'
-      : row.viewerAccountId === actor && row.status === bucket)
+    const stored = this.users.queryUserById(actor)?.menuCounters ?? {};
+    const counts = Object.fromEntries(['pending', 'feedbacked', 'removed', 'received']
+      .map(key => [key, stored[`feedbackEvaluation_${key}`] ?? 0]));
+    const rows = this.rows().filter(row => {
+      const own = row.viewerAccountId === actor;
+      if (!own && (row.providerAccountId !== actor || row.status !== 'feedbacked')) return false;
+      const key = own ? row.status : 'received';
+      if (this.access.isHiddenPeer(actor, own ? row.providerAccountId : row.viewerAccountId)) {
+        counts[key] = Math.max(0, counts[key] - 1);
+        return false;
+      }
+      return key === bucket;
+    })
       .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso) || a.id.localeCompare(b.id));
     const items = rows.slice(offset, offset + size).map(feedback => {
       const offering = feedback.serviceId ? this.offerings.find(feedback.serviceId) : null;
@@ -67,16 +77,13 @@ export class LocalFeedbackService extends LocalRouteDelayService implements IFee
         serviceImageUrl: visible ? offering.imageUrls[0] ?? null : null
       };
     });
-    const stored = this.users.queryUserById(actor)?.menuCounters ?? {};
-    const counts = Object.fromEntries(['pending', 'feedbacked', 'removed', 'received']
-      .map(key => [key, stored[`feedbackEvaluation_${key}`] ?? 0]));
     return { items, total: counts[bucket], counts };
   }
   async action(id:string,command:FeedbackCommand):Promise<void> {
     const [, response] = await Promise.all([
       this.waitForRouteDelay('/feedback'),
       (async (): Promise<void> => {
-        const actor=await this.actor(command.userId),row=this.rows().find(r=>r.id===id&&r.viewerAccountId===actor);if(!row)throw new Error('Feedback not found');
+        const actor=await this.actor(command.userId),row=this.rows().find(r=>r.id===id&&r.viewerAccountId===actor);if(!row || this.access.isHiddenPeer(actor, row.providerAccountId))throw new Error('Feedback not found');
             let next:FeedbackEvaluation;
             if(command.action==='submit'&&row.status==='pending') {
               const criteria=command.criteria??{},keys=SERVICE_RATING_CRITERIA.criteria.map(c=>c.id),comment=command.comment??'';
@@ -97,7 +104,10 @@ export class LocalFeedbackService extends LocalRouteDelayService implements IFee
     const [, response] = await Promise.all([
       this.waitForRouteDelay('/feedback', signal),
       (async () => {
-        await this.actor(userId,signal);const rows=this.rows().filter(r=>r.providerAccountId===provider&&r.status==='feedbacked');
+        const actor = await this.actor(userId,signal);
+        if (this.access.isHiddenPeer(actor, provider)) throw new Error('Feedback not found');
+        const rows = this.rows().filter(r => r.providerAccountId === provider && r.status === 'feedbacked'
+          && !this.access.isHiddenPeer(actor, r.viewerAccountId));
             return {count:rows.length,average:rows.length?rows.reduce((n,r)=>n+(r.average??0),0)/rows.length:0,
               criteria:Object.fromEntries(SERVICE_RATING_CRITERIA.criteria.map(c=>[c.id,rows.length?rows.reduce((n,r)=>n+r.criteria[c.id],0)/rows.length:0]))};
       })()
@@ -151,7 +161,7 @@ async loadPage(query: FeedbackPageQueryDto): Promise<FeedbackPageResultDto> {
           .filter(event => !query.campaignId || event.campaignId === query.campaignId);
         const events = LocalActivityEventsMapper.toDtoList(records);
         const organizerEvents = LocalActivityEventsMapper.toDtoList(organizerRecords);
-        const users = this.usersRepository.queryAllUsers();
+        const users = this.usersRepository.queryVisibleUsers(normalizedUserId);
         const activeUserRecord = this.usersRepository.queryUserById(normalizedUserId);
         const activeUser = activeUserRecord ? WorkspaceUsersMapper.toDto(activeUserRecord) : users[0] ?? null;
         if (!activeUser) {
@@ -226,7 +236,7 @@ async readDetail(query: FeedbackQueryDto): Promise<FeedbackDetailDto> {
 
     const records = this.eventsRepository.queryFeedbackCandidateItemsByUser(normalizedUserId);
     const events = LocalActivityEventsMapper.toDtoList(records);
-    const users = this.usersRepository.queryAllUsers();
+    const users = this.usersRepository.queryVisibleUsers(normalizedUserId);
     const activeUserRecord = this.usersRepository.queryUserById(normalizedUserId);
     const activeUser = activeUserRecord ? WorkspaceUsersMapper.toDto(activeUserRecord) : users[0] ?? null;
     if (!activeUser) {
@@ -252,13 +262,11 @@ async submit(userId: string, request: FeedbackDetailDto): Promise<FeedbackDetail
     return this.withRouteDelay('/feedback', async (): Promise<FeedbackDetailDto> => {
       const event = this.eventsRepository.queryEventRecordById(userId, request.eventId);
       const allowed = await this.readDetail({ userId, eventId: request.eventId });
-      if (event?.mode === 'Mingle') {
-        const cards = new Map(allowed.cards.map(card => [card.id, card]));
-        if (request.cards.some(card => {
-          const target = cards.get(card.id);
-          return !target || target.kind !== card.kind || target.targetUserId !== card.targetUserId;
-        })) throw new Error('Invalid feedback target for this event.');
-      }
+      const cards = new Map(allowed.cards.map(card => [card.id, card]));
+      if (request.cards.some(card => {
+        const target = cards.get(card.id);
+        return !target || target.kind !== card.kind || target.targetUserId !== card.targetUserId;
+      })) throw new Error('Invalid feedback target for this event.');
       const previous = this.feedbackRepository.queryFeedbackStates(userId)
         .find(item => item.eventId === request.eventId.trim());
       this.feedbackRepository.submitFeedback(userId, request);

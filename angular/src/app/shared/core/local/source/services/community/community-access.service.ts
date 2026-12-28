@@ -9,6 +9,10 @@ export class LocalCommunityAccessService {
   private readonly groups = inject(LocalCommunityGroupsRepository);
   private readonly members = inject(LocalActivityMembersRepository);
   private readonly users = inject(WorkspaceUsersRepository);
+  profileId(account: string): string { return `group:${COMMUNITY_BASE_GROUP_ID}:${account}`; }
+  isHiddenPeer(actor: string, account: string): boolean {
+    return this.users.isHiddenPeer(this.profileId(actor), this.profileId(account));
+  }
   actor(profileId: string): string {
     const profile = this.users.queryUserById(profileId); if (!profile) throw new Error('Forbidden');
     const account = profile.accountUserId ?? profile.id;
@@ -16,7 +20,7 @@ export class LocalCommunityAccessService {
   }
   requireBaseMember(account: string): void {
     if (!this.member(COMMUNITY_BASE_GROUP_ID, account)
-      || !this.users.queryUserById(`group:${COMMUNITY_BASE_GROUP_ID}:${account}`)) throw new Error('Forbidden');
+      || !this.users.queryUserById(this.profileId(account))) throw new Error('Forbidden');
   }
   group(id: string) {
     const group = this.groups.find(id);

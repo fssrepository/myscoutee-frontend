@@ -1,5 +1,6 @@
 import { UiDateUtils, type SingleRowData, type UiListConverter } from '@fssrepository/myscoutee-components';
 import type { ChatChannelType, ChatDTO, SupportCaseStatus } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
+import { chatMemberOwnerType } from '../../../core/contracts/chat/event-chat.interface';
 import {
   ActivityChatSingleRowConverter,
   type ActivityChatSingleRowConverterOptions
@@ -58,7 +59,7 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
       icon: systemSender && !systemAvatarUrl ? 'auto_awesome' : null,
       memberCount: showSupportControls ? 0 : row.memberCount,
       toneClass: this.toneClass(dto),
-      palette: channelType === 'case' ? 'gold' : null,
+      palette: channelType === 'case' ? 'gold' : row.palette,
       surfaceTone: showSupportControls
         ? this.supportCaseSurfaceTone(supportStatus)
         : this.chatSurfaceTone(dto),
@@ -80,7 +81,11 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
           : [],
       menuActions: showSupportControls
         ? this.supportCaseMenuActionIds(supportStatus)
-        : []
+        : dto.channelType === 'contact' && dto.memberIds.includes(options.activeUser.id)
+          ? ['inviteMembers', ...row.menuActions]
+          : ownerId && chatMemberOwnerType(dto.channelType) && dto.memberIds.includes(options.activeUser.id)
+            ? ['inviteMembers', ...(row.blockTarget ? ['blockUser'] : []), ...(dto.canLeave ? ['leaveResource'] : [])]
+            : row.menuActions
     };
   }
 

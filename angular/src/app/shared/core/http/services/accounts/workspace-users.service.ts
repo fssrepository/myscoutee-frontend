@@ -15,6 +15,7 @@ import type {
   UserService,
   UserSubmitActionResponseDto,
   InterfaceMode,
+  UserGameSettings,
   UserDto
 } from '../../../contracts/accounts/workspace-user.interface';
 import type { EventExploreFilterPreferences, UserGameFilterPreferencesDto } from '../../../contracts/common/activity.interface';
@@ -90,6 +91,7 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
       const result = this.cacheUserResponse({
         user: me,
         filterCount: Number.isFinite(me.filterCount) ? Math.max(0, Math.trunc(Number(me.filterCount))) : undefined,
+        gameSettings: me.gameSettings,
         filterPreferences: me.filterPreferences ?? null,
         counterOverrides: this.buildInitialMenuCounterOverrides(me, me.counterOverrides)
       }, previewSession?.kind === 'authenticated' ? previewSession.profile.id : undefined);
@@ -151,6 +153,7 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
         filterCount: Number.isFinite(response?.filterCount)
           ? Math.max(0, Math.trunc(Number(response?.filterCount)))
           : undefined,
+        gameSettings: response?.gameSettings,
         filterPreferences: response?.filterPreferences ?? null,
         counterOverrides: this.buildInitialMenuCounterOverrides(profileExt.profile, response?.counterOverrides ?? null)
       };
@@ -281,18 +284,21 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
       return;
     }
     try {
-      await this.routeDelay.withRequestTimeout(
-        WorkspaceHttpUsersService.USER_FILTER_PREFERENCES_ROUTE,
-        this.http
-          .post(`${this.apiBaseUrl}/auth/me/filter-preferences`, {
-            userId: normalizedUserId,
-            filterPreferences: preferences
-          })
-          .toPromise()
-      );
+      await this.savePreferences(normalizedUserId, { filterPreferences: preferences });
     } catch {
       // Keep UI state optimistic if backend endpoint is unavailable.
     }
+  }
+
+  saveGameSettings(id: string, gameSettings: UserGameSettings): Promise<void> {
+    return this.savePreferences(id, { gameSettings });
+  }
+
+  private async savePreferences(userId: string, patch: { gameSettings: UserGameSettings } | { filterPreferences: UserGameFilterPreferencesDto }): Promise<void> {
+    await this.routeDelay.withRequestTimeout(
+      WorkspaceHttpUsersService.USER_FILTER_PREFERENCES_ROUTE,
+      this.http.post<void>(`${this.apiBaseUrl}/auth/me/filter-preferences`, { userId, ...patch }).toPromise()
+    );
   }
 
   async saveInterfaceMode(id: string, interfaceMode: InterfaceMode): Promise<void> {
@@ -477,6 +483,7 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
         notifications: 0,
         paymentRefundsPending: 0,
         contactRequestsPending: 0,
+        blockedCount: 0,
         chat: {
           all: 0,
           event: 0,
@@ -543,6 +550,7 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
         overrides?.paymentRefundsPending,
         user.activities?.paymentRefundsPending
       ),
+      blockedCount: this.normalizeInitialCounterValue(overrides?.blockedCount, user.activities?.blockedCount),
       contactRequestsPending: this.normalizeInitialCounterValue(
         overrides?.contactRequestsPending,
         user.activities?.contactRequestsPending

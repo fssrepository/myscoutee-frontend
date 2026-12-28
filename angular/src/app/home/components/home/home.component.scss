@@ -1043,3 +1043,54 @@
   }
 
 }
+
+.game-settings {
+  --app-menu-row-width: 100%;
+  --app-menu-row-item-width: 100%;
+  --app-menu-row-item-justify: space-between;
+  --app-menu-action-shadow: 0 2px 6px var(--app-menu-shadow);
+  display: grid;
+  gap: 0.875rem;
+  padding: 0.875rem;
+
+  fieldset {
+    display: grid;
+    gap: 0.625rem;
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0.75rem;
+    border: 1px solid #d5e0ee;
+    border-radius: 1rem;
+    background: #f7faff;
+  }
+
+  .repeat-setting {
+    width: calc(100% - 1.25rem);
+    margin-inline-start: 1.25rem;
+    position: relative;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: -0.625rem auto 50% -0.875rem;
+      width: 0.625rem;
+      border: solid #8cb8a8;
+      border-width: 0 0 2px 2px;
+      border-bottom-left-radius: 0.5rem;
+    }
+  }
+
+  .game-hint {
+    margin: 0 0.25rem;
+    color: #435878;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+
+  legend {
+    padding: 0 0.375rem;
+    color: #435878;
+    font-size: 0.8125rem;
+    font-weight: 700;
+  }
+}

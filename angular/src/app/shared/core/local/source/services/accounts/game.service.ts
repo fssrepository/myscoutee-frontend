@@ -1,3 +1,4 @@
+import { personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { ActivityUtils } from '../../../../base/activity-utils';
 import { GroupWorkspaceContextService } from '../../../../base/services/groups/group-workspace-context.service';
 import { Injectable, inject } from '@angular/core';
@@ -32,7 +33,10 @@ export class LocalGameService extends LocalRouteDelayService implements UserGame
     const profile = this.usersRepository.queryUserById(userId);
     if (!profile) return [];
     const groupId = profile.workspaceGroupId ?? null;
-    return this.usersRepository.queryAllUsers().filter(user => this.usersRepository.queryUserById(user.id)?.workspaceGroupId == groupId);
+    return this.usersRepository.queryAllUsers().filter(user => {
+      const peer = this.usersRepository.queryUserById(user.id);
+      return peer && peer.workspaceGroupId == groupId && !personalBlockBetween(profile, peer);
+    });
   }
   private readonly activityMembersRepository = inject(LocalActivityMembersRepository);
   private readonly usersRepository = inject(WorkspaceUsersRepository);

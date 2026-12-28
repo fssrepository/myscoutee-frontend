@@ -162,11 +162,12 @@ export class LocalFeedbackMapper {
       }
       const eventLabel = this.feedbackWhenLabel(event);
       const host = this.feedbackHostUserForEvent(event, options.users, options.activeUser);
+      const hostId = host?.id ?? event.creatorUserId ?? '';
       const peerIds = options.minglePeersByEventId?.[event.id];
       const attendees = peerIds === undefined
-        ? this.feedbackAttendeesForEvent(event, host.id, options.users, options.activeUser.id)
-        : options.users.filter(user => user.id !== host.id && user.id !== options.activeUser.id && peerIds.includes(user.id));
-      cards.push({
+        ? this.feedbackAttendeesForEvent(event, hostId, options.users, options.activeUser.id)
+        : options.users.filter(user => user.id !== hostId && user.id !== options.activeUser.id && peerIds.includes(user.id));
+      if (host) cards.push({
         id: `feedback-event-${event.id}`,
         eventId: event.id,
         kind: 'event',
@@ -525,13 +526,10 @@ export class LocalFeedbackMapper {
     };
   }
 
-  private static feedbackHostUserForEvent(event: ActivityEventDTO, users: readonly UserDto[], activeUser: UserDto): UserDto {
+  private static feedbackHostUserForEvent(event: ActivityEventDTO, users: readonly UserDto[], activeUser: UserDto): UserDto | undefined {
     const creatorUserId = event.creatorUserId?.trim() ?? '';
     if (creatorUserId) {
-      const creator = users.find(user => user.id === creatorUserId);
-      if (creator) {
-        return creator;
-      }
+      return users.find(user => user.id === creatorUserId);
     }
     const candidates = users.filter(user => user.id !== activeUser.id);
     if (candidates.length === 0) {

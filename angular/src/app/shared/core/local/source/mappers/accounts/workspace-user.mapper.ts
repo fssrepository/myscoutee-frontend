@@ -44,6 +44,7 @@ export class WorkspaceUsersMapper {
 
   static cloneRecord(record: WorkspaceUserRecord): WorkspaceUserRecord {
     return { ...this.toRecord(this.toDto(record)), activeWorkspaceGroupId: record.activeWorkspaceGroupId, affiliateCode: record.affiliateCode,
+      blockedUserIds: record.blockedUserIds?.slice(),
       integrationTokens: structuredClone(record.integrationTokens),
       integrationAccess: record.integrationAccess ? structuredClone(record.integrationAccess) : undefined,
       externalInvites: record.externalInvites?.map(invite => ({...invite})),

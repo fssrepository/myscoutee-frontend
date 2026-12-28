@@ -79,6 +79,7 @@ export interface UserFeedbackCountersRecord {
 }
 
 export interface WorkspaceUserRecord extends Omit<SharedUserRecord, 'notificationDevices'> {
+  gameSettings?: import('../../../../contracts/accounts/workspace-user.interface').UserGameSettings;
   menuCounters?: Record<string, number>;
   activeWorkspaceGroupId?: string | null;
   workspaceGroupId?: string;
@@ -124,6 +125,7 @@ export interface WorkspaceUserRecord extends Omit<SharedUserRecord, 'notificatio
     notifications?: number;
     paymentRefundsPending?: number;
     contactRequestsPending?: number;
+    blockedCount?: number;
     chat?: UserChatCountersRecord;
     event?: UserEventCountersRecord;
     asset?: UserAssetCountersRecord;

@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 
+import { inviteCandidatesRoute } from '../../../../contracts/common/activity.interface';
 import type {
   ActivityInviteCandidatesPage,
   ActivityInviteCandidatesQuery,
@@ -13,12 +14,11 @@ import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared
   providedIn: 'root'
 })
 export class LocalActivityInviteCandidatesService extends LocalRouteDelayService implements IActivityInviteCandidatesService {
-  private static readonly ROUTE = '/activities/events/invite-candidates';
   private readonly activityInviteCandidatesRepository = inject(LocalActivityInviteCandidatesRepository);
 
   async queryCandidates(query: ActivityInviteCandidatesQuery): Promise<ActivityInviteCandidatesPage> {
     const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalActivityInviteCandidatesService.ROUTE),
+      this.waitForRouteDelay(inviteCandidatesRoute(query.owner.ownerType)),
       (async (): Promise<ActivityInviteCandidatesPage> => {
         const result = await this.activityInviteCandidatesRepository.queryCandidateRecords(query);
         return {

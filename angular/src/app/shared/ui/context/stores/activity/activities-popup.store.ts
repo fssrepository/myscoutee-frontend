@@ -239,9 +239,7 @@ export class ActivitiesPopupStore {
   readonly activitiesPrimaryFilter = computed(() => this._uiState().primaryFilter);
   readonly activitiesEventScope = computed(() => this._uiState().eventScope);
   readonly activitiesSecondaryFilter = computed(() => this._uiState().secondaryFilter);
-  readonly liteEventChats = computed(() => this._uiState().primaryFilter === 'chats'
-    && !this._uiState().adminServiceOnly && this.userProfileStore.datingLite());
-  readonly activitiesChatContextFilter = computed(() => this.liteEventChats() ? 'event' : this._uiState().chatContextFilter);
+  readonly activitiesChatContextFilter = computed(() => this._uiState().chatContextFilter);
   readonly activitiesSupportCaseFilter = computed(() => this._uiState().supportCaseFilter);
   readonly activitiesHostingPublicationFilter = computed(() => this._uiState().hostingPublicationFilter);
   readonly activitiesRateFilter = computed(() => this._uiState().rateFilter);
@@ -290,7 +288,8 @@ export class ActivitiesPopupStore {
       ? 'chats'
       : this.normalizeActivitiesPrimaryFilter(primaryFilter);
     const resolvedScope = this.resolveActivitiesEventScope(primaryFilter, eventScope);
-    const resolvedRateFilter = initialRateFilter ?? 'individual-given';
+    const resolvedRateFilter = this.resolveRateFilter(initialRateFilter ?? 'individual-given');
+    const social = initialRateSocialBadgeEnabled && !this.userProfileStore.datingLite();
     this._uiState.update(state => ({
       ...state,
       open: true,
@@ -311,9 +310,9 @@ export class ActivitiesPopupStore {
       ...(normalizedPrimaryFilter === 'rates'
         ? {
             rateFilter: resolvedRateFilter,
-            rateSocialBadgeEnabled: initialRateSocialBadgeEnabled,
-            rateIndividualSocialBadgeEnabled: initialRateSocialBadgeEnabled,
-            ratePairSocialBadgeEnabled: initialRateSocialBadgeEnabled
+            rateSocialBadgeEnabled: social,
+            rateIndividualSocialBadgeEnabled: social,
+            ratePairSocialBadgeEnabled: social
           }
         : {
             rateSocialBadgeEnabled: false,
@@ -402,11 +401,15 @@ export class ActivitiesPopupStore {
     this.patchUiState({ hostingPublicationFilter: filter });
   }
 
+  private resolveRateFilter(filter: ContractTypes.RateFilterKey): ContractTypes.RateFilterKey {
+    return filter.startsWith('pair-') && this.userProfileStore.datingLite() ? 'individual-given' : filter;
+  }
+
   setActivitiesRateFilter(filter: ContractTypes.RateFilterKey): void {
     this._uiState.update(state => {
       const nextState = {
         ...state,
-        rateFilter: filter
+        rateFilter: this.resolveRateFilter(filter)
       };
       return {
         ...nextState,
@@ -416,6 +419,7 @@ export class ActivitiesPopupStore {
   }
 
   setActivitiesRateSocialBadgeEnabled(enabled: boolean): void {
+    if (enabled && this.userProfileStore.datingLite()) return;
     this._uiState.update(state => ({
       ...state,
       rateSocialBadgeEnabled: enabled,
@@ -425,6 +429,7 @@ export class ActivitiesPopupStore {
   }
 
   setActivitiesRateSocialBadgeEnabledForGroup(group: 'individual' | 'pair', enabled: boolean): void {
+    if (enabled && this.userProfileStore.datingLite()) return;
     this._uiState.update(state => {
       const nextState = {
         ...state,

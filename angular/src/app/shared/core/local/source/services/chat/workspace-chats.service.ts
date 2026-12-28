@@ -23,7 +23,7 @@ import type {
   ChatMemberSummaryDto,
   ChatMessagesPageResultDTO
 } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
-import type { ChatMetricBucketDTO, ChatMetricsDTO, ChatServiceEnsureInput } from '../../../../contracts/chat/event-chat.interface';
+import { chatMemberOwnerType, type ChatMetricBucketDTO, type ChatMetricsDTO, type ChatServiceEnsureInput } from '../../../../contracts/chat/event-chat.interface';
 import type { IChatsService } from '../../../../contracts/common/activity.interface';
 import { ActivityResourceBuilder } from '../../../../base/builders';
 import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chats.repository';
@@ -75,6 +75,15 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     const chat = this.chatsRepository.addContactChatMembers(userId, chatId, userIds);
     await this.chatsRepository.flushToIndexedDb();
     return this.chatDtosWithMetrics([chat])[0];
+  }
+
+  async leaveChat(chatId: string) {
+    const userId = this.userProfileStore.activeUserId().trim();
+    await this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE);
+    if (!userId || this.userProfileStore.activeUserId().trim() !== userId) throw new Error('Chat session changed');
+    const activities = this.chatsRepository.leaveChat(this.usersRepository.accountId(userId), chatId);
+    await this.chatsRepository.flushToIndexedDb();
+    return { chats: this.countValue(activities.chats), chatCounters: workspaceChatCounters(activities.chat) };
   }
 
   async queryChatById(chatId: string): Promise<ChatDTO | null> {
@@ -135,9 +144,11 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     const [, response] = await Promise.all([
       this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
       (async (): Promise<ChatMessagesPageResultDTO> => {
-        const page = this.chatsRepository.queryChatMessagesPage(chat, query);
+        const record = this.localChatForActiveUser(chat.id, true);
+        if (!record) throw new Error('Chat unavailable');
+        const page = this.chatsRepository.queryChatMessagesPage(record, query);
         const targetMessageId = `${(query.filters as { targetMessageId?: string } | undefined)?.targetMessageId ?? ''}`.trim();
-        const readReceipt = await this.markLoadedChatMessagesRead(
+        const readReceipt = record.archivedAtIso ? null : await this.markLoadedChatMessagesRead(
           chat, targetMessageId ? page.items.filter(message => message.id === targetMessageId) : page.items,
           !targetMessageId && !query.cursor && query.page === 0);
         return {
@@ -279,10 +290,7 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
       this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
       (async (): Promise<ActivityContracts.ActivityMemberDTO[]> => {
         const chat = this.localChatForActiveUser(chatId);
-        const owner = chat ? this.chatMemberOwner(chat) : null;
-        return owner
-          ? this.activityMembersRepository.peekRecordsByOwner(owner).map(record => ({ ...record }))
-          : this.chatsRepository.queryChatMembers(chatId);
+        return chat ? this.chatsRepository.queryChatMembers(chat) : [];
       })()
     ]);
     return response;
@@ -296,13 +304,14 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
       this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
       (async (): Promise<ActivityContracts.ActivityMembersPageResultDTO> => {
         const chat = this.localChatForActiveUser(chatId);
-        const owner = chat ? this.chatMemberOwner(chat) : null;
-        if (!owner) {
-          return this.chatsRepository.queryChatMembersPage(chatId, query);
-        }
+        const empty = { items: [], total: 0, nextCursor: null };
+        if (!chat) return empty;
         const pendingOnly = (query.filters as { pendingOnly?: boolean } | undefined)?.pendingOnly === true;
+        if (!pendingOnly) return this.chatsRepository.queryChatMembersPage(chat, query);
+        const owner = this.chatMemberOwner(chat);
+        if (!owner) return empty;
         const records = this.activityMembersRepository.peekRecordsByOwner(owner)
-          .filter(record => pendingOnly ? record.status === 'pending' : record.status === 'accepted')
+          .filter(record => record.status === 'pending' && !this.chatsRepository.isHiddenPeer(chat.ownerUserId, record.userId))
           .sort((left, right) => left.userId.localeCompare(right.userId));
         const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 16));
         const cursorOffset = Number.parseInt(`${query.cursor ?? ''}`, 10);
@@ -488,7 +497,7 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
         viewerUserId: `${record.ownerUserId ?? ''}`.trim(),
         parts
       });
-      const memberOwnerType = this.memberOwnerType(channelType);
+      const memberOwnerType = chatMemberOwnerType(channelType);
       if (memberOwnerType) {
         memberOwnersByKey.set(`${memberOwnerType}:${ownerId}`, { ownerType: memberOwnerType, ownerId });
       }
@@ -513,9 +522,10 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
 
     for (const [ownerIdKey, lookup] of lookupByOwnerId.entries()) {
       const { channelType, ownerId, viewerUserId, parts } = lookup;
-      const memberOwnerType = this.memberOwnerType(channelType);
+      const memberOwnerType = chatMemberOwnerType(channelType);
+      const roster = membersByOwnerKey.get(`${memberOwnerType}:${ownerId}`) ?? [];
       const members = memberOwnerType
-        ? this.memberBucket(membersByOwnerKey.get(`${memberOwnerType}:${ownerId}`) ?? [])
+        ? this.memberBucket(roster.filter(member => !this.chatsRepository.isHiddenPeer(viewerUserId, member.userId)))
         : null;
       const metrics: ChatMetricsDTO = {
         members,
@@ -543,24 +553,11 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
       }
       const dto = dtoByOwnerId.get(ownerIdKey);
       if (dto) {
-        const activityMembers = memberOwnerType
-          ? membersByOwnerKey.get(`${memberOwnerType}:${ownerId}`) ?? []
-          : [];
-        const acceptedMembers = activityMembers.filter(record => record.status === 'accepted');
-        const withMembers = memberOwnerType
-          ? {
-              ...dto,
-              memberIds: acceptedMembers.map(record => record.userId),
-              members: acceptedMembers.map(record => ({
-                id: record.userId,
-                name: record.name,
-                initials: record.initials,
-                gender: record.gender,
-                imageUrl: record.avatarUrl
-              }))
-            }
-          : dto;
-        dtoByOwnerId.set(ownerIdKey, EventChatThreadMapper.withMetrics(withMembers, metrics));
+        const viewer = roster.find(member => member.userId === viewerUserId && member.status === 'accepted');
+        const canLeave = !!viewer && viewer.role !== 'Admin' && (channelType === 'mainEvent' || viewer.role !== 'Manager');
+        const inviter = viewer?.invitedByUserId;
+        const invitedByUserId = inviter && !this.chatsRepository.isHiddenPeer(viewerUserId, inviter) ? inviter : undefined;
+        dtoByOwnerId.set(ownerIdKey, EventChatThreadMapper.withMetrics({ ...dto, canLeave, invitedByUserId }, metrics));
       }
     }
   }
@@ -663,22 +660,9 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     };
   }
 
-  private memberOwnerType(channelType: ContractTypes.ChatChannelType): ActivityContracts.ActivityMemberOwnerRef['ownerType'] | null {
-    if (channelType === 'mainEvent') {
-      return 'event';
-    }
-    if (channelType === 'optionalSubEvent') {
-      return 'subEvent';
-    }
-    if (channelType === 'groupSubEvent') {
-      return 'group';
-    }
-    return null;
-  }
-
-  private localChatForActiveUser(chatId: string): ChatThreadRecord | null {
+  private localChatForActiveUser(chatId: string, includeArchived = false): ChatThreadRecord | null {
     const activeUserId = this.resolveDemoActivityUserId(this.userProfileStore.activeUserId().trim());
-    return this.chatsRepository.queryChatItemById(activeUserId, `${chatId ?? ''}`.trim());
+    return this.chatsRepository.queryChatItemById(activeUserId, `${chatId ?? ''}`.trim(), includeArchived);
   }
 
   private abortError(): Error {
@@ -688,7 +672,7 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
   }
 
   private chatMemberOwner(chat: ChatThreadRecord): ActivityContracts.ActivityMemberOwnerRef | null {
-    const ownerType = this.memberOwnerType(this.chatChannelType(chat));
+    const ownerType = chatMemberOwnerType(this.chatChannelType(chat));
     const ownerId = `${chat.ownerId ?? ''}`.trim();
     return ownerType && ownerId ? { ownerType, ownerId } : null;
   }

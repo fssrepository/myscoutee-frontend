@@ -59,6 +59,17 @@ describe('WorkspaceHttpUsersService demo authority boundary', () => {
     TestBed.resetTestingModule();
   });
 
+  it('loads game settings with the extended profile and saves only those choices', async () => {
+    const settings = { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: true };
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    get.mockReturnValue(of({ profileExt: { profile: new UserDto() }, gameSettings: settings }));
+    expect((await service.loadProfileExtById('demo-user')).gameSettings).toEqual(settings);
+    post.mockReturnValue(of(null));
+    await service.saveGameSettings('demo-user', settings);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/auth\/me\/filter-preferences$/), { userId: 'demo-user', gameSettings: settings });
+  });
+
   it('saves only the interface mode on the profile route without reloading the avatar', async () => {
     patch.mockReturnValue(of(null));
     await TestBed.inject(WorkspaceHttpUsersService).saveInterfaceMode('demo-user', 'advanced');

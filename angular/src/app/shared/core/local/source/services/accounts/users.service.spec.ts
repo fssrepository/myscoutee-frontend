@@ -19,7 +19,8 @@ describe('Local profile-load location flush', () => {
       groups: { resolveWorkspace: vi.fn().mockResolvedValue({ profile: member, accountProfile: { ...account },
         workspace: { groupId: 'group-a', profileId: 'group-profile' } }) },
       readUserById: async (id: string) => ({ user: records.get(id) }),
-      profileExperiencesRepository: { queryUserExperienceRecords: () => [] }
+      roleNotifications: { memberJoined: vi.fn() }, clearRealtimeState: vi.fn(),
+      profileExperiencesRepository: { queryUserExperienceRecords: () => [], replaceUserExperienceRecords: vi.fn() }
     });
     return { service, repository, records };
   }
@@ -98,6 +99,25 @@ describe('Local profile-load location flush', () => {
       .rejects.toThrow('Unavailable in your country');
     expect(service.groups.resolveWorkspace).not.toHaveBeenCalled();
     expect(repository.upsertUser).not.toHaveBeenCalled();
+  });
+
+  it.each(['saveUserProfile', 'saveUserProfileExt'])('validates age before writing through %s', async method => {
+    const { service, repository, records } = fixture();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 6, 13, 12));
+      const save = (birthday: unknown) => {
+        const profile = { ...new UserDto(), id: 'account', birthday, age: 99, profileStatus: 'public' };
+        return service[method](method === 'saveUserProfile' ? profile : { profile });
+      };
+      for (const invalid of [undefined, '', null, 20000101, '2007-02-29', '0000-01-01', '2008-07-14', '2999-01-01']) {
+        await expect(save(invalid)).rejects.toThrow('birthday');
+      }
+      expect(repository.upsertUser).not.toHaveBeenCalled();
+      expect(repository.flushToIndexedDb).not.toHaveBeenCalled();
+      await expect(save('2008-07-13')).resolves.toMatchObject({ age: 18, profileStatus: 'public' });
+      expect(records.get('account').age).toBe(18);
+    } finally { vi.useRealTimers(); }
   });
 
   it.each(['saveUserProfile', 'saveUserProfileExt'])('rejects malformed coordinates through %s before writing', async method => {

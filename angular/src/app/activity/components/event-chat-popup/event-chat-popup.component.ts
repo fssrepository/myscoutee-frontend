@@ -28,7 +28,6 @@ import {
   UiTaskScheduler
 } from '@fssrepository/myscoutee-components';
 import { CommunityCasesStore } from '../../../shared/ui/context/stores/community/community-cases.store';
-import { ContactsService } from '../../../shared/core/base/services/accounts/contacts.service';
 import { ActivityInvitePopupStore } from '../../../shared/ui/context/stores/activity/activity-invite-popup.store';
 import { ChatShareStore, type ChatShareApplyRequest } from '../../../shared/ui/context/stores/chat/chat-share.store';
 import {
@@ -458,7 +457,6 @@ export class EventChatPopupComponent implements OnDestroy {
   private headerPollSessionKey: string | null = null;
 
 
-  private readonly contactsService = inject(ContactsService);
   private readonly contactInviteStore = inject(ActivityInvitePopupStore);
   private contactInviteLoading = false;
   private destroyed = false;
@@ -1013,14 +1011,19 @@ export class EventChatPopupComponent implements OnDestroy {
     if (control.id !== 'members') {
       return;
     }
-    const caseChat = this.session()?.item;
+    const session = this.session();
+    const state = this.selectedChatNavigationState();
+    if (session?.item.ownerId && state && ['mainEvent', 'optionalSubEvent', 'groupSubEvent'].includes(state.channelType)) {
+      this.openSelectedChatMembers(session, state);
+      return;
+    }
+    const caseChat = session?.item;
     if (caseChat?.channelType === 'case' && !caseChat.caseOfferId) { void this.communityCases.fromChat(caseChat.ownerId ?? '', 'members'); return; }
     const lookup = control.lookup;
     const ownerId = `${lookup?.id ?? ''}`.trim();
     if (!ownerId) {
       return;
     }
-    const session = this.session();
     const members = session ? this.chatMemberEntries(session.item, session.openedAtIso) : [];
     const memberCount = Math.max(0, members.length || session?.item.memberIds?.length || session?.item.members?.length || 0);
     this.memberMenuStore.requestActivitiesNavigation({
@@ -1046,18 +1049,9 @@ export class EventChatPopupComponent implements OnDestroy {
     const isCurrent = () => !this.destroyed && this.activeUserId() === actorId && this.session()?.openedAtIso === session.openedAtIso;
     this.contactInviteLoading = true;
     try {
-      const { contacts, records } = await this.contactsService.loadChatAccess();
-      if (!isCurrent()) return;
-      const approvedIds = new Set(records.filter(record => record.status === 'approved').map(record => record.contact.userId));
-      const now = new Date().toISOString();
-      const candidates: ContractTypes.ActivityMemberDTO[] = contacts
-        .filter(contact => approvedIds.has(contact.userId) && contact.userId !== actorId && !this.session()!.item.memberIds.includes(contact.userId))
-        .map(contact => ({ id: contact.id, userId: contact.userId, name: contact.name, initials: contact.initials,
-          gender: contact.gender, city: contact.city, avatarUrl: contact.avatarUrl, role: 'Member', status: 'pending',
-          statusText: '', requestKind: 'invite', pendingSource: null, invitedByActiveUser: true,
-          metAtIso: now, actionAtIso: now, metWhere: '' }));
       this.contactInviteStore.openActivityInvitePopup({
-        ownerId: session.item.id, title: session.item.title, parentZIndex: this.currentChatPopupZIndex() + 100, initialCandidates: candidates, initialSelection: [],
+        ownerType: 'chat', ownerId: session.item.id, title: session.item.title,
+        parentZIndex: this.currentChatPopupZIndex() + 100, initialSelection: [],
         closeOwnerPopupOnClose: false,
         onApply: async selected => {
           if (!isCurrent()) throw new Error('Chat unavailable');
@@ -1647,6 +1641,7 @@ export class EventChatPopupComponent implements OnDestroy {
       type: 'members',
       ownerId,
       ownerType,
+      parentZIndex: this.currentChatPopupZIndex(),
       parentOwnerId: parentOwnerId || undefined,
       parentOwnerType: parentOwnerId ? 'event' : undefined,
       eventId: parentOwnerId || undefined,
@@ -2764,18 +2759,16 @@ export class EventChatPopupComponent implements OnDestroy {
     }
     const session = this.session();
     const target = this.resolveChatReportTarget(message);
-    const eventId = `${this.chatOwnerParts(session?.item ?? null).eventId}`.trim();
-    if (!target || !eventId) {
-      return;
-    }
+    const eventId = this.chatOwnerParts(session?.item).eventId || undefined;
+    if (!target || !session) return;
     const attachment = this.resolveViewableMessageAttachment(message);
     this.profileStore.openReportUserPopup({
       targetUserId: target.userId,
       targetName: target.name,
       eventId,
-      eventTitle: session?.item.title ?? null,
-      eventTimeframe: session?.item.dateIso ?? null,
-      ownerType: 'event',
+      eventTitle: eventId ? session.item.title : null,
+      eventTimeframe: eventId ? session.item.dateIso : null,
+      ownerType: eventId ? 'event' : undefined,
       sourceType: 'chat',
       sourceId: message.id,
       sourceText: message.text?.trim() || this.chatAttachmentSummary(message),
@@ -2790,7 +2783,9 @@ export class EventChatPopupComponent implements OnDestroy {
     if (this.isAdminRoleActive() || message.mine) {
       return false;
     }
-    return this.resolveChatReportTarget(message) !== null;
+    const item = this.session()?.item;
+    return !!item && (item.channelType === 'contact' || !!this.chatOwnerParts(item).eventId)
+      && this.resolveChatReportTarget(message) !== null;
   }
 
   private isAdminRoleActive(): boolean {

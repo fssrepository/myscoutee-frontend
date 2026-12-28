@@ -13,8 +13,10 @@
           <app-deployment-brand />
         </span>
       </div>
-      <app-menu class="entry-usage-menu" data-guide-field="usage-mode" kind="inline" layout="row"
-        [model]="usageModeMenuModel" [items]="usageModeItems()" (itemSelect)="selectUsageMode($event)"></app-menu>
+      @if (hero.usageModeItems; as items) {
+        <app-menu class="entry-usage-menu" data-guide-field="usage-mode" kind="inline" layout="row"
+          [model]="usageModeMenuModel" [items]="items" (itemSelect)="selectUsageMode($event)"></app-menu>
+      }
       <div class="entry-header-actions">
         <button
           type="button"
@@ -466,9 +468,22 @@
 @if (ideaArticlePopupOpen && article(); as articleView) {
   <app-popup [model]="articleView.popup" [zIndex]="2450">
     <article class="entry-idea-article-popup-panel">
-      <div class="entry-ideas-article-body">
-        <div class="entry-ideas-article-html" [innerHTML]="articleView.html"></div>
-      </div>
+      @if (articleViewer; as viewer) {
+        <app-smart-list
+          class="entry-article-viewer"
+          [config]="viewer.config"
+          [loadPage]="viewer.loadPage"
+          [itemTemplate]="articleBody"
+          (stateChange)="onArticlePage($event)"
+        ></app-smart-list>
+      } @else {
+        <ng-container [ngTemplateOutlet]="articleBody" [ngTemplateOutletContext]="{ $implicit: articleView }"></ng-container>
+      }
+      <ng-template #articleBody let-page>
+        <div class="entry-ideas-article-body">
+          <div class="entry-ideas-article-html" [innerHTML]="page.html"></div>
+        </div>
+      </ng-template>
     </article>
   </app-popup>
 }

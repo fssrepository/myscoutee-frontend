@@ -63,12 +63,11 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
   private submitRequestVersion = 0;
 
   protected readonly reportUserReasons = APP_STATIC_DATA.reportUserReasons;
-  protected readonly reportUserHandleMinLength = 3;
   protected readonly reportUserDetailsMinLength = 12;
   protected readonly reportUserContext = this.profileStore.reportUserContext;
   protected readonly isContextualReport = computed(() => {
     const context = this.reportUserContext();
-    return !!context?.targetUserId?.trim() && !!context?.eventId?.trim();
+    return !!context?.targetUserId?.trim();
   });
   protected readonly isSubmitting = this.submissionState.isSubmitting;
   protected readonly hasSubmitError = this.submissionState.hasSubmitError;
@@ -118,16 +117,8 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
     this.profileStore.closeSettingsPopup();
   }
 
-  protected get reportUserHandleLength(): number {
-    return this.reportUserForm().handle.trim().length;
-  }
-
   protected get reportUserDetailsLength(): number {
     return this.reportUserForm().details.trim().length;
-  }
-
-  protected get reportUserHandleValid(): boolean {
-    return this.reportUserHandleLength >= this.reportUserHandleMinLength;
   }
 
   protected get reportUserDetailsValid(): boolean {
@@ -135,7 +126,7 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
   }
 
   protected canSubmitReportUser(): boolean {
-    return this.isContextualReport() && !this.isSubmitBusy() && this.reportUserHandleValid && this.reportUserDetailsValid;
+    return this.isContextualReport() && !this.isSubmitBusy() && this.reportUserDetailsValid;
   }
 
   private readonly reason = computed(() => this.reportUserForm().reason);
@@ -151,12 +142,11 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
         label: 'user',
         placeholder: 'selected.member',
         required: true,
-        minLength: this.reportUserHandleMinLength,
         readOnly: this.isContextualReport(),
         disabled
       }
     ];
-    if (this.isContextualReport()) {
+    if (this.reportUserContext()?.eventId) {
       controls.push({
         id: 'report-user-context',
         bind: 'contextSummary',
@@ -285,7 +275,7 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
 
   protected reportContextSummary(): string {
     const context = this.reportUserContext();
-    if (!context) {
+    if (!context?.eventId) {
       return '';
     }
     const contextLabel = this.reportContextLabel(context.ownerType);
@@ -359,7 +349,7 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
         details,
         targetUserId: context.targetUserId.trim(),
         memberEntryId: `${context.memberEntryId ?? ''}`.trim() || null,
-        eventId: context.eventId.trim(),
+        eventId: context.eventId?.trim() || undefined,
         eventTitle: `${context.eventTitle ?? ''}`.trim() || null,
         eventStartAtIso: `${context.eventStartAtIso ?? ''}`.trim() || null,
         sourceType: `${context.sourceType ?? ''}`.trim() || null,

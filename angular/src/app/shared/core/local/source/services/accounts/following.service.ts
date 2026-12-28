@@ -1,7 +1,7 @@
 import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/platform/route-delay.service';
 import { Injectable, effect, inject, untracked } from '@angular/core';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
-import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import type { FollowingChangeResult, IFollowingService } from '../../../../contracts/accounts/following.interface';
 import type { ActivityMemberDTO } from '../../../../contracts/common/activity.interface';
 @Injectable({ providedIn: 'root' })
@@ -22,7 +22,7 @@ export class LocalFollowingService extends LocalRouteDelayService implements IFo
     return this.withRouteDelay('/activities/events', async (): Promise<FollowingChangeResult> => {
       await this.db.whenReady();
       const users = this.db.read()[USERS_TABLE_NAME];
-      if (userId === organizerId || !users.byId[userId] || (followed && !users.byId[organizerId])) throw new Error('Invalid organizer');
+      if (userId === organizerId || !users.byId[userId] || (followed && (!users.byId[organizerId] || personalBlockBetween(users.byId[userId], users.byId[organizerId])))) throw new Error('Invalid organizer');
       const previousCount = users.byId[userId].following?.eventCount ?? 0;
       this.db.write(state => {
         const table = state[USERS_TABLE_NAME];
@@ -33,7 +33,8 @@ export class LocalFollowingService extends LocalRouteDelayService implements IFo
           [userId]: { ...user, following: { organizerIds: [...ids], eventCount: 0 } } } } };
       });
       const following = this.db.read()[USERS_TABLE_NAME].byId[userId].following!;
-      return { ...following, eventCountDelta: following.eventCount - previousCount };
+      return { ...following, organizerIds: following.organizerIds.filter(id =>
+        !users.byId[id] || !personalBlockBetween(users.byId[userId], users.byId[id])), eventCountDelta: following.eventCount - previousCount };
     });
   }
   async members(userId: string): Promise<ActivityMemberDTO[]> {
@@ -44,7 +45,7 @@ export class LocalFollowingService extends LocalRouteDelayService implements IFo
         const users = this.db.read()[USERS_TABLE_NAME];
         return (users.byId[userId]?.following?.organizerIds ?? []).flatMap(id => {
           const user = users.byId[id];
-          return user ? [{ id, userId: id, name: user.name, initials: user.initials, gender: user.gender,
+          return user && !personalBlockBetween(users.byId[userId], user) ? [{ id, userId: id, name: user.name, initials: user.initials, gender: user.gender,
             city: user.city, avatarUrl: user.images?.[0] ?? '', statusText: user.statusText, pendingSource: 'admin' as const,
             requestKind: 'invite' as const, invitedByActiveUser: false, metAtIso: '', actionAtIso: '', metWhere: '', role: 'Member' as const, status: 'accepted' as const }] : [];
         }).sort((a, b) => a.name.localeCompare(b.name));

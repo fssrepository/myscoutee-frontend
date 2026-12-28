@@ -5,6 +5,7 @@ import type { LocalMingleTable } from '../../entity/events/mingle.entity';
 /** Local counterpart of EventGeneratorByMingle: repeats, balance, affinity, size, table index. */
 export function planMingleTables(input: {
   randomMixing?:boolean;
+  blocked?: (left: string, right: string) => boolean;
   userIds: readonly string[];
   genders: ReadonlyMap<string, string>;
   groupSize: number;
@@ -59,7 +60,8 @@ export function planMingleTables(input: {
   for (const member of members) {
     const gender = genders.get(member) ?? '';
     const candidates = tables.map((table, index) => ({ table, index }))
-      .filter(({ table, index }) => table.length < size && (!input.requireGenderBalance
+      .filter(({ table, index }) => table.length < size && !table.some(id => input.blocked?.(id, member))
+        && (!input.requireGenderBalance
         || table.filter(id => genders.get(id) === gender).length < (quotas[index].get(gender) ?? 0)))
       .map(({ table, index }) => {
         const counts = categories.map(category => table.filter(id => genders.get(id) === category).length + Number(gender === category));
@@ -77,11 +79,12 @@ export function planMingleTables(input: {
       }
       return 0;
     });
+    if (!candidates.length) return [];
     candidates[0].table.push(member);
   }
   const singleton = tables.find(table => table.length === 1);
   const donor = tables.filter(table => table.length > 2).sort((a, b) => b.length - a.length)[0];
-  if (singleton && donor) singleton.push(donor.pop()!);
+  if (singleton && donor && !input.blocked?.(singleton[0], donor[donor.length - 1])) singleton.push(donor.pop()!);
   return tables.map((members, index) => ({ tableNumber: index + 1, memberUserIds: members.sort(AppUtils.compareCodeUnits) }))
     .filter(table => table.memberUserIds.length);
 }

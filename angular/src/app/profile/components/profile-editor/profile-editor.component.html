@@ -7,6 +7,8 @@
         [attr.inert]="panel() !== 'profile' ? '' : null"
       >
         <div appProfileEditorBody [header]="profileHeaderCardModel()"
+          [profileStatus]="activeUserUsesCompactProfile() ? null : user.profileStatus" [visibilityDisabled]="isProfileSaving()"
+          (visibilityChange)="updateProfile({ profileStatus: $event })"
           [class.profile-editor-wrap-admin]="activeUserUsesCompactProfile()"
           [actions]="datingLite() ? [] : profileApiIntegrationActions()"
           (edit)="openImageEditor()" (actionSelected)="onProfileApiIntegrationAction($event)">

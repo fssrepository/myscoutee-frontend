@@ -284,11 +284,9 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
 
   private demoChatMessages(report: AdminReportDto): AdminChatMessageDto[] {
     const { reporterUserId, targetUserId, chatId, messageId } = report;
-    if (!chatId || !messageId || !targetUserId) return [];
-    const chat = this.supportSession.findChatById(reporterUserId, chatId);
-    if (!chat?.memberIds.includes(targetUserId)) return [];
-    const message = this.supportSession.findChatMessage(chat, messageId);
-    if (!message || message.senderAvatar?.userId !== targetUserId) return [];
+    const evidence = this.supportSession.reportEvidence(reporterUserId, targetUserId, chatId ?? '', messageId ?? '');
+    if (!evidence) return [];
+    const { message } = evidence;
     return [{
       id: message.messageId,
       sender: message.senderName,

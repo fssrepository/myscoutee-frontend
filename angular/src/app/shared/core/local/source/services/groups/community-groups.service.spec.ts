@@ -56,6 +56,7 @@ describe('Community membership writes and recipient attention', () => {
       } },
       { provide: WorkspaceLocalUsersService, useValue: { syncRealtimeNotificationCount: vi.fn() } },
       { provide: WorkspaceUsersRepository, useValue: {
+        isHiddenPeer: WorkspaceUsersRepository.prototype.isHiddenPeer,
         queryUserById: (id: string) => state[USERS_TABLE_NAME].byId[id] ?? null,
         upsertUser: (user: WorkspaceUserRecord) => {
           if (!state[USERS_TABLE_NAME].byId[user.id]) state[USERS_TABLE_NAME].ids.push(user.id);
@@ -78,6 +79,15 @@ describe('Community membership writes and recipient attention', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('hides blocked members and refuses a stale community invitation', async () => {
+    state.users.byId['admin'].blockedUserIds = ['member'];
+    state.users.byId['guest'].blockedUserIds = ['admin'];
+    const result = await service.invite('admin', 'group', ['guest']);
+    expect(result.invitedUserIds).toEqual([]);
+    expect(result.members.map(row => row.userId)).toEqual(['admin']);
+    expect(member('member').status).toBe('accepted');
+  });
 
   it('joins the Work base after a Work invitation, once, without an approval request', async () => {
     state.communityGroups.byId['group'].groupType = 'work';

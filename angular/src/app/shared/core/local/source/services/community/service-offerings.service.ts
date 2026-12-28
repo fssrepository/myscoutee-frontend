@@ -13,14 +13,13 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
   private readonly services = inject(LocalServiceOfferingsRepository);
   private readonly access = inject(LocalCommunityAccessService);
   private readonly users = inject(WorkspaceUsersRepository);
-  private profileId(account: string) { return `group:${COMMUNITY_BASE_GROUP_ID}:${account}`; }
   private async actor(userId: string, signal?: AbortSignal) {  await this.services.ready(); signal?.throwIfAborted(); return this.access.actor(userId); }
   private visible(actor: string, id: string) {
     const s = this.services.find(id);
-    if (!s || s.baseGroupId !== COMMUNITY_BASE_GROUP_ID || s.ownerAccountId !== actor && s.status !== 'published') throw new Error('Service unavailable'); return s;
+    if (!s || s.baseGroupId !== COMMUNITY_BASE_GROUP_ID || s.ownerAccountId !== actor && (s.status !== 'published' || this.access.isHiddenPeer(actor, s.ownerAccountId))) throw new Error('Service unavailable'); return s;
   }
   private dto(actor: string, s: ServiceOffering, ratings: Map<string,number>): ServiceOfferingItem {
-    const viewer = this.users.queryUserById(this.profileId(actor)), owner = this.users.queryUserById(this.profileId(s.ownerAccountId));
+    const viewer = this.users.queryUserById(this.access.profileId(actor)), owner = this.users.queryUserById(this.access.profileId(s.ownerAccountId));
     if (!viewer || !owner || actor !== s.ownerAccountId && !UserProfileState.isActivityRateVisibleProfile(owner)) throw new Error('Service unavailable');
     return { service: structuredClone(s), ownerUserId: owner.id, ownerName: owner.name, ownerAvatarUrl: owner.images?.[0] ?? null,
       distanceKm: LocalCampaignMapper.distance(owner, viewer), viewerRating: ratings.get(owner.id) ?? 0, canManage: s.ownerAccountId === actor };
@@ -30,7 +29,7 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
     const [, response] = await Promise.all([
       this.waitForRouteDelay('/service-offerings', signal),
       (async () => {
-        const actor = await this.actor(userId, signal); return this.dto(actor, this.visible(actor,id), this.services.ratingsByProvider(this.profileId(actor)));
+        const actor = await this.actor(userId, signal); return this.dto(actor, this.visible(actor,id), this.services.ratingsByProvider(this.access.profileId(actor)));
       })()
     ]);
     signal?.throwIfAborted();
@@ -44,11 +43,11 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
         const actor = await this.actor(userId, signal), f = query.filters ?? {}, scope = f.scope ?? 'own', own = scope === 'own', status = f.status ?? 'published';
             if (!['own','discover','all'].includes(scope) || !['draft','published','trash'].includes(status) || f.maxDistanceKm != null && (!Number.isFinite(f.maxDistanceKm) || f.maxDistanceKm < 1 || f.maxDistanceKm > 20000)) throw new Error('Invalid filters');
             if (f.serviceIds && (!Array.isArray(f.serviceIds) || f.serviceIds.length > 100)) throw new Error('Invalid service selection');
-            const ratings = this.services.ratingsByProvider(this.profileId(actor)), needle = f.search?.trim().toLowerCase() ?? '';
-            const viewer = this.users.queryUserById(this.profileId(actor))!;
+            const ratings = this.services.ratingsByProvider(this.access.profileId(actor)), needle = f.search?.trim().toLowerCase() ?? '';
+            const viewer = this.users.queryUserById(this.access.profileId(actor))!;
             const rows = this.services.records(f.serviceIds).filter(s => s.baseGroupId === COMMUNITY_BASE_GROUP_ID && s.status === (own ? status : 'published') && (!own || s.ownerAccountId === actor)
               && (scope !== 'discover' || s.ownerAccountId !== actor) && (!f.category || s.category === f.category) && (!needle || `${s.title}\n${s.description}`.toLowerCase().includes(needle)))
-              .filter(s => { const owner = this.users.queryUserById(this.profileId(s.ownerAccountId)); return !!owner && (s.ownerAccountId === actor || UserProfileState.isActivityRateVisibleProfile(owner)); })
+              .filter(s => { const owner = this.users.queryUserById(this.access.profileId(s.ownerAccountId)); return !!owner && (s.ownerAccountId === actor || UserProfileState.isActivityRateVisibleProfile(owner) && !this.access.isHiddenPeer(actor, s.ownerAccountId)); })
               .map(s => this.dto(actor,s,ratings)).filter(i => f.maxDistanceKm == null || i.distanceKm != null && i.distanceKm <= f.maxDistanceKm)
               .filter(i => scope !== 'discover' || (i.service.maxDistanceKm == null || i.distanceKm != null && i.distanceKm <= i.service.maxDistanceKm) && (!i.service.languages.length || i.service.languages.some(l => viewer.languages.includes(l))))
               .sort((a,b) => (own ? b.service.updatedAtIso.localeCompare(a.service.updatedAtIso) : (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity)) || a.service.id.localeCompare(b.service.id));

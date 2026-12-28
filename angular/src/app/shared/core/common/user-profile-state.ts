@@ -18,15 +18,15 @@ export class UserProfileState {
   }
 
   static isPublicGameProfile(
-    user: (Pick<UserDto, 'profileStatus' | 'operator'> & { status?: string }) | null | undefined
+    user: (Pick<UserDto, 'profileStatus' | 'gameSettings' | 'operator'> & { status?: string }) | null | undefined
   ): boolean {
-    return Boolean(user) && user?.operator !== true && this.visibilityStatus(user) === 'public';
+    return Boolean(user) && user?.operator !== true && user?.gameSettings?.enabled !== false && user?.gameSettings?.newContacts !== false && this.visibilityStatus(user) === 'public';
   }
 
   static isInsideNetworkGameProfile(
-    user: (Pick<UserDto, 'profileStatus' | 'operator'> & { status?: string }) | null | undefined
+    user: (Pick<UserDto, 'profileStatus' | 'gameSettings' | 'operator'> & { status?: string }) | null | undefined
   ): boolean {
-    return Boolean(user) && user?.operator !== true
+    return Boolean(user) && user?.operator !== true && user?.gameSettings?.enabled !== false && user?.gameSettings?.newContacts !== false
       && this.INSIDE_NETWORK_GAME_PROFILE_STATUSES.has(this.visibilityStatus(user));
   }
 
@@ -46,7 +46,6 @@ export class UserProfileState {
       case 'B': return 'blocked';
       case 'I': return 'inactive';
       case 'F': return 'friends only';
-      case 'H': return 'host only';
       case 'A': return 'public';
       default: return user?.profileStatus ?? '';
     }

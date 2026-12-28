@@ -6,6 +6,7 @@ describe('Activity labels without an English reference catalog', () => {
   const messages: Record<string, string> = huBundle.messages;
   function component(state: Record<string, unknown> = {}): any {
     return Object.assign(Object.create(ActivitiesPopupComponent.prototype), {
+      userProfileStore: { datingLite: () => false },
       i18nService: {
         translate: (key: string) => {
           if (!Object.hasOwn(messages, key)) throw new Error(`Expected an explicit translation key: ${key}`);

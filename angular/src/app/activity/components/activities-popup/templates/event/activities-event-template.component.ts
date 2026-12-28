@@ -24,6 +24,7 @@ import {
   AppUtils
 } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
+import { chatMemberOwnerType } from '../../../../../shared/core/contracts/chat/event-chat.interface';
 import {
   ActivityEventDetailDTO
 } from '../../../../../shared/core/contracts/common/activity.interface';
@@ -1331,7 +1332,7 @@ export class ActivitiesEventsController {
 
   private async confirmActivitySecondaryAction(row: InfoCardData, isRejectInvitation = false): Promise<void> {
     if (isRejectInvitation || (!this.isActivityRowAdmin(row) && !this.isActivityInvitationRow(row))) {
-      await this.confirmActivityLeave(row);
+      await this.confirmActivityLeave(row.id, row);
       return;
     }
     const activeUserId = this.activeUserId();
@@ -1341,12 +1342,40 @@ export class ActivitiesEventsController {
     this.cdr.markForCheck();
   }
 
-  private async confirmActivityLeave(row: InfoCardData): Promise<void> {
-    const activeUserId = this.activeUser.id.trim();
+  leaveEventFromChat(room: ChatDTO, key: string | number): void {
+    const ownerId = room.ownerId?.trim();
+    const actor = this.activeUserId();
+    if (!ownerId || !actor || !room.memberIds.includes(actor)) return;
+    const ownerType = chatMemberOwnerType(room.channelType);
+    if (!ownerType) return;
+    this.dialogStore.open({
+      title: `confirmation.leave.${ownerType}.chat`,
+      message: room.title,
+      confirmLabel: 'leave.resource', cancelLabel: 'cancel',
+      confirmPalette: 'red', failureMessage: 'event.leave.error',
+      onConfirm: async () => {
+        if (actor !== this.activeUserId()) return;
+        if (ownerType === 'event') {
+          await this.confirmActivityLeave(ownerId);
+        } else {
+          const members: ActivityContracts.ActivityMemberDTO[] = await this.activityMembersService.applyMemberAction(
+            { ownerType, ownerId }, actor, 'remove', null, { eventId: room.eventId, subEventId: room.subEventId }
+          );
+          if (members.some(member => member.userId === actor && member.status === 'accepted')) {
+            throw new Error('Unable to leave activity.');
+          }
+        }
+        if (actor === this.activeUserId()) this.activitiesSmartList?.removeVisibleItemByIdentity(key);
+      }
+    });
+  }
+
+  private async confirmActivityLeave(eventId: string, row?: InfoCardData): Promise<void> {
+    const activeUserId = this.activeUserId();
     if (!activeUserId) {
       return;
     }
-    const leaveResult = await this.eventsService.leaveEvent(activeUserId, row.id, {
+    const leaveResult = await this.eventsService.leaveEvent(activeUserId, eventId, {
       removeMembershipOnly: true,
       checkoutState: 'cancelled',
       checkoutResultState: 'deleted'
@@ -1360,22 +1389,25 @@ export class ActivitiesEventsController {
       this.signalActivityCounterDelta(activeUserId, leaveResult.counterDelta ?? null);
     }
 
-    if (this.selectedActivityMembersRowId === this.activityRowIdentity(row)) {
+    if (leaveResult.chatCounters) {
+      this.activityStore.signalUserChatCounterSnapshot(activeUserId, leaveResult.chats, leaveResult.chatCounters);
+    }
+    if (row && this.selectedActivityMembersRowId === this.activityRowIdentity(row)) {
       this.selectedActivityMembers = this.selectedActivityMembers
         .filter(member => member.userId !== activeUserId);
       this.activityMembersByRowId[this.selectedActivityMembersRowId] = [...this.selectedActivityMembers];
     }
 
-    this.emitActivityLeaveMembersSync(row, leaveResult);
-    this.eventCheckoutDraftStore.clear(activeUserId, row.id);
+    this.emitActivityLeaveMembersSync(eventId, leaveResult);
+    this.eventCheckoutDraftStore.clear(activeUserId, eventId);
     this.cdr.markForCheck();
   }
 
   private emitActivityLeaveMembersSync(
-    row: InfoCardData,
+    eventId: string,
     result: ActivityContracts.EventParticipationActionResultDTO | null
   ): void {
-    const sourceId = `${result?.sourceId ?? row.id ?? ''}`.trim();
+    const sourceId = `${result?.sourceId ?? eventId}`.trim();
     if (!sourceId || !result) {
       return;
     }

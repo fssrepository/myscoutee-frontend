@@ -1297,6 +1297,8 @@ export class HttpEventsService implements IEventsService {
       changed: result.changed !== false && membershipStatus !== 'unchanged',
       reason: `${result.reason ?? ''}`.trim() || null,
       counterDelta: result.counterDelta ?? null,
+      chats: result.chats,
+      chatCounters: result.chatCounters,
       paymentStatus: `${result.paymentStatus ?? ''}`.trim() || null,
       paymentUrl: `${result.paymentUrl ?? ''}`.trim() || null
     };

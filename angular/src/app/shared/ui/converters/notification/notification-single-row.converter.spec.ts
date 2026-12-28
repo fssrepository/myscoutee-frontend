@@ -27,10 +27,12 @@ describe('WorkspaceNotificationRowConverter badges', () => {
     expect(read.badges?.find(badge => badge.position === 'top-right')?.palette).toBeNull();
   });
 
-  it('opens Contacts for requests and decisions without requiring an event', () => {
-    for (const kind of ['contact-chat-requested', 'contact-chat-approved', 'contact-chat-rejected']) {
+  it('opens incoming chat requests separately from decisions without requiring an event', () => {
+    expect(converter.targetActionId(notification({ kind: 'contact-chat-requested', category: 'chat', sourceType: 'contact' })))
+      .toBe('openNotificationChatRequests');
+    for (const kind of ['contact-chat-approved', 'contact-chat-rejected']) {
       expect(converter.targetActionId(notification({ kind, category: 'chat', sourceType: 'contact' })))
-        .toBe('openNotificationContacts');
+        .toBe('openNotificationChats');
     }
   });
 

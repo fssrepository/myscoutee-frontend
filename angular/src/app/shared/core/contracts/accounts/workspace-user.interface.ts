@@ -45,7 +45,6 @@ export interface UserMenuCountersDto extends Shared.UserMenuCountersDto {
   feedback?: number;
   menuCounters?: Record<string, number>;
   paymentRefundsPending?: number;
-  contactRequestsPending?: number;
   chat?: UserChatCountersDto;
   event?: UserEventCountersDto;
   asset?: UserAssetCountersDto;
@@ -192,7 +191,17 @@ export interface UserSelectorListItemDto extends Shared.UserSelectorListItemDto 
   completion?: number;
 }
 
+export interface UserGameSettings {
+  enabled: boolean;
+  newContacts: boolean;
+  met: boolean;
+  excludeAfterSecondMeeting: boolean;
+}
+
+export const DEFAULT_GAME_SETTINGS: Readonly<UserGameSettings> = { enabled: true, newContacts: true, met: false, excludeAfterSecondMeeting: false };
+
 export class UserDto extends AccountProfile {
+  gameSettings?: UserGameSettings;
   age = 0;
   birthday = '';
   height = '';
@@ -229,6 +238,7 @@ export class UserDto extends AccountProfile {
 
 export interface UserByIdQueryResponse extends Shared.UserByIdQueryResponse<UserDto, UserMenuCountersDto> {
   filterCount?: number;
+  gameSettings?: UserGameSettings;
   filterPreferences?: ActivityContracts.UserGameFilterPreferencesDto | null;
 }
 
@@ -243,6 +253,7 @@ export interface ProfileExtByIdQueryResponse {
   accountProfile?: UserDto | null;
   profileExt: ProfileExtDto | null;
   filterCount?: number;
+  gameSettings?: UserGameSettings;
   filterPreferences?: ActivityContracts.UserGameFilterPreferencesDto | null;
   counterOverrides?: UserMenuCountersDto | null;
 }
@@ -277,6 +288,7 @@ export interface UserService extends Shared.UserService<UserDto, UserByIdQueryRe
   loadProfileExtById(userId?: string, requestTimeoutMs?: number, groupId?: string | null, location?: Shared.LocationCoordinates): Promise<ProfileExtByIdQueryResponse>;
   queryUserRealtimeLongPoll(userId: string, cursor?: string | null, requestTimeoutMs?: number): Promise<UserRealtimeLongPollResponseDto | null>;
   saveUserFilterPreferences(userId: string, preferences: ActivityContracts.UserGameFilterPreferencesDto): Promise<void>;
+  saveGameSettings(id: string, settings: UserGameSettings): Promise<void>;
   saveInterfaceMode(id: string, interfaceMode: Shared.InterfaceMode): Promise<void>;
   saveUserProfileExt(request: ProfileExtDto, requestTimeoutMs?: number): Promise<UserDto | null>;
   submitUserFeedback(request: UserFeedbackSubmitRequestDto, signal?: AbortSignal, requestTimeoutMs?: number): Promise<Shared.UserSubmitActionResponseDto>;

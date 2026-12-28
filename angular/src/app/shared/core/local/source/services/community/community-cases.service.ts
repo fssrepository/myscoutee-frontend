@@ -208,11 +208,11 @@ export class LocalCommunityCasesService extends LocalRouteDelayService implement
                 c.status = ({ start: 'in-progress', complete: 'completed', cancel: 'cancelled', trash: 'trash', reopen: 'open' } as const)[r.action]; break;
               }
               case 'recommend': case 'invite-provider': {
-                if (!r.providerAccountId || c.status === 'trash') throw new Error('Invalid provider');
+                if (!r.providerAccountId || c.status === 'trash' || this.access.isHiddenPeer(actor, r.providerAccountId)) throw new Error('Invalid provider');
                 this.access.requireBaseMember(r.providerAccountId);
                 if (r.serviceId) {
                   const offering = this.offerings.find(r.serviceId);
-                  if (!offering || offering.baseGroupId !== COMMUNITY_BASE_GROUP_ID || offering.status !== 'published'
+                  if (!offering || this.access.isHiddenPeer(actor, offering.ownerAccountId) || offering.baseGroupId !== COMMUNITY_BASE_GROUP_ID || offering.status !== 'published'
                     || offering.ownerAccountId !== r.providerAccountId && !offering.staffAccountIds.includes(r.providerAccountId)) throw new Error('Invalid service');
                 }
                 if (r.action === 'recommend') {

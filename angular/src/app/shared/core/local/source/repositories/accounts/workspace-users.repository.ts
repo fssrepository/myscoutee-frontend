@@ -1,9 +1,10 @@
+import { DEFAULT_GAME_SETTINGS, type UserGameSettings } from '../../../../contracts/accounts/workspace-user.interface';
 import { UsersRepository } from '@fssrepository/myscoutee-base/app/shared/core/local/source/repositories/accounts/users.repository';
 import { COMMUNITY_GROUPS_TABLE_NAME } from '../../entity/groups/community-group.entity';
 import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { BASE_GROUP_IDS, groupType, type GroupType } from '../../../../contracts/groups/group-type';
 import { USER_FILTER_PREFERENCES_TABLE_NAME, type UserFilterPreferencesRecord } from '../../entity/affinity/rate.entity';
-import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { type WorkspaceUserRecord } from '../../entity/accounts/workspace-user.entity';
 import { CHAT_MESSAGES_TABLE_NAME, CHATS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
@@ -61,8 +62,26 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
     return result;
   }
 
+  queryVisibleUsers(viewerId: string): UserDto[] {
+    const viewer = this.queryUserById(viewerId);
+    if (!viewer) return [];
+    return this.queryUserRecordsFromTable(USERS_TABLE_NAME)
+      .filter(user => !personalBlockBetween(viewer, user))
+      .map(user => WorkspaceUsersMapper.toDto(user));
+  }
+
+  isHiddenPeer(viewerId: string, userId: string): boolean {
+    const viewer = this.queryUserById(viewerId);
+    const peer = this.queryUserById(userId);
+    return !!viewer && !!peer && personalBlockBetween(viewer, peer);
+  }
+
   queryPaymentMembers(workspaceGroupId:string|null|undefined,currentUserId:string):UserDto[]{
-    return Object.values(this.memoryDb.read()[USERS_TABLE_NAME].byId)
+    const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
+    const viewer = users[currentUserId];
+    if (!viewer) return [];
+    return Object.values(users)
+      .filter(u => !personalBlockBetween(viewer, u))
       .filter(u=>u.id!==currentUserId&&(u.workspaceGroupId??null)===(workspaceGroupId??null)&&!['deleted','blocked','inactive'].includes(u.profileStatus??''))
       .sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id)).map(u=>WorkspaceUsersMapper.toDto(u));
   }
@@ -97,12 +116,20 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
   }
 
   updateInterfaceMode(id: string, interfaceMode: NonNullable<WorkspaceUserRecord['interfaceMode']>): void {
+    this.updatePreferences(id, { interfaceMode });
+  }
+
+  updateGameSettings(id: string, gameSettings: UserGameSettings): void {
+    this.updatePreferences(id, { gameSettings: { ...gameSettings } });
+  }
+
+  private updatePreferences(id: string, patch: Pick<WorkspaceUserRecord, 'interfaceMode' | 'gameSettings'>): void {
     this.memoryDb.write(state => {
       const table = state[USERS_TABLE_NAME];
       const profile = table.byId[id];
-      if (!profile) throw new Error('Profile not found.');
+      if (!profile || (patch.gameSettings && profile.profileStatus !== 'public')) throw new Error('Profile unavailable.');
       return { ...state, [USERS_TABLE_NAME]: {
-        ...table, byId: { ...table.byId, [id]: { ...profile, interfaceMode } }
+        ...table, byId: { ...table.byId, [id]: { ...profile, ...patch } }
       } };
     });
   }
@@ -112,7 +139,8 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
       const usersTable = state[USERS_TABLE_NAME];
       const exists = Object.prototype.hasOwnProperty.call(usersTable.byId, user.id);
       const previous = usersTable.byId[user.id];
-      user = { ...user, interfaceMode: previous?.interfaceMode ?? 'lite' };
+      user = { ...user, interfaceMode: previous?.interfaceMode ?? 'lite',
+        gameSettings: { ...(previous?.gameSettings ?? user.gameSettings ?? DEFAULT_GAME_SETTINGS) } };
       const account = user.accountUserId ? usersTable.byId[user.accountUserId] : null;
       const partitionKey = previous?.partitionKey || account?.partitionKey || user.partitionKey;
       if (partitionKey) {
@@ -140,6 +168,7 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
             ...usersTable.byId,
             [user.id]: { ...user,
               ...this.integrationFields(previous, user),
+              blockedUserIds: previous?.blockedUserIds,
               activeWorkspaceGroupId: usersTable.byId[user.id]?.activeWorkspaceGroupId,
               workspaceGroupId: usersTable.byId[user.id]?.workspaceGroupId ?? user.workspaceGroupId,
               accountUserId: usersTable.byId[user.id]?.accountUserId ?? user.accountUserId, devices: usersTable.byId[user.id]?.devices,
@@ -246,9 +275,10 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
   queryGameStackUsers(raterUserId?: string): UserDto[] {
     const normalizedRaterId = raterUserId?.trim() ?? '';
     const rater = normalizedRaterId ? this.queryUserById(normalizedRaterId) : null;
-    if (normalizedRaterId && !rater) return [];
+    if (normalizedRaterId && !UserProfileState.isPublicGameProfile(rater)) return [];
     const users = this.queryUserRecordsFromTable(USERS_TABLE_NAME)
       .filter(user => !normalizedRaterId || (user.workspaceGroupId ?? null) === (rater?.workspaceGroupId ?? null))
+      .filter(user => !rater || !personalBlockBetween(rater, user))
       .filter(user => UserProfileState.isPublicGameProfile(user))
       .map(user => WorkspaceUsersMapper.toDto(user));
     if (!normalizedRaterId) {

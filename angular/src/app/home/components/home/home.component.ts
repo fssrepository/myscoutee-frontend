@@ -7,6 +7,9 @@ import { CommunityAnnouncementsComponent } from '../../../shared/ui/components/c
 import { WorkHomeComponent } from '../work-home/work-home.component';
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import {
+  AppMenuComponent,
+  PopupComponent,
+  type PopupModel,
   type RatingSnapshot,
   type AppMenuItem,
   type AppMenuItemSelectEvent,
@@ -63,6 +66,7 @@ import {
 
 import { GameService } from '../../../shared/core/base/services/accounts/game.service';
 import { WorkspaceUsersService } from '../../../shared/core/base/services/accounts/workspace-users.service';
+import { DEFAULT_GAME_SETTINGS, type UserGameSettings } from '../../../shared/core/contracts/accounts/workspace-user.interface';
 import type { UserDto, UserGameMode, UserGameSocialCard } from '../../../shared/core';
 import {
   HomeGameFilterPopupComponent
@@ -88,7 +92,7 @@ import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/pro
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 import { ActivityStore } from '../../../shared/ui/context/stores/activity/activity.store';
 
-type LocalPopup = 'filter' | null;
+type LocalPopup = 'filter' | 'game' | null;
 
 interface LeavingGameCardState {
   candidate: UserDto;
@@ -134,9 +138,9 @@ interface HomeModeOption {
 
 type HomeHeaderMenuContext =
   | { action: 'mode'; mode: UserGameMode }
+  | { action: 'game' }
   | { action: 'filter' }
   | { action: 'chat' }
-  | { action: 'contacts' }
   | { action: 'history' };
 
 const PROFILE_DETAIL_LABEL_KEYS: Record<string, string> = {
@@ -179,6 +183,8 @@ const PUBLIC_PROFILE_DETAIL_KEYS = new Set(
 
     MatIconModule,
     HomeHeaderComponent,
+    AppMenuComponent,
+    PopupComponent,
     WorkHomeComponent,
     CommunityAnnouncementsComponent,
     CommunityServicesHomeComponent,
@@ -442,8 +448,7 @@ export class HomeComponent implements OnDestroy {
     return !this.isAccountReactivationPending
       && this.memberActionsAvailable
       && this.isAvatarProfileSettled
-      && !this.isBlockedUser
-      && (this.userProfileStore.datingLite() || (!this.isGameVisibilityPaused && this.homeSmartListQueryReady()));
+      && !this.isBlockedUser;
   }
 
   protected get canOpenHistory(): boolean {
@@ -489,7 +494,7 @@ export class HomeComponent implements OnDestroy {
     const status = this.resolvedActiveProfileStatus();
     return status === 'inactive'
       || status === 'deleted'
-      || (!this.workspace.isCommunity() && (status === 'friends only' || status === 'host only'));
+      || (!this.workspace.isCommunity() && status === 'friends only');
   }
 
   protected get gameVisibilityPausedTitle(): string {
@@ -532,8 +537,6 @@ export class HomeComponent implements OnDestroy {
     switch (profileStatus) {
       case 'friends only':
         return 'game-page-status-friends';
-      case 'host only':
-        return 'game-page-status-host';
       case 'inactive':
         return 'game-page-status-inactive';
       case 'blocked':
@@ -704,13 +707,101 @@ export class HomeComponent implements OnDestroy {
     return isGameFilterActive(this.gameFilter(), this.activeUser());
   }
 
-  protected selectedHomeModeLabel(): string {
-    return this.homeModeOptions.find(option => option.key === this.selectedHomeMode())?.label ?? this.i18n.translate('preferences');
+  protected get gameOff(): boolean {
+    return this.avatarLoadedUser?.gameSettings?.enabled === false;
   }
 
-  protected selectedHomeModeIcon(): string {
-    return this.homeModeOptions.find(option => option.key === this.selectedHomeMode())?.icon ?? 'person';
+  protected get homeCardsPaused(): boolean {
+    return this.gameOff || this.avatarLoadedUser?.gameSettings?.newContacts === false;
   }
+
+  protected readonly gameDraft = signal<UserGameSettings>(DEFAULT_GAME_SETTINGS);
+  protected readonly draftMode = signal<UserGameMode>('single');
+  protected readonly savingGame = signal(false);
+  protected readonly gameSaveError = signal(false);
+
+  protected readonly gamePopup = computed<PopupModel>(() => ({
+    title: 'game.settings.title', size: 'small', height: 'auto', mobilePresentation: 'compact',
+    headerTone: 'accent', bodyLayout: 'overflow', backdropTone: 'dim', closeOnBackdrop: !this.savingGame(),
+    headerControls: [{ kind: 'menu', id: 'apply-game', menuKind: 'inline', items: [{
+      id: 'apply', icon: 'check', kind: 'action', palette: 'green', disabled: this.savingGame(),
+      ariaLabel: 'save', progress: this.savingGame() ? { state: 'loading', shape: 'circle' } : null
+    }] }],
+    onClose: () => { if (!this.savingGame()) this.closeLocalPopup(); },
+    onMenuSelect: () => void this.applyGameSettings()
+  }));
+
+  protected readonly gameChoices = computed(() => {
+    const draft = this.gameDraft();
+    return (['newContacts', 'met', 'excludeAfterSecondMeeting'] as const).map((id): AppMenuItem => ({
+      id, label: `game.settings.${id}`, kind: 'toggle', layout: 'pill', showToggleIndicator: true,
+      closeOnSelect: false, disabled: this.savingGame() || (id === 'excludeAfterSecondMeeting' && !draft.met),
+      checked: draft[id], palette: id === 'newContacts' ? 'violet' : 'green'
+    }));
+  });
+
+  protected toggleGameChoice({ id }: AppMenuItemSelectEvent): void {
+    if (this.savingGame() || (id !== 'newContacts' && id !== 'met' && id !== 'excludeAfterSecondMeeting')) return;
+    if (id === 'excludeAfterSecondMeeting' && !this.gameDraft().met) return;
+    this.gameDraft.update(draft => {
+      const next = { ...draft, [id]: !draft[id] };
+      next.enabled = next.newContacts || next.met;
+      return next;
+    });
+  }
+
+  private async applyGameSettings(): Promise<void> {
+    const user = this.avatarLoadedUser;
+    if (!user || this.isGameVisibilityPaused || this.savingGame()) return;
+    const draft = this.gameDraft();
+    const previous = user.gameSettings ?? DEFAULT_GAME_SETTINGS;
+    this.savingGame.set(true);
+    this.gameSaveError.set(false);
+    try {
+      if (previous.enabled !== draft.enabled || previous.newContacts !== draft.newContacts || previous.met !== draft.met
+          || previous.excludeAfterSecondMeeting !== draft.excludeAfterSecondMeeting) {
+        await this.usersService.saveGameSettings(draft);
+      }
+      if (this.activeUserId() !== user.id) return;
+      this.closeLocalPopup();
+      if (draft.enabled && this.draftMode() !== this.selectedHomeMode()) {
+        this.selectHomeMode(this.draftMode());
+      } else if (draft.newContacts !== previous.newContacts) {
+        this.reloadHomeSmartListAfterProfileSave();
+      }
+    } catch {
+      this.gameSaveError.set(true);
+    } finally {
+      this.savingGame.set(false);
+    }
+  }
+
+  protected readonly gameModeItems = computed<readonly AppMenuItem<string, HomeHeaderMenuContext>[]>(() => {
+    if (this.userProfileStore.datingLite()) return [];
+    const mode = this.draftMode();
+    const selected = this.homeModeOptions.find(option => option.key === mode);
+    return [{
+      id: 'home-mode',
+      label: selected?.label ?? 'preferences',
+      icon: selected?.icon ?? 'person',
+      kind: 'select-trigger',
+      layout: 'pill',
+      palette: this.homeModePalette(mode),
+      disabled: !this.gameDraft().enabled || this.savingGame(),
+      ariaLabel: 'home.mode.select.aria',
+      items: this.homeModeOptions.map(option => ({
+        id: `home-mode:${option.key}`,
+        label: option.label,
+        icon: option.icon,
+        kind: 'radio',
+        active: option.key === mode,
+        checked: option.key === mode,
+        palette: this.homeModePalette(option.key),
+        surface: 'tinted',
+        context: { action: 'mode', mode: option.key }
+      }))
+    }];
+  });
 
   protected readonly homeHeader = computed(() => {
     this.i18n.revision();
@@ -719,77 +810,44 @@ export class HomeComponent implements OnDestroy {
 
   private homeHeaderMenuItems(): readonly AppMenuItem<string, HomeHeaderMenuContext>[] {
     const items: AppMenuItem<string, HomeHeaderMenuContext>[] = [];
-    const lite = this.userProfileStore.datingLite();
-    if (!lite) {
-      items.push({
-        id: 'home-mode',
-        label: this.selectedHomeModeLabel(),
-        icon: this.selectedHomeModeIcon(),
-        kind: 'select-trigger',
-        layout: 'pill',
-        palette: this.homeModePalette(this.selectedHomeMode()),
-        disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser,
-        ariaLabel: 'home.mode.select.aria',
-        items: this.homeModeOptions.map(option => ({
-          id: `home-mode:${option.key}`,
-          label: option.label,
-          icon: option.icon,
-          kind: 'radio',
-          active: option.key === this.selectedHomeMode(),
-          checked: option.key === this.selectedHomeMode(),
-          palette: this.homeModePalette(option.key),
-          surface: 'tinted',
-          context: { action: 'mode', mode: option.key }
-        }))
-      });
-    }
-    if (!this.isGameVisibilityPaused && this.homeSmartListQueryReady()) {
-      items.push({
-        id: 'home-filter', label: 'home.filters', layout: 'pill', counterTone: 'alert',
-        icon: 'filter_alt',
-        kind: 'action',
-        palette: 'filter',
-        disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser,
-        counter: this.filterBadgeCount > 0 ? { value: this.filterBadgeCount, max: 99 } : null,
-        ariaLabel: 'open.profile.filters',
-        context: { action: 'filter' }
-      });
-    }
-    if (!lite) {
-      items.push({
-        id: 'home-history', label: 'ratings', layout: 'pill', counterTone: 'alert',
-        icon: 'history',
-        kind: 'action',
-        palette: 'gold',
-        disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || !this.canOpenHistory || this.isBlockedUser,
-        counter: this.historyBadgeCount > 0 ? { value: this.historyBadgeCount, max: 99 } : null,
-        ariaLabel: 'open.game.history',
-        context: { action: 'history' }
-      });
-    }
-    // Chat and Contacts remain available when discovery is paused.
-    if (lite) {
-      const counters = this.activityStore.getUserCounterOverrides(this.activeUserId());
-      const activities = this.avatarLoadedUser?.activities;
-      const count = counters.chat?.event ?? activities?.chat?.event ?? 0;
-      const pending = counters.contactRequestsPending ?? activities?.contactRequestsPending ?? 0;
-      const disabled = !this.homeHeaderControlsReady;
-      items.push({
-        id: 'home-chat', label: 'chats', layout: 'pill', counterTone: 'alert',
-        icon: 'chat', kind: 'action', palette: 'blue',
-        disabled,
-        counter: count > 0 ? { value: count, max: 99 } : null,
-        ariaLabel: 'open.chat',
-        context: { action: 'chat' }
-      }, {
-        id: 'home-contacts', label: 'contacts', layout: 'pill', counterTone: 'alert',
-        icon: 'contacts', kind: 'action', palette: 'teal',
-        disabled,
-        counter: pending > 0 ? { value: pending, max: 99 } : null,
-        ariaLabel: 'contacts',
-        context: { action: 'contacts' }
-      });
-    }
+    const game = this.avatarLoadedUser?.gameSettings ?? DEFAULT_GAME_SETTINGS;
+    const count = Number(game.newContacts) + Number(game.met) + Number(game.met && game.excludeAfterSecondMeeting);
+    items.push({
+      id: 'home-game', label: 'game.settings.button', icon: 'settings', kind: 'action',
+      layout: 'pill', counterTone: 'alert', palette: 'violet', ariaLabel: 'game.settings.title',
+      disabled: this.isGameVisibilityPaused || !this.homeHeaderControlsReady,
+      counter: count ? { value: count, max: 99 } : null, context: { action: 'game' }
+    });
+    if (this.isGameVisibilityPaused || !this.homeSmartListQueryReady()) return items;
+    items.push({
+      id: 'home-filter', label: 'home.filters', layout: 'pill', counterTone: 'alert',
+      icon: 'filter_alt',
+      kind: 'action',
+      palette: 'filter',
+      disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser,
+      counter: this.filterBadgeCount > 0 ? { value: this.filterBadgeCount, max: 99 } : null,
+      ariaLabel: 'open.profile.filters',
+      context: { action: 'filter' }
+    });
+    items.push({
+      id: 'home-history', label: 'ratings', layout: 'pill', counterTone: 'alert',
+      icon: 'history',
+      kind: 'action',
+      palette: 'gold',
+      disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || !this.canOpenHistory || this.isBlockedUser,
+      counter: this.historyBadgeCount > 0 ? { value: this.historyBadgeCount, max: 99 } : null,
+      ariaLabel: 'open.game.history',
+      context: { action: 'history' }
+    });
+    const chatCount = this.userProfileStore.liteChatCount()
+      ?? this.activityStore.resolveUserCounter(this.activeUserId(), 'chats', this.avatarLoadedUser?.activities.chats ?? 0);
+    items.push({
+      id: 'home-chat', label: 'chats', layout: 'pill', counterTone: 'alert',
+      icon: 'chat', kind: 'action', palette: 'blue', disabled: !this.homeHeaderControlsReady,
+      counter: chatCount > 0 ? { value: chatCount, max: 99 } : null,
+      ariaLabel: 'open.chat',
+      context: { action: 'chat' }
+    });
     return items;
   }
 
@@ -799,17 +857,21 @@ export class HomeComponent implements OnDestroy {
       return;
     }
     switch (context.action) {
+      case 'game':
+        if (!this.homeHeaderControlsReady || this.isGameVisibilityPaused) return;
+        this.gameDraft.set({ ...(this.avatarLoadedUser?.gameSettings ?? DEFAULT_GAME_SETTINGS) });
+        this.draftMode.set(this.selectedHomeMode());
+        this.gameSaveError.set(false);
+        this.localPopup = 'game';
+        return;
       case 'mode':
-        this.selectHomeMode(context.mode);
+        this.draftMode.set(context.mode);
         return;
       case 'filter':
         this.openFilter();
         return;
       case 'chat':
         if (this.memberActionsAvailable && !this.isBlockedUser) this.activitiesStore.openActivities('chats');
-        return;
-      case 'contacts':
-        if (this.homeHeaderControlsReady) this.profileStore.openContactsPopup();
         return;
       case 'history':
         this.openHistory();
@@ -1544,7 +1606,7 @@ export class HomeComponent implements OnDestroy {
 
   private async reloadServiceCardStack(): Promise<void> {
     if (this.workspace.isWork() || this.workspace.isCommunity()) return;
-    if (!this.isAvatarProfileSettled || !this.memberActionsAvailable) return;
+    if (!this.isAvatarProfileSettled || !this.memberActionsAvailable || this.isGameVisibilityPaused || this.homeCardsPaused) return;
     const reloadKey = this.serviceCardStackReloadKey();
     if (this.gameService.isUserGameCardsStackRequestInFlight(this.activeUserId())) {
       if (this.inFlightServiceCardStackReloadKey !== reloadKey) {
@@ -1700,7 +1762,7 @@ export class HomeComponent implements OnDestroy {
   private async loadHomeSmartListPage(
     query: ListQuery<HomeSmartListFilters>
   ): Promise<PageResult<HomeSmartListRow>> {
-    if (!this.memberActionsAvailable || this.isBlockedUserStatusPending || this.isBlockedUser || this.isGameVisibilityPaused) {
+    if (!this.memberActionsAvailable || this.isBlockedUserStatusPending || this.isBlockedUser || this.isGameVisibilityPaused || this.homeCardsPaused) {
       return {
         items: [],
         total: 0,
@@ -2046,6 +2108,7 @@ export class HomeComponent implements OnDestroy {
   }
 
   private isGameCandidateVisibleForSelectedMode(user: UserDto): boolean {
+    if (user.gameSettings?.enabled === false || user.gameSettings?.newContacts === false) return false;
     if (this.isSeparatedFriendsMode) {
       return user.profileStatus === 'public' || user.profileStatus === 'friends only';
     }
@@ -2962,6 +3025,7 @@ export class HomeComponent implements OnDestroy {
       headline: contextUser.headline,
       about: contextUser.about,
       images: [...(contextUser.images ?? localUser.images ?? [])],
+      gameSettings: contextUser.gameSettings,
       profileStatus: contextUser.profileStatus,
       activities: {
         game: contextUser.activities?.game ?? localUser.activities.game,

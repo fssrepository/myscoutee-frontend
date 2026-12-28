@@ -4,7 +4,7 @@ import demoLocations from '../../data/demo-locations.json';
 import { APP_STATIC_DATA } from '../../../../common/app-static-data';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { environment } from '../../../../../../../environments/environment';
-import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
+import { DEFAULT_GAME_SETTINGS, type UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 import type { LocationCoordinates } from '../../../../contracts/accounts/workspace-user.interface';
 import type { WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
 
@@ -138,7 +138,8 @@ const BASE_DEMO_USERS: WorkspaceUserRecord[] = [
     headline: 'Thoughtful plans, minimal noise.',
     about: 'I prefer meaningful conversations and smaller events with quality curation.',
     images: buildDemoPortraitStack('woman', 78),
-    profileStatus: 'host only',
+    gameSettings: { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: false },
+    profileStatus: 'public',
     activities: { game: 5, chats: 6, invitations: 4, events: 4, hosting: 1 }
   },
   {
@@ -226,7 +227,8 @@ const BASE_DEMO_USERS: WorkspaceUserRecord[] = [
     headline: 'Design-led hangouts only.',
     about: 'I design event atmospheres first and build flow around people and space.',
     images: buildDemoPortraitStack('man', 82),
-    profileStatus: 'host only',
+    gameSettings: { enabled: false, newContacts: false, met: false, excludeAfterSecondMeeting: false },
+    profileStatus: 'public',
     activities: { game: 2, chats: 5, invitations: 2, events: 2, hosting: 1 }
   },
   {
@@ -396,6 +398,7 @@ export class SeedUserBuilder {
 
     return usersWithGallerySizes.map(user => ({
       ...user,
+      gameSettings: { ...DEFAULT_GAME_SETTINGS, ...user.gameSettings },
       interfaceMode: 'lite',
       images: (user.images ?? []).map(imageUrl => {
         const normalizedImageUrl = imageUrl.trim();

@@ -1,3 +1,4 @@
+import { UiDateUtils } from '@fssrepository/myscoutee-components/foundation';
 import { LocalAccounts } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/accounts/users.service';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { WorkspaceRoleNotificationsService } from '../notifications/workspace-role-notifications.service';
@@ -14,6 +15,7 @@ import type {
   ProfileExtDto,
   ProfileExtByIdQueryResponse,
   InterfaceMode,
+  UserGameSettings,
   UserDto,
   UserByIdQueryResponse,
   UserDeleteRequestDto,
@@ -46,6 +48,8 @@ import { LocalProfileExperiencesMapper, LocalUserFilterPreferencesMapper, Worksp
 import { LocalActivityMembersService } from '../events/activity-members.service';
 import { LocalEventsRepository } from '../../repositories/events/events.repository';
 import { LocalAssetTicketsRepository } from '../../repositories/assets/asset-tickets.repository';
+import { UserProfileState } from '../../../../common/user-profile-state';
+import { LocalAdminSupportSessionService } from './admin-support-session.service';
 import { LocalAdminModerationRepository } from '../../repositories/content/admin-moderation.repository';
 
 @Injectable({
@@ -69,6 +73,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
 
   private readonly eventsRepository = inject(LocalEventsRepository);
   private readonly assetTicketsRepository = inject(LocalAssetTicketsRepository);
+  private readonly supportSession = inject(LocalAdminSupportSessionService);
   private readonly adminModerationRepository = inject(LocalAdminModerationRepository);
   protected readonly usersRepository = inject(WorkspaceUsersRepository);
   private readonly operatorRegistryRepository = inject(LocalOperatorRegistryRepository);
@@ -142,6 +147,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       user,
       filterCount,
       counterOverrides,
+      gameSettings: user?.gameSettings,
       filterPreferences: user
         ? (
             persistedFilterPreferences
@@ -198,6 +204,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
         : null,
       filterCount: response.filterCount,
       counterOverrides: response.counterOverrides,
+      gameSettings: response.gameSettings,
       filterPreferences: response.filterPreferences
     };
     if (!result.profileExt) throw new Error('Profile not found');
@@ -248,7 +255,10 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       };
     }
     snapshot.contentModeration = currentUser?.admin ? this.contentModeration.snapshot() : null;
-    snapshot.following = currentUser?.following ?? { organizerIds: [], eventCount: 0 };
+    snapshot.following = currentUser?.following ? {
+      ...currentUser.following,
+      organizerIds: currentUser.following.organizerIds.filter(id => !this.usersRepository.isHiddenPeer(normalizedUserId, id))
+    } : { organizerIds: [], eventCount: 0 };
     snapshot.feedCounters = currentUser?.feedCounters ?? { revision: 0, counts: {} };
     const payment = (await this.operatorRegistryRepository.read())?.configuration.payment;
     snapshot.paymentCardsAvailable = payment?.credentialConfigured === true
@@ -371,6 +381,12 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     await this.waitForRouteDelay(WorkspaceLocalUsersService.USER_FILTER_PREFERENCES_ROUTE);
   }
 
+  async saveGameSettings(id: string, settings: UserGameSettings): Promise<void> {
+    this.usersRepository.updateGameSettings(id, settings);
+    await this.usersRepository.flushToIndexedDb();
+    await this.waitForRouteDelay(WorkspaceLocalUsersService.USER_FILTER_PREFERENCES_ROUTE);
+  }
+
   async saveInterfaceMode(id: string, interfaceMode: InterfaceMode): Promise<void> {
     await this.withRouteDelay(WorkspaceLocalUsersService.USER_BY_ID_ROUTE, async () => {
       this.usersRepository.updateInterfaceMode(id, interfaceMode);
@@ -385,7 +401,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       }
       await this.validateLocationForSave(user.locationCoordinates);
       const previous = this.usersRepository.queryUserById(user.id);
-      const savedUser = this.upsertUser(user);
+      const savedUser = this.upsertUser(this.validatedProfile(user, previous));
       await this.roleNotifications.memberJoined(previous, savedUser);
       this.clearRealtimeState(savedUser.id);
       await this.usersRepository.flushToIndexedDb();
@@ -441,7 +457,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     await this.usersRepository.whenReady();
     const existing = this.usersRepository.queryUserById(profile.id);
     await this.validateLocationForSave(profile.locationCoordinates);
-    const savedUser = this.upsertUser(profile);
+    const savedUser = this.upsertUser(this.validatedProfile(profile, existing));
     await this.roleNotifications.memberJoined(existing, savedUser);
     if (!existing) this.integrationRepository.recordRegistration(savedUser.id, request.affiliateCode);
     this.profileExperiencesRepository.replaceUserExperienceRecords(
@@ -485,40 +501,57 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     const normalizedActiveUserId = `${request.userId ?? ''}`.trim();
     const normalizedTargetUserId = `${request.targetUserId ?? ''}`.trim();
     const normalizedEventId = `${request.eventId ?? ''}`.trim();
-    if (
-      !normalizedActiveUserId
-      || !normalizedTargetUserId
-      || !normalizedEventId
-      || normalizedActiveUserId === normalizedTargetUserId
-    ) {
-      return {
-        submitted: false,
-        message: 'Reports can only be submitted for an event organizer or a member you shared an event with.'
-      };
-    }
-    const members = this.activityMembersService.peekMembersByOwner({
-      ownerType: 'event',
-      ownerId: normalizedEventId
-    });
-    const activeMember = members.find(member => member.userId === normalizedActiveUserId && member.status === 'accepted');
-    const targetMember = members.find(member => member.userId === normalizedTargetUserId && member.status === 'accepted');
-    const eventRecord = this.eventsRepository.queryEventRecordById(normalizedActiveUserId, normalizedEventId);
-    const targetIsEventOrganizer = eventRecord?.status === 'A' && (
-      eventRecord.creatorUserId === normalizedTargetUserId
-      || (eventRecord.adminIds ?? []).includes(normalizedTargetUserId)
-    );
-    const normalizedMemberEntryId = `${request.memberEntryId ?? ''}`.trim();
-    if (
-      (!targetIsEventOrganizer && (!activeMember || !targetMember))
-      || (normalizedMemberEntryId && normalizedMemberEntryId !== targetMember?.id)
-    ) {
-      return {
-        submitted: false,
-        message: 'Reports can only be submitted for an event organizer or a member you shared an event with.'
-      };
-    }
-    const normalizedTarget = request.handle.trim();
     const reporter = this.usersRepository.queryUserById(normalizedActiveUserId);
+    const denied = { submitted: false, message: 'moderation.failed' };
+    if (!reporter || !normalizedTargetUserId || normalizedActiveUserId === normalizedTargetUserId) return denied;
+    const normalizedMemberEntryId = request.memberEntryId?.trim();
+    const chatId = request.chatId?.trim() ?? '';
+    const messageId = request.messageId?.trim() ?? '';
+    const sourceType = request.sourceType?.trim();
+    let memberEntryId: string | null = null;
+    let normalizedTarget = request.handle.trim();
+    if (sourceType === 'profile') {
+      const target = this.usersRepository.queryUserById(normalizedTargetUserId);
+      if (normalizedEventId || normalizedMemberEntryId || chatId || messageId || request.assetId
+        || (request.sourceId && request.sourceId !== normalizedTargetUserId)
+        || !target?.name?.trim() || target.deletedAtIso || !UserProfileState.isActivityRateVisibleProfile(target)
+        || (target.workspaceGroupId && target.workspaceGroupId !== reporter.workspaceGroupId)
+        || (target.profileStatus === 'friends only' && !UserProfileState.isFriendOfActiveUser(target.id, reporter.id))) {
+        return denied;
+      }
+      normalizedTarget = target.name.trim();
+      request = { ...request, sourceId: normalizedTargetUserId, sourceText: null };
+    } else if (normalizedEventId) {
+      const members = this.activityMembersService.peekMembersByOwner({
+        ownerType: 'event',
+        ownerId: normalizedEventId
+      });
+      const activeMember = members.find(member => member.userId === normalizedActiveUserId && member.status === 'accepted');
+      const targetMember = members.find(member => member.userId === normalizedTargetUserId && member.status === 'accepted');
+      const eventRecord = this.eventsRepository.queryEventRecordById(normalizedActiveUserId, normalizedEventId);
+      const targetIsEventOrganizer = eventRecord?.status === 'A' && (
+        eventRecord.creatorUserId === normalizedTargetUserId
+        || (eventRecord.adminIds ?? []).includes(normalizedTargetUserId)
+      );
+      if ((!targetIsEventOrganizer && (!activeMember || !targetMember))
+          || (normalizedMemberEntryId && normalizedMemberEntryId !== targetMember?.id)) {
+        return { submitted: false, message: 'Reports can only be submitted for an event organizer or a member you shared an event with.' };
+      }
+      memberEntryId = targetMember?.id ?? null;
+    } else if (sourceType !== 'chat' || normalizedMemberEntryId) {
+      return denied;
+    }
+    if (chatId || sourceType === 'chat') {
+      const evidence = this.supportSession.reportEvidence(normalizedActiveUserId, normalizedTargetUserId, chatId, messageId);
+      if (!evidence) return denied;
+      const { chat, message } = evidence;
+      if (chat.channelType === 'contact') {
+        if (normalizedEventId || !chat.memberIds.includes(this.usersRepository.accountId(normalizedActiveUserId))) return denied;
+      } else if (!normalizedEventId || normalizedEventId !== (chat.eventId || chat.ownerId?.split(':')[0])) {
+        return denied;
+      }
+      request = { ...request, sourceType: 'chat', sourceId: message.messageId, sourceText: message.bodyText };
+    }
     const reportIdentity = [
       normalizedActiveUserId,
       normalizedTargetUserId,
@@ -541,10 +574,12 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       handle: normalizedTarget || null,
       reason: `${request.reason ?? ''}`.trim(),
       details: `${request.details ?? ''}`.trim(),
-      eventId: normalizedEventId,
-      eventTitle: `${request.eventTitle ?? ''}`.trim() || null,
-      eventStartAtIso: `${request.eventStartAtIso ?? ''}`.trim() || null,
-      memberEntryId: targetMember?.id ?? null,
+      ...(normalizedEventId ? {
+        eventId: normalizedEventId,
+        eventTitle: request.eventTitle?.trim() || null,
+        eventStartAtIso: request.eventStartAtIso?.trim() || null,
+        memberEntryId
+      } : {}),
       sourceType: `${request.sourceType ?? ''}`.trim() || null,
       sourceId: `${request.sourceId ?? ''}`.trim() || null,
       sourceText: `${request.sourceText ?? ''}`.trim() || null,
@@ -594,6 +629,17 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
         message: null
       };
     }, signal);
+  }
+
+  private validatedProfile(user: UserDto, stored: UserDto | null | undefined): UserDto {
+    const birthday = user.birthday;
+    if ((stored?.admin || stored?.operator) && (birthday == null || birthday === '')) {
+      return { ...user, birthday: stored.birthday, age: stored.age };
+    }
+    const age = typeof birthday === 'string' && birthday === birthday.trim() && !birthday.startsWith('0000-')
+      && UiDateUtils.isIsoDate(birthday) ? UiDateUtils.ageFromIsoDate(birthday, 0) : 0;
+    if (age < 18) throw new Error('Invalid birthday or age below 18.');
+    return { ...user, age };
   }
 
   private upsertUser(user: UserDto): UserDto {
@@ -876,6 +922,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       menuCounters: { ...menuCounters, datingAdvanced: Math.min(2147483647, datingAdvanced) },
       paymentRefundsPending,
       contactRequestsPending,
+      blockedCount: (account ?? profile)?.blockedUserIds?.length ?? 0,
       chat: {
         all: normalizeCounter(chat?.all ?? activities?.chats),
         event: normalizeCounter(chat?.event),
@@ -944,6 +991,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
         menuCounters: { ...(counters.menuCounters ?? user.activities.menuCounters) },
         paymentRefundsPending: counters.paymentRefundsPending ?? user.activities.paymentRefundsPending,
         contactRequestsPending: counters.contactRequestsPending ?? user.activities.contactRequestsPending,
+        blockedCount: counters.blockedCount ?? user.activities.blockedCount,
         chat: counters.chat ?? user.activities.chat,
         event: counters.event ?? user.activities.event,
         asset: counters.asset ?? user.activities.asset,

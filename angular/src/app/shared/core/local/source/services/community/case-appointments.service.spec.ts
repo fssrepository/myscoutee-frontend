@@ -30,6 +30,29 @@ describe('Shared case appointment schedule and notifications',()=>{
  afterEach(()=>{TestBed.resetTestingModule();vi.useRealTimers();});
  const slots=()=>service.slots(caseId,serviceId,anna,{userId:alex,eventId:caseId,rangeStart:'2026-10-12',rangeEnd:'2026-10-12'});
  const accept=async()=>{const c=await cases.detail(anna,caseId);await cases.action(caseId,{userId:anna,action:'accept-invite',version:c.version});};
+ it('checks personal blocks before showing an offer or booking a known slot', async () => {
+  await accept();
+  const available = await slots();
+  const offerings = TestBed.inject(LocalServiceOfferingsService);
+  const a = `group:${COMMUNITY_BASE_GROUP_ID}:${alex}`, b = `group:${COMMUNITY_BASE_GROUP_ID}:${anna}`;
+  for (const outgoing of [true, false]) {
+   db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+    [a]: { ...state.users.byId[a], blockedUserIds: outgoing ? [b] : [] },
+    [b]: { ...state.users.byId[b], blockedUserIds: outgoing ? [] : [a] }
+   } } }));
+   const page = await offerings.page(alex, {page:0,pageSize:1,filters:{scope:'discover',serviceIds:[serviceId]}});
+   expect(page.total).toBe(0);
+   await expect(offerings.detail(alex,serviceId)).rejects.toThrow('Service unavailable');
+   const current = await cases.detail(alex, caseId);
+   for (const action of ['recommend', 'invite-provider'] as const) {
+    await expect(cases.action(caseId, {userId:alex, action, version:current.version, providerAccountId:anna, serviceId})).rejects.toThrow('Invalid provider');
+   }
+   await expect(slots()).rejects.toThrow('Forbidden');
+   await expect(service.save(caseId,{ userId:alex,serviceId,providerAccountId:anna,
+    slotIds:[available.result.slots[0].id],version:available.version,operationId:'blocked' })).rejects.toThrow('Forbidden');
+   expect((await offerings.detail(anna,serviceId)).canManage).toBe(true);
+  }
+ });
  it('requires an accepted case provider, preserves external isolation and notifies others once per booking operation',async()=>{
   expect((await slots()).result.slots).toHaveLength(0);await accept();const page=await slots();expect(page.result.slots).toHaveLength(2);
   const request={userId:alex,serviceId,providerAccountId:anna,slotIds:[page.result.slots[0].id],version:page.version,operationId:'booking-1'};

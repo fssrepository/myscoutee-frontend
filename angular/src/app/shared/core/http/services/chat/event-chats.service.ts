@@ -11,6 +11,7 @@ import type * as ActivityContracts from '../../../contracts/common/activity.inte
 import { isAssetType, type AssetType } from '../../../common/workspace-constants';
 
 interface EventChatResponse extends HttpChatDto {
+  canLeave?: boolean;
   metrics?: ChatMetricsDTO | null;
   navigationContext?: ContractTypes.ChatNavigationContextDTO | null;
 }
@@ -182,8 +183,9 @@ export class EventHttpChatsService extends HttpChatsService implements ActivityC
     return { ...super.cloneChatDTO(item), ...this.eventFields(item) };
   }
 
-  private eventFields(item: Pick<ChatDTO, 'metrics' | 'navigationContext'>) {
+  private eventFields(item: Pick<ChatDTO, 'metrics' | 'navigationContext' | 'canLeave'>) {
     return {
+      canLeave: item.canLeave === true,
       metrics: this.cloneMetrics(item.metrics),
       navigationContext: this.cloneNavigationContext(item.navigationContext)
     };

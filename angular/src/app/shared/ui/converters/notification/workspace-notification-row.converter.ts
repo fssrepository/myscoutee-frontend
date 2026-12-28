@@ -44,7 +44,6 @@ export class WorkspaceNotificationRowConverter extends NotificationSingleRowConv
     if (notification.sourceType === 'case' && notification.sourceId) return 'openNotificationCase';
     if (notification.kind === 'user-rated') return 'openNotificationRatings';
     if (notification.sourceType === 'community' && notification.sourceId) return 'openNotificationGroup';
-    if (notification.kind.startsWith('contact-chat-')) return 'openNotificationContacts';
     const eventId = this.eventId(notification);
     if (!eventId) {
       return null;

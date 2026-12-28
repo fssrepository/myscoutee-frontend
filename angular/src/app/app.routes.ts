@@ -45,7 +45,11 @@ const restrictedAreaGuard: CanActivateFn = async (route, state) => {
   if (session) {
     const { WorkspaceUsersService } = await import('./shared/core/base/services/accounts/workspace-users.service');
     const usersService = injector.get(WorkspaceUsersService);
-    if (!usersService.localModeEnabled) {
+    if (usersService.localModeEnabled) {
+      // A restored session can open /game without visiting the landing page in this language.
+      const { WorkspaceStaticContentSeed } = await import('./shared/core/local/seed/services/platform/workspace-static-content.service');
+      await injector.get(WorkspaceStaticContentSeed).ensureReady();
+    } else {
       if (isBrowserOffline()) {
         const cachedUser = usersService.peekCachedUserById(
           session.kind === 'demo' ? session.userId : session.profile.id

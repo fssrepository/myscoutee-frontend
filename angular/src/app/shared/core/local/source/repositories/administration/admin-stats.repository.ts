@@ -35,7 +35,7 @@ export class LocalAdminStatsRepository {
     const events = [...new Map(Object.values(state.events.byId).filter(e => ids.has(e.creatorUserId)).map(e => [e.id, e])).values()];
     const assets = Object.values(state.assets.byId).filter(a => ids.has(a.ownerUserId));
     const rates = Object.values(state.userRates.byId).filter(r => ids.has(r.ownerUserId ?? '') && ids.has(r.toUserId) && ids.has(r.fromUserId));
-    const active = users.filter(u => ['public', 'friends only', 'host only'].includes(u.profileStatus ?? '')).length;
+    const active = users.filter(u => ['public', 'friends only'].includes(u.profileStatus ?? '')).length;
     const onboarding = users.filter(u => u.profileStatus === 'onboarding').length;
     const inactive = users.filter(u => u.profileStatus === 'inactive').length;
     const deleted = users.filter(u => u.profileStatus === 'deleted').length;

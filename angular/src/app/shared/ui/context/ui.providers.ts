@@ -84,7 +84,8 @@ export const MYSCOUTEE_UI_PROVIDERS = [
       const help = inject(HelpCenterService);
       const profile = inject(WorkspaceUserProfileStore);
       return myScouteeGuideOptions({
-        adaptFields: fields => profile.datingModeAvailable() ? datingGuideFields(fields, profile.datingLite()) : fields,
+        adaptFields: fields => profile.datingModeAvailable() || profile.datingLite()
+          ? datingGuideFields(fields, profile.datingLite(), profile.datingModeAvailable()) : fields,
         storageKey: APP_STORAGE_KEYS.explanationGuideEnabled,
         loadState: (context, language) => help.loadExplanationState(context, language)
       }, EXPLAINABLE_SURFACES);

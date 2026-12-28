@@ -60,6 +60,7 @@ describe('LocalAdminNotificationsService', () => {
     const service = TestBed.inject(LocalAdminNotificationsService);
     const rule = stored.rules.find(item => item.ruleKey === 'event-checkout-basket-purge')!;
     rule.enabled = true;
+    rule.scheduleSlots = [];
     rule.timing = { ...rule.timing, mode: 'interval', intervalSeconds: 60 };
     rule.runState.lastRunAtIso = new Date().toISOString();
     await service.runCheckoutPurgeTick();
@@ -72,6 +73,16 @@ describe('LocalAdminNotificationsService', () => {
     expect(saved.runHistory?.[0].trigger).toBe('scheduled');
   });
 
+  it('offers independent weekly rooms with the same Wednesday slot', () => {
+    const rules = stored.rules.filter(rule => ['event-random-groups', 'event-met-groups'].includes(rule.ruleKey));
+    expect(rules).toHaveLength(2);
+    for (const rule of rules) {
+      expect(rule.scheduleSlots).toMatchObject([{ frequency: 'weekly', time: '03:00', dayOfWeek: 3, timezone: 'UTC' }]);
+      expect(rule.parameters?.find(p => p.key.endsWith('.requireGenderBalance'))?.textValue).toBe('true');
+      expect(rule.parameters?.some(p => p.key.endsWith('.excludeAfterSecondMeeting'))).toBe(rule.ruleKey === 'event-met-groups');
+    }
+  });
+
   it('returns local bucket results and counts through the same contract as HTTP', async () => {
     stored.rules.find(rule => rule.ruleKey === 'event-random-groups')!.enabled = false;
     const state = await TestBed.inject(LocalAdminNotificationsService)
@@ -79,8 +90,8 @@ describe('LocalAdminNotificationsService', () => {
 
     expect(state.rules.map(rule => rule.ruleKey)).toEqual(['event-random-groups']);
     expect(state.filterCounts).toEqual({
-      all: 23,
-      active: 22,
+      all: 24,
+      active: 23,
       suspended: 1,
       running: 0,
       failed: 0
@@ -101,9 +112,9 @@ describe('LocalAdminNotificationsService', () => {
     const reloaded = await service.loadNotificationCenter({ filter: 'all', skipDemoDelay: true });
 
     expect(filtered.rules).toEqual([updated]);
-    expect(reloaded.rules).toHaveLength(23);
+    expect(reloaded.rules).toHaveLength(24);
     expect(reloaded.rules.find(rule => rule.ruleKey === updated.ruleKey)).toEqual(updated);
-    expect(stored.rules).toHaveLength(23);
+    expect(stored.rules).toHaveLength(24);
     expect(writeStore).toHaveBeenCalledOnce();
   });
 
@@ -130,6 +141,7 @@ describe('LocalAdminNotificationsService', () => {
   it('projects the next interval run in the local service layer', async () => {
     const rule = stored.rules.find(item => item.ruleKey === 'event-random-groups')!;
     rule.enabled = true;
+    rule.scheduleSlots = [];
     rule.timing = {
       ...rule.timing,
       mode: 'interval',

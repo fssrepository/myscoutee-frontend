@@ -77,7 +77,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
       headline: source.headline, about: source.about, images: [...(source.images ?? [])],
       locationCoordinates: source.locationCoordinates ? { ...source.locationCoordinates } : undefined,
       partitionKey: source.partitionKey, profileFormVersion: source.profileFormVersion,
-      profileDetails: structuredClone(source.profileDetails ?? []), profileStatus: source.profileStatus,
+      profileDetails: structuredClone(source.profileDetails ?? []), gameSettings: source.gameSettings && { ...source.gameSettings }, profileStatus: source.profileStatus,
       status: source.status, activities: { game: 0, chats: 0, invitations: 0, events: 0, hosting: 0 }
     };
     if (group.policy.enabled) fields.profileDetails?.forEach(g => g.rows.forEach(row => {
@@ -225,6 +225,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
   roster(userId: string, id: string, pendingOnly = false): ActivityMemberDTO[] {
     const group = this.visible(userId, id); const admin = this.admin(this.member(id, userId));
     return this.records(id).filter(m => !pendingOnly || m.status === 'pending')
+      .filter(m => !this.users.isHiddenPeer(userId, m.userId))
       .filter(m => admin || m.status === 'accepted' || m.userId === userId)
       .filter(m => admin || !group.hideMembers || m.role === 'Admin' || m.userId === userId)
       .map(m => ({ ...m, invitedByActiveUser: m.invitedByUserId === userId, revision: m.updatedAtIso, profile: undefined }));
@@ -240,9 +241,10 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
     const group = this.visible(userId, id);
     if (group.lifecycleStatus === 'under-review' || !this.admin(this.member(id, userId)) || userIds.length > 200) throw new Error('Forbidden');
     const rows = this.records(id);
-    const invitedUserIds = [...new Set(userIds)].filter(uid => this.users.queryUserById(uid) && !rows.some(m => m.userId === uid));
+    const candidates = [...new Set(userIds)].filter(uid => this.users.queryUserById(uid) && !this.users.isHiddenPeer(userId, uid));
+    const invitedUserIds = candidates.filter(uid => !rows.some(m => m.userId === uid));
     this.writeMembers(id, [...rows, ...invitedUserIds.map(uid => this.newMember(group, uid, 'Member', 'pending', 'invite', userId))]);
-    for (const member of this.records(id)) if (userIds.includes(member.userId) && member.status === 'pending'
+    for (const member of this.records(id)) if (candidates.includes(member.userId) && member.status === 'pending'
       && member.requestKind === 'invite' && member.invitedByUserId === userId)
       this.notifyMembers(group, 'invite', userId, member, [member.userId], false);
     return { members: this.roster(userId, id), invitedUserIds, rejections: [], group: this.dto(userId, group) };

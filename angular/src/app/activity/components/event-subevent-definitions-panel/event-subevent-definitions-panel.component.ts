@@ -196,7 +196,6 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   protected definitionForm: SubEventDefinitionFormState | null = null;
   protected readonly mingleConfigurationPopupOpen = signal(false);
   protected definitionFormModelValue: EventSubeventStageFormModel = this.createDefinitionFormModel(null, 1);
-  protected definitionFormView: EventSubeventStageFormPopupView = this.createDefinitionFormPopupView(null, this.definitionFormModelValue);
   protected definitionView: SubEventDefinitionSmartListView = 'timeline';
   protected smartListQuery: Partial<ListQuery<SubEventDefinitionsPanelFilters>> = {
     view: 'timeline',
@@ -270,6 +269,8 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   protected readonly canConfigureDefinitions = computed<boolean>(() => {
     return this.canEdit() && this.enabled();
   });
+
+  protected definitionFormView: EventSubeventStageFormPopupView = this.createDefinitionFormPopupView(null, this.definitionFormModelValue);
 
   protected readonly panelSubtitle = computed<string>(() => {
     if (this.enabled() && this.mode === 'Mingle') {

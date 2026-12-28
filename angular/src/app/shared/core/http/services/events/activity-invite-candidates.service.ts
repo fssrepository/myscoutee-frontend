@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 
 import { environment } from '../../../../../../environments/environment';
+import { inviteCandidatesRoute } from '../../../contracts/common/activity.interface';
 import type {
   ActivityInviteCandidatesPage,
   ActivityInviteCandidatesQuery,
@@ -21,7 +22,7 @@ export class HttpActivityInviteCandidatesService implements IActivityInviteCandi
     try {
       const response = await this.http
         .post<ActivityInviteCandidatesPage | null>(
-          `${this.apiBaseUrl}/activities/events/invite-candidates`,
+          `${this.apiBaseUrl}${inviteCandidatesRoute(query.owner.ownerType)}`,
           {
             activeUserId: query.activeUserId, purpose:query.purpose,
             ownerId: query.owner.ownerId,

@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { SeedUsersRepository } from '../../../seed/repositories/accounts/users-seed.repository';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { PHOTO_FEED_TABLE_NAME, type PhotoFeedRecord } from '../../entity/content/photo-feed.entity';
 import { LocalContentModerationRepository } from './content-moderation.repository';
@@ -21,6 +22,28 @@ describe('Photo feed local persistence and distance paging', () => {
     await moderation.saveSettings({ enabled: true, autoApprove: false, delayMinutes: 0, categories: ['feed'] }, moderation.snapshot().revision);
   });
   afterEach(() => TestBed.resetTestingModule());
+  it('excludes blocks in both directions before paging, counting and marking photos seen', async () => {
+    const [me, outgoing, incoming, visible] = TestBed.inject(SeedUsersRepository).seedDefaults().filter(u => !u.workspaceGroupId);
+    db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+      [me.id]: { ...state.users.byId[me.id], blockedUserIds: [outgoing.id] },
+      [incoming.id]: { ...state.users.byId[incoming.id], blockedUserIds: [me.id] }
+    } } }));
+    const ids = [outgoing.id, incoming.id, visible.id];
+    const moderation = TestBed.inject(LocalContentModerationRepository);
+    for (const [index, id] of ids.entries()) {
+      await repository.insert({ ...record(id, index * .01, '2026-09-21T10:00:00.000Z'), creatorUserId: id });
+      await moderation.decide(`feed:${id}`, { adminUserId: 'admin', commandId: `approve:${id}`,
+        expectedVersion: 1, status: 'accepted', message: '' });
+    }
+    const first = repository.page(me.id, origin, { page: 0, pageSize: 1 });
+    expect(first.total).toBe(1);
+    expect(first.items.map(item => item.id)).toEqual([visible.id]);
+    expect(first.nextCursor).toBeNull();
+    expect(repository.page(me.id, origin, { page: 0, pageSize: 1, filters: { status: 'seen' } }, new Set(ids)).total).toBe(1);
+    const write = vi.spyOn(db, 'updateIndexedDbTableEntry').mockResolvedValue([]);
+    await repository.markSeen(me.id, ids);
+    expect(write.mock.calls[0][1]([])).toEqual([visible.id]);
+  });
   it('groups by five kilometres, newest first within each bucket, and pages without duplicates', async () => {
     await repository.insert(record('near-old', .001, '2026-09-21T10:00:00.000Z'));
     await repository.insert(record('near-new', .035, '2026-09-22T10:00:00.000Z'));

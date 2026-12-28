@@ -95,24 +95,37 @@ describe('profile editor prepared state', () => {
     TestBed.overrideComponent(FormFlowComponent, { set: { template: '', imports: [] } });
   }
 
-  it('hides Calendar and Affiliate in Lite without changing profile visibility choices', () => {
+  it.each([true, false])('keeps visibility on the profile card with Lite=%s', async lite => {
     useEditorTemplate();
-    datingLite.set(true);
-    const { f } = fixture(false);
-    const shortcuts = () => f.debugElement.query(By.css('[data-guide-field="profile-shortcuts"]'))?.componentInstance ?? null;
-    const statuses = () => f.nativeElement.querySelector('app-popup').model.headerControls
-      .find((control: { id: string }) => control.id === 'profile-status').items
-      .map((item: { value: string }) => item.value);
-    expect(shortcuts()).toBeNull();
-    expect(statuses()).toEqual(['public', 'friends only', 'host only', 'inactive']);
-    datingLite.set(false);
-    f.detectChanges();
-    expect(shortcuts().items.map((item: { id: string }) => item.id))
+    datingLite.set(lite);
+    const { f, editor, store } = fixture(false);
+    const shortcuts = () => f.debugElement.query(By.css('[data-guide-field="profile-shortcuts"]'))?.componentInstance;
+    const popup = () => f.nativeElement.querySelector('app-popup').model;
+    const type = () => popup().headerControls.find((control: { id: string }) => control.id === 'profile-type');
+    const visibility = () => f.debugElement.query(By.css('[data-guide-field="profile-visibility"]'));
+    if (lite) expect(shortcuts()).toBeUndefined();
+    else expect(shortcuts().items.map((item: { id: string }) => item.id))
       .toEqual(['profile-calendar-export', 'profile-api-integration']);
-    datingLite.set(true);
+    expect(type()).toBeUndefined();
+    expect(visibility().componentInstance.items.map((item: { value: string }) => item.value))
+      .toEqual(['public', 'friends only', 'inactive']);
+    const draft = profile('a', 'Unsaved');
+    editor.onProfileDraftChange(draft);
     f.detectChanges();
-    expect(shortcuts()).toBeNull();
+    expect(editor.activeUser()).toMatchObject({ name: 'Unsaved', profileStatus: 'public' });
+    visibility().triggerEventHandler('itemSelect', visibility().componentInstance.items[1]);
+    f.detectChanges();
+    expect(editor.activeUser()).toMatchObject({ name: 'Unsaved', profileStatus: 'friends only' });
+    expect(visibility().componentInstance.items[1].checked).toBe(true);
+    expect(visibility().componentInstance.trigger).toMatchObject({ label: 'friends.only', layout: 'pill' });
     expect(save).not.toHaveBeenCalled();
+    save.mockResolvedValueOnce(null);
+    await editor.saveProfileFromHeader(new Event('click'));
+    expect(editor.isOpen()).toBe(true);
+    expect(save.mock.calls[0][0].profile).toMatchObject({ profileStatus: 'friends only' });
+    store.closeProfileEditor(); f.detectChanges();
+    store.openProfileEditor(); f.detectChanges();
+    expect(visibility().componentInstance.items[0].checked).toBe(true);
   });
 
   it('keeps the same form, draft and scroll position across the image editor', async () => {

@@ -17,9 +17,6 @@
             </button>
           }
         </label>
-        <app-menu class="contacts-bucket-menu" data-guide-control="contacts-buckets" kind="select"
-          [trigger]="bucketMenuTrigger()" [items]="bucketMenuItems()"
-          (itemSelect)="selectBucket($event)"></app-menu>
       </section>
 
       <app-smart-list
@@ -36,7 +33,7 @@
       <ng-template #contactItemTemplate let-contact>
         @if (contactRows().get(contact.id); as row) {
           @let open = activeMenuId() === row.menuId;
-          <article class="contact-card" data-guide-field="contact-list" [class.contact-card--request]="chatAccess.requestsOnly()" [class.is-menu-open]="open">
+          <article class="contact-card" data-guide-field="contact-list" [class.is-menu-open]="open">
             <div class="contact-avatar-shell">
               <span
                 class="contact-avatar"
@@ -57,9 +54,6 @@
                     <mat-icon>location_on</mat-icon>
                     <span>{{ contact.city || ('profile.city.empty.description' | i18n) }}</span>
                   </p>
-                  @if (chatAccess.requestsOnly() && contact.chatAccess?.requestedAtIso; as requestedAt) {
-                    <p class="contact-request-date">{{ requestedAt | date:'short' }}</p>
-                  }
                 </div>
                 <div class="contact-menu-anchor">
                   <button

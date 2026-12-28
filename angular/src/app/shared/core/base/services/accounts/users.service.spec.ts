@@ -218,6 +218,15 @@ describe('Profile save reuses the approved Login coordinates without GPS', () =>
       switchAccount: () => { identity = 'different-login'; } };
   }
 
+  it.each(['saveUserProfile', 'saveUserProfileExt'] as const)('keeps the confirmed profile if %s fails', async method => {
+    const f = fixture();
+    f.adapter[method].mockRejectedValue(new Error('Invalid birthday'));
+    expect(await f.service[method](method === 'saveUserProfile' ? f.user : { profile: f.user })).toBeNull();
+    expect(f.service.userProfileStore.setUserProfile).not.toHaveBeenCalled();
+    expect(f.service.userProfileStore.setProfileExt).not.toHaveBeenCalled();
+    expect(f.service.userProfileStore.emitProfileSaved).not.toHaveBeenCalled();
+  });
+
   it('sends the checked coordinates in the profile request without waiting for native APIs', async () => {
     const f = fixture(), user = f.user;
     const saved = await f.service.saveUserProfileExt({ profile: user, experienceEntries: [] });

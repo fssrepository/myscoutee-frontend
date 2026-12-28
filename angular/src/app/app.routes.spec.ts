@@ -4,6 +4,7 @@ import { provideRouter, Router, type Route } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
 import { routes } from './app.routes';
+import { WorkspaceStaticContentSeed } from './shared/core/local/seed/services/platform/workspace-static-content.service';
 import { CURRENT_PROFILE_FORM_VERSION } from './shared/core/common/workspace-constants';
 import { type AppSession, SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
 import { WorkspaceUsersService } from './shared/core/base/services/accounts/workspace-users.service';
@@ -56,6 +57,17 @@ describe('startup authentication routing', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('loads localized guides for a restored local session entering Game directly', async () => {
+    storedSession = { kind: 'demo', userId: 'demo-member', sessionId: 'demo-session' };
+    const ensureReady = vi.fn().mockResolvedValue(undefined);
+    TestBed.overrideProvider(WorkspaceUsersService, { useValue: { localModeEnabled: true, loadUserById } });
+    TestBed.overrideProvider(WorkspaceStaticContentSeed, { useValue: { ensureReady } });
+    await RouterTestingHarness.create('/game');
+    expect(TestBed.inject(Router).url).toBe('/game');
+    expect(ensureReady).toHaveBeenCalledTimes(1);
+    expect(loadUserById).not.toHaveBeenCalled();
+  });
 
   it('keeps the English text reference out of a public landing visit', async () => {
     storedSession = null;

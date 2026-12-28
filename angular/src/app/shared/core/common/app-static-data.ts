@@ -450,11 +450,11 @@ const ACTIVITIES_SECONDARY_FILTERS: Array<{ key: ActivitiesSecondaryFilter; labe
 ];
 const ACTIVITIES_CHAT_CONTEXT_FILTERS: Array<{ key: ActivitiesChatContextFilter; label: string; icon: string }> = [
   { key: 'all', label: 'all', icon: 'forum' },
+  { key: 'contacts', label: 'private', icon: 'handshake' },
   { key: 'event', label: 'event', icon: 'event' },
   { key: 'subEvent', label: 'sub.event', icon: 'event_available' },
   { key: 'group', label: 'group', icon: 'groups' },
   { key: 'service', label: 'service', icon: 'support_agent' },
-  { key: 'contacts', label: 'chat.contacts', icon: 'contacts' },
   { key: 'campaign', label: 'campaign.title', icon: 'campaign' },
   { key: 'cases', label: 'case.title', icon: 'home_repair_service' },
   { key: 'groupSupport', label: 'group.support', icon: 'forum' },

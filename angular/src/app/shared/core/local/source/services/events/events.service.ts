@@ -37,6 +37,7 @@ import { FeedbackDetailDto, FeedbackPageResultDto } from '../../../../contracts/
 import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/platform/route-delay.service';
 import { LocalActivityMembersRepository } from '../../repositories/events/activity-members.repository';
 import { LocalEventsRepository } from '../../repositories/events/events.repository';
+import { workspaceChatCounters } from '../../../../common/workspace-chat-counters';
 import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chats.repository';
 import { LocalActivityResourcesRepository } from '../../repositories/events/activity-resources.repository';
 import { LocalActivitySubEventStageRuntimeRepository } from '../../repositories/events/activity-sub-event-stage-runtime.repository';
@@ -141,6 +142,12 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   }
 
   private async finishLocalJoin(normalizedUserId: string, normalizedSourceId: string, beforeCounters: ReturnType<LocalEventsService['localEventCounterSnapshot']>, resolvingInvitation: boolean, alreadyAccepted: boolean, joinRequestAlreadyPending: boolean, record: ActivityEventRecord | null, result: EventParticipationActionResultDTO | null): Promise<EventParticipationActionResultDTO | null> {
+    if (!alreadyAccepted && result?.membershipStatus === 'accepted' && record) {
+      this.chatsRepository.syncPublishedMainEventChat(record);
+      this.chatsRepository.appendEventSystemMessage(
+        record.id, normalizedUserId, 'joined the event.', 'member-joined', new Date().toISOString()
+      );
+    }
     if (resolvingInvitation && result) {
       this.markEventInvitationNotificationRead(normalizedUserId, normalizedSourceId);
       if (result.membershipStatus === 'accepted' && record) {
@@ -1181,8 +1188,12 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     return this.withRouteDelay(LocalEventsService.EVENTS_ROUTE, async (): Promise<EventParticipationActionResultDTO | null> => {
       const beforeCounters = this.localEventCounterSnapshot(userId);
       const beforeRecord = this.eventsRepository.peekKnownItemById(userId, sourceId);
-      this.eventsRepository.restoreItem(userId, sourceId);
-      const restored = this.eventsRepository.peekKnownItemById(userId, sourceId);
+      const childRooms = this.eventsRepository.restoreItem(userId, sourceId);
+      const restored = childRooms === null ? null : this.eventsRepository.peekKnownItemById(userId, sourceId);
+      if (restored && childRooms) {
+        this.chatsRepository.syncExistingEventChat(restored);
+        this.chatsRepository.joinActivityRooms(childRooms, userId);
+      }
       if (restored) {
         this.assetTicketsRepository.synchronizeForEvent(restored.id);
       }
@@ -1863,10 +1874,28 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
         checkoutSessionId: options.checkoutSessionId ?? null
       });
     }
-    const record = this.eventsRepository.leaveEvent(userId, sourceId, {
+    const removal = this.eventsRepository.leaveEvent(userId, sourceId, {
       slotSourceId: options.slotSourceId ?? null,
       removeMembershipOnly: options.removeMembershipOnly === true
     });
+    const record = removal?.record ?? null;
+    if (removal && record && options.removeMembershipOnly && eventBeforeLeave?.acceptedMemberUserIds?.includes(normalizedUserId)
+      && !record.acceptedMemberUserIds?.includes(normalizedUserId) && !record.adminIds?.includes(normalizedUserId)) {
+      const now = new Date().toISOString();
+      for (const owner of removal.childRooms) {
+        this.chatsRepository.leaveActivityRoom(owner, normalizedUserId, now);
+      }
+      for (const room of removal.rooms) {
+        this.chatsRepository.syncExistingEventChat(room);
+        this.chatsRepository.appendEventSystemMessage(
+          room.id, normalizedUserId, 'was removed from the tournament group.', 'member-removed', now
+        );
+      }
+      this.chatsRepository.syncExistingEventChat(record);
+      this.chatsRepository.appendEventSystemMessage(
+        record.id, normalizedUserId, 'left the event.', 'member-left', now
+      );
+    }
     const eventAfterLeave = this.eventsRepository.queryEventRecordById(normalizedUserId, normalizedSourceId);
     this.appendWatchlistAvailabilityNotifications(eventBeforeLeave, eventAfterLeave);
     if (resolvingInvitation && record) {
@@ -1880,6 +1909,13 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       normalizedUserId,
       beforeCounters
     );
+    if (result && options.removeMembershipOnly) {
+      const activities = this.usersRepository.queryUserById(normalizedUserId)?.activities;
+      if (activities) {
+        result.chats = activities.chats;
+        result.chatCounters = workspaceChatCounters(activities.chat);
+      }
+    }
     await this.eventsRepository.flushToIndexedDb();
 
     return result;

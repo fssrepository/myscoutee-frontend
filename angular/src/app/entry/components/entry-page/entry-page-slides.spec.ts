@@ -43,7 +43,7 @@ describe('Landing slide availability', () => {
         { provide: LandingContentService, useValue: { mode, loadOnce } },
         { provide: IdeaPostsService, useValue: {} },
         { provide: WorkspaceDeploymentConfigurationService, useValue: {
-          initialize: () => Promise.resolve(), branding: signal(DEFAULT_DEPLOYMENT_BRANDING), socialLinks: signal([])
+          initialize: () => Promise.resolve(), loading: signal(false), branding: signal(DEFAULT_DEPLOYMENT_BRANDING), socialLinks: signal([])
         } },
         { provide: I18nService, useValue: { revision: signal(0), translate: (key: string) => key } },
         { provide: PwaService, useValue: { appVersionLabel: signal('test') } }

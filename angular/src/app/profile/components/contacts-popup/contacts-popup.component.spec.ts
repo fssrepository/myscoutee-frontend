@@ -1,12 +1,11 @@
-import { signal } from '@angular/core';
 import { ContactsPopupComponent } from './contacts-popup.component';
 
-describe('Contacts permission buckets', () => {
+describe('Saved contacts and chat permissions', () => {
   function popup() {
     const component = Object.create(ContactsPopupComponent.prototype);
     Object.assign(component, {
       activeUserId: () => 'recipient', searchText: () => '', openingContactChat: () => false,
-      chatAccess: { requestsOnly: signal(true), busy: () => false, change: vi.fn().mockResolvedValue(undefined) },
+      chatAccess: { busy: () => false, change: vi.fn().mockResolvedValue(undefined) },
       dialogStore: { open: vi.fn(), openNotice: vi.fn() }, closeActionMenu: vi.fn(),
       contactsSmartList: { itemsSnapshot: () => [], replaceVisibleItems: vi.fn(), reload: vi.fn() },
       hasInitialLoadCompleted: () => true, profileStore: { closeContactsPopup: vi.fn() },
@@ -14,20 +13,34 @@ describe('Contacts permission buckets', () => {
     });
     return component;
   }
+  it('uses the localized picker heading and only saves the selected contacts', async () => {
+    const component = popup();
+    component.activityInviteStore = { openActivityInvitePopup: vi.fn() };
+    component.addContacts = vi.fn();
+    await component.openCreateContactPicker();
+    const [picker] = component.activityInviteStore.openActivityInvitePopup.mock.calls[0];
+    expect(picker.headerTitle).toBe('create.contact');
+    expect(picker.title).toBeUndefined();
+    const selected = [{ userId: 'peer' }];
+    await picker.onApply(selected);
+    expect(component.addContacts).toHaveBeenCalledExactlyOnceWith(selected);
+    expect(component.chatAccess.change).not.toHaveBeenCalled();
+  });
   const row = (id: string, requestedBy: string, status = 'pending', saved = false) => ({
     id, userId: id, name: id, methods: [], searchText: id, saved,
     chatAccess: { requestedBy, status, requestedAtIso: `2026-09-26T${id === 'new' ? '12' : '10'}:00:00Z`, version: 0 }
   });
-  it('shows incoming pending requests newest first and moves approved entries without reloading', () => {
+  it('keeps unsaved requests out of the address book and preserves the saved contact status', () => {
     const component = popup();
-    let rows = [row('old', 'sender'), row('new', 'sender'), row('outgoing', 'recipient', 'pending', true)];
-    component.contactListItems = () => rows;
-    expect(component.filteredContacts().map((r: {id: string}) => r.id)).toEqual(['new', 'old']);
-    rows = [rows[0], row('new', 'sender', 'approved', true), rows[2]];
-    component.reconcileContactRows();
-    expect(component.contactsSmartList.replaceVisibleItems.mock.calls[0][0].map((r: {id: string}) => r.id)).toEqual(['old']);
-    component.selectBucket({ id: 'contacts' });
-    expect(component.filteredContacts().map((r: {id: string}) => r.id)).toEqual(['new', 'outgoing']);
+    const saved = row('outgoing', 'recipient', 'pending', true);
+    component.contactsRef = () => [saved];
+    component.toListItem = (item: unknown) => item;
+    component.chatAccess.records = () => [
+      { contact: { userId: 'other' }, requestedBy: 'other', status: 'pending' },
+      { contact: { userId: 'outgoing' }, requestedBy: 'recipient', status: 'approved' }
+    ];
+    expect(component.contactListItems()[0].chatAccess.status).toBe('approved');
+    expect(component.filteredContacts().map((r: {id: string}) => r.id)).toEqual(['outgoing']);
     expect(component.contactsSmartList.reload).not.toHaveBeenCalled();
   });
   it('uses confirmation without closing contacts and writes only on confirm', async () => {

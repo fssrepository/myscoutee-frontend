@@ -23,7 +23,8 @@ export class LocalCaseAppointmentsService extends LocalRouteDelayService impleme
  private readonly cases=inject(LocalCommunityCasesService);private readonly access=inject(LocalCommunityAccessService);private readonly events=inject(LocalEventsService);
  private async context(userId:string,caseId:string,serviceId:string,provider:string){
   await this.repository.ready();const actor=this.access.actor(userId),c=this.cases.visible(actor,caseId),s=this.offerings.find(serviceId);
-  if(!s||!c.participantAccountIds.includes(actor)||c.support.some(v=>v.accountId===actor&&v.status==='declined'&&!c.audienceAccountIds.includes(actor)&&c.ownerAccountId!==actor)
+  if(!s||this.access.isHiddenPeer(actor, provider)||this.access.isHiddenPeer(actor, s.ownerAccountId)
+   ||!c.participantAccountIds.includes(actor)||c.support.some(v=>v.accountId===actor&&v.status==='declined'&&!c.audienceAccountIds.includes(actor)&&c.ownerAccountId!==actor)
    ||!c.support.some(v=>v.accountId===provider&&v.serviceId===serviceId))throw new Error('Forbidden');
   return {actor,c,s,calendar:this.repository.find(provider)};
  }

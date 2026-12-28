@@ -11,7 +11,7 @@ import type {
   UserRatesRecordCollection
 } from '../../entity/affinity/rate.entity';
 import { USER_RATES_TABLE_NAME } from '../../entity/affinity/rate.entity';
-import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { Injectable, inject } from '@angular/core';
 
 import { UserProfileState } from '../../../../common/user-profile-state';
@@ -244,9 +244,15 @@ export class LocalRatesRepository {
       && userId !== normalizedOwnerUserId
       && ids.indexOf(userId) === index
     );
-    return displayedUserIds.every(userId =>
-      UserProfileState.isActivityRateVisibleProfile(usersById.get(userId))
-    );
+    const viewer = usersById.get(normalizedOwnerUserId);
+    const first = usersById.get(item.userId);
+    const second = usersById.get(item.secondaryUserId || item.bridgeUserId || '');
+    if (first && second && personalBlockBetween(first, second)) return false;
+    return displayedUserIds.every(userId => {
+      const peer = usersById.get(userId);
+      return !!peer && (!viewer || !personalBlockBetween(viewer, peer))
+        && UserProfileState.isActivityRateVisibleProfile(peer);
+    });
   }
 
   private usersById(): Map<string, UserDto> {
@@ -649,7 +655,21 @@ export class LocalRatesRepository {
     const normalizedRecords = records
       .filter(record => {
         if (record.aggregated) return false;
-        if (!record.campaignId) return true;
+        const users = state[USERS_TABLE_NAME].byId;
+        const owner = users[record.ownerUserId ?? ''];
+        const from = users[record.fromUserId];
+        const to = users[record.toUserId];
+        const bridge = users[record.bridgeUserId ?? ''];
+        if (bridge && ((from && personalBlockBetween(bridge, from)) || (to && personalBlockBetween(bridge, to)))) return false;
+        if ((from && to && personalBlockBetween(from, to))
+          || (owner && from && personalBlockBetween(owner, from))
+          || (owner && to && personalBlockBetween(owner, to))) return false;
+        if (!record.campaignId) {
+          const previous = state[USER_RATES_TABLE_NAME].byId[record.id];
+          if (record.mode === 'single' && previous?.met) return true;
+          return owner?.gameSettings?.enabled !== false
+            && from?.gameSettings?.enabled !== false && to?.gameSettings?.enabled !== false;
+        }
         const campaign = state[CAMPAIGNS_TABLE_NAME].byId[record.campaignId];
         const actor = state[USERS_TABLE_NAME].byId[record.ownerUserId ?? ''];
         const targetId = record.toUserId === record.ownerUserId ? record.fromUserId : record.toUserId;

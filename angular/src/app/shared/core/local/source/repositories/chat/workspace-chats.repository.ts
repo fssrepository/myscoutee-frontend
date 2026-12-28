@@ -10,9 +10,7 @@ import {
 import { COMMUNITY_BASE_GROUP_ID } from '../../../../contracts/groups/group-type';
 import { WorkspaceUsersRepository } from '../accounts/workspace-users.repository';
 import { WorkspaceContactsRepository } from '../accounts/workspace-contacts.repository';
-import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
 import { CHAT_MESSAGES_TABLE_NAME, CHATS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
-import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import type { ChatMessageRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import type { ChatRecord, ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
@@ -32,6 +30,10 @@ import type * as ActivityContracts from '../../../../contracts/common/activity.i
 export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema> {
   protected override get messageMapper() { return EventChatMessageMapper; }
 
+  protected override archivedNotice(text: string): string {
+    return text.replace(/^.+ (joined the event|left the event|was (?:removed from|disqualified from|reinstated to) the (?:event|tournament group))\.$/, 'A member $1.');
+  }
+
   protected override supportGroupId(userId: string): string | null {
     return this.memoryDb.read().users.byId[userId]?.workspaceGroupId ?? null;
   }
@@ -48,7 +50,12 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
   protected readonly contacts = inject(WorkspaceContactsRepository);
   private readonly users = inject(WorkspaceUsersRepository);
 
-  queryChatItemById(userId: string, chatId: string): ChatThreadRecord | null {
+  override setPersonalBlock(actor: string, target: string, block: boolean): void {
+    super.setPersonalBlock(actor, target, block);
+    this.contacts.refreshContactCounts(actor, target);
+  }
+
+  queryChatItemById(userId: string, chatId: string, includeArchived = false): ChatThreadRecord | null {
     const normalizedUserId = `${userId ?? ''}`.trim();
     const normalizedChatId = `${chatId ?? ''}`.trim();
     if (!normalizedUserId || !normalizedChatId) {
@@ -60,11 +67,12 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
       ? table.byId[EventChatThreadMapper.buildRecordKey(accountId, normalizedChatId)] : null;
     const record = contact?.channelType === 'contact' && contact.memberIds.includes(accountId)
       ? contact : table.byId[EventChatThreadMapper.buildRecordKey(normalizedUserId, normalizedChatId)];
-    return record && this.hasCaseChatAccess(record, normalizedUserId) ? EventChatThreadMapper.cloneRecord(record) : null;
+    return record && !this.isHiddenChat(record, includeArchived) && this.hasCaseChatAccess(record, normalizedUserId) ? this.visibleChat(record) : null;
   }
 
   queryChatMessage(chat: ChatThreadRecord, messageId: string): ChatMessageRecord | null {
-    return this.findMessageRecord(this.memoryDb.read()[CHAT_MESSAGES_TABLE_NAME], chat, messageId);
+    const record = this.resolveChatRecord(chat, { createServiceChat: false });
+    return record ? this.findMessageRecord(this.memoryDb.read()[CHAT_MESSAGES_TABLE_NAME], record, messageId) : null;
   }
 
   syncCaseChat(c: CommunityCaseRecord): void {
@@ -89,13 +97,7 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
   ensureContactChat(actorId: string, targetUserId: string): ChatThreadRecord {
     actorId = this.users.accountId(actorId);
     const targetId = targetUserId.trim();
-    this.requireContactTargets(actorId, [targetId], true);
-    this.requireDirectChatConsent(actorId, targetId);
-    const memberIds = [actorId, targetId].sort(AppUtils.compareCodeUnits);
-    const encoded = AppUtils.trimEndCharacters(btoa(String.fromCharCode(...new TextEncoder().encode(memberIds.join('\n'))))
-      .replace(/\+/g, '-').replace(/\//g, '_'), "=");
-    const id = `c-contact-${encoded}`;
-    this.writeContactChat(id, memberIds);
+    const id = this.contacts.ensureApprovedChat(actorId, targetId);
     return this.queryChatItemById(actorId, id)!;
   }
 
@@ -103,24 +105,11 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
     actorId = this.users.accountId(actorId);
     const chat = this.queryChatItemById(actorId, chatId);
     if (!chat || chat.channelType !== 'contact' || !chat.memberIds.includes(actorId)) throw new Error('Chat unavailable');
-    const added = [...new Set(userIds.map(id => id.trim()))].filter(id => !chat.memberIds.includes(id));
+    const added = [...new Set(userIds.map(id => id.trim()))]
+      .filter(id => !chat.memberIds.includes(id) && !chat.pendingMemberIds?.includes(id));
     if (!added.length) return chat;
-    this.requireContactTargets(actorId, added);
-    for (const targetId of added) this.requireDirectChatConsent(actorId, targetId);
-    this.writeContactChat(chat.id, [...chat.memberIds, ...added]);
+    this.contacts.requestRoomMembers(actorId, chat.id, added);
     return this.queryChatItemById(actorId, chat.id)!;
-  }
-
-  private requireContactTargets(actorId: string, userIds: readonly string[], allowApprovedPair = false): void {
-    const state = this.memoryDb.read();
-    const actor = state[USERS_TABLE_NAME].byId[actorId];
-    const contacts = state[CONTACTS_TABLE_NAME].byOwnerUserId[actorId] ?? [];
-    if (!actor || actor.deletedAtIso || !userIds.length || userIds.length > 100 || userIds.some(id => {
-      const user = state[USERS_TABLE_NAME].byId[id];
-      return !id || id === actorId || !user || !!user.deletedAtIso
-        || (user.workspaceGroupId ?? '') !== (actor.workspaceGroupId ?? '')
-        || (!contacts.some(contact => contact.userId === id) && !(allowApprovedPair && this.contacts.isChatApproved(actorId, id)));
-    })) throw new Error('Contact unavailable');
   }
 
   private writeContactChat(id: string, memberIds: string[], resource?: ChatRecord): void {
@@ -153,14 +142,7 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
           revision: current && participants.length !== current.memberIds.length ? this.nextChatRevision(current.revision) : current?.revision ?? 1
         };
         if (!current && existing) {
-          const historyKey = EventChatMessageMapper.chatKey(existing.ownerUserId, id);
-          for (const messageId of state[CHAT_MESSAGES_TABLE_NAME].idsByChatKey[historyKey] ?? []) {
-            const original = state[CHAT_MESSAGES_TABLE_NAME].byId[messageId];
-            if (!original) continue;
-            const message = EventChatMessageMapper.toDto(original);
-            messages = EventChatMessageMapper.upsertMessageRecord(messages, EventChatMessageMapper.toRecord(ownerUserId, id,
-              { ...message, mine: message.senderAvatar.id === ownerUserId }));
-          }
+          messages = EventChatMessageMapper.copyHistory(messages, existing.ownerUserId, ownerUserId, id);
         }
         ids.add(key);
       }
@@ -209,28 +191,129 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
     event: ActivityContracts.ActivityEventRecord,
     viewerUserId?: string | null
   ): boolean {
+    return this.syncMainEventChat(event, true, viewerUserId);
+  }
+
+  leaveActivityRoom(owner: ActivityContracts.ActivityMemberOwnerRef, userId: string, now: string): void {
+    const type = owner.ownerType;
+    if (type !== 'group' && type !== 'subEvent') return;
+    const table = this.memoryDb.read()[CHATS_TABLE_NAME];
+    const channel = type === 'group' ? 'groupSubEvent' : 'optionalSubEvent';
+    const key = table.ids.find(id => {
+      const row = table.byId[id];
+      return row.ownerUserId === userId && row.ownerId === owner.ownerId && row.channelType === channel && !row.archivedAtIso;
+    });
+    if (!key) return;
+    const room = table.byId[key];
+    this.memoryDb.write(state => ({
+      ...state,
+      [CHATS_TABLE_NAME]: this.departMember(table, room, now),
+      [USERS_TABLE_NAME]: this.applyStoredChatCounterDelta(state[USERS_TABLE_NAME], userId, type, -room.unread)
+    }));
+  }
+
+  joinActivityRooms(owners: readonly ActivityContracts.ActivityMemberOwnerRef[], userId: string): void {
+    if (!owners.length) return;
+    const keys = new Set(owners.map(owner =>
+      `${owner.ownerType === 'group' ? 'groupSubEvent' : 'optionalSubEvent'}:${owner.ownerId}`));
+    this.memoryDb.write(state => {
+      const table = state[CHATS_TABLE_NAME];
+      const byId = { ...table.byId };
+      let messages = state[CHAT_MESSAGES_TABLE_NAME];
+      const active = new Map<string, ChatThreadRecord[]>();
+      const joining = new Set<string>();
+      const ids = [...table.ids];
+      for (const key of table.ids) {
+        const row = table.byId[key];
+        if (!keys.has(`${row.channelType}:${row.ownerId}`)) continue;
+        if (row.ownerUserId === userId || !row.archivedAtIso) joining.add(row.id);
+        if (!row.archivedAtIso) {
+          if (!active.has(row.id)) active.set(row.id, []);
+          active.get(row.id)!.push(row);
+        }
+      }
+      for (const id of joining) {
+        const key = EventChatThreadMapper.buildRecordKey(userId, id);
+        const existing = table.byId[key];
+        if (existing && !existing.archivedAtIso) continue;
+        const peers = active.get(id) ?? [];
+        const memberIds = [...peers.map(row => row.ownerUserId), userId];
+        const latest = peers.reduce((a, b) => (a.dateIso ?? '') > (b.dateIso ?? '') ? a : b, peers[0]);
+        if (!existing) ids.push(key);
+        const room: ChatThreadRecord = existing ?? {
+          id, ownerUserId: userId, unread: 0, memberIds, title: latest.title, avatar: latest.avatar,
+          ownerId: latest.ownerId, channelType: latest.channelType, ownerStatus: latest.ownerStatus,
+          eventId: latest.eventId, subEventId: latest.subEventId,
+          contextStartAtIso: latest.contextStartAtIso, contextEndAtIso: latest.contextEndAtIso,
+          ...this.restoredPreview(latest)
+        };
+        if (latest) messages = EventChatMessageMapper.copyHistory(messages, latest.ownerUserId, userId, room.id);
+        for (const row of [...peers, room]) {
+          byId[EventChatThreadMapper.buildRecordKey(row.ownerUserId, row.id)] = {
+            ...row, memberIds, archivedAtIso: undefined, revision: this.nextChatRevision(row.revision),
+            ...(row === room && latest ? this.restoredPreview(latest) : {})
+          };
+        }
+      }
+      return { ...state, [CHATS_TABLE_NAME]: { ids, byId }, [CHAT_MESSAGES_TABLE_NAME]: messages };
+    });
+  }
+
+  private restoredPreview(latest: ChatThreadRecord) {
+    return {
+      lastMessage: latest.lastMessage, lastSenderId: latest.lastSenderId,
+      lastSubjectUserId: latest.lastSubjectUserId, dateIso: latest.dateIso
+    };
+  }
+
+  syncExistingEventChat(event: ActivityContracts.ActivityEventRecord): void {
+    this.syncMainEventChat(event, false);
+  }
+
+  private syncMainEventChat(
+    event: ActivityContracts.ActivityEventRecord,
+    create: boolean,
+    viewerUserId?: string | null
+  ): boolean {
     const eventId = `${event?.id ?? ''}`.trim();
     const normalizedViewerUserId = `${viewerUserId ?? ''}`.trim();
     const participantUserIds = [...new Set([
       ...(event?.acceptedMemberUserIds ?? []),
       ...(event?.adminIds ?? [])
     ].map(userId => `${userId ?? ''}`.trim()).filter(Boolean))].sort(AppUtils.compareCodeUnits);
-    if (!eventId || participantUserIds.length === 0) {
-      throw new Error('A published local event chat requires an event id and accepted participants.');
+    if (!eventId) {
+      throw new Error('A published local event chat requires an event id.');
     }
 
-    const chatId = `c-context-main-${eventId}`;
     const nowIso = new Date().toISOString();
     let viewerChatAdded = false;
     this.memoryDb.write(currentState => {
       const currentTable = currentState[CHATS_TABLE_NAME];
+      const active: ChatThreadRecord[] = [];
+      let latest: ChatThreadRecord | undefined;
+      let existingChatId: string | undefined;
+      for (const key of currentTable.ids) {
+        const row = currentTable.byId[key];
+        if (row?.channelType !== 'mainEvent' || row.ownerId !== eventId) continue;
+        existingChatId = row.id;
+        if (row.archivedAtIso) continue;
+        active.push(row);
+        if (!latest || (row.dateIso ?? '') > (latest.dateIso ?? '')) latest = row;
+      }
+      if (!create && !existingChatId) return currentState;
+      const chatId = existingChatId ?? `c-context-main-${eventId}`;
       const nextById = { ...currentTable.byId };
       const nextIds = [...currentTable.ids];
+      const members = new Set(participantUserIds);
+      let messages = currentState[CHAT_MESSAGES_TABLE_NAME];
       let nextUsersTable = currentState[USERS_TABLE_NAME];
       for (const ownerUserId of participantUserIds) {
         const recordKey = EventChatThreadMapper.buildRecordKey(ownerUserId, chatId);
         const current = currentTable.byId[recordKey] ?? null;
-        const isNewOwnerChat = current == null;
+        const returning = !!current?.archivedAtIso;
+        if (latest && (!current || returning)) {
+          messages = EventChatMessageMapper.copyHistory(messages, latest.ownerUserId, ownerUserId, chatId);
+        }
         const contextWindowChanged = current != null && (
           (current.contextStartAtIso ?? null) !== (event.startAtIso || null)
           || (current.contextEndAtIso ?? null) !== (event.endAtIso || null)
@@ -249,39 +332,30 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
           ownerUserId,
           title: event.title?.trim() || current?.title || 'Event',
           memberIds: [...participantUserIds],
+          archivedAtIso: undefined,
           unread: this.normalizeCounter(current?.unread ?? 0),
           dateIso: current?.dateIso ?? nowIso,
+          ...(returning && latest ? this.restoredPreview(latest) : {}),
           contextStartAtIso: event.startAtIso || null,
           contextEndAtIso: event.endAtIso || null,
           channelType: 'mainEvent',
           ownerId: eventId,
           eventId,
           ownerStatus: 'A',
-          revision: contextWindowChanged
-            ? this.nextChatRevision(current.revision)
+          revision: contextWindowChanged || returning
+            ? this.nextChatRevision(current?.revision)
             : Math.max(1, Math.trunc(Number(current?.revision) || 1))
         };
         nextById[recordKey] = nextRecord;
-        if (!nextIds.includes(recordKey)) {
-          nextIds.push(recordKey);
-        }
-        if (isNewOwnerChat) {
-          if (ownerUserId === normalizedViewerUserId) {
-            viewerChatAdded = true;
-          }
-        }
+        if (!current) nextIds.push(recordKey);
+        if ((!current || returning) && ownerUserId === normalizedViewerUserId) viewerChatAdded = true;
       }
-      const staleRecordKeys = currentTable.ids.filter(recordKey => {
-        const current = currentTable.byId[recordKey];
-        return current?.channelType === 'mainEvent'
-          && `${current.ownerId ?? ''}`.trim() === eventId
-          && !participantUserIds.includes(`${current.ownerUserId ?? ''}`.trim());
-      });
-      for (const recordKey of staleRecordKeys) {
-        const current = currentTable.byId[recordKey];
-        const ownerUserId = `${current?.ownerUserId ?? ''}`.trim();
-        const unreadDelta = -this.normalizeCounter(current?.unread ?? 0);
-        delete nextById[recordKey];
+      for (const current of active) {
+        const ownerUserId = current.ownerUserId;
+        if (members.has(ownerUserId)) continue;
+        const recordKey = EventChatThreadMapper.buildRecordKey(ownerUserId, chatId);
+        const unreadDelta = -this.normalizeCounter(current.unread);
+        nextById[recordKey] = this.archiveMember(current, nowIso);
         if (ownerUserId && unreadDelta !== 0) {
           nextUsersTable = this.applyStoredChatCounterDelta(
             nextUsersTable,
@@ -295,8 +369,9 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
         ...currentState,
         [CHATS_TABLE_NAME]: {
           byId: nextById,
-          ids: nextIds.filter(recordKey => !staleRecordKeys.includes(recordKey))
+          ids: nextIds
         },
+        [CHAT_MESSAGES_TABLE_NAME]: messages,
         [USERS_TABLE_NAME]: nextUsersTable
       };
     });
@@ -305,6 +380,7 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
 
   appendEventSystemMessage(
     eventId: string,
+    subjectUserId: string,
     text: string,
     messageKind: string,
     sentAtIso: string
@@ -330,7 +406,7 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
       for (const recordKey of currentChatsTable.ids) {
         const current = currentChatsTable.byId[recordKey];
         if (
-          current?.channelType !== 'mainEvent'
+          current?.channelType !== 'mainEvent' || current.archivedAtIso
           || `${current.ownerId ?? ''}`.trim() !== normalizedEventId
         ) {
           continue;
@@ -360,9 +436,11 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
           current.id,
           storedMessage
         );
+        messageRecord.subjectUserId = subjectUserId;
         nextMessagesTable = EventChatMessageMapper.upsertMessageRecord(nextMessagesTable, messageRecord);
         nextChatsById[recordKey] = {
           ...current,
+          lastSubjectUserId: subjectUserId,
           lastMessage: storedMessage.text,
           lastSenderId: storedMessage.senderAvatar.id,
           dateIso: storedMessage.sentAtIso,
@@ -406,7 +484,7 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
       const nextById = { ...currentTable.byId };
       for (const recordKey of currentTable.ids) {
         const current = currentTable.byId[recordKey];
-        if (`${current?.eventId ?? ''}`.trim() !== normalizedEventId || current.ownerStatus === ownerStatus) {
+        if (`${current?.eventId ?? ''}`.trim() !== normalizedEventId || current.archivedAtIso || current.ownerStatus === ownerStatus) {
           continue;
         }
         nextById[recordKey] = {
@@ -430,23 +508,15 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
     return changed;
   }
 
-  queryChatMembers(chatId: string): ActivityContracts.ActivityMemberDTO[] {
-    const normalizedChatId = `${chatId ?? ''}`.trim();
-    const userIds = this.chatMemberUserIds(normalizedChatId);
-    return userIds.map((userId, index) => this.toChatMemberEntry(normalizedChatId, userId, index));
+  queryChatMembers(chat: ChatThreadRecord): ActivityContracts.ActivityMemberDTO[] {
+    return [...new Set(chat.memberIds)].map((userId, index) => this.toChatMemberEntry(chat.id, userId, index));
   }
 
   queryChatMembersPage(
-    chatId: string,
+    chat: ChatThreadRecord,
     query: ListQuery
   ): ActivityContracts.ActivityMembersPageResultDTO {
-    const normalizedChatId = `${chatId ?? ''}`.trim();
-    let userIds = this.chatMemberUserIds(normalizedChatId)
-      .sort((left, right) => left.localeCompare(right));
-    const pendingOnly = (query.filters as { pendingOnly?: boolean } | undefined)?.pendingOnly === true;
-    if (pendingOnly) {
-      userIds = this.pendingChatMemberUserIds(normalizedChatId, userIds);
-    }
+    const userIds = [...new Set(chat.memberIds)].sort((left, right) => left.localeCompare(right));
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 16));
     const cursorOffset = Number.parseInt(`${query.cursor ?? ''}`, 10);
     const startIndex = Number.isFinite(cursorOffset)
@@ -456,56 +526,10 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
     return {
       items: userIds
         .slice(startIndex, endIndex)
-        .map((userId, index) => this.toChatMemberEntry(
-          normalizedChatId,
-          userId,
-          startIndex + index,
-          pendingOnly ? 'pending' : 'accepted'
-        )),
+        .map((userId, index) => this.toChatMemberEntry(chat.id, userId, startIndex + index)),
       total: userIds.length,
       nextCursor: endIndex < userIds.length ? `${endIndex}` : null
     };
-  }
-
-  private chatMemberUserIds(chatId: string): string[] {
-    if (!chatId) {
-      return [];
-    }
-    const table = this.memoryDb.read()[CHATS_TABLE_NAME];
-    const recordId = table.ids.find(id => table.byId[id]?.id === chatId) ?? '';
-    const record = recordId ? table.byId[recordId] : null;
-    return [...new Set(
-      (record?.memberIds ?? [])
-        .map(userId => `${userId ?? ''}`.trim())
-        .filter(userId => userId.length > 0)
-    )];
-  }
-
-  private pendingChatMemberUserIds(chatId: string, memberIds: readonly string[]): string[] {
-    if (!chatId || memberIds.length === 0) {
-      return [];
-    }
-    const chats = this.memoryDb.read()[CHATS_TABLE_NAME];
-    const chatRecordId = chats.ids.find(id => chats.byId[id]?.id === chatId) ?? '';
-    const chat = chatRecordId ? chats.byId[chatRecordId] : null;
-    const ownerType = chat?.channelType === 'mainEvent'
-      ? 'event'
-      : chat?.channelType === 'optionalSubEvent'
-        ? 'subEvent'
-        : chat?.channelType === 'groupSubEvent'
-          ? 'group'
-          : '';
-    const ownerId = `${chat?.ownerId ?? ''}`.trim();
-    if (!ownerType || !ownerId) {
-      return [];
-    }
-    const members = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
-    const memberIdSet = new Set(memberIds);
-    return (members.idsByOwnerKey[`${ownerType}:${ownerId}`] ?? [])
-      .map(id => members.byId[id])
-      .filter(record => record?.status === 'pending' && memberIdSet.has(record.userId))
-      .map(record => record.userId)
-      .sort((left, right) => left.localeCompare(right));
   }
 
   private withSupportCaseCounters(state: WorkspaceMemorySchema): WorkspaceMemorySchema {
@@ -553,6 +577,7 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
       const currentMessagesTable = currentState[CHAT_MESSAGES_TABLE_NAME];
       if (currentMessagesTable.byId[messageRecord.recordId]) return currentState;
       const existing = currentTable.byId[recordKey];
+      if (existing?.archivedAtIso) return currentState;
       const nextRecord: ChatThreadRecord = {
         ...(existing ?? chat),
         ...chat,
@@ -791,15 +816,17 @@ export class WorkspaceChatsRepository extends ChatHistory<WorkspaceMemorySchema>
     if (ownerUserId) {
       const record = table.byId[EventChatThreadMapper.buildRecordKey(ownerUserId, sourceId)];
       if (record) {
-        return this.hasCaseChatAccess(record, ownerUserId) ? record : null;
+        return !this.isHiddenChat(record) && this.hasCaseChatAccess(record, ownerUserId) ? record : null;
       }
       if (options.createServiceChat !== false && chat.channelType === 'serviceEvent') {
         return this.createServiceChatRecord(ownerUserId, chat);
       }
+      return null;
     }
     const matchId = table.ids.find(id => table.byId[id]?.id === sourceId);
     if (matchId) {
-      return table.byId[matchId] ?? null;
+      const match = table.byId[matchId];
+      return match && !this.isHiddenChat(match) ? match : null;
     }
     if (options.createServiceChat !== false && chat.channelType === 'serviceEvent') {
       const fallbackOwnerUserId = (chat.memberIds ?? [])[0]?.trim() ?? '';

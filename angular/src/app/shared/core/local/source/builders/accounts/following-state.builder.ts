@@ -1,5 +1,5 @@
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
-import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
+import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { EVENTS_TABLE_NAME } from '../../entity/events/event.entity';
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
 import { UserProfileState } from '../../../../common/user-profile-state';
@@ -21,8 +21,12 @@ export function maintainFollowingState(previous: WorkspaceMemorySchema, next: Wo
     const following = user.following;
     if (!following) continue;
     const due = !!following.nextExpiryAtIso && Date.parse(following.nextExpiryAtIso) <= now;
-    if (!eventsChanged && previous[USERS_TABLE_NAME].byId[user.id]?.following === following && !due) continue;
-    const organizers = new Set(following.organizerIds);
+    const before = previous[USERS_TABLE_NAME].byId;
+    if (!eventsChanged && before[user.id]?.following === following && !due
+      && before[user.id]?.blockedUserIds === user.blockedUserIds
+      && !following.organizerIds.some(id => before[id]?.blockedUserIds !== users.byId[id]?.blockedUserIds)) continue;
+    const organizers = new Set(following.organizerIds.filter(id =>
+      !users.byId[id] || !personalBlockBetween(user, users.byId[id])));
     const events = new Map<string, ActivityEventRecord>();
     for (const record of Object.values(next[EVENTS_TABLE_NAME].byId)) {
       if (organizers.has(record.creatorUserId) && isCurrentFollowedEvent(record, user.id, now)) events.set(record.id, record);

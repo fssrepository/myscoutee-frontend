@@ -13,7 +13,6 @@ import { EventChatsService } from '../../../core/base/services/chat/event-chats.
 import { CommunityCasesStore } from '../../context/stores/community/community-cases.store';
 import { CampaignsStore } from '../../context/stores/activity/campaigns.store';
 import { CommunityGroupsStore } from '../../context/stores/community/community-groups.store';
-import { WorkspaceProfileStore } from '../../context/stores/profile/workspace-profile.store';
 import { ContactChatAccessStore } from '../../context/stores/chat/contact-chat-access.store';
 import { GroupWorkspaceStore } from '../../context/stores/community/group-workspace.store';
 import { ActivitiesPopupStore, eventChatHeaderStateFromChat, eventChatPopupRequestFromChat } from '../../context/stores/activity/activities-popup.store';
@@ -28,7 +27,6 @@ export class WorkspaceNotificationActions implements NotificationActions {
   private readonly router = inject(Router);
   private readonly profiles = inject(WorkspaceUserProfileStore);
   private readonly paymentHistory = inject(PaymentMethodsPopupStore);
-  private readonly contactProfile = inject(WorkspaceProfileStore);
   private readonly chats = inject(EventChatsService);
   private readonly contactChatAccess = inject(ContactChatAccessStore);
   private readonly announcements = inject(CommunityAnnouncementsStore);
@@ -129,10 +127,11 @@ export class WorkspaceNotificationActions implements NotificationActions {
       await markRead();
       return;
     }
-    if (actionId === 'openNotificationContacts') {
-      await this.contactProfile.ensureContactsPopupLoaded();
-      this.contactChatAccess.requestsOnly.set(notification.kind === 'contact-chat-requested');
-      this.contactProfile.openContactsPopup();
+    if (actionId === 'openNotificationChatRequests' || actionId === 'openNotificationChats') {
+      this.store.close();
+      this.contactChatAccess.requestsOpen.set(actionId === 'openNotificationChatRequests');
+      this.activitiesStore.openActivities('chats');
+      await this.activitiesStore.ensureActivitiesPopupLoaded();
       await markRead();
       return;
     }

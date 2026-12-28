@@ -22,7 +22,6 @@ export const {
   COMMUNITY_ANNOUNCEMENTS: 'CommunityAnnouncementsService',
   COMMUNITY_CASES: 'CommunityCasesService',
   COMMUNITY_GROUPS: 'CommunityGroupsService',
-  CONTACTS: 'ContactsService',
   CONTENT_MODERATION: 'ContentModerationService',
   EVENTS: 'EventsService',
   FEEDBACK: 'FeedbackService',

@@ -363,6 +363,8 @@ export interface ActivityEventStageActionResultDTO {
 }
 
 export interface EventParticipationActionResultDTO {
+  chats?: number;
+  chatCounters?: UserContracts.UserChatCountersDto;
   sourceId: string;
   slotSourceId?: string | null;
   action: 'join' | string;
@@ -1478,6 +1480,7 @@ export interface ActivityMemberInviteRejectionDTO {
 }
 
 export interface ActivityMembersInviteResultDTO {
+  chat?: ChatContracts.ChatDTO;
   group?: import('../groups/community-group.interface').CommunityGroup | null;
   members: ActivityMemberDTO[];
   invitedUserIds: string[];
@@ -1510,6 +1513,10 @@ export interface ActivityInviteOwnerContext {
   distanceKm: number;
   sourceType: 'events' | 'hosting';
   isAdmin: boolean;
+}
+
+export function inviteCandidatesRoute(ownerType: ActivityInviteCandidatesQuery['owner']['ownerType']): string {
+  return ownerType === 'chat' ? '/activities/chats/invite-candidates' : '/activities/events/invite-candidates';
 }
 
 export interface ActivityInviteCandidatesQuery {

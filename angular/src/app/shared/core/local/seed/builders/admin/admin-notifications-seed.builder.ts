@@ -63,24 +63,8 @@ export class AdminNotificationsSeedBuilder {
           intervalSeconds: job.intervalSeconds,
           startTime: '00:00'
         })),
-        this.defaultNotificationRule({
-          ruleKey: 'event-random-groups',
-          label: 'admin.jobs.rule.event.random.groups',
-          category: 'admin.jobs.category.scheduled',
-          description: 'admin.jobs.rule.event.random.groups.description',
-          actionKey: 'event.scheduler.random-groups',
-          triggerKind: 'scheduled_process',
-          enabled: true,
-          manualRunEnabled: true,
-          adminManageable: true,
-          priority: 200,
-          pushEnabled: false,
-          emailEnabled: false,
-          timingMode: 'interval',
-          intervalMinutes: 1440,
-          startTime: '09:00',
-          parameters: this.notificationRuleParameters('event-random-groups')
-        }),
+        this.weeklyRoomRule('random', 200),
+        this.weeklyRoomRule('met', 201),
         this.defaultNotificationRule({
           ruleKey: 'event-auto-inviter',
           label: 'admin.jobs.rule.event.auto.inviter',
@@ -293,13 +277,33 @@ export class AdminNotificationsSeedBuilder {
     };
   }
 
+  private static weeklyRoomRule(kind: 'random' | 'met', priority: number): AdminNotificationRule {
+    const ruleKey = `event-${kind}-groups`;
+    const actionKey = `event.scheduler.${kind}-groups`;
+    const label = `admin.jobs.rule.event.${kind}.groups`;
+    const flag = (name: string, title: string, enabled: boolean): AdminNotificationRuleParameter => ({
+      ...this.jobNumberParam(`jobs.process.randomGroups.${name}`, title, 'Matched rooms', 0, ''),
+      valueType: 'text', numberValue: null, textValue: String(enabled),
+      options: [{ value: 'true', label: 'Yes', labelKey: 'yes' }, { value: 'false', label: 'No', labelKey: 'no' }]
+    });
+    const parameters = [
+      this.jobNumberParam('jobs.process.randomGroups.minRoomSize', 'Min room size', 'Matched rooms', 2, ''),
+      this.jobNumberParam('jobs.process.randomGroups.maxRoomSize', 'Max room size', 'Matched rooms', 4, ''),
+      flag('requireGenderBalance', 'Require gender balance', true)
+    ];
+    if (kind === 'met') parameters.push(flag('excludeAfterSecondMeeting', 'Exclude after two meetings', false));
+    return this.defaultNotificationRule({
+      ruleKey, label, category: 'admin.jobs.category.scheduled', description: `${label}.description`,
+      actionKey, triggerKind: 'scheduled_process', enabled: true, manualRunEnabled: true,
+      adminManageable: true, priority, pushEnabled: false, emailEnabled: false,
+      timingMode: 'interval', intervalMinutes: 10080, startTime: '03:00', parameters,
+      scheduleSlots: [{ id: 'run-window-1', frequency: 'weekly', date: '', dayOfWeek: 3,
+        time: '03:00', timezone: 'UTC', cronExpression: '0 0 3 ? * 4', actionKey, enabled: true }]
+    });
+  }
+
   private static notificationRuleParameters(ruleKey: string): AdminNotificationRuleParameter[] {
     switch (`${ruleKey ?? ''}`.trim()) {
-      case 'event-random-groups':
-        return [
-          this.jobNumberParam('jobs.process.randomGroups.minRoomSize', 'Min room size', 'Matched rooms', 2, ''),
-          this.jobNumberParam('jobs.process.randomGroups.maxRoomSize', 'Max room size', 'Matched rooms', 4, '')
-        ];
       case 'event-auto-inviter':
         return [
           this.jobNumberParam('jobs.process.autoInviter.batchSize', 'Invite batch size', 'Auto inviter', 4, ''),

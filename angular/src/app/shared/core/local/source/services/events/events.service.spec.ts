@@ -12,6 +12,7 @@ import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chat
 import { WorkspaceNotificationsRepository } from '../../repositories/notifications/workspace-notifications.repository';
 import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
 import { LocalAssetTicketsRepository } from '../../repositories/assets/asset-tickets.repository';
+import { PartnerIntegrationRepository } from '../../repositories/integrations/partner-integration.repository';
 import { LocalActivityMembersService } from './activity-members.service';
 import { LocalEventsService } from './events.service';
 import { WorkspaceLocalUsersService } from '../accounts/workspace-users.service';
@@ -40,6 +41,9 @@ describe('LocalEventsService', () => {
   const appendNotifications = vi.fn();
   const unreadCount = vi.fn();
   const syncPublishedMainEventChat = vi.fn();
+  const appendEventSystemMessage = vi.fn();
+  const syncExistingEventChat = vi.fn();
+  const leaveEvent = vi.fn();
   const updateEventChatOwnerStatus = vi.fn();
   const syncRealtimeNotificationCount = vi.fn();
   const peekStageRuntimeRecord = vi.fn();
@@ -72,6 +76,9 @@ describe('LocalEventsService', () => {
     appendNotifications.mockReset().mockReturnValue([]);
     unreadCount.mockReset().mockReturnValue(0);
     syncPublishedMainEventChat.mockReset().mockReturnValue(false);
+    appendEventSystemMessage.mockReset();
+    syncExistingEventChat.mockReset();
+    leaveEvent.mockReset();
     updateEventChatOwnerStatus.mockReset().mockReturnValue(0);
     syncRealtimeNotificationCount.mockReset();
     peekStageRuntimeRecord.mockReset().mockReturnValue(null);
@@ -95,6 +102,7 @@ describe('LocalEventsService', () => {
             saveEventSnapshot,
             queryInvitationItemsByUser,
             requestJoin,
+            leaveEvent,
             trashItem,
             publishItem,
             unpublishItem,
@@ -110,6 +118,8 @@ describe('LocalEventsService', () => {
           provide: WorkspaceChatsRepository,
           useValue: {
             syncPublishedMainEventChat,
+            appendEventSystemMessage,
+            syncExistingEventChat,
             updateEventChatOwnerStatus
           }
         },
@@ -212,7 +222,40 @@ describe('LocalEventsService', () => {
     });
   });
 
-  it('marks the related notification read after accepting an invitation', async () => {
+  it('syncs affected tournament rooms within the parent leave request', async () => {
+    const record = { id: 'parent', acceptedMemberUserIds: ['host'] };
+    const room = { ...record, id: 'child', parentEventId: 'parent' };
+    queryEventRecordById.mockReturnValueOnce({ ...record, acceptedMemberUserIds: ['guest', 'host'] }).mockReturnValue(record);
+    leaveEvent.mockReturnValue({ record, rooms: [room], childRooms: [] });
+    await TestBed.inject(LocalEventsService).leaveWithinRequest('guest', 'parent', { removeMembershipOnly: true });
+    expect(syncExistingEventChat.mock.calls).toEqual([[room], [record]]);
+    expect(appendEventSystemMessage).toHaveBeenCalledWith(
+      'child', 'guest', 'was removed from the tournament group.', 'member-removed', expect.any(String)
+    );
+    expect(waitForRouteDelay).not.toHaveBeenCalled();
+  });
+
+  it('syncs the existing chat once on voluntary departure without an extra route delay', async () => {
+    const before = { id: 'event-1', acceptedMemberUserIds: ['host', 'guest'], adminIds: ['host'] };
+    const after = { ...before, acceptedMemberUserIds: ['host'] };
+    queryEventRecordById.mockReturnValueOnce(before).mockReturnValue(after);
+    leaveEvent.mockReturnValue({ record: after, rooms: [], childRooms: [] });
+    const service = TestBed.inject(LocalEventsService);
+    queryUserById.mockReturnValue({ activities: { chats: 2, chat: { event: 0, contacts: 2 } } });
+    const result = await service.leaveEvent('guest', 'event-1', { removeMembershipOnly: true });
+    expect(result).toMatchObject({ chats: 2, chatCounters: { event: 0, contacts: 2 } });
+    expect(waitForRouteDelay).toHaveBeenCalledOnce();
+    await service.leaveWithinRequest('guest', 'event-1', { removeMembershipOnly: true });
+    expect(waitForRouteDelay).toHaveBeenCalledOnce();
+    expect(syncExistingEventChat).toHaveBeenCalledExactlyOnceWith(after);
+    expect(syncExistingEventChat.mock.invocationCallOrder[0]).toBeLessThan(appendEventSystemMessage.mock.invocationCallOrder[0]);
+    expect(appendEventSystemMessage).toHaveBeenCalledExactlyOnceWith(
+      'event-1', 'guest', 'left the event.', 'member-left', expect.any(String)
+    );
+    expect(syncPublishedMainEventChat).not.toHaveBeenCalled();
+  });
+
+  it('synchronizes the event chat before flushing an accepted invitation and marks it read', async () => {
     queryInvitationItemsByUser.mockReturnValue([{ id: 'event-1' }]);
     queryUserById.mockReturnValue({
       id: 'user-1',
@@ -236,6 +279,11 @@ describe('LocalEventsService', () => {
       bookingConfirmed: true
     });
 
+    expect(syncPublishedMainEventChat).toHaveBeenCalledExactlyOnceWith(requestJoin.mock.results[0].value);
+    expect(appendEventSystemMessage).toHaveBeenCalledExactlyOnceWith(
+      'event-1', 'user-1', 'joined the event.', 'member-joined', expect.any(String)
+    );
+    expect(syncPublishedMainEventChat.mock.invocationCallOrder[0]).toBeLessThan(flushEvents.mock.invocationCallOrder[0]);
     expect(markUnreadBySource).toHaveBeenCalledWith(
       'user-1',
       'event-invite',
@@ -259,6 +307,34 @@ describe('LocalEventsService', () => {
         notification_tone: 'accent'
       }
     });
+  });
+
+  it('adds a paying guest only on acceptance and skips an already accepted membership', async () => {
+    const basket = { currency: 'EUR', items: [{ id: 'ticket', quantity: 1, amount: 10 }] };
+    TestBed.overrideProvider(LocalEventCheckoutBasketsRepository, {
+      useValue: { loadBasketByEvent: vi.fn().mockResolvedValue(basket), updateBasketState: vi.fn().mockResolvedValue(null) }
+    });
+    TestBed.overrideProvider(PartnerIntegrationRepository, { useValue: { recordPayment: vi.fn() } });
+    const service = TestBed.inject(LocalEventsService);
+    const pending = {
+      ...lifecycleEvent('A'), startAtIso: new Date(Date.now() + 86400000).toISOString(),
+      pendingMemberUserIds: ['guest'], pendingReason: 'payment'
+    };
+    queryEventRecordById.mockReturnValue(pending);
+    requestJoin.mockReturnValue(pending);
+    const result = await service.requestJoin('guest', 'event-1', { pendingReason: 'payment' });
+    expect(result?.membershipStatus).toBe('pending');
+    expect(syncPublishedMainEventChat).not.toHaveBeenCalled();
+
+    const joined = { ...pending, pendingReason: null, pendingMemberUserIds: [], acceptedMemberUserIds: ['host', 'guest'] };
+    requestJoin.mockReturnValue(joined);
+    const paid = await service.payEventCheckout({ userId: 'guest', sourceId: 'event-1', checkoutState: 'pay' });
+    expect(paid?.membershipStatus).toBe('accepted');
+    expect(syncPublishedMainEventChat).toHaveBeenCalledExactlyOnceWith(joined);
+
+    queryEventRecordById.mockReturnValue(joined);
+    await service.requestJoin('guest', 'event-1', { bookingConfirmed: true });
+    expect(syncPublishedMainEventChat).toHaveBeenCalledOnce();
   });
 
   it('notifies visible pending members when an invitation is accepted in an open event', async () => {
@@ -424,6 +500,7 @@ describe('LocalEventsService', () => {
     unreadCount.mockReturnValue(3);
 
     await TestBed.inject(LocalEventsService).trashItem('user-1', 'event-1');
+    expect(syncPublishedMainEventChat).not.toHaveBeenCalled();
 
     expect(markUnreadBySource).toHaveBeenCalledWith(
       'user-1',

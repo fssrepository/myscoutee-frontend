@@ -70,6 +70,14 @@ app-home-header {
 }
 
 @include ui.mobile {
+  app-home-header .game-actions,
+  app-home-header .game-header-menu {
+    max-width: 100%;
+    min-width: 0;
+    --app-menu-row-wrap: wrap;
+    --app-menu-row-justify: flex-start;
+  }
+
   // Match the visible viewport even when the browser toolbar is expanded.
   :root:has(app-entry-page, .content-single .game-page) {
     overscroll-behavior-y: none;
@@ -96,9 +104,6 @@ app-root .main {
   }
   &:has(.game-page-status-friends) {
     background: linear-gradient(180deg, #e8f1fd 0%, #dfeaf9 100%);
-  }
-  &:has(.game-page-status-host) {
-    background: linear-gradient(180deg, #f6efe2 0%, #eee4d2 100%);
   }
   &:has(.game-page-status-inactive) {
     background: linear-gradient(180deg, #f2f3f5 0%, #e8ebef 100%);

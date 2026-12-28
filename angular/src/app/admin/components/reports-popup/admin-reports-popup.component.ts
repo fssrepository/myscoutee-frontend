@@ -314,6 +314,7 @@ export class AdminReportsPopupComponent {
       reportBadgeLabel: this.reportBadgeLabel(item.report),
       memberImageUrl: this.memberImageUrl(item.user),
       reportedUserImageCard: this.reportedUserImageCard(item.user, 'report-detail', item),
+      showSourceCard: item.report.sourceType !== 'profile',
       reportSourceIcon: this.reportSourceIcon(item.report),
       sourceCardTitle: this.sourceCardTitle(item.report),
       sourceCardMeta: this.sourceCardMeta(item.report),
@@ -781,6 +782,7 @@ export class AdminReportsPopupComponent {
   }
 
   protected reportSourceIcon(report: AdminReportDto): string {
+    if (report.sourceType === 'profile') return 'person';
     if (report.sourceType === 'community') return 'groups';
     if (report.sourceType === 'chat' || report.chatId) {
       return 'forum';
@@ -792,6 +794,7 @@ export class AdminReportsPopupComponent {
   }
 
   protected reportSourceLabel(report: AdminReportDto): string {
+    if (report.sourceType === 'profile') return this.i18n.translate('profile');
     if (report.sourceType === 'community') return report.sourceText || this.i18n.translate('groups.title');
     if (report.sourceType === 'chat' || report.chatId) {
       return report.chatTitle || 'Reported chat';
@@ -908,6 +911,8 @@ export class AdminReportsPopupComponent {
 
   protected sourceTypeLabel(report: AdminReportDto): string {
     switch (`${report.sourceType ?? ''}`.trim()) {
+      case 'profile':
+        return this.i18n.translate('profile');
       case 'community':
         return this.i18n.translate('groups.title');
       case 'chat':
@@ -1334,7 +1339,7 @@ export class AdminReportsPopupComponent {
     }
     const [memberUrl, sourceUrl] = await Promise.all([
       this.createAdminHelpUrl(ownerUserId, this.reportMemberTargetUrl(item)),
-      item.report.sourceType === 'community' ? Promise.resolve('')
+      item.report.sourceType === 'community' || item.report.sourceType === 'profile' ? Promise.resolve('')
         : this.createAdminHelpUrl(ownerUserId, this.reportSourceTargetUrl(item.report))
     ]);
     if (version !== this.reportShareLinksVersion || this.reportDetail()?.id !== item.id) {

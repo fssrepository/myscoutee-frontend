@@ -1,3 +1,4 @@
+import { personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { Injectable, inject } from '@angular/core';
 
@@ -5,6 +6,7 @@ import type { ActivityInviteCandidatesQuery } from '../../../../contracts/common
 import type { ActivityRateDTO } from '../../../../contracts/common/activity.interface';
 import type { LocalActivityInviteCandidateRecord } from '../../mappers';
 import { WorkspaceUsersMapper } from '../../mappers';
+import { WorkspaceChatsRepository } from '../chat/workspace-chats.repository';
 import { WorkspaceContactsRepository } from '../accounts/workspace-contacts.repository';
 import { LocalActivityMembersRepository } from './activity-members.repository';
 import { LocalRatesRepository } from '../affinity/rates.repository';
@@ -25,6 +27,7 @@ export interface LocalActivityInviteCandidatesPage {
 export class LocalActivityInviteCandidatesRepository {
   private readonly usersRepository = inject(WorkspaceUsersRepository);
   private readonly ratesRepository = inject(LocalRatesRepository);
+  private readonly chatsRepository = inject(WorkspaceChatsRepository);
   private readonly contactsRepository = inject(WorkspaceContactsRepository);
   private readonly activityMembersRepository = inject(LocalActivityMembersRepository);
 
@@ -40,6 +43,17 @@ export class LocalActivityInviteCandidatesRepository {
     const activeUser = this.usersRepository.queryUserById(activeUserId);
     if (!activeUser) {
       return { items: [], total: 0, page, pageSize };
+    }
+
+    if (query.owner.ownerType === 'chat') {
+      const excluded = new Set<string>([activeUserId]);
+      if (ownerId !== activeUserId) {
+        const room = this.chatsRepository.queryChatItemById(activeUserId, ownerId);
+        if (!room || room.channelType !== 'contact' || !room.memberIds.includes(activeUserId)) return this.toPage([], page, pageSize);
+        for (const id of room.memberIds) excluded.add(id);
+        for (const id of room.pendingMemberIds ?? []) excluded.add(id);
+      }
+      return this.metPage(query, activeUser, excluded, [], page, pageSize);
     }
 
     if(query.purpose==='payment') {
@@ -64,7 +78,7 @@ export class LocalActivityInviteCandidatesRepository {
         .map(userId => {
           const record = childRecords.find(entry => entry.userId.trim() === userId);
           const user = this.usersRepository.queryUserById(userId);
-          return user
+          return user && !personalBlockBetween(activeUser, user)
             ? {
                 user: WorkspaceUsersMapper.toDto(user),
                 metAtIso: record?.actionAtIso || record?.metAtIso || new Date().toISOString(),
@@ -86,7 +100,7 @@ export class LocalActivityInviteCandidatesRepository {
         })
         .map(record => {
           const user = this.usersRepository.queryUserById(record.userId.trim());
-          return user
+          return user && !personalBlockBetween(activeUser, user)
             ? {
                 user: WorkspaceUsersMapper.toDto(user),
                 metAtIso: record.actionAtIso || record.metAtIso || new Date().toISOString(),
@@ -101,16 +115,16 @@ export class LocalActivityInviteCandidatesRepository {
 
     const existingUserIds = new Set(query.existingMemberUserIds.map(userId => userId.trim()).filter(Boolean));
     existingUserIds.add(activeUserId);
-    const pendingCandidates = this.activityMembersRepository.peekRecordsByOwner({
-      ownerType: query.owner.ownerType,
-      ownerId
-    })
+    const records = this.activityMembersRepository.peekRecordsByOwner({ ownerType: query.owner.ownerType, ownerId });
+    const conflicts = query.owner.ownerType === 'event'
+      ? this.activityMembersRepository.eventInviteConflict(records) : undefined;
+    const pendingCandidates = records
       .filter(record => record.status === 'pending' && record.userId.trim() !== activeUserId
         && (query.owner.ownerType !== 'community' || record.requestKind === 'invite'))
       .sort((left, right) => UiDateUtils.toSortableDate(right.actionAtIso) - UiDateUtils.toSortableDate(left.actionAtIso))
       .map(record => {
         const user = this.usersRepository.queryUserById(record.userId.trim());
-        return user
+        return user && !personalBlockBetween(activeUser, user)
           ? {
               user: WorkspaceUsersMapper.toDto(user),
               metAtIso: record.actionAtIso || record.metAtIso || new Date().toISOString(),
@@ -120,7 +134,6 @@ export class LocalActivityInviteCandidatesRepository {
           : null;
       })
       .filter((candidate): candidate is LocalActivityInviteCandidateRecord => Boolean(candidate));
-    const pendingCandidateUserIds = new Set(pendingCandidates.map(candidate => candidate.user.id));
 
     // Filter out existing contacts at the repository level if the owner is an asset
     if (query.owner.ownerType === 'asset') {
@@ -132,6 +145,16 @@ export class LocalActivityInviteCandidatesRepository {
       }
     }
 
+    return this.metPage(query, activeUser, existingUserIds, pendingCandidates, page, pageSize, conflicts);
+  }
+
+  private async metPage(
+    query: ActivityInviteCandidatesQuery, activeUser: NonNullable<ReturnType<WorkspaceUsersRepository['queryUserById']>>,
+    existingUserIds: Set<string>, pendingCandidates: LocalActivityInviteCandidateRecord[], page: number, pageSize: number,
+    conflicts?: (id: string) => boolean
+  ): Promise<LocalActivityInviteCandidatesPage> {
+    const activeUserId = activeUser.id;
+    const pendingCandidateUserIds = new Set(pendingCandidates.map(candidate => candidate.user.id));
     const latestMetByUserId = new Map<string, { metAtIso: string; metWhere: string; userRateAffinity: number }>();
     for (const item of await this.queryMetRateItems(activeUserId, query.sort)) {
       const candidateUserId = item.userId?.trim() ?? '';
@@ -158,6 +181,7 @@ export class LocalActivityInviteCandidatesRepository {
       .filter(userId => !existingUserIds.has(userId))
       .map(userId => this.usersRepository.queryUserById(userId))
       .filter((user): user is NonNullable<typeof user> => Boolean(user))
+      .filter(user => !personalBlockBetween(activeUser, user))
       .map(user => WorkspaceUsersMapper.toDto(user))
       .map(user => {
         const latestMet = latestMetByUserId.get(user.id)!;
@@ -183,7 +207,7 @@ export class LocalActivityInviteCandidatesRepository {
       ...pendingCandidates,
       ...metCandidates.filter(candidate => !pendingCandidateUserIds.has(candidate.user.id))
     ];
-    return this.toPage(candidates, page, pageSize);
+    return this.toPage(conflicts ? candidates.filter(candidate => !conflicts(candidate.user.id)) : candidates, page, pageSize);
   }
 
   private toPage(

@@ -1,3 +1,4 @@
+import type { ActivitiesChatContextFilter } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import { ProfileState } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/profile/user-profile.store';
 import { GroupWorkspaceContextService } from '../../../../core/base/services/groups/group-workspace-context.service';
 import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
@@ -155,10 +156,28 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     this.isAdminUserProfile(this.activeUserProfile(), this._activeUserId())
   );
 
-  readonly datingModeAvailable = computed(() => this.workspace.groupType() === 'dating'
-    && !!this.activeUserProfile() && this.activeUserProfile()?.profileStatus !== 'blocked'
+  private readonly memberInterface = computed(() => !!this.activeUserProfile()
+    && this.activeUserProfile()?.profileStatus !== 'blocked'
     && !this.activeUserIsAdmin() && !this.activeUserIsOperator());
-  readonly datingLite = computed(() => this.datingModeAvailable() && this.activeUserProfile()?.interfaceMode !== 'advanced');
+  readonly datingModeAvailable = computed(() => this.memberInterface()
+    && this.workspace.interfaceModeSwitchEnabled() && this.workspace.groupType() === 'dating');
+  readonly datingLite = computed(() => this.memberInterface() && (!this.workspace.interfaceModeSwitchEnabled()
+    || (this.datingModeAvailable() && this.activeUserProfile()?.interfaceMode !== 'advanced')));
+  readonly liteChatContexts = computed<ActivitiesChatContextFilter[] | null>(() => {
+    if (!this.datingLite()) return null;
+    const contexts: ActivitiesChatContextFilter[] = ['contacts', 'appSupport'];
+    if (this.workspace.isWork()) contexts.push('event', 'groupSupport', 'campaign');
+    if (this.workspace.isCommunity()) contexts.push('event', 'groupSupport', 'cases');
+    return contexts;
+  });
+  readonly liteChatCount = computed(() => {
+    const contexts = this.liteChatContexts();
+    if (!contexts) return null;
+    const user = this.activeUserProfile();
+    if (!user) return 0;
+    const counts = this.activityStore.getUserCounterOverrides(user.id).chat ?? user.activities?.chat;
+    return contexts.reduce((sum, key) => sum + normalizeCounterValue(counts?.[key]), 0);
+  });
   readonly advancedBadgeCount = computed(() => {
     const user = this.activeUserProfile();
     if (!user || !this.datingModeAvailable()) return 0;
@@ -293,7 +312,7 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     return this.patchProfilePreference(userId, { notificationPreferences: { muted: muted === true } });
   }
 
-  patchProfilePreference(userId: string, patch: Partial<Pick<UserDto, 'notificationPreferences' | 'interfaceMode'>>): UserDto | null {
+  patchProfilePreference(userId: string, patch: Partial<Pick<UserDto, 'notificationPreferences' | 'interfaceMode' | 'profileStatus' | 'gameSettings'>>): UserDto | null {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return null;
@@ -619,16 +638,9 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
       return;
     }
     const currentUser = this._userProfilesByUserId()[normalizedUserId];
-    if (!currentUser || currentUser.profileStatus === normalizedStatus) {
-      return;
-    }
-    this._userProfilesByUserId.update(state => ({
-      ...state,
-      [normalizedUserId]: cloneUserProfile({
-        ...currentUser,
-        profileStatus: normalizedStatus
-      })
-    }));
+    if (!currentUser) return;
+    if (currentUser.profileStatus === normalizedStatus) return;
+    this.patchProfilePreference(normalizedUserId, { profileStatus: normalizedStatus });
   }
 
   private applyUserRealtimePatch(userId: string, patch: UserRealtimeProfilePatch): UserDto | null {

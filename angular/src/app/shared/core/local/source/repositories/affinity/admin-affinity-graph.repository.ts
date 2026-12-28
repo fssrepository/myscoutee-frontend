@@ -17,7 +17,7 @@ const ADMIN_AFFINITY_GRAPH_STORE_KEY = APP_INDEXED_DB_KEYS.adminAffinityGraph;
 })
 export class LocalAdminAffinityGraphRepository {
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
-  private readonly activeGraphProfileStatuses = new Set(['public', 'friends only', 'host only']);
+  private readonly activeGraphProfileStatuses = new Set(['public', 'friends only']);
 
   async buildGraphSnapshot(groupId: string | null = null): Promise<AdminAffinityGraphDto> {
     await this.memoryDb.whenReady();

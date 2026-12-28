@@ -480,6 +480,9 @@ export class LocalAssetsRepository {
     if (!record || this.isSuppressedAssetStatus(record.status)) {
       return null;
     }
+    if (request.action === 'join' && this.usersRepository.isHiddenPeer(this.usersRepository.accountId(actorUserId), record.ownerUserId)) {
+      return null;
+    }
     const inScope = (entry: AssetMemberRequestRecord): boolean =>
       entry.recordStatus !== 'D'
       && entry.requestKind !== 'manual'
@@ -1020,7 +1023,7 @@ export class LocalAssetsRepository {
   }
 
   private queryUsers(): UserDto[] {
-    return this.usersRepository.queryGameStackUsers() as UserDto[];
+    return this.usersRepository.queryAllUsers();
   }
 
   private assetMemberRecords(assetId: string): ActivityMemberRecord[] {
@@ -1333,7 +1336,7 @@ export class LocalAssetsRepository {
       .filter((record): record is AssetRecord => Boolean(record))
       .filter(record => !this.isSuppressedAssetStatus(record.status))
       .filter(record => record.ownerUserId !== activeUserId)
-      .filter(record => visibleOwnerIds.size === 0 || visibleOwnerIds.has(record.ownerUserId))
+      .filter(record => visibleOwnerIds.has(record.ownerUserId))
       .filter(record => record.visibility === 'Public'
         || (record.visibility === 'Friends only' && UserProfileState.isFriendOfActiveUser(record.ownerUserId, activeUserId)))
       .sort((left, right) => this.compareVisibleAssetRecords(left, right, viewerAffinity));
@@ -1624,7 +1627,7 @@ export class LocalAssetsRepository {
     if (!normalizedUserId) {
       return 0;
     }
-    const user = this.queryUsers().find(item => item.id === normalizedUserId);
+    const user = this.usersRepository.queryUserById(normalizedUserId);
     return Math.max(0, Math.trunc(Number(user?.affinity) || 0));
   }
 
@@ -1763,7 +1766,8 @@ export class LocalAssetsRepository {
   }
 
   private queryVisibleExploreOwners(activeUserId: string): UserDto[] {
-    const allUsers = this.queryUsers();
+    const allUsers = this.usersRepository.queryVisibleUsers(activeUserId)
+      .filter(user => !user.operator && user.profileStatus === 'public');
     const prioritizedFriends = UserProfileState.friendUsersForActiveUser(
       allUsers,
       activeUserId,

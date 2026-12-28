@@ -53,6 +53,8 @@ export class ActivitiesChatsController {
       || item.channelType === 'optionalSubEvent'
       || item.channelType === 'groupSubEvent'
       || item.channelType === 'serviceEvent'
+      || item.channelType === 'campaign'
+      || item.channelType === 'case'
       || item.channelType === 'contact'
       || item.channelType === 'groupSupport'
       || item.channelType === 'appSupport'
@@ -147,6 +149,8 @@ export class ActivitiesChatsController {
     if (channelType === 'serviceEvent') {
       return 'service';
     }
+    if (channelType === 'campaign') return 'campaign';
+    if (channelType === 'case') return 'cases';
     if (channelType === 'contact') return 'contacts';
     if (channelType === 'groupSupport') return 'groupSupport';
     if (channelType === 'appSupport' || channelType === 'supportCase') {

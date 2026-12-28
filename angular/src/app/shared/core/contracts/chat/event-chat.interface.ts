@@ -1,5 +1,15 @@
+import type { ChatChannelType } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import type { AssetType } from '../../common/workspace-constants';
 import type { SubEventDTO } from '../events/event.interface';
+
+export function chatMemberOwnerType(channelType?: ChatChannelType | null) {
+  switch (channelType) {
+    case 'mainEvent': return 'event';
+    case 'optionalSubEvent': return 'subEvent';
+    case 'groupSubEvent': return 'group';
+    default: return null;
+  }
+}
 
 export interface ChatMetricBucketDTO {
   accepted: number;
@@ -57,6 +67,7 @@ declare module '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/cha
   }
 
   interface ChatDTO {
+    canLeave?: boolean;
     metrics?: ChatMetricsDTO | null;
     navigationContext?: ChatNavigationContextDTO | null;
   }

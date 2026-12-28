@@ -1,8 +1,8 @@
 @if (isOpen) {
   <app-popup [model]="invitePopupModel()" [zIndex]="invitePopupZIndex()">
     <div class="asset-member-picker-content">
-      @if (confirmErrorMessage()) {
-        <p class="asset-member-picker-confirm-error">{{ confirmErrorMessage() }}</p>
+      @if (confirmErrorMessage(); as message) {
+        <p class="asset-member-picker-confirm-error">{{ message | i18n }}</p>
       }
       <app-smart-list
         data-guide-field="member-selection"

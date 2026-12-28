@@ -1,48 +1,24 @@
-import type { ContactChatAccessAction, ContactChatAccessSnapshot } from '../../../../contracts/accounts/contact.interface';
+import { personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { Injectable, inject } from '@angular/core';
 
 import type { StoredContact } from '../../../../contracts/accounts/contact.interface';
 import type { ProfileViewData } from '../../../../contracts/accounts/profile.interface';
 import { LocalContactsMapper, LocalProfileExperiencesMapper, WorkspaceUsersMapper } from '../../mappers';
+import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chats.repository';
 import { WorkspaceContactsRepository } from '../../repositories/accounts/workspace-contacts.repository';
 import { LocalProfileExperiencesRepository } from '../../repositories/accounts/profile-experiences.repository';
 import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
-import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/platform/route-delay.service';
-import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
+import { LocalChatAccess } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/accounts/contacts.service';
 import { UserProfileState } from '../../../../common/user-profile-state';
 
 @Injectable({
   providedIn: 'root'
 })
-export class LocalContactsService extends LocalRouteDelayService {
-  private static readonly CONTACTS_ROUTE = '/navigator/contacts';
-  private readonly contactsRepository = inject(WorkspaceContactsRepository);
+export class LocalContactsService extends LocalChatAccess {
+  protected readonly chatsRepository = inject(WorkspaceChatsRepository);
+  protected readonly contactsRepository = inject(WorkspaceContactsRepository);
   private readonly profileExperiencesRepository = inject(LocalProfileExperiencesRepository);
-  private readonly usersRepository = inject(WorkspaceUsersRepository);
-  private readonly sessionService = inject(SessionService);
-
-  async loadChatAccess(): Promise<ContactChatAccessSnapshot> {
-    const actor = this.sessionService.activeUserId();
-    await this.waitForRouteDelay(LocalContactsService.CONTACTS_ROUTE);
-    if (!actor || actor !== this.sessionService.activeUserId()) throw new Error('Contact session changed.');
-    return this.chatAccessSnapshot(actor);
-  }
-
-  async changeChatAccess(userId: string, action: ContactChatAccessAction, version?: number): Promise<ContactChatAccessSnapshot> {
-    return this.withRouteDelay(LocalContactsService.CONTACTS_ROUTE, async (): Promise<ContactChatAccessSnapshot> => {
-      const actor = this.sessionService.activeUserId();
-      if (!actor || actor !== this.sessionService.activeUserId()) throw new Error('Contact session changed.');
-      this.contactsRepository.changeChatAccess(actor, userId, action, version);
-      await this.contactsRepository.flushToIndexedDb();
-      return this.chatAccessSnapshot(actor);
-    });
-  }
-
-  private chatAccessSnapshot(actor: string): ContactChatAccessSnapshot {
-    return { records: this.contactsRepository.queryChatAccess(actor),
-      contacts: this.contactsRepository.queryContactRecordsByUser(actor),
-      pendingCount: this.usersRepository.queryUserById(actor)?.activities.contactRequestsPending ?? 0 };
-  }
+  protected readonly usersRepository = inject(WorkspaceUsersRepository);
 
   async loadContacts(userId: string): Promise<StoredContact[]> {
     const [, response] = await Promise.all([
@@ -63,8 +39,12 @@ export class LocalContactsService extends LocalRouteDelayService {
           return this.emptyProfileViewData();
         }
         const record = this.usersRepository.queryUserById(normalizedUserId);
-        const user = record ? WorkspaceUsersMapper.toDto(record) : null;
         const viewer = this.sessionService.activeUserId();
+        const actor = viewer && this.usersRepository.queryUserById(viewer);
+        if (!record || !actor || personalBlockBetween(actor, record)) {
+          return this.emptyProfileViewData();
+        }
+        const user = WorkspaceUsersMapper.toDto(record);
         const owner = normalizedUserId === viewer;
         const friend = !!viewer && !owner && UserProfileState.isFriendOfActiveUser(normalizedUserId, viewer);
         const hidden = new Set<string>();

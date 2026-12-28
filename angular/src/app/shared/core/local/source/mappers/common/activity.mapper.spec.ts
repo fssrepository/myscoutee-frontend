@@ -83,7 +83,7 @@ describe('Activity owner snapshots and member history', () => {
     expect(builder.recordsToOwnerSnapshot(owner, rows, 6.8).capacityTotal).toBe(6);
   });
 
-  it.each(['invite', 'waitlist-invite', 'approval'] as const)('retains the original VIP inviter when a %s becomes accepted', requestKind => {
+  it.each(['invite', 'waitlist-invite', 'approval'] as const)('retains the original inviter when a %s becomes accepted', requestKind => {
     const invitation = builder.toRecord(owner, { ...guest, status: 'pending', requestKind,
       invitedByUserId: ' host ', invitedByActiveUser: true });
     expect(invitation).toMatchObject({ invitedByUserId: 'host', invitedByActiveUser: true, ownerKey: 'event:workshop' });
@@ -91,7 +91,10 @@ describe('Activity owner snapshots and member history', () => {
       createdMs: 42, eventVipOfferedAtIso: time });
     expect(accepted).toMatchObject({ createdMs: 42, createdAtIso: invitation.createdAtIso, invitedByUserId: 'host',
       invitedByActiveUser: false, eventVipInvitation: true, eventVipOfferedAtIso: time });
-    expect(builder.toRecord(owner, guest, invitation).invitedByUserId).toBeNull();
+    const ordinary = builder.toRecord(owner, guest, invitation);
+    expect(ordinary.invitedByUserId).toBe('host');
+    expect(builder.toRecord(owner, { ...guest, invitedByUserId: 'other' }, ordinary).invitedByUserId).toBe('host');
+    expect(builder.toRecord(owner, guest).invitedByUserId).toBeNull();
   });
 
   it('deduplicates history by owner, drops empty and deleted records and labels dated slots', () => {

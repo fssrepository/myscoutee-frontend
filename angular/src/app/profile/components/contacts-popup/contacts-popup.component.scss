@@ -195,13 +195,6 @@
   align-items: center;
 }
 
-.contact-request-date {
-  margin: 0;
-  color: rgba(31, 56, 88, 0.78);
-  font-size: 0.72rem;
-  line-height: 14px;
-}
-
 .contact-chat-action {
   --app-menu-trigger-circle-padding: 4px;
 }
@@ -452,10 +445,3 @@
     justify-content: center;
   }
 }
-
-.contact-card--request {
-  border-color: #efc6a5;
-  background: linear-gradient(145deg, #fff8f1, #fff1e4);
-}
-
-.contacts-bucket-menu { flex: 0 0 auto; }

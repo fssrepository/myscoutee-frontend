@@ -5,6 +5,7 @@ import { groupType } from '../../../contracts/groups/group-type';
 /** Account authentication stays unchanged when the active profile changes. */
 @Injectable({ providedIn: 'root' })
 export class GroupWorkspaceContextService {
+  readonly interfaceModeSwitchEnabled = signal(true);
   readonly accountUserId = signal('');
   readonly active = signal<GroupWorkspace | null>(null);
   readonly groupType = computed(() => groupType(this.active()?.groupType));

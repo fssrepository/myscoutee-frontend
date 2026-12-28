@@ -1124,11 +1124,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-home.game-en-v6",
+    "_id": "community:explanation-home.game-en-v7",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 6,
+    "version": 7,
     "active": true,
     "title": "Home cards",
     "summary": "Rate cards, switch groups, and revisit ratings.",
@@ -1154,6 +1154,14 @@
         "title": "Suggested people",
         "blurb": "",
         "contentHtml": "<p>These cards show people in your current discovery view. Badges summarize activity, while the card controls open photos, profiles, and rating actions.</p>"
+      },
+      {
+        "id": "guide-home-game",
+        "guideStepId": "home-game",
+        "icon": "help_outline",
+        "title": "Game and weekly groups",
+        "blurb": "",
+        "contentHtml": "<p>Choose whether to play and which weekly groups to join. Turning the game off keeps your choices.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -1289,11 +1297,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-home.game-hu-v6",
+    "_id": "community:explanation-home.game-hu-v7",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 6,
+    "version": 7,
     "active": true,
     "title": "Kezdőlap kártyái",
     "summary": "Értékelés, kártyacsoportok és előzmények.",
@@ -1319,6 +1327,14 @@
         "title": "Ajánlott emberek",
         "blurb": "",
         "contentHtml": "<p>Ezek a kártyák az aktuális felfedező nézet embereit mutatják. A jelvények összefoglalják az aktivitást, a gombok pedig képeket, profilt és értékelést nyitnak.</p>"
+      },
+      {
+        "id": "guide-home-game",
+        "guideStepId": "home-game",
+        "icon": "help_outline",
+        "title": "Játék és heti csoportok",
+        "blurb": "",
+        "contentHtml": "<p>Itt kapcsolhatod be a játékot és választhatod ki a heti csoportokat. Kikapcsoláskor megőrizzük a beállításaidat.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -1454,11 +1470,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-chats-en-v7",
+    "_id": "community:explanation-chats-en-v8",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 7,
+    "version": 8,
     "active": true,
     "title": "Chats",
     "summary": "Find conversations, send messages, and use chat tools.",
@@ -1475,7 +1491,7 @@
         "icon": "help_outline",
         "title": "Activity sections",
         "blurb": "",
-        "contentHtml": "<p>Switch between ratings, conversations, and events. The badges show matching items, and choosing a section changes the list below.</p>"
+        "contentHtml": "<p>Switch between the available activity lists. The badges show the counts for each list.</p>"
       },
       {
         "id": "guide-chat-context-trigger",
@@ -1484,6 +1500,30 @@
         "title": "Conversation context",
         "blurb": "",
         "contentHtml": "<p>Filter conversations by their context, such as events, groups, or support. This narrows the list so you can find the relevant chat faster.</p>"
+      },
+      {
+        "id": "guide-chat-requests",
+        "guideStepId": "chat-requests",
+        "icon": "help_outline",
+        "title": "Chat requests",
+        "blurb": "",
+        "contentHtml": "<p>Open Requests. Use the three dots beside a request to accept or reject it. Accepted chats appear in your list.</p>"
+      },
+      {
+        "id": "guide-chat-requests-list",
+        "guideStepId": "chat-requests-list",
+        "icon": "touch_app",
+        "title": "Accept or reject",
+        "blurb": "",
+        "contentHtml": "<p>Use the three dots on a row to accept or reject that request.</p>"
+      },
+      {
+        "id": "guide-chat-blocked",
+        "guideStepId": "chat-blocked",
+        "icon": "help_outline",
+        "title": "Blocked people",
+        "blurb": "",
+        "contentHtml": "<p>Review the people you blocked. Use the row menu to unblock someone.</p>"
       },
       {
         "id": "guide-activity-list",
@@ -1563,11 +1603,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-chats-hu-v7",
+    "_id": "community:explanation-chats-hu-v8",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 7,
+    "version": 8,
     "active": true,
     "title": "Beszélgetések",
     "summary": "Beszélgetések keresése, üzenetküldés és további eszközök.",
@@ -1584,7 +1624,7 @@
         "icon": "help_outline",
         "title": "Aktivitási szekciók",
         "blurb": "",
-        "contentHtml": "<p>Válts az értékelések, beszélgetések és események között. A jelvények az elemek számát mutatják, a választás pedig módosítja az alábbi listát.</p>"
+        "contentHtml": "<p>Itt válthatsz az elérhető listák között. A jelvények az egyes listákhoz tartozó számokat mutatják.</p>"
       },
       {
         "id": "guide-chat-context-trigger",
@@ -1593,6 +1633,30 @@
         "title": "Beszélgetés típusa",
         "blurb": "",
         "contentHtml": "<p>A beszélgetéseket esemény, csoport vagy támogatás szerint szűrheted. Így leszűkül a lista, és gyorsabban megtalálod a keresett csevegést.</p>"
+      },
+      {
+        "id": "guide-chat-requests",
+        "guideStepId": "chat-requests",
+        "icon": "help_outline",
+        "title": "Csevegési kérelmek",
+        "blurb": "",
+        "contentHtml": "<p>Nyisd meg a Kérelmeket. A sor végén a három pontra koppintva elfogadhatod vagy elutasíthatod a kérelmet. Elfogadás után a beszélgetés megjelenik a listában.</p>"
+      },
+      {
+        "id": "guide-chat-requests-list",
+        "guideStepId": "chat-requests-list",
+        "icon": "touch_app",
+        "title": "Elfogadás vagy elutasítás",
+        "blurb": "",
+        "contentHtml": "<p>A sor végén a három pontra koppintva elfogadhatod vagy elutasíthatod a kérelmet.</p>"
+      },
+      {
+        "id": "guide-chat-blocked",
+        "guideStepId": "chat-blocked",
+        "icon": "help_outline",
+        "title": "Letiltott személyek",
+        "blurb": "",
+        "contentHtml": "<p>Itt látod, kiket tiltottál le. A sor menüjében feloldhatod a tiltást.</p>"
       },
       {
         "id": "guide-activity-list",
@@ -1672,11 +1736,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-profile.editor-en-v5",
+    "_id": "community:explanation-profile.editor-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Profile editor",
     "summary": "Edit profile details, photos, visibility, and experience.",
@@ -1896,8 +1960,8 @@
         "contentHtml": "<p>Select the values that matter to you. Use the visibility control to choose who can see them.</p>"
       },
       {
-        "id": "guide-profile-status-trigger",
-        "guideStepId": "profile-status:trigger",
+        "id": "guide-profile-visibility",
+        "guideStepId": "profile-visibility",
         "icon": "help_outline",
         "title": "Profile visibility",
         "blurb": "",
@@ -2021,11 +2085,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-profile.editor-hu-v5",
+    "_id": "community:explanation-profile.editor-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Profilszerkesztő",
     "summary": "Profiladatok, képek, láthatóság és tapasztalatok szerkesztése.",
@@ -2245,8 +2309,8 @@
         "contentHtml": "<p>Válaszd ki a számodra fontos értékeket. A láthatósági gombbal megadhatod, ki láthatja őket.</p>"
       },
       {
-        "id": "guide-profile-status-trigger",
-        "guideStepId": "profile-status:trigger",
+        "id": "guide-profile-visibility",
+        "guideStepId": "profile-visibility",
         "icon": "help_outline",
         "title": "Profil láthatósága",
         "blurb": "",
@@ -2370,11 +2434,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-profile.view-en-v5",
+    "_id": "community:explanation-profile.view-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Profile view",
     "summary": "Browse photos, profile details, and experience.",
@@ -2385,6 +2449,14 @@
     "updatedDate": "2026-10-07T00:00:00.000Z",
     "updatedUser": "system",
     "sections": [
+      {
+        "id": "guide-report-user",
+        "guideStepId": "report-user",
+        "icon": "help_outline",
+        "title": "Report a profile",
+        "blurb": "",
+        "contentHtml": "<p>Select the shield to send a report to the administrators. Choose a reason and describe what happened.</p>"
+      },
       {
         "id": "guide-profile-card",
         "guideStepId": "profile-card",
@@ -2471,11 +2543,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-profile.view-hu-v5",
+    "_id": "community:explanation-profile.view-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Profilnézet",
     "summary": "Képek, profiladatok és tapasztalatok megtekintése.",
@@ -2486,6 +2558,14 @@
     "updatedDate": "2026-10-07T00:00:00.000Z",
     "updatedUser": "system",
     "sections": [
+      {
+        "id": "guide-report-user",
+        "guideStepId": "report-user",
+        "icon": "help_outline",
+        "title": "Profil jelentése",
+        "blurb": "",
+        "contentHtml": "<p>A pajzsra koppintva jelentést küldhetsz az adminisztrátoroknak. Válassz indokot, majd írd le, mi történt.</p>"
+      },
       {
         "id": "guide-profile-card",
         "guideStepId": "profile-card",
@@ -2572,11 +2652,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-contacts-en-v5",
+    "_id": "community:explanation-contacts-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Contacts",
     "summary": "Save people and manage contact shortcuts.",
@@ -2594,14 +2674,6 @@
         "title": "Search contacts",
         "blurb": "",
         "contentHtml": "<p>Enter a name to narrow the contacts list. This is useful when you have saved many people and want to open one profile or contact method quickly.</p>"
-      },
-      {
-        "id": "guide-contacts-buckets-trigger",
-        "guideStepId": "contacts-buckets:trigger",
-        "icon": "help_outline",
-        "title": "Contact groups",
-        "blurb": "",
-        "contentHtml": "<p>Choose a group to show a specific set of contacts. Switching groups changes the list, while the search term can further narrow the visible people.</p>"
       },
       {
         "id": "guide-contacts-list",
@@ -2641,7 +2713,7 @@
         "icon": "touch_app",
         "title": "Saved contact cards",
         "blurb": "",
-        "contentHtml": "<p>Browse the saved people and open the one you need. Search and group filters help you find a contact without changing their stored details.</p>"
+        "contentHtml": "<p>Search your saved contacts by name. Removing a contact leaves your chats unchanged.</p>"
       },
       {
         "id": "guide-pagination-prev",
@@ -2681,11 +2753,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-contacts-hu-v5",
+    "_id": "community:explanation-contacts-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Kapcsolatok",
     "summary": "Emberek mentése és elérési gyorsgombok kezelése.",
@@ -2703,14 +2775,6 @@
         "title": "Kapcsolatok keresése",
         "blurb": "",
         "contentHtml": "<p>Név megadásával leszűkítheted a kapcsolatok listáját. Ez akkor hasznos, ha sok embert mentettél el, és gyorsan megnyitnád valakinek a profilját vagy elérhetőségét.</p>"
-      },
-      {
-        "id": "guide-contacts-buckets-trigger",
-        "guideStepId": "contacts-buckets:trigger",
-        "icon": "help_outline",
-        "title": "Kapcsolati csoportok",
-        "blurb": "",
-        "contentHtml": "<p>Válassz csoportot egy adott kapcsolati kör megjelenítéséhez. A csoportváltás módosítja a listát, a keresőkifejezés pedig tovább szűkítheti a látható embereket.</p>"
       },
       {
         "id": "guide-contacts-list",
@@ -2750,7 +2814,7 @@
         "icon": "touch_app",
         "title": "Mentett kapcsolatok kártyái",
         "blurb": "",
-        "contentHtml": "<p>Böngészd a mentett embereket, és nyisd meg azt, akire szükséged van. A kereső és a csoportszűrők segítenek megtalálni a kapcsolatot az adatai módosítása nélkül.</p>"
+        "contentHtml": "<p>Név alapján kereshetsz a mentett névjegyek között. A névjegy törlése után a beszélgetések megmaradnak.</p>"
       },
       {
         "id": "guide-pagination-prev",
@@ -15826,11 +15890,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-navigation.menu-en-v11",
+    "_id": "community:explanation-navigation.menu-en-v12",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 11,
+    "version": 12,
     "active": true,
     "title": "Avatar menu",
     "summary": "Choose a workspace or application section.",
@@ -15935,7 +15999,7 @@
         "icon": "help_outline",
         "title": "Conversations by context",
         "blurb": "",
-        "contentHtml": "<p>Opens conversations for events, groups, contacts and support. Use context filters to find the correct conversation before sending a message.</p>"
+        "contentHtml": "<p>Open Chats to read messages and manage chat requests.</p>"
       },
       {
         "id": "guide-invitations",
@@ -15997,9 +16061,9 @@
         "id": "guide-contacts",
         "guideStepId": "contacts",
         "icon": "help_outline",
-        "title": "People and contact requests",
+        "title": "Contacts",
         "blurb": "",
-        "contentHtml": "<p>Review contacts and incoming requests. The badge highlights pending requests, so it can differ from the total number of saved contacts.</p>"
+        "contentHtml": "<p>Open your saved contacts. Incoming chat requests are in Chats.</p>"
       },
       {
         "id": "guide-close",
@@ -16128,11 +16192,11 @@
     "isSystem": false
   },
   {
-    "_id": "community:explanation-navigation.menu-hu-v11",
+    "_id": "community:explanation-navigation.menu-hu-v12",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 11,
+    "version": 12,
     "active": true,
     "title": "Avatar menü",
     "summary": "Munkatér és alkalmazásfelület választása.",
@@ -16237,7 +16301,7 @@
         "icon": "help_outline",
         "title": "Beszélgetések témakörönként",
         "blurb": "",
-        "contentHtml": "<p>Események, csoportok, kapcsolatok és támogatás beszélgetéseit nyitja. Üzenetküldés előtt a témaszűrőkkel keresd meg a megfelelő beszélgetést.</p>"
+        "contentHtml": "<p>A Beszélgetésekben olvashatod az üzeneteket és kezelheted a csevegési kérelmeket.</p>"
       },
       {
         "id": "guide-invitations",
@@ -16299,9 +16363,9 @@
         "id": "guide-contacts",
         "guideStepId": "contacts",
         "icon": "help_outline",
-        "title": "Kapcsolatok és kérelmek",
+        "title": "Kapcsolatok",
         "blurb": "",
-        "contentHtml": "<p>Kapcsolatokat és bejövő kérelmeket mutat. A jelvény a függő kérelmeket jelzi, ezért eltérhet a mentett kapcsolatok teljes számától.</p>"
+        "contentHtml": "<p>Itt találod a mentett névjegyeidet. A beérkező csevegési kérelmeket a Beszélgetésekben kezelheted.</p>"
       },
       {
         "id": "guide-close",
@@ -38657,13 +38721,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-navigation.menu-de-v11",
+    "_id": "community:explanation-navigation.menu-de-v12",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "navigation.menu",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 11,
+    "version": 12,
     "active": true,
     "presentation": "tour",
     "title": "Avatar-Menü",
@@ -38764,7 +38828,7 @@
         "icon": "help_outline",
         "title": "Gespräche nach Kontext",
         "blurb": "",
-        "contentHtml": "<p>Öffnet Gespräche für Veranstaltungen, Gruppen, Kontakte und Support. Verwenden Sie Kontextfilter, um die richtige Konversation zu finden, bevor Sie eine Nachricht senden.</p>"
+        "contentHtml": "<p>Öffne Chats, um Nachrichten zu lesen und Chatanfragen zu verwalten.</p>"
       },
       {
         "id": "guide-invitations",
@@ -38826,9 +38890,9 @@
         "id": "guide-contacts",
         "guideStepId": "contacts",
         "icon": "help_outline",
-        "title": "Personen und Kontaktanfragen",
+        "title": "Kontakte",
         "blurb": "",
-        "contentHtml": "<p>Überprüfen Sie Kontakte und eingehende Anfragen. Das Abzeichen hebt ausstehende Anfragen hervor und kann daher von der Gesamtzahl der gespeicherten Kontakte abweichen.</p>"
+        "contentHtml": "<p>Hier findest du deine gespeicherten Kontakte. Eingehende Chatanfragen findest du unter Chats.</p>"
       },
       {
         "id": "guide-close",
@@ -38958,13 +39022,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-navigation.menu-es-v11",
+    "_id": "community:explanation-navigation.menu-es-v12",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "navigation.menu",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 11,
+    "version": 12,
     "active": true,
     "presentation": "tour",
     "title": "Menú de avatar",
@@ -39065,7 +39129,7 @@
         "icon": "help_outline",
         "title": "Conversaciones por contexto",
         "blurb": "",
-        "contentHtml": "<p>Abre conversaciones para eventos, grupos, contactos y soporte. Utilice filtros de contexto para encontrar la conversación correcta antes de enviar un mensaje.</p>"
+        "contentHtml": "<p>Abre Chats para leer mensajes y gestionar solicitudes de chat.</p>"
       },
       {
         "id": "guide-invitations",
@@ -39127,9 +39191,9 @@
         "id": "guide-contacts",
         "guideStepId": "contacts",
         "icon": "help_outline",
-        "title": "Personas y solicitudes de contacto",
+        "title": "Contactos",
         "blurb": "",
-        "contentHtml": "<p>Revisar contactos y solicitudes entrantes. La insignia resalta las solicitudes pendientes, por lo que puede diferir del número total de contactos guardados.</p>"
+        "contentHtml": "<p>Abre tus contactos guardados. Las solicitudes de chat están en Chats.</p>"
       },
       {
         "id": "guide-close",
@@ -41323,13 +41387,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-chats-de-v7",
+    "_id": "community:explanation-chats-de-v8",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "chats",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 7,
+    "version": 8,
     "active": true,
     "presentation": "tour",
     "title": "Chats",
@@ -41342,7 +41406,7 @@
         "icon": "help_outline",
         "title": "Aktivitätsabschnitte",
         "blurb": "",
-        "contentHtml": "<p>Wechseln Sie zwischen Bewertungen, Gesprächen und Ereignissen. Die Abzeichen zeigen übereinstimmende Elemente an, und wenn Sie einen Abschnitt auswählen, ändert sich die Liste unten.</p>"
+        "contentHtml": "<p>Wechsle zwischen den verfügbaren Listen. Die Zahlen beziehen sich jeweils auf die angezeigte Kategorie.</p>"
       },
       {
         "id": "guide-chat-context-trigger",
@@ -41351,6 +41415,30 @@
         "title": "Konversationskontext",
         "blurb": "",
         "contentHtml": "<p>Filtern Sie Konversationen nach ihrem Kontext, z. B. Ereignissen, Gruppen oder Support. Dadurch wird die Liste eingegrenzt, sodass Sie den entsprechenden Chat schneller finden können.</p>"
+      },
+      {
+        "id": "guide-chat-requests",
+        "guideStepId": "chat-requests",
+        "icon": "help_outline",
+        "title": "Chatanfragen",
+        "blurb": "",
+        "contentHtml": "<p>Öffne die Anfragen. Über die drei Punkte neben einer Anfrage kannst du sie annehmen oder ablehnen. Angenommene Chats erscheinen in deiner Liste.</p>"
+      },
+      {
+        "id": "guide-chat-requests-list",
+        "guideStepId": "chat-requests-list",
+        "icon": "touch_app",
+        "title": "Annehmen oder ablehnen",
+        "blurb": "",
+        "contentHtml": "<p>Über die drei Punkte in einer Zeile kannst du die Anfrage annehmen oder ablehnen.</p>"
+      },
+      {
+        "id": "guide-chat-blocked",
+        "guideStepId": "chat-blocked",
+        "icon": "help_outline",
+        "title": "Blockierte Personen",
+        "blurb": "",
+        "contentHtml": "<p>Hier siehst du, wen du blockiert hast. Im Zeilenmenü kannst du die Blockierung aufheben.</p>"
       },
       {
         "id": "guide-activity-list",
@@ -41432,13 +41520,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-chats-es-v7",
+    "_id": "community:explanation-chats-es-v8",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "chats",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 7,
+    "version": 8,
     "active": true,
     "presentation": "tour",
     "title": "Chats",
@@ -41451,7 +41539,7 @@
         "icon": "help_outline",
         "title": "Secciones de actividad",
         "blurb": "",
-        "contentHtml": "<p>alternar entre calificaciones, conversaciones y eventos. Las insignias muestran elementos coincidentes y al elegir una sección se cambia la lista a continuación.</p>"
+        "contentHtml": "<p>Cambia entre las listas disponibles. Los indicadores muestran el recuento de cada lista.</p>"
       },
       {
         "id": "guide-chat-context-trigger",
@@ -41460,6 +41548,30 @@
         "title": "contexto de conversación",
         "blurb": "",
         "contentHtml": "<p>Filtre conversaciones por contexto, como eventos, grupos o soporte. Esto reduce la lista para que puedas encontrar el chat relevante más rápido.</p>"
+      },
+      {
+        "id": "guide-chat-requests",
+        "guideStepId": "chat-requests",
+        "icon": "help_outline",
+        "title": "Solicitudes de chat",
+        "blurb": "",
+        "contentHtml": "<p>Abre las solicitudes. Usa los tres puntos de cada fila para aceptar o rechazar una solicitud. Los chats aceptados aparecen en tu lista.</p>"
+      },
+      {
+        "id": "guide-chat-requests-list",
+        "guideStepId": "chat-requests-list",
+        "icon": "touch_app",
+        "title": "Aceptar o rechazar",
+        "blurb": "",
+        "contentHtml": "<p>Usa los tres puntos de la fila para aceptar o rechazar la solicitud.</p>"
+      },
+      {
+        "id": "guide-chat-blocked",
+        "guideStepId": "chat-blocked",
+        "icon": "help_outline",
+        "title": "Personas bloqueadas",
+        "blurb": "",
+        "contentHtml": "<p>Aquí puedes ver a quién has bloqueado. Usa el menú de la fila para desbloquear a alguien.</p>"
       },
       {
         "id": "guide-activity-list",
@@ -48389,13 +48501,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-home.game-de-v6",
+    "_id": "community:explanation-home.game-de-v7",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "home.game",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 6,
+    "version": 7,
     "active": true,
     "presentation": "tour",
     "title": "Heimkarten",
@@ -48417,6 +48529,14 @@
         "title": "Vorgeschlagene Personen",
         "blurb": "",
         "contentHtml": "<p>Diese Karten zeigen Personen in Ihrer aktuellen Entdeckungsansicht. Abzeichen fassen Aktivitäten zusammen, während die Karte geöffnete Fotos, Profile und Bewertungsaktionen steuert.</p>"
+      },
+      {
+        "id": "guide-home-game",
+        "guideStepId": "home-game",
+        "icon": "help_outline",
+        "title": "Spiel und wöchentliche Gruppen",
+        "blurb": "",
+        "contentHtml": "<p>Wähle, ob du mitspielst und welchen wöchentlichen Gruppen du beitrittst. Deine Auswahl bleibt beim Ausschalten gespeichert.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -48554,13 +48674,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-home.game-es-v6",
+    "_id": "community:explanation-home.game-es-v7",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "home.game",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 6,
+    "version": 7,
     "active": true,
     "presentation": "tour",
     "title": "Tarjetas de inicio",
@@ -48582,6 +48702,14 @@
         "title": "Personas sugeridas",
         "blurb": "",
         "contentHtml": "<p>Estas tarjetas muestran personas en su vista de descubrimiento actual. Las insignias resumen la actividad, mientras que la tarjeta controla las fotos abiertas, los perfiles y las acciones de calificación.</p>"
+      },
+      {
+        "id": "guide-home-game",
+        "guideStepId": "home-game",
+        "icon": "help_outline",
+        "title": "Juego y grupos semanales",
+        "blurb": "",
+        "contentHtml": "<p>Elige si quieres jugar y en qué grupos semanales participar. Si desactivas el juego, conservaremos tus preferencias.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -55795,13 +55923,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-contacts-de-v5",
+    "_id": "community:explanation-contacts-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "contacts",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Kontakte",
@@ -55815,14 +55943,6 @@
         "title": "Kontakte suchen",
         "blurb": "",
         "contentHtml": "<p>Geben Sie einen Namen ein, um die Kontaktliste einzugrenzen. Dies ist nützlich, wenn Sie viele Personen gespeichert haben und schnell ein Profil oder eine Kontaktmethode öffnen möchten.</p>"
-      },
-      {
-        "id": "guide-contacts-buckets-trigger",
-        "guideStepId": "contacts-buckets:trigger",
-        "icon": "help_outline",
-        "title": "Kontaktgruppen",
-        "blurb": "",
-        "contentHtml": "<p>Wählen Sie eine Gruppe aus, um einen bestimmten Satz von Kontakten anzuzeigen. Durch das Wechseln der Gruppe ändert sich die Liste, während der Suchbegriff die sichtbaren Personen weiter eingrenzen kann.</p>"
       },
       {
         "id": "guide-contacts-list",
@@ -55862,7 +55982,7 @@
         "icon": "touch_app",
         "title": "Gespeicherte Kontaktkarten",
         "blurb": "",
-        "contentHtml": "<p>Durchsuchen Sie die gespeicherten Personen und öffnen Sie die gewünschte Person. Such- und Gruppenfilter helfen Ihnen, einen Kontakt zu finden, ohne dessen gespeicherte Details zu ändern.</p>"
+        "contentHtml": "<p>Suche deine Kontakte nach Namen. Wenn du einen Kontakt entfernst, bleiben deine Chats erhalten.</p>"
       },
       {
         "id": "guide-pagination-prev",
@@ -55904,13 +56024,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-contacts-es-v5",
+    "_id": "community:explanation-contacts-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "contacts",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Contactos",
@@ -55924,14 +56044,6 @@
         "title": "Buscar contactos",
         "blurb": "",
         "contentHtml": "<p>Ingrese un nombre para limitar la lista de contactos. Esto es útil cuando ha guardado a muchas personas y desea abrir un perfil o método de contacto rápidamente.</p>"
-      },
-      {
-        "id": "guide-contacts-buckets-trigger",
-        "guideStepId": "contacts-buckets:trigger",
-        "icon": "help_outline",
-        "title": "Grupos de contacto",
-        "blurb": "",
-        "contentHtml": "<p>Elija un grupo para mostrar un conjunto específico de contactos. Al cambiar de grupo se cambia la lista, mientras que el término de búsqueda puede limitar aún más el número de personas visibles.</p>"
       },
       {
         "id": "guide-contacts-list",
@@ -55971,7 +56083,7 @@
         "icon": "touch_app",
         "title": "Tarjetas de contacto guardadas",
         "blurb": "",
-        "contentHtml": "<p>Explora las personas guardadas y abre la que necesitas. Los filtros de búsqueda y grupo lo ayudan a encontrar un contacto sin cambiar sus detalles almacenados.</p>"
+        "contentHtml": "<p>Busca tus contactos por nombre. Si eliminas un contacto, tus chats se conservan.</p>"
       },
       {
         "id": "guide-pagination-prev",
@@ -61933,13 +62045,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-profile.editor-de-v5",
+    "_id": "community:explanation-profile.editor-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "profile.editor",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Profileditor",
@@ -62155,8 +62267,8 @@
         "contentHtml": "<p>Wählen Sie die Werte aus, die Ihnen wichtig sind. Verwenden Sie die Sichtbarkeitssteuerung, um auszuwählen, wer sie sehen kann.</p>"
       },
       {
-        "id": "guide-profile-status-trigger",
-        "guideStepId": "profile-status:trigger",
+        "id": "guide-profile-visibility",
+        "guideStepId": "profile-visibility",
         "icon": "help_outline",
         "title": "Profilsichtbarkeit",
         "blurb": "",
@@ -62282,13 +62394,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-profile.editor-es-v5",
+    "_id": "community:explanation-profile.editor-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "profile.editor",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "editor de perfiles",
@@ -62504,8 +62616,8 @@
         "contentHtml": "<p>Seleccione los valores que le interesen. Utilice el control de visibilidad para elegir quién puede verlos.</p>"
       },
       {
-        "id": "guide-profile-status-trigger",
-        "guideStepId": "profile-status:trigger",
+        "id": "guide-profile-visibility",
+        "guideStepId": "profile-visibility",
         "icon": "help_outline",
         "title": "Visibilidad del perfil",
         "blurb": "",
@@ -62753,19 +62865,27 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-profile.view-de-v5",
+    "_id": "community:explanation-profile.view-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "profile.view",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Profilansicht",
     "summary": "Durchsuchen Sie Fotos, Profildetails und Erfahrungen.",
     "description": "Erfahren Sie, was dieser schreibgeschützte Profilbildschirm anzeigt.",
     "sections": [
+      {
+        "id": "guide-report-user",
+        "guideStepId": "report-user",
+        "icon": "help_outline",
+        "title": "Profil melden",
+        "blurb": "",
+        "contentHtml": "<p>Wähle das Schild, um das Profil der Administration zu melden. Wähle einen Grund und beschreibe den Vorfall.</p>"
+      },
       {
         "id": "guide-profile-card",
         "guideStepId": "profile-card",
@@ -62854,19 +62974,27 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-profile.view-es-v5",
+    "_id": "community:explanation-profile.view-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "profile.view",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Vista de perfil",
     "summary": "explora fotos, detalles de perfil y experiencia.",
     "description": "conozca lo que muestra esta pantalla de perfil de solo lectura.",
     "sections": [
+      {
+        "id": "guide-report-user",
+        "guideStepId": "report-user",
+        "icon": "help_outline",
+        "title": "Denunciar un perfil",
+        "blurb": "",
+        "contentHtml": "<p>Pulsa el escudo para enviar una denuncia al equipo de administración. Elige un motivo y describe lo ocurrido.</p>"
+      },
       {
         "id": "guide-profile-card",
         "guideStepId": "profile-card",

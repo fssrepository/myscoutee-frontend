@@ -38,6 +38,7 @@ export type ActivityCounterKey =
   | 'notifications'
   | 'paymentRefundsPending'
   | 'contactRequestsPending'
+  | 'blockedCount'
   | 'adminJobs'
   | 'adminMetrics';
 
@@ -57,6 +58,7 @@ export interface ActivityCounters {
   menuCounters?: Record<string, number>;
   paymentRefundsPending?: number;
   contactRequestsPending?: number;
+  blockedCount?: number;
   chat?: ActivityChatCounters;
   event?: ActivityEventCounters;
   asset?: ActivityAssetCounters;
@@ -189,6 +191,7 @@ export const ACTIVITY_COUNTER_KEYS: ActivityCounterKey[] = [
   'notifications',
   'paymentRefundsPending',
   'contactRequestsPending',
+  'blockedCount',
   'adminJobs',
   'adminMetrics'
 ];
@@ -205,7 +208,7 @@ export interface ActivityCounterSyncToken {
 })
 export class ActivityStore {
   private static readonly ACCOUNT_COUNTER_KEYS = new Set<keyof ActivityCounters>([
-    'cars', 'accommodation', 'supplies', 'tickets', 'contacts', 'contactRequestsPending', 'asset'
+    'cars', 'accommodation', 'supplies', 'tickets', 'contacts', 'contactRequestsPending', 'blockedCount', 'asset'
   ]);
 
   constructor(private readonly workspace: GroupWorkspaceContextService) {}
@@ -503,7 +506,7 @@ export class ActivityStore {
     counters: UserMenuCountersDto,
     activePrimaryFilter: ActivitiesPrimaryFilter
   ): boolean {
-    const patch: Partial<ActivityCounters> = {};
+    const patch: Partial<ActivityCounters> = { contactRequestsPending: counters.contactRequestsPending, blockedCount: counters.blockedCount };
     if (activePrimaryFilter !== 'rates') {
       patch.game = normalizeCounterValue(counters.game);
     }

@@ -12,7 +12,7 @@ export interface ProfileReportUserContext {
   targetUserId: string;
   targetName: string;
   memberEntryId?: string | null;
-  eventId: string;
+  eventId?: string;
   eventTitle?: string | null;
   eventStartAtIso?: string | null;
   eventTimeframe?: string | null;
@@ -143,14 +143,16 @@ export class WorkspaceProfileStore extends ProfileStore<'feedback' | 'report-use
     const targetUserId = `${context.targetUserId ?? ''}`.trim();
     const eventId = `${context.eventId ?? ''}`.trim();
     const targetName = `${context.targetName ?? ''}`.trim();
-    if (!targetUserId || !eventId || !targetName) {
+    const profile = context.sourceType === 'profile';
+    const message = context.sourceType === 'chat' && !!context.chatId?.trim() && !!context.messageId?.trim();
+    if (!targetUserId || !targetName || (!eventId && !profile && !message)) {
       return;
     }
     this.reportUserContextRef.set({
       targetUserId,
       targetName,
       memberEntryId: `${context.memberEntryId ?? ''}`.trim() || null,
-      eventId,
+      eventId: eventId || undefined,
       eventTitle: `${context.eventTitle ?? ''}`.trim() || null,
       eventStartAtIso: `${context.eventStartAtIso ?? ''}`.trim() || null,
       eventTimeframe: `${context.eventTimeframe ?? ''}`.trim() || null,

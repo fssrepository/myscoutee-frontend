@@ -1,15 +1,10 @@
 import type * as UserContracts from './workspace-user.interface';
+import type { ContactMethodType, ContactMethodDraft, ContactChatAccess } from '@fssrepository/myscoutee-base/app/shared/core/contracts/accounts/contact.interface';
 
-export type ContactMethodType =
-  | 'phone'
-  | 'sms'
-  | 'whatsapp'
-  | 'email'
-  | 'facebook'
-  | 'instagram'
-  | 'telegram'
-  | 'linkedin'
-  | 'website';
+export type {
+  ContactMethodType, ContactMethodDraft, StoredContact, ContactChatAccessStatus,
+  ContactChatAccessAction, ContactChatAccess, ContactChatAccessSnapshot
+} from '@fssrepository/myscoutee-base/app/shared/core/contracts/accounts/contact.interface';
 
 export interface ContactMethodOption {
   value: ContactMethodType;
@@ -22,26 +17,6 @@ export interface ContactMethodOption {
   autocomplete: string;
   actionLabel: string;
   openBehavior: 'same-tab' | 'new-tab';
-}
-
-export interface ContactMethodDraft {
-  id: string;
-  type: ContactMethodType;
-  value: string;
-}
-
-export interface StoredContact {
-  id: string;
-  userId: string;
-  name: string;
-  initials: string;
-  gender: UserContracts.UserDto['gender'];
-  city: string;
-  avatarUrl: string;
-  headline: string;
-  createdAtIso: string;
-  updatedAtIso: string;
-  methods: ContactMethodDraft[];
 }
 
 export interface ContactMethodItem extends ContactMethodDraft {
@@ -85,25 +60,6 @@ export interface ContactFormValue {
 }
 
 export interface ContactListFilters {
-  requestsOnly?: boolean;
   search?: string;
   refreshToken?: number;
-}
-
-export type ContactChatAccessStatus = import('@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity').ContactChatAccessRecord['status'];
-export type ContactChatAccessAction = 'request' | 'approve' | 'reject';
-export interface ContactChatAccess {
-  id: string;
-  requestedBy: string;
-  status: ContactChatAccessStatus;
-  requestedAtIso: string;
-  decidedAtIso: string | null;
-  version: number;
-  contact: StoredContact;
-}
-
-export interface ContactChatAccessSnapshot {
-  records: ContactChatAccess[];
-  pendingCount: number;
-  contacts: StoredContact[];
 }

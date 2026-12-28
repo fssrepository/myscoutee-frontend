@@ -4,7 +4,8 @@ import { APP_STATIC_DATA } from '../../shared/core/common/app-static-data';
 import { SeedUserBuilder } from '../../shared/core/local/seed/builders/accounts/user-seed.builder';
 import { LocalGameService } from '../../shared/core/local/source/services/accounts/game.service';
 import { WorkspaceUsersMapper } from '../../shared/core/local/source/mappers/accounts/workspace-user.mapper';
-import { getGameUserFacet, getGameUserInterests, getGameUserValues } from './home-game-filter.shared';
+import { defaultUserGameFilterPreferences } from '../../shared/core/contracts/common/activity.interface';
+import { countGameFilterSelections, createInitialGameFilter, getGameUserFacet, getGameUserInterests, getGameUserValues } from './home-game-filter.shared';
 
 function profile(value: string, id = 'configured-account'): UserDto {
   const user = new UserDto();
@@ -16,6 +17,12 @@ function profile(value: string, id = 'configured-account'): UserDto {
 }
 
 describe('saved game-filter profile facets', () => {
+  it.each(['man', 'woman'] as const)('counts the initial Home filter once for a %s', gender => {
+    const filter = { ...createInitialGameFilter(), ...defaultUserGameFilterPreferences(gender) };
+    expect(countGameFilterSelections(filter)).toBe(1);
+    expect(countGameFilterSelections({ ...filter, genders: [] })).toBe(0);
+  });
+
   it.each([['No', 'no'], ['Yes', 'yes'], ['Prefer not to say', 'prefer not to say']])(
     'uses persisted %s for configured accounts', (stored, expected) => {
       expect(getGameUserFacet(profile(stored)).children).toBe(expected);
