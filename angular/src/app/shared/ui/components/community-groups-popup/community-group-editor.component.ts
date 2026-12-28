@@ -1,3 +1,4 @@
+import { GroupWorkspaceContextService } from '../../../core/base/services/groups/group-workspace-context.service';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { groupType } from '../../../core/contracts/groups/group-type';
 import { groupTypeTrigger, groupTypeMenuItems } from '../../converters/community/group-type-menu';
@@ -64,6 +65,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
   readonly readOnly = input(false);
   readonly loading = input(false);
   @Input() zIndex = 1300;
+  private readonly workspace = inject(GroupWorkspaceContextService);
   protected readonly store = inject(CommunityGroupsStore);
   private readonly explanationGuide = inject(ExplanationGuideService);
   private unregisterExplanationContext: (() => void) | null = null;
@@ -102,7 +104,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
   }
   private initialForm(g: CommunityGroup | null): GroupForm {
     return { userId: this.store.openUserId() ?? '', id: g?.id, version: g?.version,
-      groupType: groupType(g?.groupType), name: g?.name ?? '', description: g?.description ?? '', imageUrl: g?.imageUrl ?? null,
+      groupType: this.workspace.resolveType(groupType(g?.groupType)), name: g?.name ?? '', description: g?.description ?? '', imageUrl: g?.imageUrl ?? null,
       images: g?.imageUrl ? [g.imageUrl] : [], category: g?.category ?? 'friends', visibility: g?.visibility ?? 'private',
       hideMembers: g?.hideMembers ?? false, policy: structuredClone(g?.policy ?? { workspace: true, enabled: false, requiredFields: [] }) };
   }
@@ -153,7 +155,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
         { id: 'name', bind: 'name', kind: 'text', label: this.t('name'), required: true, maxLength: 20 },
         { id: 'description', bind: 'description', kind: 'textarea', label: this.t('description'), rows: 3, maxLength: 4000 },
         { id: 'groupType', bind: 'groupType', kind: 'menu', layout: 'wide', config: { kind: 'select',
-          trigger: groupTypeTrigger(groupType(layout.groupType)), items: groupTypeMenuItems(groupType(layout.groupType)) } },
+          trigger: groupTypeTrigger(groupType(layout.groupType)), items: groupTypeMenuItems(groupType(layout.groupType), this.workspace.enabledTypes()) } },
         { id: 'category', bind: 'category', kind: 'menu', layout: 'half', config: { kind: 'select',
           trigger: { label: `groups.category.${layout.category}`, icon: GROUP_CATEGORY_ICON[layout.category], palette: GROUP_CATEGORY_PALETTE[layout.category], layout: 'pill' },
           items: GROUP_CATEGORIES.map(id => ({ id, value: id, label: `groups.category.${id}`, icon: GROUP_CATEGORY_ICON[id], kind: 'radio', showCheck: true, active: layout.category === id, checked: layout.category === id, palette: GROUP_CATEGORY_PALETTE[id], surface: 'tinted' })) } },

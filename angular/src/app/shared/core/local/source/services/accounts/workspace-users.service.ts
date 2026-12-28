@@ -180,7 +180,8 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       location = undefined;
     }
     const selected = await this.groups.resolveWorkspace(accountId,
-      groupId === undefined ? account.activeWorkspaceGroupId ?? null : groupId);
+      groupId === undefined ? account.activeWorkspaceGroupId ?? null : groupId, groupId === undefined);
+    const resolvedId = selected.workspace?.groupId ?? null;
     if (location) {
       this.usersRepository.upsertUser({ ...account, locationCoordinates: location });
       if (selected.profile.id !== accountId) {
@@ -208,7 +209,9 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       filterPreferences: response.filterPreferences
     };
     if (!result.profileExt) throw new Error('Profile not found');
-    if (groupId !== undefined) await this.usersRepository.selectWorkspace(accountId, groupId);
+    if (groupId !== undefined || resolvedId !== (account.activeWorkspaceGroupId ?? null)) {
+      await this.usersRepository.selectWorkspace(accountId, resolvedId);
+    }
     return result;
   }
 
@@ -900,10 +903,11 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     const eventTotal = normalizeCounter(event?.all ?? events + invitations + hosting);
     const menuCounters = { ...account?.menuCounters, ...profile?.menuCounters };
     const feed = Object.values(profile?.feedCounters?.counts ?? {}).reduce<number>((sum, count) => sum + normalizeCounter(count), 0);
-    const datingAdvanced = game + Math.max(0, chats - normalizeCounter(chat?.event)) + eventTotal
-      + cars + accommodation + supplies + tickets + paymentRefundsPending
+    const assets = cars + accommodation + supplies;
+    const followed = normalizeCounter(profile?.following?.eventCount);
+    const datingAdvanced = eventTotal + assets + tickets + paymentRefundsPending
       + normalizeCounter(menuCounters['groups_hosting']) + normalizeCounter(menuCounters['groups_participation'])
-      + normalizeCounter(profile?.following?.eventCount) + feed
+      + followed + feed
       + (feedbackCounts ? normalizeCounter(feedbackCounts.pending) + normalizeCounter(feedbackCounts.ownEvents) : feedback);
 
     return {
@@ -919,7 +923,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       contacts: normalizeCounter(notificationActivities?.contacts),
       feedback,
       notifications: normalizeCounter(notificationActivities?.notifications),
-      menuCounters: { ...menuCounters, datingAdvanced: Math.min(2147483647, datingAdvanced) },
+      menuCounters: { ...menuCounters, feed, followed, datingAdvanced: Math.min(2147483647, datingAdvanced) },
       paymentRefundsPending,
       contactRequestsPending,
       blockedCount: (account ?? profile)?.blockedUserIds?.length ?? 0,
@@ -946,6 +950,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
         trash: normalizeCounter(event?.trash)
       },
       asset: {
+        all: assets,
         cars: normalizeCounter(asset?.cars ?? cars),
         accommodation: normalizeCounter(asset?.accommodation ?? accommodation),
         supplies: normalizeCounter(asset?.supplies ?? supplies),

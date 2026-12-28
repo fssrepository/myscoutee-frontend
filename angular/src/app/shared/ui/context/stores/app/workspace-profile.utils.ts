@@ -24,7 +24,6 @@ import type { UserProfileAdminUserDto } from '../profile/workspace-user-profile.
 export function profileMenuBadgeCount(
   user: UserDto,
   overrides: Partial<ActivityCounters>,
-  impressions: { host: boolean; member: boolean },
   scope: 'all' | 'group' = 'all'
 ): number {
   const counters = { ...user.activities, ...overrides };
@@ -35,11 +34,14 @@ export function profileMenuBadgeCount(
       + [cases?.pending, cases?.warned, cases?.picked, cases?.blocked].reduce<number>((sum, value) => sum + normalizeCounterValue(value), 0);
   }
   // event.all already contains invitations/hosting; those menu shortcuts must not be added again.
-  return Number(impressions.host) + Number(impressions.member)
-    + ['game', 'chats', 'feedback', 'paymentRefundsPending',
-      ...(scope === 'group' ? [] : ['cars', 'accommodation', 'supplies', 'tickets', 'contactRequestsPending', 'blockedCount'])]
+  return ['feedback', 'paymentRefundsPending',
+      ...(scope === 'group' ? [] : ['cars', 'accommodation', 'supplies', 'tickets'])]
       .reduce((total, key) => total + normalizeCounterValue(counters[key as keyof ActivityCounters]), 0)
-    + normalizeCounterValue(counters.event?.all);
+    + normalizeCounterValue(counters.event?.all)
+    + normalizeCounterValue(counters.menuCounters?.['feed'])
+    + normalizeCounterValue(counters.menuCounters?.['followed'])
+    + (scope === 'group' ? 0 : normalizeCounterValue(counters.menuCounters?.['groups_hosting'])
+      + normalizeCounterValue(counters.menuCounters?.['groups_participation']));
 }
 
 export function normalizeCounterValue(value: unknown): number {
@@ -170,6 +172,7 @@ export function normalizeFilterPreferences(
 
 export function cloneImpressions(impressions: UserImpressionsDto): UserImpressionsDto {
   return {
+    score: impressions.score,
     host: cloneImpressionsSection(impressions.host),
     member: cloneImpressionsSection(impressions.member)
   };
@@ -262,6 +265,7 @@ export function cloneEventCounters(counters: Partial<ActivityEventCounters> | un
 
 export function cloneAssetCounters(counters: Partial<ActivityAssetCounters> | undefined | null): ActivityAssetCounters {
   return {
+    all: normalizeCounterValue(counters?.all),
     cars: normalizeCounterValue(Number(counters?.cars) || 0),
     accommodation: normalizeCounterValue(Number(counters?.accommodation) || 0),
     supplies: normalizeCounterValue(Number(counters?.supplies) || 0),

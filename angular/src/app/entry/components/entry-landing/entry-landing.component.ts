@@ -3,6 +3,7 @@ import {
   PopupPresenceStore,
   DeploymentBrandComponent,
   InfoCardComponent,
+  DetailCardComponent,
   WarpImageCardComponent,
   type InfoCardData,
   type WarpImageCardData,
@@ -42,7 +43,9 @@ import { GroupWorkspaceContextService } from '../../../shared/core/base/services
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { PwaService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/pwa.service';
 
-type IdeaInfoCard = InfoCardData<IdeaArticleDetailDto>;
+import { articlePath, landingLanguage } from '../../landing-route';
+
+type IdeaInfoCard = InfoCardData<IdeaArticleDetailDto> & { href?: string };
 type EntryHeroCtaId = 'explore' | 'join';
 
 type HowStepSlide = WarpImageCardData;
@@ -80,6 +83,7 @@ class LandingArticleCardPipe implements PipeTransform {
     LandingArticleCardPipe,LandingGuideSurfaceDirective,
     DeploymentBrandComponent,
     InfoCardComponent,
+    DetailCardComponent,
     WarpImageCardComponent,
     SmartListComponent,
     PopupComponent,
@@ -116,6 +120,11 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   @Input({ required: true }) authMode: AuthMode = 'selector';
   @Input() mobile = false;
   @Input() articlesLoading = false;
+  @Input() articleSlug = '';
+  @Input() section = '';
+  @Output() readonly articleSelected = new EventEmitter<string>();
+  @Output() readonly sectionSelected = new EventEmitter<string>();
+  private articleRequest?: AbortController;
   @Input() contentError = '';
   readonly ideaCards = input<InfoCardData[]>([]);
   readonly ideaCount = input(0);
@@ -275,20 +284,20 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     pageSize: this.desktopArticleLimit,
     listLayout: 'stack',
     snapMode: 'none',
-    headerProgress: { enabled: false },
-    detailCard: {
-      imagePosition: 'alternate',
-      data: card => {
-        const post = card.eagerDetail!;
-        const imageUrl = ActivityUtils.mediaImageVariantUrl(post.imageUrl, 'large');
-        return {
-          title: post.title,
-          imageUrl,
-          contentHtml: ActivityUtils.mediaImageVariantHtml(post.contentHtml, 'large', imageUrl)
-        };
-      }
-    }
+    headerProgress: { enabled: false }
   };
+
+  private desktopArticle(card: IdeaInfoCard, index: number) {
+    const post = card.eagerDetail!;
+    const imageUrl = ActivityUtils.mediaImageVariantUrl(post.imageUrl, 'large');
+    return {
+      ...card, imagePosition: index % 2 ? 'end' : 'start',
+      detail: {
+        title: post.title, imageUrl,
+        contentHtml: ActivityUtils.mediaImageVariantHtml(post.contentHtml, 'large', imageUrl)
+      }
+    };
+  }
 
   protected readonly featuredCarouselConfig: SmartListConfig<IdeaInfoCard> = {
     ...this.featuredListDefaults,
@@ -371,11 +380,12 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   private readonly workspace = inject(GroupWorkspaceContextService);
 
   private buildUsageModeItems(selected: GroupType): AppMenuItem[] | null {
-    if (this.deploymentConfiguration.loading() || !this.workspace.interfaceModeSwitchEnabled()) return null;
+    const types = this.workspace.enabledTypes();
+    if (this.deploymentConfiguration.loading() || types.length < 2 || !this.workspace.interfaceModeSwitchEnabled()) return null;
     const trigger = groupTypeTrigger(selected);
     return [{ id: 'usage-mode', kind: 'select-trigger', label: trigger.label, icon: trigger.icon,
       palette: trigger.palette, layout: 'pill', surface: 'tinted',
-      items: groupTypeMenuItems(selected) }];
+      items: groupTypeMenuItems(selected, types) }];
   }
 
   protected selectUsageMode(event: AppMenuItemSelectEvent): void {
@@ -404,9 +414,26 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
       this.updateFeaturedIdeaSmartListFilters();
       this.articlesReadySignal.next(Date.now());
     }
+    if (changes['section']) {
+      if (this.aboutPopupOpen && this.section !== 'about') this.closeAboutPopup();
+      if (this.partnersPopupOpen && this.section !== 'partners') this.closePartnersPopup();
+      if (this.section === 'about' && !this.aboutPopupOpen) this.openAboutPopup();
+      if (this.section === 'partners' && !this.partnersPopupOpen) this.openPartnersPopup();
+    }
+    if (!this.articlesLoading && !this.articleSlug && landingLanguage(this.documentRef.location.pathname)) {
+      const prefix = this.landingMode() === 'dating' ? 'landing' : `landing.${this.landingMode()}`;
+      this.deploymentConfiguration.applyPageMetadata(
+        `${this.i18n.translate(prefix + '.hero.history')} | MyScoutee`,
+        this.i18n.translate(prefix + '.footer.description'), '/assets/icon/android-chrome-512x512.png', false
+      );
+    }
+    if (changes['articleSlug'] || (this.articleSlug && (changes['ideaCards'] || changes['articlesLoading']))) {
+      void this.syncArticleRoute();
+    }
   }
 
   ngOnDestroy(): void {
+    this.articleRequest?.abort();
     this.clearPartnersPopupFocusTimer();
     this.restoreLandingPopupScrollLock();
   }
@@ -507,7 +534,15 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     this.demoRequested.emit();
   }
 
+  protected selectSection(event: MouseEvent, section: 'about' | 'partners'): void {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0) return;
+    if (section === 'about') this.openAboutPopup(event);
+    else this.openPartnersPopup(event);
+    this.sectionSelected.emit(section);
+  }
+
   protected requestConsent(event?: Event): void {
+    if (event instanceof MouseEvent && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return;
     event?.preventDefault();
     if (this.networkUnavailable()) {
       return;
@@ -516,6 +551,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   protected requestTerms(event?: Event): void {
+    if (event instanceof MouseEvent && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return;
     event?.preventDefault();
     if (this.networkUnavailable()) {
       return;
@@ -533,6 +569,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
 
   protected closeAboutPopup(): void {
     this.aboutPopupOpen = false;
+    if (this.section === 'about') this.sectionSelected.emit('');
     this.syncLandingPopupScrollLock();
   }
 
@@ -632,6 +669,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     const trigger = this.partnersPopupTrigger;
     this.partnersPopupTrigger = null;
     this.partnersPopupOpen = false;
+    if (this.section === 'partners') this.sectionSelected.emit('');
     this.syncLandingPopupScrollLock();
     this.clearPartnersPopupFocusTimer();
     if (trigger) {
@@ -735,7 +773,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
       return;
     }
     if (card) {
-      this.openIdeaArticlePopup(card, event);
+      this.openIdeaArticlePopup(card);
       return;
     }
     this.selectedIdeaId.set(this.ideaCardDetail(published[0])?.id ?? '');
@@ -746,14 +784,52 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     this.syncLandingPopupScrollLock();
   }
 
-  protected openIdeaArticlePopup(card: InfoCardData, event?: Event): void {
+  private async syncArticleRoute(): Promise<void> {
+    this.articleRequest?.abort();
+    const key = this.articleSlug;
+    if (this.ideaArticlePopupOpen && (!key || this.selectedIdeaDetail()?.contentKey !== key || this.articlesLoading)) {
+      this.closeIdeaArticlePopup(false);
+    }
+    if (!key || this.articlesLoading || this.contentError) return;
+    if (this.ideaArticlePopupOpen) {
+      this.applyArticleMetadata();
+      return;
+    }
+    const lang = this.i18n.currentLanguage();
+    const card = this.publishedIdeaCards().find(item => item.eagerDetail?.contentKey === key
+      && (!item.eagerDetail.lang || item.eagerDetail.lang === lang));
+    if (card) {
+      this.openIdeaArticlePopup(card, undefined, false);
+      return;
+    }
+    const request = this.articleRequest = new AbortController();
+    try {
+      const result = await this.ideaPosts.loadPublishedIdeaCardsPage({
+        contentKey: key, groupId: baseGroupId(this.landingMode()), pageSize: 1
+      }, { lang, signal: request.signal });
+      if (!request.signal.aborted && result.items[0]?.eagerDetail?.contentKey === key) {
+        this.openIdeaArticlePopup(result.items[0], undefined, false);
+        this.cdr.markForCheck();
+      }
+    } catch (error) {
+      if (!request.signal.aborted && (error as { status?: number }).status !== 404) throw error;
+    }
+  }
+
+  private applyArticleMetadata(): void {
+    const post = this.selectedIdeaDetail();
+    if (post) this.deploymentConfiguration.applyPageMetadata(
+      `${post.title} | MyScoutee`, post.excerpt, post.imageUrl || '/assets/icon/android-chrome-512x512.png', true
+    );
+  }
+
+  protected openIdeaArticlePopup(card: InfoCardData, event?: MouseEvent, navigate = true): void {
+    if (event && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return;
+    const detail = this.ideaCardDetail(card);
+    if (!detail || (event && detail.lang && detail.lang !== this.i18n.currentLanguage())) return;
     markLandingDebug('article.open');
     event?.preventDefault();
     event?.stopPropagation();
-    const detail = this.ideaCardDetail(card);
-    if (!detail) {
-      return;
-    }
     const featured = this.mobile && !this.ideasPopupOpen ? this.featuredIdeaCards() : [];
     const initialIndex = featured.findIndex(item => item.eagerDetail?.id === detail.id);
     if (initialIndex >= 0 && featured.length > 1) {
@@ -774,6 +850,8 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     this.selectedIdeaId.set(detail.id);
     this.selectedIdeaDetailRef.set(detail);
     this.ideaArticlePopupOpen = true;
+    if (navigate && detail.contentKey) this.articleSelected.emit(detail.contentKey);
+    if (!navigate) this.applyArticleMetadata();
     this.syncLandingPopupScrollLock();
   }
 
@@ -793,9 +871,11 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     if (!post || post.id === this.selectedIdeaId()) return;
     this.selectedIdeaId.set(post.id);
     this.selectedIdeaDetailRef.set(post);
+    if (post.contentKey) this.articleSelected.emit(post.contentKey);
   }
 
-  protected closeIdeaArticlePopup(): void {
+  protected closeIdeaArticlePopup(navigate = true): void {
+    if (navigate && this.articleSlug) this.articleSelected.emit('');
     this.ideaArticlePopupOpen = false;
     this.articleViewer = null;
     if (!this.ideasPopupOpen) {
@@ -887,7 +967,8 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || cards.length));
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const start = page * pageSize;
-    const items = cards.slice(start, start + pageSize);
+    const pageCards = cards.slice(start, start + pageSize);
+    const items = this.mobile ? pageCards : pageCards.map((card, index) => this.desktopArticle(card, start + index));
     return {
       items,
       total: cards.length,
@@ -914,11 +995,15 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
       this.ideasPopupArticleCount.set(result.total);
       this.cdr.markForCheck();
     }
-    return result;
+    return { ...result, items: result.items.map(card => this.asIdeaInfoCard(card)) };
   }
 
   private asIdeaInfoCard(card: InfoCardData): IdeaInfoCard {
-    return card as IdeaInfoCard;
+    const detail = this.ideaCardDetail(card);
+    return {
+      ...card as IdeaInfoCard,
+      href: detail?.contentKey ? articlePath(detail.lang || this.i18n.currentLanguage(), this.landingMode(), detail.contentKey) : undefined
+    };
   }
 
   private isIdeaArticleDetail(value: unknown): value is IdeaArticleDetailDto {

@@ -42,6 +42,7 @@ export class HttpIdeaPostsService {
       lang: this.requestLang(lang),
       page: String(page),
       pageSize: String(pageSize),
+      ...(query.contentKey ? { contentKey: query.contentKey } : {}),
       ...(query.groupId ? { groupId: query.groupId } : {})
     };
     const cursor = `${query.cursor ?? ''}`.trim();

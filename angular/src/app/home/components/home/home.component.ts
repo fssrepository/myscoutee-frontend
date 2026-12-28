@@ -11,6 +11,7 @@ import {
   PopupComponent,
   type PopupModel,
   type RatingSnapshot,
+  DialogStore,
   type AppMenuItem,
   type AppMenuItemSelectEvent,
   type AppMenuPalette,
@@ -53,7 +54,7 @@ import {
   from
 } from 'rxjs';
 import {
-  ActivitiesPopupStore
+  ActivitiesPopupStore, eventChatHeaderStateFromChat, eventChatPopupRequestFromChat
 } from '../../../shared/ui/context/stores/activity/activities-popup.store';
 import {
   WorkspaceProfileStore
@@ -64,6 +65,7 @@ import {
   APP_STATIC_DATA
 } from '../../../shared/core/common/app-static-data';
 
+import { EventChatsService } from '../../../shared/core/base/services/chat/event-chats.service';
 import { GameService } from '../../../shared/core/base/services/accounts/game.service';
 import { WorkspaceUsersService } from '../../../shared/core/base/services/accounts/workspace-users.service';
 import { DEFAULT_GAME_SETTINGS, type UserGameSettings } from '../../../shared/core/contracts/accounts/workspace-user.interface';
@@ -90,7 +92,6 @@ import {
 } from '../../shared/home-game-filter.shared';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
-import { ActivityStore } from '../../../shared/ui/context/stores/activity/activity.store';
 
 type LocalPopup = 'filter' | 'game' | null;
 
@@ -203,7 +204,8 @@ export class HomeComponent implements OnDestroy {
   protected readonly workspace = inject(GroupWorkspaceContextService);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly runtimeStore = inject(AppRuntimeStore);
-  private readonly activityStore = inject(ActivityStore);
+  private readonly chatsService = inject(EventChatsService);
+  private readonly dialogStore = inject(DialogStore);
   private static readonly PAIR_MODE_SPLIT_DEFAULT_PERCENT = 50;
   private static readonly PAIR_MODE_SPLIT_MIN_PERCENT = 0;
   private static readonly PAIR_MODE_SPLIT_MAX_PERCENT = 100;
@@ -447,8 +449,7 @@ export class HomeComponent implements OnDestroy {
   protected get homeHeaderControlsReady(): boolean {
     return !this.isAccountReactivationPending
       && this.memberActionsAvailable
-      && this.isAvatarProfileSettled
-      && !this.isBlockedUser;
+      && this.isAvatarProfileSettled;
   }
 
   protected get canOpenHistory(): boolean {
@@ -518,13 +519,6 @@ export class HomeComponent implements OnDestroy {
 
   private resolvedActiveProfileStatus(): UserDto['profileStatus'] {
     return this.avatarLoadedUser?.profileStatus ?? this.activeUser().profileStatus ?? 'public';
-  }
-
-  protected get historyBadgeCount(): number {
-    if (!this.canOpenHistory) {
-      return 0;
-    }
-    return this.activityStore.resolveUserCounter(this.activeUser().id, 'game', this.activeUser().activities.game);
   }
 
   protected readonly gamePageStatusClass = computed<string>(() => {
@@ -736,7 +730,7 @@ export class HomeComponent implements OnDestroy {
     return (['newContacts', 'met', 'excludeAfterSecondMeeting'] as const).map((id): AppMenuItem => ({
       id, label: `game.settings.${id}`, kind: 'toggle', layout: 'pill', showToggleIndicator: true,
       closeOnSelect: false, disabled: this.savingGame() || (id === 'excludeAfterSecondMeeting' && !draft.met),
-      checked: draft[id], palette: id === 'newContacts' ? 'violet' : 'green'
+      checked: draft[id], palette: id === 'newContacts' ? 'violet' : id === 'met' ? 'green' : 'teal'
     }));
   });
 
@@ -809,6 +803,8 @@ export class HomeComponent implements OnDestroy {
   });
 
   private homeHeaderMenuItems(): readonly AppMenuItem<string, HomeHeaderMenuContext>[] {
+    const chat = { ...this.activitiesStore.homeChatItem(), disabled: !this.homeHeaderControlsReady, context: { action: 'chat' } } as const;
+    if (this.isBlockedUser) return [{ ...chat, label: 'app.support', ariaLabel: 'app.support' }];
     const items: AppMenuItem<string, HomeHeaderMenuContext>[] = [];
     const game = this.avatarLoadedUser?.gameSettings ?? DEFAULT_GAME_SETTINGS;
     const count = Number(game.newContacts) + Number(game.met) + Number(game.met && game.excludeAfterSecondMeeting);
@@ -818,36 +814,23 @@ export class HomeComponent implements OnDestroy {
       disabled: this.isGameVisibilityPaused || !this.homeHeaderControlsReady,
       counter: count ? { value: count, max: 99 } : null, context: { action: 'game' }
     });
-    if (this.isGameVisibilityPaused || !this.homeSmartListQueryReady()) return items;
+    if (!this.isGameVisibilityPaused && this.homeSmartListQueryReady()) {
+      items.push({
+        id: 'home-filter', label: 'home.filters', layout: 'pill', counterTone: 'alert',
+        icon: 'filter_alt',
+        kind: 'action',
+        palette: 'filter',
+        disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser,
+        counter: this.filterBadgeCount > 0 ? { value: this.filterBadgeCount, max: 99 } : null,
+        ariaLabel: 'open.profile.filters',
+        context: { action: 'filter' }
+      });
+    }
     items.push({
-      id: 'home-filter', label: 'home.filters', layout: 'pill', counterTone: 'alert',
-      icon: 'filter_alt',
-      kind: 'action',
-      palette: 'filter',
-      disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser,
-      counter: this.filterBadgeCount > 0 ? { value: this.filterBadgeCount, max: 99 } : null,
-      ariaLabel: 'open.profile.filters',
-      context: { action: 'filter' }
-    });
-    items.push({
-      id: 'home-history', label: 'ratings', layout: 'pill', counterTone: 'alert',
-      icon: 'history',
-      kind: 'action',
-      palette: 'gold',
+      ...this.activitiesStore.homeRatingsItem(), id: 'home-history', ariaLabel: 'open.game.history',
       disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || !this.canOpenHistory || this.isBlockedUser,
-      counter: this.historyBadgeCount > 0 ? { value: this.historyBadgeCount, max: 99 } : null,
-      ariaLabel: 'open.game.history',
       context: { action: 'history' }
-    });
-    const chatCount = this.userProfileStore.liteChatCount()
-      ?? this.activityStore.resolveUserCounter(this.activeUserId(), 'chats', this.avatarLoadedUser?.activities.chats ?? 0);
-    items.push({
-      id: 'home-chat', label: 'chats', layout: 'pill', counterTone: 'alert',
-      icon: 'chat', kind: 'action', palette: 'blue', disabled: !this.homeHeaderControlsReady,
-      counter: chatCount > 0 ? { value: chatCount, max: 99 } : null,
-      ariaLabel: 'open.chat',
-      context: { action: 'chat' }
-    });
+    }, chat);
     return items;
   }
 
@@ -871,7 +854,8 @@ export class HomeComponent implements OnDestroy {
         this.openFilter();
         return;
       case 'chat':
-        if (this.memberActionsAvailable && !this.isBlockedUser) this.activitiesStore.openActivities('chats');
+        if (this.isBlockedUser) void this.openBlockedUserSupportChat();
+        else if (this.memberActionsAvailable) this.activitiesStore.openActivities('chats');
         return;
       case 'history':
         this.openHistory();
@@ -1077,6 +1061,31 @@ export class HomeComponent implements OnDestroy {
   protected onRightSocialQueryChanged(value: string): void {
     this.rightSocialQuery = value.trimStart();
     this.reloadSocialModeCards();
+  }
+
+  private async openBlockedUserSupportChat(): Promise<void> {
+    const user = this.avatarLoadedUser;
+    if (!user || !this.memberActionsAvailable || !this.isBlockedUser) {
+      return;
+    }
+    const activeUserId = user.id.trim();
+    if (!activeUserId) {
+      return;
+    }
+    const chat = await this.chatsService
+      .queryChatById(`c-support-admin-${activeUserId}`)
+      .catch(() => null);
+    if (!chat) {
+      this.dialogStore.openInfo('chat.load.failed', {
+        title: 'support.chat.open.error.title'
+      });
+      return;
+    }
+    this.activitiesStore.openActivities('chats');
+    this.activitiesStore.openEventChat(
+      eventChatPopupRequestFromChat(chat),
+      eventChatHeaderStateFromChat(chat)
+    );
   }
 
   protected openHistory(): void {

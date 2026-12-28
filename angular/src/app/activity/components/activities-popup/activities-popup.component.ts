@@ -1,3 +1,5 @@
+import { activityPrimaryFilters, activityPrimaryMenu, type ActivityPrimarySelection } from '../../../shared/ui/converters/activity/activity-primary-menu.converter';
+import { ASSET_TYPE_TRANSPORT } from '../../../shared/core/common/workspace-constants';
 import { BlockedContactsPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/blocked-contacts-popup/blocked-contacts-popup.component';
 import { ChatRequestsPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/chat-requests-popup/chat-requests-popup.component';
 import { ContactChatAccessStore } from '../../../shared/ui/context/stores/chat/contact-chat-access.store';
@@ -189,7 +191,7 @@ interface ActivityDateTimeRange {
 }
 
 type ActivitiesPopupMenuContext =
-  | { menu: 'primary'; value: ContractTypes.ActivitiesPrimaryFilter }
+  | ActivityPrimarySelection
   | { menu: 'event-scope'; value: ContractTypes.ActivitiesEventScope }
   | { menu: 'chat-context'; value: ContractTypes.ActivitiesChatContextFilter }
   | { menu: 'rate'; value: ContractTypes.RateFilterKey }
@@ -658,6 +660,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (!subject) return fallback;
     const activeUserId = this.userProfileStore.activeUserId().trim() || this.activeUser.id;
     return ActivityEventInfoCardMenuConverter.convert(subject, { activeUserId });
+  }
+
+  protected onInvitationDecision({ eventId, title, accept }: { eventId: string; title: string; accept: boolean }): void {
+    const row: InfoCardData = { id: eventId, smartListKey: `invitations:${eventId}`, title };
+    if (accept) this.activitiesEvents.runActivityItemApproveAction(row);
+    else this.activitiesEvents.runActivityItemSecondaryAction(row);
   }
 
   protected onActivityMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
@@ -1277,7 +1285,15 @@ export class ActivitiesPopupComponent implements OnDestroy {
         id: 'request-chat', align: 'end', icon: 'add_comment', label: 'chat.request', ariaLabel: 'chat.request',
         palette: 'green', compactOnMobile: true
       });
-      headerControls.push(this.chatAccess.incomingControl(), this.chatAccess.blockedControl());
+      headerControls.push(
+        {
+          id: 'contacts', label: 'contacts', icon: 'contacts', palette: 'amber', compactOnMobile: true,
+          counter: this.chatAccess.chatRequestCount() || null,
+          disabled: this.isBlockedUser || !this.runtimeStore.isDataSourceAvailable()
+        },
+        { ...this.chatAccess.incomingControl(), compactOnMobile: true },
+        { ...this.chatAccess.blockedControl(), compactOnMobile: true }
+      );
     }
     const campaign = this.activitiesHeaderLineTwo();
     return {
@@ -1302,6 +1318,9 @@ export class ActivitiesPopupComponent implements OnDestroy {
     switch (event.action.id) {
       case 'request-chat':
         this.openChatRequestPicker();
+        return;
+      case 'contacts':
+        this.profileStore.openContactsPopup();
         return;
       case 'chat-blocked':
         this.chatAccess.blockedOpen.set(true);
@@ -1330,6 +1349,11 @@ export class ActivitiesPopupComponent implements OnDestroy {
     }
     switch (context.menu) {
       case 'primary':
+        if (context.value === 'assets') {
+          this.closeActivitiesPopup();
+          this.memberMenuStore.openNavigatorAssetRequest(ASSET_TYPE_TRANSPORT);
+          return;
+        }
         this.selectActivitiesPrimaryFilter(context.value);
         return;
       case 'event-scope':
@@ -1466,12 +1490,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   private activitiesPopupToolbarControls(): PopupControl<ActivitiesPopupMenuContext>[] {
     const controls: PopupControl<ActivitiesPopupMenuContext>[] = [];
     if (!this.isAdminServiceChatMode()) {
-      controls.push({
-        kind: 'menu',
-        id: 'primary',
-        trigger: this.activitiesPrimaryMenuTrigger(),
-        items: this.activitiesPrimaryMenuItems()
-      });
+      controls.push(activityPrimaryMenu(this.activitiesPrimaryFilter(), this.userProfileStore.datingLite(), this.userProfileStore.activityMenuCounts()));
     }
     if (this.isEventActivitiesPrimaryFilter()) {
       controls.push({
@@ -1578,27 +1597,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       counter: this.supportCaseFilterCount(option.key),
       active: option.key === this.activitiesSupportCaseFilter(),
       context: { menu: 'support-case', value: option.key }
-    }));
-  }
-
-  private activitiesPrimaryMenuTrigger(): AppMenuTrigger {
-    return this.activitiesSelectTrigger({
-      label: this.activitiesPrimaryFilterLabel(),
-      icon: this.activitiesPrimaryFilterIcon(),
-      palette: this.activitiesPrimaryPalette(this.activitiesPrimaryFilter()),
-      counter: this.activitiesPrimaryFilterCount(this.activitiesPrimaryFilter())
-    });
-  }
-
-  private activitiesPrimaryMenuItems(): readonly AppMenuItem<string, ActivitiesPopupMenuContext>[] {
-    return this.activitiesPrimaryFilters().map(option => this.activitiesMenuItem({
-      id: `primary:${option.key}`,
-      label: option.label,
-      icon: option.icon,
-      palette: this.activitiesPrimaryPalette(option.key),
-      counter: this.activitiesPrimaryFilterCount(option.key),
-      active: option.key === this.activitiesPrimaryFilter(),
-      context: { menu: 'primary', value: option.key }
     }));
   }
 
@@ -1824,13 +1822,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
     ];
   }
 
-  private activitiesPrimaryFilters(): Array<{ key: ContractTypes.ActivitiesPrimaryFilter; label: string; icon: string }> {
-    const filters: Array<{ key: ContractTypes.ActivitiesPrimaryFilter; label: string; icon: string }> = [
-      { key: 'rates', label: 'rates', icon: 'star' },
-      { key: 'chats', label: 'chats', icon: 'chat' }
-    ];
-    if (!this.userProfileStore.datingLite()) filters.push({ key: 'events', label: 'events', icon: 'event' });
-    return filters;
+  private activitiesPrimaryFilters() {
+    return activityPrimaryFilters(this.userProfileStore.datingLite());
   }
 
   private activitiesEventScopeFilters(): ReadonlyArray<{ key: ContractTypes.ActivitiesEventScope; label: string; icon: string }> {
@@ -1855,15 +1848,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private activitiesPrimaryFilterLabel(): string {
-    return this.i18nService.translate(this.activitiesPrimaryFilters().find(option => option.key === this.activitiesPrimaryFilter())?.label ?? 'chats');
-  }
-
-  private activitiesPrimaryFilterIcon(): string {
-    return this.activitiesPrimaryFilters().find(option => option.key === this.activitiesPrimaryFilter())?.icon ?? 'chat';
-  }
-
-  private activitiesPrimaryFilterCount(filter: ContractTypes.ActivitiesPrimaryFilter): number {
-    return this.countFrom(this.activitiesToolbarPrimaryCounts(), filter);
+    return this.i18nService.translate(this.activitiesPrimaryFilters().find(option => option.key === this.activitiesPrimaryFilter())?.key ?? 'chats');
   }
 
   private activitiesEventScopeIcon(): string {
@@ -1998,22 +1983,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     };
   }
 
-  private activitiesPrimaryPalette(filter: ContractTypes.ActivitiesPrimaryFilter): AppMenuPalette {
-    switch (filter) {
-      case 'rates':
-        return 'gold';
-      case 'events':
-        return 'orange';
-      case 'hosting':
-        return 'green';
-      case 'invitations':
-        return 'violet';
-      case 'chats':
-      default:
-        return 'blue';
-    }
-  }
-
   private activitiesEventScopePalette(scope: ContractTypes.ActivitiesEventScope): AppMenuPalette {
     switch (scope) {
       case 'trash':
@@ -2132,14 +2101,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return 0;
     }
     return Math.max(0, Math.trunc(value));
-  }
-
-  protected activitiesToolbarPrimaryCounts(): Partial<Record<ContractTypes.ActivitiesPrimaryFilter, number>> {
-    return {
-      chats: this.chatBadge,
-      events: this.allEventsScopeBadge,
-      rates: this.gameBadge
-    };
   }
 
   protected activitiesToolbarEventScopeCounts(): Partial<Record<ContractTypes.ActivitiesEventScope, number>> {

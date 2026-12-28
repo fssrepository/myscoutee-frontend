@@ -75,6 +75,10 @@ export class LocalIdeaPostsRepository {
     const cursor = this.pageCursor(query.cursor, requestedLang);
     const effectiveLang = cursor?.lang ?? requestedLang;
     const records = this.publishedPosts(effectiveLang, query.groupId);
+    if (query.contentKey) {
+      const match = records.find(post => post.contentKey === query.contentKey);
+      return { records: match ? [match] : [], total: match ? 1 : 0, nextCursor: null };
+    }
     const pageSize = Math.max(1, Math.min(50, Math.trunc(Number(query.pageSize) || 10)));
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const startIndex = Math.min(records.length, cursor?.offset ?? page * pageSize);

@@ -18,19 +18,72 @@
   }
 }
 
-.navigator-identity {
-  position: relative;
+.navigator-menu-header {
+  --avatar-inset: calc(0.66rem + 13px);
   --avatar-width: 96px;
   @include ui.mobile { --avatar-width: 74px; }
+
+  .navigator-header-toolbar {
+    display: grid;
+    grid-template-columns: calc(var(--avatar-width) + 28px) minmax(0, 1fr) auto;
+  }
+  .navigator-workspace-selector { grid-column: 1; justify-self: center; max-width: 7.5rem; }
+  .navigator-table {
+    grid-column: 2;
+    justify-self: center;
+    --app-menu-counter-min-width: 0.875rem;
+    --app-menu-counter-height: 0.875rem;
+    --app-menu-counter-padding: 0;
+    @media (max-width: 25rem) {
+      --app-menu-compact-row-item-padding-inline: 0.25rem;
+      --app-menu-compact-row-item-gap: 0.125rem;
+      --app-menu-compact-row-item-icon-size: 0.875rem;
+    }
+  }
+  .navigator-header-actions { grid-column: 3; }
+
+  @media (max-width: 25rem) {
+    .navigator-workspace-selector:has(+ .navigator-table) { max-width: 100%; }
+  }
+
+  .navigator-menu-header-card {
+    --app-header-card-padding: 0.8rem 0.66rem 0.9rem var(--avatar-inset);
+  }
+}
+
+.navigator-identity {
+  position: relative;
 }
 
 .navigator-menu-header-card.has-interface-mode {
   --app-header-card-text-gap: 0.12rem;
 }
 
+.impression-badge {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #fff;
+  color: #fff;
+  background: #53738b;
+  cursor: pointer;
+
+  &[data-level="bronze"] { background: linear-gradient(145deg, #c7793d, #893d17); }
+  &[data-level="silver"] { background: linear-gradient(145deg, #e1eaf4, #91a6bf); color: #243d57; }
+  &[data-level="gold"] { background: linear-gradient(145deg, #ffed93, #efa921); color: #633b00; }
+  &[data-level="platinum"] { background: linear-gradient(145deg, #237fbc, #6841b9); }
+  &:disabled { opacity: 0.52; cursor: default; }
+  &:enabled:hover { box-shadow: 0 0 0 2px #fff, 0 4px 10px #1f49783d; }
+  .mat-icon { width: 18px; height: 18px; font-size: 18px; }
+}
+
 .interface-mode {
   position: absolute;
-  inset: auto 0.75rem 1rem calc(var(--avatar-width) + 1.26rem);
+  inset: auto 0.75rem 1rem calc(var(--avatar-inset) + var(--avatar-width) + 0.6rem);
   margin-inline: auto;
   max-width: 17rem;
   display: grid;

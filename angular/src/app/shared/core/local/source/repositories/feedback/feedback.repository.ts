@@ -1,3 +1,4 @@
+import { impressionScores } from './impression-score';
 import { FeedbackPageResultDto } from '../../../../contracts/feedback/feedback.interface';
 import { LocalMingleRepository } from '../events/mingle.repository';
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
@@ -292,7 +293,7 @@ export class LocalFeedbackRepository {
           this.addFeedbackCounterDelta(feedbackDeltas, ownerUserId, 'ownEvents', ownEventDelta);
         }
       }
-      return {
+      const next = {
         ...current,
         [FEEDBACK_STATES_TABLE_NAME]: {
           byId: {
@@ -303,6 +304,18 @@ export class LocalFeedbackRepository {
         },
         [USERS_TABLE_NAME]: this.applyFeedbackCounterDeltas(current[USERS_TABLE_NAME], feedbackDeltas)
       };
+      if (nextRecord.submittedAtIso && !nextRecord.removed) {
+        const targets = Object.values(nextRecord.answersByCardId).map(answer => answer.targetUserId ?? '').filter(Boolean);
+        const scores = impressionScores(next, [normalizedUserId, ...targets]);
+        const table = next[USERS_TABLE_NAME];
+        const byId = { ...table.byId };
+        for (const [id, score] of scores) {
+          const user = byId[id];
+          if (user && user.impressions?.score !== score) byId[id] = { ...user, impressions: { ...user.impressions, score } };
+        }
+        next[USERS_TABLE_NAME] = { ...table, byId };
+      }
+      return next;
     });
   }
 

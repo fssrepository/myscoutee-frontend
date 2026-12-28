@@ -27,6 +27,7 @@ export interface IdeaPostDto {
 }
 
 export interface IdeaPostPublicPageQueryDto {
+  contentKey?: string;
   groupId?: string | null;
   page?: number | null;
   pageSize?: number | null;
@@ -81,6 +82,7 @@ export interface IdeaPostSaveRequestDto {
 }
 
 export interface IdeaArticleDetailDto {
+  lang?: string;
   id: string;
   contentKey?: string;
   title: string;

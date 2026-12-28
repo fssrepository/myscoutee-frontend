@@ -140,6 +140,7 @@ export class ProfileFormFlowDataConverter {
       },
       impressions: user.impressions
         ? {
+            score: user.impressions.score,
             host: user.impressions.host ? { ...user.impressions.host } : undefined,
             member: user.impressions.member ? { ...user.impressions.member } : undefined
           }

@@ -37,7 +37,8 @@ describe('Saved contacts and chat permissions', () => {
     component.toListItem = (item: unknown) => item;
     component.chatAccess.records = () => [
       { contact: { userId: 'other' }, requestedBy: 'other', status: 'pending' },
-      { contact: { userId: 'outgoing' }, requestedBy: 'recipient', status: 'approved' }
+      { contact: { userId: 'outgoing' }, requestedBy: 'recipient', status: 'approved' },
+      { eventId: 'meeting', contact: { userId: 'outgoing' }, requestedBy: 'outgoing', status: 'pending' }
     ];
     expect(component.contactListItems()[0].chatAccess.status).toBe('approved');
     expect(component.filteredContacts().map((r: {id: string}) => r.id)).toEqual(['outgoing']);

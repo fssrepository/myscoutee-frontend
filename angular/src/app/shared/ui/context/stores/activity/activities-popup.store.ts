@@ -233,6 +233,24 @@ export class ActivitiesPopupStore {
   private readonly feedbackPopupComponentRef = signal<Type<unknown> | null>(null);
   private readonly feedbackRatedDetailPopupComponentRef = signal<Type<unknown> | null>(null);
 
+  readonly homeChatItem = computed(() => {
+    const profile = this.userProfileStore.activeUserProfile();
+    const count = this.userProfileStore.liteChatCount()
+      ?? (profile ? this.activityStore.resolveUserCounter(profile.id, 'chats', profile.activities?.chats ?? 0) : 0);
+    return {
+      id: 'home-chat', label: 'chats', icon: 'chat', palette: 'blue', layout: 'pill', kind: 'action',
+      ariaLabel: 'open.chat', counterTone: 'alert', counter: count > 0 ? { value: count, max: 99 } : null
+    } as const;
+  });
+  readonly homeRatingsItem = computed(() => {
+    const profile = this.userProfileStore.activeUserProfile();
+    const count = profile ? this.activityStore.resolveUserCounter(profile.id, 'game', profile.activities?.game ?? 0) : 0;
+    return {
+      id: 'rates', label: 'ratings', icon: 'history', palette: 'gold', layout: 'pill', kind: 'action',
+      ariaLabel: 'open.rates', counterTone: 'alert', counter: count > 0 ? { value: count, max: 99 } : null
+    } as const;
+  });
+
   readonly activitiesUiState = this._uiState.asReadonly();
   readonly activitiesOpen = computed(() => this._uiState().open);
   readonly activitiesOpenRevision = computed(() => this._uiState().openRevision);

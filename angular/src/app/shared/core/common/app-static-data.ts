@@ -32,8 +32,6 @@ import type {
   FeedbackTraitOption
 } from '../../ui/converters/feedback/feedback.model';
 import {
-  ASSET_FILTER_TYPES,
-  ASSET_FILTER_TICKET,
   ASSET_TYPE_ACCOMMODATION,
   ASSET_TYPE_SUPPLIES,
   ASSET_TYPE_TRANSPORT,
@@ -44,7 +42,6 @@ import {
 } from './workspace-constants';
 import type {
   AssetCategory,
-  AssetFilterType,
   AssetType,
   DetailPrivacy,
   FeedbackListFilter,
@@ -433,7 +430,6 @@ const EXPERIENCE_TYPE_OPTIONS: Array<ExperienceEntry['type']> = ['Workspace', 'S
 const PROFILE_SAMPLE_EXPERIENCE_ENTRIES: ExperienceEntry[] = catalog.PROFILE_SAMPLE_EXPERIENCE_ENTRIES as ExperienceEntry[];
 
 const ASSET_TYPE_OPTIONS: AssetType[] = [...ASSET_TYPES];
-const ASSET_FILTER_OPTIONS: AssetFilterType[] = [...ASSET_FILTER_TYPES];
 
 
 const ACTIVITIES_PRIMARY_FILTERS: Array<{ key: ActivitiesPrimaryFilter; label: string; icon: string }> = [
@@ -1456,7 +1452,6 @@ export const APP_STATIC_DATA = {
   experienceTypeOptions: EXPERIENCE_TYPE_OPTIONS,
   profileSampleExperienceEntries: PROFILE_SAMPLE_EXPERIENCE_ENTRIES,
   assetTypeOptions: ASSET_TYPE_OPTIONS,
-  assetFilterOptions: ASSET_FILTER_OPTIONS,
   assetTypeLabels: ASSET_TYPE_LABELS,
   assetCategoryOptionsByType: ASSET_CATEGORY_OPTIONS_BY_TYPE,
   activityRatingScale: ACTIVITY_RATING_SCALE,

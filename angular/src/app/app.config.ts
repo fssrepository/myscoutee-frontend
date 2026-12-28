@@ -3,7 +3,10 @@ import { AppSetupStore } from '@fssrepository/myscoutee-base/app/shared/ui/conte
 import { ErrorHandler, inject } from '@angular/core';
 import { LandingContentService } from './shared/core/base/services/content/landing-content.service';
 import { LazyBgImageDirective } from '@fssrepository/myscoutee-components';
-import { isLandingPage } from '@fssrepository/myscoutee-base/app/shared/core/common/demo-failover';
+import { Router } from '@angular/router';
+import { landingMode } from './entry/landing-route';
+import { baseGroupId } from './shared/core/contracts/groups/group-type';
+import { isLandingPage, landingPagePath } from '@fssrepository/myscoutee-base/app/shared/core/common/demo-failover';
 import { LandingDebugErrorHandler } from '@fssrepository/myscoutee-base/app/shared/core/common/landing-debug';
 import { routes } from './app.routes';
 import { MYSCOUTEE_UI_PROVIDERS } from './shared/ui/context/ui.providers';
@@ -34,7 +37,10 @@ export const { appConfig, initializeApplication, loadAppConfig } = createApplica
       && !session.currentSession()) {
       // Reuse the landing's pending request/cache while translations are loading.
       // Rendering still waits for the selected language; no state is applied here.
-      void inject(LandingContentService).loadOnce().then(state =>
+      const router = inject(Router);
+      const url = router.parseUrl(landingPagePath() + location.search);
+      const mode = landingMode(router, url.root.children['primary']?.segments[1]?.path ?? null, url.queryParamMap);
+      void inject(LandingContentService).loadOnce(baseGroupId(mode)).then(state =>
         LazyBgImageDirective.preloadImageUrl(state.slides?.[0]?.imageUrl, { fetchPriority: 'high' })
       ).catch(() => {
         // The routed landing retries a failed request and displays its normal error.

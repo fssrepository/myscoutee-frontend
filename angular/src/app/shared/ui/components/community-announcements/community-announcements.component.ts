@@ -16,6 +16,7 @@ import {
 import { Component, Input, ViewChild, effect, inject, untracked, computed, signal, ChangeDetectionStrategy } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { defer, map } from 'rxjs';
+import { ActivitiesPopupStore } from '../../context/stores/activity/activities-popup.store';
 import { CommunityAnnouncementsStore } from '../../context/stores/community/community-announcements.store';
 
 import { HomeHeaderComponent } from '@fssrepository/myscoutee-base/app/home/components/home-header/home-header.component';
@@ -51,6 +52,7 @@ export class CommunityAnnouncementsComponent {
   @Input() inline = false;
   @ViewChild('smartList') private list?: SmartListComponent<SingleRowData<CommunityAnnouncement>, AnnouncementFilters>;
   protected readonly store = inject(CommunityAnnouncementsStore);
+  private readonly activities = inject(ActivitiesPopupStore);
   private readonly i18n = inject(I18nService);
   private readonly guide = inject(ExplanationGuideService);
   protected readonly status = signal<AnnouncementStatus>('published');
@@ -90,13 +92,43 @@ export class CommunityAnnouncementsComponent {
   }
   protected action(e:AppMenuItemSelectEvent):void {const a=e.context as CommunityAnnouncement;
     if(e.id==='feedback')void this.store.feedback(a);else if(e.id==='vote'||e.id==='results')this.store.viewVoting(a);else if(['view','edit'].includes(e.id))this.store.edit(a,e.id!=='edit');else void this.store.command(a,e.id as AnnouncementAction,undefined,this.menu(a).find(item=>item.id===e.id)?.palette);}
-  protected readonly headerItems = computed<AppMenuItem[]>(() => {if(!this.store.canManage())return [];
-    const counters=this.store.menuCounters();
-    const count=(id:AnnouncementStatus)=>(counters[`announcement_${id}_votes`]??0)+(this.inline?(counters[`announcement_${id}_notices`]??0):0);
-    return [
-    {id:'status',label:`announcement.status.${this.status()}`,...ANNOUNCEMENT_STATUS_STYLE[this.status()],kind:'select-trigger',layout:'pill',counter:count(this.status()),counterTone:'alert',items:((this.store.canManage()?['published','draft','trash']:['published']) as AnnouncementStatus[]).map(id=>({id,label:`announcement.status.${id}`,...ANNOUNCEMENT_STATUS_STYLE[id],surface:'tinted',kind:'radio',showCheck:true,active:id===this.status(),checked:id===this.status(),counter:count(id),counterTone:'alert'}))},
-    ...(this.store.canManage()?[{id:'create',icon:'add',label:'announcement.create',kind:'action' as const,layout:'pill' as const,palette:'green' as const}]:[])]; });
-  protected headerAction(e:AppMenuItemSelectEvent):void { if(['published','draft','trash'].includes(e.id))this.status.set(e.id as AnnouncementStatus);else if(e.id==='create')this.store.edit(null,false,!this.inline); }
+  protected readonly headerItems = computed<AppMenuItem[]>(() => {
+    const items: AppMenuItem[] = [];
+    if (this.store.canManage()) {
+      const counters = this.store.menuCounters();
+      const count = (id: AnnouncementStatus) => (counters[`announcement_${id}_votes`] ?? 0)
+        + (this.inline ? counters[`announcement_${id}_notices`] ?? 0 : 0);
+      const statuses: AnnouncementStatus[] = ['published', 'draft', 'trash'];
+      items.push({
+        id: 'status', label: `announcement.status.${this.status()}`, ...ANNOUNCEMENT_STATUS_STYLE[this.status()],
+        kind: 'select-trigger', layout: 'pill', counter: count(this.status()), counterTone: 'alert',
+        items: statuses.map(id => ({
+          id, label: `announcement.status.${id}`, ...ANNOUNCEMENT_STATUS_STYLE[id], surface: 'tinted', kind: 'radio',
+          showCheck: true, active: id === this.status(), checked: id === this.status(), counter: count(id), counterTone: 'alert'
+        }))
+      });
+    }
+    if (this.inline) {
+      const votes = this.store.votesCount();
+      items.push({
+        id: 'votes', label: 'announcement.title', ariaLabel: 'announcement.title', icon: 'how_to_vote',
+        kind: 'action', layout: 'pill', palette: 'gold', counterTone: 'alert', counter: votes > 0 ? { value: votes, max: 99 } : null
+      }, this.activities.homeChatItem());
+    }
+    if (this.store.canManage()) {
+      items.push({
+        id: 'create', icon: 'add', label: 'announcement.create', ariaLabel: 'announcement.create',
+        kind: 'action', layout: 'pill', palette: 'green', compactOnMobile: this.inline
+      });
+    }
+    return items;
+  });
+  protected headerAction(e: AppMenuItemSelectEvent): void {
+    if (e.id === 'votes') void this.store.open();
+    else if (e.id === 'home-chat') this.activities.openActivities('chats');
+    else if (e.id === 'create') this.store.edit(null, false, !this.inline);
+    else if (['published', 'draft', 'trash'].includes(e.id)) this.status.set(e.id as AnnouncementStatus);
+  }
   protected readonly popupModel = computed<PopupModel>(() => { return {errorMessage:this.store.editor()?null:this.store.error(),title:'announcement.title',size:'wide',height:'full',bodyLayout:'fill',onClose:()=>this.store.close(),showToolbar:this.store.canManage(),
     toolbarControls:this.store.canManage()?[{id:'menu',kind:'menu',menuKind:'inline',items:this.headerItems()}]:[],onMenuSelect:e=>this.headerAction(e.itemSelect)}; });
 }

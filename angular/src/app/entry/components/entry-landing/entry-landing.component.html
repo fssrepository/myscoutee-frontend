@@ -105,16 +105,22 @@
             [query]="featuredIdeaQuery"
             [loadPage]="entryFeaturedIdeaSmartListLoadPage"
             [emptyError]="contentError"
-            [itemTemplate]="mobile ? entryFeaturedIdeaCardTemplate : null"
+            [itemTemplate]="entryFeaturedIdeaCardTemplate"
           ></app-smart-list>
 
           <ng-template #entryFeaturedIdeaCardTemplate let-card>
-            <app-info-card
-              class="entry-idea-info-card"
-              [card]="card"
-              [headingLevel]="2"
-              (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)"
-            ></app-info-card>
+            @if (card.detail) {
+              <app-detail-card [card]="card.detail" [imagePosition]="card.imagePosition">
+                <a cardTitle class="entry-article-link" [href]="card.href"
+                  (click)="openIdeaArticlePopup(card, $event)">{{ card.detail.title }}</a>
+              </app-detail-card>
+            } @else {
+              <app-info-card class="entry-idea-info-card" [card]="card" [headingLevel]="2"
+                (click)="openIdeaArticlePopup(card, $event)"
+                (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)">
+                <a cardTitle class="entry-article-link" [href]="card.href">{{ card.title }}</a>
+              </app-info-card>
+            }
           </ng-template>
         }
         @if (mobile || publishedIdeaCount() > featuredCount || featuredCount > desktopArticleLimit) {
@@ -150,18 +156,18 @@
 
         <section class="entry-footer-links">
           <h2>{{ 'explore' | i18n }}</h2>
-          <button
-            type="button"
+          <a
+            href="#about"
             class="entry-footer-text-action entry-footer-about-action"
             [attr.aria-label]="'landing.about.open.aria' | i18n: 'Open the MyScoutee overview'"
-            (click)="openAboutPopup($event)"
-            >{{ 'landing.about.title' | i18n: 'About MyScoutee' }}</button>
-          <button
-            type="button"
+            (click)="selectSection($event, 'about')"
+            >{{ 'landing.about.title' | i18n: 'About MyScoutee' }}</a>
+          <a
+            href="#partners"
             class="entry-footer-text-action entry-footer-partners-action"
             [attr.aria-label]="'landing.partners.open.aria' | i18n: 'Open partner overview'"
-            (click)="openPartnersPopup($event)"
-            >{{ 'landing.partners.title' | i18n: 'For Partners' }}</button>
+            (click)="selectSection($event, 'partners')"
+            >{{ 'landing.partners.title' | i18n: 'For Partners' }}</a>
           <button
             type="button"
             class="entry-footer-text-action entry-footer-countries-action"
@@ -175,7 +181,7 @@
             >{{ 'bug.report' | i18n: 'Bug report' }}</button>
           <a
             data-guide-field="footer-privacy"
-            href="#"
+            href="/privacy-policy"
             [class.entry-footer-link-disabled]="networkUnavailable()"
             [attr.aria-disabled]="networkUnavailable() ? 'true' : null"
             (click)="requestConsent($event)"
@@ -225,7 +231,7 @@
 </section>
 
 @if (aboutPopupOpen) {
-  <app-popup [model]="aboutPopupModel" [zIndex]="2430">
+  <app-popup [model]="aboutPopupModel" [routeDriven]="true" [zIndex]="2430">
     <div class="entry-about-popup-body">
       <section class="entry-about-card entry-about-founder">
         <span class="entry-about-icon" aria-hidden="true">
@@ -305,7 +311,7 @@
 }
 
 @if (partnersPopupOpen) {
-  <app-popup [model]="partnersPopupModel" [zIndex]="2430">
+  <app-popup [model]="partnersPopupModel" [routeDriven]="true" [zIndex]="2430">
     <div class="entry-partners-popup-body">
       <section
         class="entry-partner-role-grid"
@@ -455,18 +461,18 @@
       ></app-smart-list>
 
       <ng-template #entryIdeaListCardTemplate let-card let-groupLabel="groupLabel" let-renderState="renderState">
-        <app-info-card
-          class="entry-idea-info-card"
-          [card]="card | landingArticleCard:groupLabel:renderState"
-          (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)"
-        ></app-info-card>
+        <app-info-card class="entry-idea-info-card" [card]="card | landingArticleCard:groupLabel:renderState"
+          (click)="openIdeaArticlePopup(card, $event)"
+          (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)">
+          <a cardTitle class="entry-article-link" [href]="card.href">{{ card.title }}</a>
+        </app-info-card>
       </ng-template>
     </div>
   </app-popup>
 }
 
 @if (ideaArticlePopupOpen && article(); as articleView) {
-  <app-popup [model]="articleView.popup" [zIndex]="2450">
+  <app-popup [model]="articleView.popup" [routeDriven]="true" [zIndex]="2450">
     <article class="entry-idea-article-popup-panel">
       @if (articleViewer; as viewer) {
         <app-smart-list

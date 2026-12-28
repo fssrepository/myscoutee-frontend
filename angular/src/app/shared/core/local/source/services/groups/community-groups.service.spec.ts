@@ -1,3 +1,4 @@
+import { GroupWorkspaceContextService } from '../../../../base/services/groups/group-workspace-context.service';
 import { TestBed } from '@angular/core/testing';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
@@ -30,6 +31,15 @@ describe('Community membership writes and recipient attention', () => {
     const rows = await service.page('guest', { page: 0, pageSize: 10, filters: { bucket: 'pending' } });
     expect(rows.context).toMatchObject({ pending: 1, participation: 0, trash: 0 });
     expect((await service.detail('guest', 'group')).menuCounters).toMatchObject({ groups_pending: 1 });
+  });
+
+  it('excludes disabled group types from local lists, saves, invites and joins', async () => {
+    const existing = await service.detail('guest', 'group');
+    TestBed.inject(GroupWorkspaceContextService).enabledTypes.set(['work']);
+    expect((await service.page('guest', { page: 0, pageSize: 10, filters: { bucket: 'explore' } })).total).toBe(0);
+    await expect(service.join('guest', 'group')).rejects.toThrow('Group not found');
+    await expect(service.invite('admin', 'group', ['guest'])).rejects.toThrow('Group not found');
+    await expect(service.save({ ...existing, id: undefined, userId: 'admin', groupType: 'community' })).rejects.toThrow('Forbidden');
   });
 
   beforeEach(() => {

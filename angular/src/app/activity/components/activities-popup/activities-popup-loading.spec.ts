@@ -15,9 +15,18 @@ import { ActivityStore } from '../../../shared/ui/context/stores/activity/activi
 import { cloneChatCounters } from '../../../shared/ui/context/stores/app/workspace-profile.utils';
 
 describe('Activity list parallel feature loading', () => {
+  it.each([true, false])('uses the existing invitation action for a request (accept=%s)', accept => {
+    const activitiesEvents = { runActivityItemApproveAction: vi.fn(), runActivityItemSecondaryAction: vi.fn() };
+    const component = Object.assign(Object.create(ActivitiesPopupComponent.prototype), { activitiesEvents });
+    component.onInvitationDecision({ eventId: 'evt', title: 'Dinner', accept });
+    const { runActivityItemApproveAction: approve, runActivityItemSecondaryAction: reject } = activitiesEvents;
+    expect(accept ? approve : reject).toHaveBeenCalledWith({ id: 'evt', title: 'Dinner', smartListKey: 'invitations:evt' });
+    expect(accept ? reject : approve).not.toHaveBeenCalled();
+  });
+
   it('keeps profile counters and actions available while the first chat page is pending', async () => {
     const userProfileStore = { activeUserId: () => 'me', activeUserProfile: () => ({
-      id: 'me', activities: { contactRequestsPending: 2, blockedCount: 1 }
+      id: 'me', activities: { contactRequestsPending: 2, invitations: 3, blockedCount: 1 }
     }) };
     const loadChatAccess = vi.fn();
     TestBed.configureTestingModule({ providers: [
@@ -44,6 +53,8 @@ describe('Activity list parallel feature loading', () => {
       activitiesHeaderLineOne: () => 'Chats',
       activitiesHeaderLineTwo: () => '',
       chatAccess, activityStore, userProfileStore,
+      profileStore: { openContactsPopup: vi.fn() },
+      runtimeStore: { isDataSourceAvailable: () => true },
       activitiesService: { loadActivityChats, loadActivityRates },
       popupAdapters: { prepare: vi.fn() },
       activitiesSmartList: { convertItems: (items: unknown[]) => items }
@@ -55,29 +66,35 @@ describe('Activity list parallel feature loading', () => {
     expect(loadActivityChats).toHaveBeenCalledOnce();
     expect(loadActivityRates).not.toHaveBeenCalled();
     expect(loadChatAccess).not.toHaveBeenCalled();
-    const [action, blocked] = popup.headerControls;
+    const [contacts, action, blocked] = popup.headerControls;
+    expect(contacts).toMatchObject({ id: 'contacts', label: 'contacts', counter: 2, disabled: false });
+    popup.onAction({ action: contacts });
+    expect(component.profileStore.openContactsPopup).toHaveBeenCalledOnce();
     expect(blocked).toMatchObject({ id: 'chat-blocked', label: 'contact.chat.blocked', counter: 1 });
     popup.onAction({ action: blocked });
     expect(blockedOpen()).toBe(true);
     expect(requestsOpen()).toBe(false);
     const outgoing = popup.toolbarControls.at(-1);
     expect(outgoing).toMatchObject({ id: 'request-chat', label: 'chat.request', palette: 'green', compactOnMobile: true });
-    expect(action).toMatchObject({ id: 'chat-requests', label: 'contact.chat.requests', counter: 2 });
+    expect(action).toMatchObject({ id: 'chat-requests', label: 'contact.chat.requests', counter: 5 });
     expect(popup.toolbarControls).toEqual([...toolbar, { ...outgoing, align: 'end' }]);
     popup.onAction({ action });
     expect(requestsOpen()).toBe(true);
     expect(component.activitiesPopupModel().toolbarControls).toEqual([...toolbar, { ...outgoing, align: 'end' }]);
     component.isMobileView.set(true);
     const mobile = component.activitiesPopupModel();
-    expect(mobile.headerControls).toEqual([action, blocked]);
+    expect(mobile.headerControls).toEqual([contacts, action, blocked]);
+    expect(mobile.headerControls.map((item: { compactOnMobile: boolean }) => item.compactOnMobile)).toEqual([true, true, true]);
     expect(mobile.toolbarControls).toEqual([...toolbar, { ...outgoing, align: 'end' }]);
     component.isMobileView.set(false);
-    expect(component.activitiesPopupModel().headerControls).toEqual([action, blocked]);
+    expect(component.activitiesPopupModel().headerControls).toEqual([contacts, action, blocked]);
     activityStore.setUserCounterOverride('me', 'contactRequestsPending', 0);
-    expect(component.activitiesPopupModel().headerControls[0].counter).toBeNull();
+    expect(component.activitiesPopupModel().headerControls[1].counter).toBe(3);
+    activityStore.setUserCounterOverride('me', 'invitations', 0);
+    expect(component.activitiesPopupModel().headerControls[1].counter).toBeNull();
     finish();
     await pending;
-    expect(component.activitiesPopupModel().headerControls[0].counter).toBeNull();
+    expect(component.activitiesPopupModel().headerControls[1].counter).toBeNull();
     expect(loadActivityChats).toHaveBeenCalledOnce();
   });
 

@@ -20,8 +20,14 @@ export class ContactChatAccessStore extends ContactChatAccessState {
     ?? this.user.activeUserProfile()?.activities.contacts ?? 0);
   readonly blockedCount = computed(() => this.activities.getUserCounterOverride(this.accountUserId(), 'blockedCount')
     ?? this.user.activeUserProfile()?.activities.blockedCount ?? 0);
-  readonly pendingCount = computed(() => this.activities.getUserCounterOverride(this.accountUserId(), 'contactRequestsPending')
+  readonly chatRequestCount = computed(() => this.activities.getUserCounterOverride(this.accountUserId(), 'contactRequestsPending')
     ?? this.user.activeUserProfile()?.activities.contactRequestsPending ?? 0);
+  readonly pendingCount = computed(() => {
+    const profile = this.user.activeUserProfile();
+    const invitations = this.activities.getUserCounterOverride(this.user.activeUserId(), 'invitations')
+      ?? profile?.activities.invitations ?? 0;
+    return this.chatRequestCount() + invitations;
+  });
   protected readonly notificationCount = computed(() => this.activities.getUserCounterOverride(this.accountUserId(), 'notifications')
     ?? this.user.activeUserProfile()?.activities.notifications ?? 0);
   private refreshKey = '';

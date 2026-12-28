@@ -178,6 +178,17 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     const counts = this.activityStore.getUserCounterOverrides(user.id).chat ?? user.activities?.chat;
     return contexts.reduce((sum, key) => sum + normalizeCounterValue(counts?.[key]), 0);
   });
+  readonly activityMenuCounts = computed(() => {
+    const user = this.activeUserProfile();
+    const counts = user?.activities;
+    const overrides = user ? this.activityStore.getUserCounterOverrides(user.id) : {};
+    return {
+      rates: normalizeCounterValue(overrides.game ?? counts?.game),
+      chats: this.liteChatCount() ?? normalizeCounterValue(overrides.chats ?? counts?.chats),
+      events: normalizeCounterValue(overrides.event?.all ?? counts?.event?.all),
+      assets: normalizeCounterValue(overrides.asset?.all ?? counts?.asset?.all)
+    };
+  });
   readonly advancedBadgeCount = computed(() => {
     const user = this.activeUserProfile();
     if (!user || !this.datingModeAvailable()) return 0;

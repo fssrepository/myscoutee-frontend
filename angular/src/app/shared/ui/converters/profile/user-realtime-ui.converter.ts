@@ -54,6 +54,7 @@ export class UserRealtimeUiConverter {
 
   private static toSeenImpressions(impressions: UserImpressionsDto): UserImpressionsDto {
     return {
+      score: impressions.score,
       host: impressions.host
         ? {
             ...impressions.host,

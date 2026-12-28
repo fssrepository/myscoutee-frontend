@@ -1,3 +1,4 @@
+import { GroupWorkspaceContextService } from '../../../../base/services/groups/group-workspace-context.service';
 import { LocalCommunityAnnouncementsRepository } from '../../repositories/community/community-announcements.repository';
 import { LocalCommunityCasesRepository } from '../../repositories/community/community-cases.repository';
 import { GROUP_TYPES, baseGroupId, isBaseGroupId, groupType } from '../../../../contracts/groups/group-type';
@@ -20,6 +21,10 @@ import type { ActivityMemberDTO, ActivityMemberActionResultDTO, ActivityMembersS
 
 @Injectable({ providedIn: 'root' })
 export class LocalCommunityGroupsService extends LocalRouteDelayService implements ICommunityGroupsService {
+  private readonly workspace = inject(GroupWorkspaceContextService);
+  private enabled(group: CommunityGroupRecord): boolean {
+    return this.workspace.enabledTypes().includes(groupType(group.groupType));
+  }
   private readonly announcements = inject(LocalCommunityAnnouncementsRepository);
   private readonly notifications = inject(WorkspaceNotificationsRepository);
   private readonly groups = inject(LocalCommunityGroupsRepository);
@@ -39,7 +44,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
   }
   async workspaces(userId: string): Promise<GroupWorkspace[]> {
     await this.groups.ready();
-    return this.groups.records().filter(g => g.lifecycleStatus !== 'deleted').flatMap(group => {
+    return this.groups.records().filter(g => this.enabled(g) && g.lifecycleStatus !== 'deleted').flatMap(group => {
       const member = this.member(group.id, userId);
       const profile = this.users.queryUserById(this.profileId(group.id, userId));
       return member && ['accepted', 'pending'].includes(member.status)
@@ -51,9 +56,20 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
           policy: structuredClone(group.policy) }] : [];
     }).sort((a, b) => a.name.localeCompare(b.name) || a.groupId.localeCompare(b.groupId));
   }
-  async resolveWorkspace(userId: string, groupId: string | null): Promise<GroupWorkspaceSelection> {
+  async resolveWorkspace(userId: string, groupId: string | null, restore = false): Promise<GroupWorkspaceSelection> {
     await this.groups.ready();
-    const workspace = groupId ? (await this.workspaces(userId)).find(w => w.groupId === groupId && w.membershipStatus === 'accepted' && w.policy.workspace && w.profileId) : null;
+    const types = this.workspace.enabledTypes();
+    const saved = groupId ? this.groups.find(groupId) : null;
+    const unavailable = groupId ? !saved || !this.enabled(saved) : !types.includes('dating');
+    if (unavailable && !restore) throw new Error('Forbidden');
+    const choices = groupId || unavailable ? (await this.workspaces(userId))
+      .filter(w => w.membershipStatus === 'accepted' && w.policy.workspace && w.profileId) : [];
+    if (unavailable) {
+      const fallback = types.find(type => type === 'dating' || choices.some(w => w.groupId === baseGroupId(type)));
+      if (!fallback) throw new Error('Forbidden');
+      groupId = baseGroupId(fallback);
+    }
+    const workspace = choices.find(w => w.groupId === groupId);
     if (groupId && !workspace) throw new Error('Forbidden');
     const profile = this.users.queryUserById(workspace?.profileId ?? userId);
     if (!profile) throw new Error('Profile not found');
@@ -93,9 +109,8 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
       return [a.game, a.feedback, a.adminJobs, a.adminMetrics, support?.pending, support?.warned, support?.picked, support?.blocked]
         .reduce<number>((sum, count) => sum + Math.max(0, count ?? 0), 0);
     }
-    return [a.game, a.chats, a.event?.all ?? 0, a.feedback, a.paymentRefundsPending]
-      .reduce<number>((sum, count) => sum + Math.max(0, count ?? 0), 0)
-      + (user.impressions?.host?.unreadCount ? 1 : 0) + (user.impressions?.member?.unreadCount ? 1 : 0);
+    return [a.event?.all ?? 0, a.feedback, a.paymentRefundsPending]
+      .reduce<number>((sum, count) => sum + Math.max(0, count ?? 0), 0);
   }
   async page(userId: string, query: ListQuery<GroupFilters>, signal?: AbortSignal): Promise<PageResult<CommunityGroupSummary, GroupCounters>> {
     signal?.throwIfAborted();
@@ -105,7 +120,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
         await this.groups.ready();
         signal?.throwIfAborted();
         const bucket = query.filters?.bucket ?? 'explore';
-        const rows = this.groups.records().filter(g => g.lifecycleStatus !== 'deleted' || bucket === 'trash').filter(g => {
+        const rows = this.groups.records().filter(g => this.enabled(g) && (g.lifecycleStatus !== 'deleted' || bucket === 'trash')).filter(g => {
           const trashed = this.restorableMembership(this.members.peekRecordsByOwner({ ownerType: 'community', ownerId: g.id }, true).find(m => m.userId === userId));
           if (bucket === 'trash') return trashed;
           const own = this.member(g.id, userId);
@@ -164,6 +179,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
       moderationPending: existing?.moderationPending, moderationQueueRevision: existing?.moderationQueueRevision,
       lifecycleStatus: existing?.lifecycleStatus, ownerReleasedAtIso: existing?.ownerReleasedAtIso, takeoverCandidates: existing?.takeoverCandidates
     };
+    if (!this.enabled(group)) throw new Error('Forbidden');
     this.groups.save(group);
     if (!existing) this.writeMembers(group.id, [this.newMember(group, request.userId, 'Admin', 'accepted', null, request.userId)]);
     this.records(group.id).filter(m => m.status === 'accepted').forEach(m => this.admit(group, m.userId));
@@ -256,7 +272,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
     const recipient = this.users.queryUserById(accountId);
     const group = this.groups.find(groupId);
     const inviterMembership = this.member(groupId, inviter?.accountUserId ?? '');
-    if (!group || !recipient || recipient.workspaceGroupId || inviter?.workspaceGroupId !== groupId
+    if (!group || !this.enabled(group) || !recipient || recipient.workspaceGroupId || inviter?.workspaceGroupId !== groupId
         || inviterMembership?.status !== 'accepted' || !group.policy.workspace
         || group.lifecycleStatus === 'deleted' || group.lifecycleStatus === 'under-review'
         || group.moderationStatus && group.moderationStatus !== 'accepted') throw new Error('Forbidden');
@@ -273,7 +289,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
   }
 
   async action(userId: string, id: string, targetId: string, action: string): Promise<ActivityMemberActionResultDTO> {
-    let group = this.groups.find(id); if (!group) throw new Error('Group not found');
+    let group = this.groups.find(id); if (!group || !this.enabled(group)) throw new Error('Group not found');
     const rows = this.members.peekRecordsByOwner({ ownerType: 'community', ownerId: id }, true);
     const stored = rows.find(m => m.userId === targetId); if (!stored) throw new Error('Member not found');
     const target = { ...stored }; const self = userId === targetId;
@@ -380,7 +396,7 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
   }
   private visible(userId: string, id: string): CommunityGroupRecord {
     const group = this.groups.find(id); const own = this.member(id, userId);
-    if (!group || group.lifecycleStatus === 'deleted' || group.lifecycleStatus === 'under-review' && !own || group.visibility === 'invitation' && (!own || !['accepted', 'pending'].includes(own.status))) throw new Error('Group not found');
+    if (!group || !this.enabled(group) || group.lifecycleStatus === 'deleted' || group.lifecycleStatus === 'under-review' && !own || group.visibility === 'invitation' && (!own || !['accepted', 'pending'].includes(own.status))) throw new Error('Group not found');
     if (group.moderationStatus && group.moderationStatus !== 'accepted' && !own) throw new Error('Group not found');
     return group;
   }

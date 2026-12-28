@@ -21,6 +21,7 @@ export class SeedUserImpressionsBuilder {
     return {
       ...user,
       impressions: {
+        score: current.score,
         host: this.mergeImpressionsSection(defaults.host, current.host),
         member: this.mergeImpressionsSection(defaults.member, current.member)
       }

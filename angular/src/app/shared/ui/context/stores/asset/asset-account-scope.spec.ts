@@ -37,11 +37,11 @@ describe('Account-owned tools in group workspaces', () => {
     activity.patchUserCounterOverrides('profile-a', {supplies: 4, events: 10});
     const beforeEdit = activity.captureUserCounterSyncToken('profile-a');
     activity.signalUserAssetBucketCount('account', 'Supplies', 5);
-    expect(activity.getUserCounterOverrides('profile-a')).toMatchObject({supplies: 5, events: 10, asset: {supplies: 5}});
+    expect(activity.getUserCounterOverrides('profile-a')).toMatchObject({supplies: 5, events: 10, asset: {supplies: 5, all: 5}});
     expect(activity.applyRealtimeCounterOverrides(beforeEdit, {supplies: 4})).toBe(false);
     context.active.set(workspace('b'));
     activity.patchUserCounterOverrides('profile-b', {events: 20});
-    expect(activity.getUserCounterOverrides('profile-b')).toMatchObject({supplies: 5, events: 20});
+    expect(activity.getUserCounterOverrides('profile-b')).toMatchObject({supplies: 5, events: 20, asset: {all: 5}});
     context.active.set(null);
     expect(activity.getUserCounterOverrides('account')).toMatchObject({supplies: 5, events: 1});
   });

@@ -6,6 +6,7 @@ import { WorkspaceUsersService } from '../../../shared/core/base/services/accoun
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import { ProfileExtDto, UserDto } from '../../../shared/core/contracts/accounts/workspace-user.interface';
 import type { GroupWorkspace } from '../../../shared/core/contracts/groups/community-group.interface';
+import { WorkspaceHttpUsersService } from '../../../shared/core/http/services/accounts/workspace-users.service';
 import { WorkspaceLocalUsersService } from '../../../shared/core/local/source/services/accounts/workspace-users.service';
 import guideFields from '../../../shared/core/local/seed/data/help-center-guide-fields.json';
 import { datingGuideFields } from '../../../shared/ui/components/explanation-popup/dating-guide-fields';
@@ -25,6 +26,19 @@ describe('Dating interface mode', () => {
     profile.setProfileExt({ ...new ProfileExtDto(), profile: member });
   });
   afterEach(() => TestBed.resetTestingModule());
+
+  it('switches locally to reach Tickets offline without a preference request', async () => {
+    const saveInterfaceMode = vi.fn();
+    const users = Object.create(WorkspaceUsersService.prototype, {
+      userProfileStore: { value: profile }, userService: { value: { saveInterfaceMode } },
+      savingInterfaceMode: { value: signal(false) }
+    }) as WorkspaceUsersService;
+    expect(await users.saveInterfaceMode('advanced', true)).toBe(true);
+    expect(profile.datingLite()).toBe(false);
+    expect(await users.saveInterfaceMode('lite', true)).toBe(true);
+    expect(profile.datingLite()).toBe(true);
+    expect(saveInterfaceMode).not.toHaveBeenCalled();
+  });
 
   it('defaults legacy profiles to Lite and leaves other workspaces and blocked support alone', () => {
     const workspace = TestBed.inject(GroupWorkspaceContextService);
@@ -217,9 +231,10 @@ describe('Dating interface mode', () => {
     const activityStore = TestBed.inject(ActivityStore);
     const counts = { all: 12, event: 3, service: 6, contacts: 2, appSupport: 1 };
     activityStore.signalUserChatCounterSnapshot(member.id, 12, counts);
+    activityStore.patchUserCounterOverrides(member.id, { game: 6 });
     const home = {
       userProfileStore: profile, activitiesStore, activeUserId: () => member.id, activityStore,
-      canOpenHistory: true, historyBadgeCount: 6, openHistory: vi.fn(),
+      canOpenHistory: true, openHistory: vi.fn(),
       avatarLoadedUser: { activities: { contactRequestsPending: 4 } },
       memberActionsAvailable: true, isBlockedUser: false, homeHeaderControlsReady: true,
       selectedHomeMode: () => 'single', homeSmartListQueryReady: () => true, isGameVisibilityPaused: false, isAvatarProfileSettled: true,
@@ -239,7 +254,12 @@ describe('Dating interface mode', () => {
     const paused = { ...home, isGameVisibilityPaused: true, homeSmartListQueryReady: () => false };
     const ready = Object.getOwnPropertyDescriptor(HomeComponent.prototype, 'homeHeaderControlsReady')!.get!;
     expect(ready.call(paused)).toBe(true);
-    expect(header.homeHeaderMenuItems.call(paused)).toMatchObject([{ id: 'home-game', disabled: true }]);
+    const pausedControls = [
+      { id: 'home-game', disabled: true },
+      { id: 'home-history', disabled: false },
+      { id: 'home-chat', disabled: false }
+    ];
+    expect(header.homeHeaderMenuItems.call(paused)).toMatchObject(pausedControls);
     expect(items[0]).toMatchObject({ label: 'game.settings.button', icon: 'settings', ariaLabel: 'game.settings.title' });
     const gameSettings = { enabled: true, newContacts: true, met: true, excludeAfterSecondMeeting: true };
     const gameButton = () => header.homeHeaderMenuItems.call({ ...home, avatarLoadedUser: { gameSettings } })[0];
@@ -287,7 +307,8 @@ describe('Dating interface mode', () => {
     const actions = () => chat.buildComposerMenuItems().map((item: { id: string }) => item.id);
     expect(actions()).toEqual(['chat-composer-image', 'chat-composer-voice', 'chat-composer-poll']);
     profile.patchProfilePreference(member.id, { interfaceMode: 'advanced' });
-    expect(primary()).toEqual(['rates', 'chats', 'events']);
+    expect(header.homeHeaderMenuItems.call(paused)).toMatchObject(pausedControls);
+    expect(primary()).toEqual(['rates', 'chats', 'events', 'assets']);
     for (const key of ['event', 'subEvent', 'group', 'service', 'groupSupport']) {
       expect(popup.isChatContextAvailable(key)).toBe(true);
     }
@@ -304,13 +325,47 @@ describe('Dating interface mode', () => {
       .toEqual(['home-game', 'home-filter', 'home-history', 'home-chat']);
   });
 
-  it('excludes event chats and contact requests and counts invitations once in the local adapter', () => {
+  it('opens the existing support conversation from the blocked account Home', async () => {
+    const chat = { id: 'c-support-admin-member', title: 'Support' };
+    const actions = { openActivities: vi.fn(), openEventChat: vi.fn(), homeChatItem: TestBed.inject(ActivitiesPopupStore).homeChatItem };
+    const home = Object.assign(Object.create(HomeComponent.prototype), {
+      activitiesStore: actions, chatsService: { queryChatById: vi.fn().mockResolvedValue(chat) }
+    });
+    Object.defineProperties(home, {
+      avatarLoadedUser: { value: member }, isBlockedUser: { value: true }, memberActionsAvailable: { value: true },
+      isAvatarProfileSettled: { value: true }, isAccountReactivationPending: { value: false }
+    });
+    const items = home.homeHeaderMenuItems();
+    expect(items).toMatchObject([{ id: 'home-chat', label: 'app.support', disabled: false }]);
+    home.onHomeHeaderMenuSelect(items[0]);
+    await vi.waitFor(() => expect(actions.openEventChat).toHaveBeenCalledOnce());
+    expect(home.chatsService.queryChatById).toHaveBeenCalledWith(chat.id);
+    expect(actions.openEventChat.mock.calls[0][0].chatId).toBe(chat.id);
+  });
+
+  it('keeps the profile asset total through HTTP login and updates it when a category changes', () => {
+    const http = Object.create(WorkspaceHttpUsersService.prototype);
+    const counters = http.buildInitialMenuCounterOverrides(member, {
+      asset: { all: 6, cars: 1, accommodation: 2, supplies: 3, tickets: 4 }
+    });
+    const users = Object.create(WorkspaceUsersService.prototype);
+    const activity = TestBed.inject(ActivityStore);
+    activity.patchUserCounterOverrides(member.id, users.normalizeCounterOverrides(counters, member.activities));
+    expect(profile.activityMenuCounts().assets).toBe(6);
+    activity.signalUserAssetBucketCount(member.id, 'Supplies', 1);
+    expect(profile.activityMenuCounts().assets).toBe(4);
+    activity.signalUserTicketBucketCount(member.id, 9);
+    expect(profile.activityMenuCounts().assets).toBe(4);
+  });
+
+  it('counts assets, tickets and events once without Home shortcuts in the local adapter', () => {
     const counters = (WorkspaceLocalUsersService.prototype as any).buildInitialMenuCounterOverrides.call({
       usersRepository: { queryUserById: () => member }
     }, { id: member.id, activities: {
-      game: 2, chats: 5, chat: { event: 4 }, event: { all: 3 }, invitations: 2, notifications: 9, contactRequestsPending: 3
+      cars: 1, accommodation: 2, supplies: 3, tickets: 4, game: 2, chats: 5, chat: { event: 4 }, event: { all: 3 }, invitations: 2, notifications: 9, contactRequestsPending: 3
     } });
-    expect(counters.menuCounters.datingAdvanced).toBe(6);
+    expect(counters.asset.all).toBe(6);
+    expect(counters.menuCounters.datingAdvanced).toBe(13);
     expect(counters.chat.event).toBe(4);
     expect(counters.contactRequestsPending).toBe(3);
   });

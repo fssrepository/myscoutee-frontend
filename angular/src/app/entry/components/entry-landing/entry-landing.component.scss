@@ -504,6 +504,13 @@
   --deployment-brand-shadow: transparent;
 }
 
+.entry-article-link {
+  color: inherit;
+  text-decoration: none;
+
+  &:hover, &:focus-visible { text-decoration: underline; }
+}
+
 // The shared card can stretch, but its ordinary grid packs content at the top.
 // Article cards need the final action aligned across titles of different lengths.
 :host ::ng-deep .entry-idea-info-card .ui-info-card {

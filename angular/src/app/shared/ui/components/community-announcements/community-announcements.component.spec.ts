@@ -4,6 +4,7 @@ import { signal } from '@angular/core';
 
 import { CommunityAnnouncementsComponent } from './community-announcements.component';
 import { CommunityAnnouncementEditorComponent } from './community-announcement-editor.component';
+import { ActivitiesPopupStore } from '../../context/stores/activity/activities-popup.store';
 import { CommunityAnnouncementsStore } from '../../context/stores/community/community-announcements.store';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { AttachmentService } from '../../../core/base/services/media/attachment.service';
@@ -40,6 +41,40 @@ describe('Announcement voting actions and badges', () => {
     expect(list().row({ ...vote, voting: false }).badges).toEqual([
       { label: 'announcement.notice', tone: 'success', position: 'top-right' }
     ]);
+  });
+});
+
+describe('Community Home actions', () => {
+  afterEach(() => TestBed.resetTestingModule());
+  it.each([
+    [true, true, ['status', 'votes', 'home-chat', 'create']],
+    [true, false, ['votes', 'home-chat']],
+    [false, true, ['status', 'create']],
+    [false, false, []]
+  ] as const)('keeps shortcuts on Home only (inline %s, manager %s)', (inline, manager, ids) => {
+    const store = { canManage: () => manager, groupId: () => 'homes', menuCounters: () => ({}), votesCount: () => 4,
+      open: vi.fn(), edit: vi.fn(), changed: () => null };
+    const activities = { homeChatItem: () => ({ id: 'home-chat', label: 'chats' }), openActivities: vi.fn() };
+    TestBed.configureTestingModule({ providers: [
+      { provide: CommunityAnnouncementsStore, useValue: store }, { provide: ActivitiesPopupStore, useValue: activities },
+      { provide: I18nService, useValue: i18n }, { provide: ExplanationGuideService, useValue: { registerContext: () => () => {} } }
+    ] });
+    const component = TestBed.runInInjectionContext(() => new CommunityAnnouncementsComponent()) as any;
+    component.inline = inline;
+    const items = component.headerItems();
+    expect(items.map((item: {id:string}) => item.id)).toEqual(ids);
+    if (inline) {
+      expect(items.find((item: {id:string}) => item.id === 'votes').counter.value).toBe(4);
+      component.headerAction({id:'votes'});
+      component.headerAction({id:'home-chat'});
+      expect(store.open).toHaveBeenCalledOnce();
+      expect(activities.openActivities).toHaveBeenCalledWith('chats');
+    }
+    if (manager) {
+      expect(items.at(-1).compactOnMobile).toBe(inline);
+      component.headerAction({id:'create'});
+      expect(store.edit).toHaveBeenCalledWith(null, false, !inline);
+    }
   });
 });
 

@@ -78,6 +78,35 @@ app-home-header {
     --app-menu-row-justify: flex-start;
   }
 
+  app-home app-home-header .game-actions {
+    container-type: inline-size;
+    width: 100%;
+
+    .game-header-menu {
+      --app-menu-row-width: 100%;
+      --app-menu-row-wrap: nowrap;
+      --app-menu-row-justify: space-between;
+      --app-menu-row-item-flex: 0 0 auto;
+
+      @container (width < 24rem) {
+        // Share spare space between button padding and the gaps.
+        --app-menu-row-item-flex: 0.125 1 auto;
+        --app-menu-compact-row-item-padding-inline: 0.375rem;
+        --app-menu-compact-row-item-font-size: clamp(0.6875rem, 3.4cqi, 0.74rem);
+        --app-menu-compact-row-item-gap: 0.125rem;
+
+        .app-menu__button-row-item--labelled {
+          --app-menu-compact-row-item-icon-size: 4cqi;
+
+          @container (width < 19.75rem) {
+            --app-menu-compact-row-item-icon-size: 0px;
+            --app-menu-compact-row-item-gap: 0px;
+          }
+        }
+      }
+    }
+  }
+
   // Match the visible viewport even when the browser toolbar is expanded.
   :root:has(app-entry-page, .content-single .game-page) {
     overscroll-behavior-y: none;
@@ -237,7 +266,7 @@ select {
   }
 }
 
-$popup-close-wave-selector: ':where(button[class*="close" i], button[class*="back" i], button[aria-label*="close" i], button[aria-label*="back" i], button[aria-label*="cancel" i], button[aria-label*="dismiss" i], button[aria-label*="bezár" i], button[aria-label*="vissza" i], button[title*="close" i], button[title*="cancel" i], button[data-close-action="true"])';
+$popup-close-wave-selector: ':where(button[class*="close" i], button[class*="back" i], button[aria-label*="close" i], button[aria-label*="back" i], button[aria-label*="cancel" i], button[aria-label*="dismiss" i], button[aria-label*="bezár" i], button[aria-label*="vissza" i], button[title*="close" i], button[title*="cancel" i], button[data-close-action="true"]):where(:not([aria-haspopup]))';
 
 #{$popup-close-wave-selector} {
   --popup-close-wave-color: rgba(255, 255, 255, 0.34);

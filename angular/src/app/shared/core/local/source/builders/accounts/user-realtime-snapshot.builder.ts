@@ -158,6 +158,7 @@ export class LocalUserRealtimeSnapshotBuilder {
       return {};
     }
     return {
+      score: impressions.score,
       host: this.cloneImpressionSection(impressions.host),
       member: this.cloneImpressionSection(impressions.member)
     };

@@ -22,6 +22,18 @@ function checkout() {
 }
 
 describe('Review Booking context loading', () => {
+  it('waits for the event before computing basket expiry and reuses the loaded invitation', async () => {
+    const { component, dialog, current } = checkout();
+    current.set({ ...dialog, loading: true });
+    expect(component.buildBasketItemsFromCurrentSelection()).toEqual([]);
+    const invitationContext = { checkoutBasket: { items: [] }, vipPricingOffer: { enabled: true } };
+    current.set({ ...dialog, invitationContext });
+    await component.openCheckoutReviewEditor(current());
+    expect(component.eventsService.loadInvitationContext).not.toHaveBeenCalled();
+    expect(component.vipPricingOffer()).toEqual(invitationContext.vipPricingOffer);
+    expect(component.applyRuntimeCheckoutBasket).toHaveBeenCalledWith(current(), invitationContext.checkoutBasket);
+  });
+
   it('uses the checkout failure message when HTTP has no useful explanation', () => {
     const { component } = checkout();
     const fallback = 'Unable to complete payment.';

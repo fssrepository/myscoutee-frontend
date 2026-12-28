@@ -1,3 +1,5 @@
+import { activityPrimaryMenu, type ActivityPrimarySelection } from '../../../shared/ui/converters/activity/activity-primary-menu.converter';
+import { MemberMenuStore } from '../../../shared/ui/context/stores/app/member-menu.store';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
@@ -122,8 +124,9 @@ interface AssetSupplyRequestRow extends SingleRowData {
 }
 
 type AssetPopupMenuContext =
+  | ActivityPrimarySelection
   | { menu: 'ticket-order'; order: AppConstants.AssetTicketOrder }
-  | { menu: 'asset-filter'; filter: AppConstants.AssetFilterType }
+  | { menu: 'asset-filter'; filter: AppConstants.AssetType }
   | { menu: 'asset-assign-basket'; assetCard: AppDTOs.AssetDTO }
   | { menu: 'asset-assign-confirm' }
   | { menu: 'supply-request-filter'; filter: AssetSupplyRequestFilter }
@@ -177,6 +180,7 @@ export class AssetPopupComponent {
 
   private static readonly TICKET_POLL_INTERVAL_MS = 30_000;
 
+  private readonly memberMenuStore = inject(MemberMenuStore);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly activityStore = inject(ActivityStore);
@@ -198,7 +202,6 @@ export class AssetPopupComponent {
   protected supplyRequestBusyKey = '';
   protected readonly cancelOwnedAssetDelete = (): void => this.assetStore.cancelAssetDelete();
   protected readonly confirmOwnedAssetDelete = (): void => { void this.confirmOwnedAssetDeleteAction(); };
-  protected readonly assetFilterOptions = APP_STATIC_DATA.assetFilterOptions;
   protected readonly supplyRequestFilters: Array<{ key: AssetSupplyRequestFilter; labelKey: string; icon: string }> = [
     { key: 'all', labelKey: 'all', icon: 'view_list' },
     { key: 'active-items', labelKey: 'asset.requests.filter.active.items', icon: 'inventory_2' },
@@ -338,8 +341,7 @@ export class AssetPopupComponent {
       const stageLabel = this.subEventStageLabel(this.resourcePopupStore.popupContextRef()?.subEvent);
       return stageLabel ? `Assign ${context.type} - ${stageLabel}` : `Assign ${context.type}`;
     }
-    const filter = this.assetStore.activePopupFilter() ?? this.assetStore.assetFilter();
-    return `Assets · ${AssetDefaultsBuilder.assetTypeLabel(filter)}`;
+    return this.assetStore.ticketPopup() ? 'ticket' : 'activities';
   }
 
   protected assetPopupSubtitle(): string {
@@ -354,7 +356,11 @@ export class AssetPopupComponent {
       }
       return context.parentTitle || subEventName || this.i18n.translate('event');
     }
-    return this.assetStore.ticketPopup() ? this.assetPopupStore.ticketHeaderSummary() : '';
+    if (this.assetStore.ticketPopup()) {
+      const count = this.assetPopupStore.ticketTotalCountRef();
+      return this.i18n.translateParams(count === 1 ? 'asset.ticket.events.one' : 'asset.ticket.events.many', { count });
+    }
+    return `${this.i18n.translate('assets')} · ${this.i18n.translate(this.assetStore.assetFilter().toLowerCase())}`;
   }
 
   protected readonly assetPopupModel = computed<PopupModel<AssetPopupMenuContext>>(() => {
@@ -423,55 +429,47 @@ export class AssetPopupComponent {
       id: 'ticket-order',
       trigger: this.ticketOrderMenuTrigger(),
       items: this.ticketOrderMenuItems()
+    }, {
+      id: 'ticket-scan',
+      icon: 'qr_code_scanner',
+      label: 'asset.ticket.scan.title',
+      ariaLabel: 'scan.ticket.aria',
+      palette: 'red',
+      compactOnMobile: true
     }];
   }
 
   private assetPopupToolbarControls(): PopupControl<AssetPopupMenuContext>[] {
-    if (this.isBasketMode()) {
+    if (this.isBasketMode() || this.assetStore.ticketPopup()) {
       return [];
     }
-    const controls: PopupControl<AssetPopupMenuContext>[] = [{
+    const pendingCount = this.assetPendingRequestCount();
+    return [activityPrimaryMenu('assets', false, this.userProfileStore.activityMenuCounts()), {
       kind: 'menu',
       id: 'asset-filter',
       trigger: this.assetFilterMenuTrigger(),
-      items: this.assetFilterMenuItems(),
+      items: this.assetFilterMenuItems()
+    }, {
+      id: 'asset-pending-only',
+      kind: 'menu',
+      menuKind: 'inline',
+      align: 'end',
+      closeOnSelect: false,
+      items: [{
+        id: 'asset-pending-only', kind: 'toggle', layout: 'pill', compactOnMobile: true,
+        icon: 'pending_actions', label: 'pending.only',
+        ariaLabel: this.assetPendingOnly() ? 'asset.filter.all.aria' : 'asset.filter.pending.aria',
+        palette: 'rose', checked: this.assetPendingOnly(),
+        showToggleIndicator: true, closeOnSelect: false,
+        counter: pendingCount > 0 ? pendingCount : null, counterTone: 'alert'
+      }]
+    }, {
+      id: 'asset-add',
+      align: 'end',
+      icon: 'add',
+      ariaLabel: 'add.asset',
+      palette: 'green'
     }];
-    if (this.assetStore.ticketPopup()) {
-      controls.push({
-        id: 'ticket-scan',
-        align: 'end',
-        icon: 'qr_code_scanner',
-        label: 'asset.ticket.scan.title',
-        ariaLabel: 'scan.ticket.aria',
-        palette: 'sky',
-        compactOnMobile: true
-      });
-    } else {
-      const pendingCount = this.assetPendingRequestCount();
-      controls.push({
-        id: 'asset-pending-only',
-        kind: 'menu',
-        menuKind: 'inline',
-        align: 'end',
-        closeOnSelect: false,
-        items: [{
-          id: 'asset-pending-only', kind: 'toggle', layout: 'pill',
-          icon: 'pending_actions', label: 'pending.only',
-          ariaLabel: this.assetPendingOnly() ? 'asset.filter.all.aria' : 'asset.filter.pending.aria',
-          palette: 'rose', checked: this.assetPendingOnly(),
-          showToggleIndicator: true, closeOnSelect: false,
-          counter: pendingCount > 0 ? pendingCount : null, counterTone: 'alert'
-        }]
-      });
-      controls.push({
-        id: 'asset-add',
-        align: 'end',
-        icon: 'add',
-        ariaLabel: 'add.asset',
-        palette: 'green'
-      });
-    }
-    return controls;
   }
 
   private onAssetPopupAction(event: PopupActionEvent): void {
@@ -998,7 +996,7 @@ export class AssetPopupComponent {
 
   protected ticketOrderMenuTrigger(): AppMenuTrigger {
     return {
-      label: () => this.assetPopupStore.ticketDateOrderLabel(),
+      label: () => this.assetPopupStore.ticketDateOrder(),
       icon: () => this.assetPopupStore.ticketDateOrderIcon(),
       palette: 'blue',
       layout: 'pill',
@@ -1036,7 +1034,7 @@ export class AssetPopupComponent {
     const filter = this.assetStore.assetFilter();
     const count = this.assetFilterCount(filter);
     return {
-      label: AssetDefaultsBuilder.assetTypeLabel(filter),
+      label: filter.toLowerCase(),
       icon: AssetDefaultsBuilder.assetTypeIcon(filter),
       palette: this.assetFilterPalette(filter),
       counter: count > 0 ? count : null,
@@ -1045,17 +1043,18 @@ export class AssetPopupComponent {
   }
 
   protected assetFilterMenuItems(): readonly AppMenuItem<string, AssetPopupMenuContext>[] {
-    return this.assetFilterOptions.map(option => {
+    return APP_STATIC_DATA.assetTypeOptions.map(option => {
       const count = this.assetFilterCount(option);
       return {
         id: `asset-filter-${option}`,
-        label: AssetDefaultsBuilder.assetTypeLabel(option),
+        label: option.toLowerCase(),
         icon: AssetDefaultsBuilder.assetTypeIcon(option),
         kind: 'radio',
         active: option === this.assetStore.assetFilter(),
         palette: this.assetFilterPalette(option),
         surface: 'tinted',
         counter: count > 0 ? count : null,
+        counterTone: 'alert',
         context: { menu: 'asset-filter', filter: option }
       };
     });
@@ -1200,6 +1199,12 @@ export class AssetPopupComponent {
       return;
     }
     switch (context.menu) {
+      case 'primary':
+        if (context.value !== 'assets') {
+          this.closeAssetPopup(event.sourceEvent);
+          this.memberMenuStore.openNavigatorActivitiesRequest(context.value);
+        }
+        return;
       case 'ticket-order':
         this.selectTicketDateOrder(context.order, event.sourceEvent);
         return;
@@ -1289,7 +1294,7 @@ export class AssetPopupComponent {
       return 'green';
     }
     if (filter === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return 'brown';
+      return 'purple';
     }
     if (filter === AppConstants.ASSET_FILTER_TICKET) {
       return 'sky';
@@ -1812,7 +1817,7 @@ export class AssetPopupComponent {
     UiLinkUtils.openExternalUrl(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`);
   }
 
-  protected onAssetFilterChange(filter: AppConstants.AssetFilterType): void {
+  protected onAssetFilterChange(filter: AppConstants.AssetType): void {
     if (this.isBasketMode()) {
       return;
     }
@@ -1820,8 +1825,8 @@ export class AssetPopupComponent {
     this.assetSmartListQuery = {
       filters: {
         userId: this.userProfileStore.activeUserId().trim(),
-        type: filter === AppConstants.ASSET_FILTER_TICKET ? AppConstants.ASSET_TYPE_TRANSPORT : filter,
-        pendingOnly: filter === AppConstants.ASSET_FILTER_TICKET ? false : this.assetPendingOnly(),
+        type: filter,
+        pendingOnly: this.assetPendingOnly(),
         refreshToken: this.assetStore.assetListReloadRevision()
       }
     };

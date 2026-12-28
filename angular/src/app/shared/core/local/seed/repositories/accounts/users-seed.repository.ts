@@ -1,3 +1,4 @@
+import { impressionScores } from '../../../source/repositories/feedback/impression-score';
 import { mergeSeedUsers } from '@fssrepository/myscoutee-base/app/shared/core/local/seed/repositories/accounts/seed-users';
 import { copyIdCollection } from '../../../common/record-collection';
 import { appendOwnerIds } from '../../../common/record-collection';
@@ -33,6 +34,9 @@ interface SeededActivityCountSources {
   carsCount?: number;
   accommodationCount?: number;
   suppliesCount?: number;
+  carsPending?: number;
+  accommodationPending?: number;
+  suppliesPending?: number;
   ticketsCount?: number;
   contactsCount?: number;
   feedbackCount?: number;
@@ -209,6 +213,8 @@ export class SeedUsersRepository {
       return false;
     }
     const stampedUser = SeedUserImpressionsBuilder.withSeededImpressions(user) as WorkspaceUserRecord;
+    const score = impressionScores(this.memoryDb.read(), [normalizedUserId]).get(normalizedUserId) ?? 0;
+    stampedUser.impressions = { ...stampedUser.impressions, score };
     if (this.sameImpressions(user, stampedUser)) {
       return false;
     }
@@ -442,9 +448,9 @@ export class SeedUsersRepository {
           accommodation: assetAccommodation,
           supplies: assetSupplies,
           tickets: assetTickets,
-          carsPending: normalizeCounter(asset?.carsPending),
-          accommodationPending: normalizeCounter(asset?.accommodationPending),
-          suppliesPending: normalizeCounter(asset?.suppliesPending),
+          carsPending: normalizeCounter(sources.carsPending ?? asset?.carsPending),
+          accommodationPending: normalizeCounter(sources.accommodationPending ?? asset?.accommodationPending),
+          suppliesPending: normalizeCounter(sources.suppliesPending ?? asset?.suppliesPending),
         },
         feedbackCounts: {
           ownEvents: feedbackOwnEvents,
@@ -650,13 +656,17 @@ export class SeedUsersRepository {
     carsCount: number;
     accommodationCount: number;
     suppliesCount: number;
+    carsPending: number;
+    accommodationPending: number;
+    suppliesPending: number;
   } {
     const normalizedUserId = userId.trim();
     const table = this.normalizeAssetsCollection(this.memoryDb.read()[ASSETS_TABLE_NAME]);
     const counts = {
       carsCount: 0,
       accommodationCount: 0,
-      suppliesCount: 0
+      suppliesCount: 0,
+      carsPending: 0, accommodationPending: 0, suppliesPending: 0
     };
     if (!normalizedUserId) {
       return counts;
@@ -666,12 +676,18 @@ export class SeedUsersRepository {
       if (!record || this.isSuppressedAssetStatus(record.status)) {
         continue;
       }
+      const pending = record.requests.filter(request =>
+        request.recordStatus !== 'D' && request.status === 'pending' && request.requestKind !== 'manual'
+      ).length;
       if (record.type === AppConstants.ASSET_TYPE_TRANSPORT) {
         counts.carsCount += 1;
+        counts.carsPending += pending;
       } else if (record.type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
         counts.accommodationCount += 1;
+        counts.accommodationPending += pending;
       } else if (record.type === AppConstants.ASSET_TYPE_SUPPLIES) {
         counts.suppliesCount += 1;
+        counts.suppliesPending += pending;
       }
     }
     return counts;

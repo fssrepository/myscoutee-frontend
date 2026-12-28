@@ -508,6 +508,7 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
           trash: 0
         },
         asset: {
+          all: 0,
           cars: 0,
           accommodation: 0,
           supplies: 0,
@@ -586,6 +587,7 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
         trash: this.normalizeInitialCounterValue(overrides?.event?.trash, user.activities?.event?.trash)
       },
       asset: {
+        all: this.normalizeInitialCounterValue(overrides?.asset?.all, user.activities?.asset?.all),
         cars: this.normalizeInitialCounterValue(overrides?.asset?.cars, user.activities?.asset?.cars),
         accommodation: this.normalizeInitialCounterValue(overrides?.asset?.accommodation, user.activities?.asset?.accommodation),
         supplies: this.normalizeInitialCounterValue(overrides?.asset?.supplies, user.activities?.asset?.supplies),

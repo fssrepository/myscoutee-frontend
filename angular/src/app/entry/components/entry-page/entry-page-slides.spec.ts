@@ -22,7 +22,8 @@ describe('Landing slide availability', () => {
     const content = deferred<{ slides: LandingSlideDto[] }>();
     const loadContent = vi.fn(() => content.promise);
     const service = Object.assign(Object.create(LandingContentService.prototype), {
-      states: new Map(), loads: new Map(),
+      deployment: { loading: () => false }, workspace: { resolveType: (type: GroupType) => type },
+      states: new Map(), loads: new Map(), i18n: { currentLanguage: signal('en') },
       landingService: () => ({ loadContent }),
       cloneState: (state: unknown) => state
     });
@@ -33,6 +34,9 @@ describe('Landing slide availability', () => {
     content.resolve(state);
     expect(await carouselContent).toBe(state);
     expect(await pageContent).toBe(state);
+    service.i18n.currentLanguage.set('hu');
+    await service.loadOnce('base-dating');
+    expect(loadContent).toHaveBeenCalledTimes(2);
   });
 
   function carousel(loadOnce: ReturnType<typeof vi.fn>) {

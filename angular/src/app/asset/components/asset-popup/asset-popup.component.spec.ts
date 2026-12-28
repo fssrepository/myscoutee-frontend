@@ -50,6 +50,7 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
         {
           provide: WorkspaceUserProfileStore,
           useValue: {
+            activityMenuCounts: () => ({ rates: 2, chats: 3, events: 4, assets: 6 }),
             activeUserId: activeUserId.asReadonly(),
             activeUserProfile: () => activeUserProfile(),
             getActiveUserId: () => activeUserId(),
@@ -96,6 +97,7 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
           provide: I18nService,
           useValue: {
             revision: () => 0,
+            translateParams: (key: string, params: { count: number }) => key + ':' + params.count,
             translate: (value: string | null | undefined) => value ?? ''
           }
         },
@@ -119,6 +121,19 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
+  });
+
+  it('opens tickets independently with date order and scanning only', () => {
+    const component = TestBed.runInInjectionContext(() => new AssetPopupComponent());
+    TestBed.inject(AssetStore).openAssetPopup(AppConstants.ASSET_FILTER_TICKET);
+    const popup = (component as any).assetPopupModel();
+    expect(popup.title).toBe('ticket');
+    expect(popup.subtitle).toBe('asset.ticket.events.many:0');
+    expect(popup.headerControls).toMatchObject([
+      { id: 'ticket-order', trigger: { palette: 'blue' } },
+      { id: 'ticket-scan', palette: 'red', compactOnMobile: true }
+    ]);
+    expect(popup.toolbarControls).toEqual([]);
   });
 
   it('does not reset a scanner result when the local ticket cache changes', () => {
@@ -259,11 +274,12 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
     expect(config.cacheable.identity(row, 0, {})).toBe('events:event-1');
   });
 
-  it('shows a category-wide Pending toggle before Add and filters assets with pending requests', async () => {
+  it('shows a category-wide compact mobile Pending toggle before Add and filters assets with pending requests', async () => {
     activeUserProfile.set({
       id: 'owner-1',
       activities: {
         asset: {
+          all: 6, cars: 1, accommodation: 2, supplies: 3, tickets: 4,
           carsPending: 2,
           accommodationPending: 2,
           suppliesPending: 2
@@ -291,12 +307,19 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
     const controls = (component as any).assetPopupToolbarControls();
 
     expect(controls.map((control: { id: string }) => control.id)).toEqual([
-      'asset-filter',
-      'asset-pending-only',
-      'asset-add'
+      'primary', 'asset-filter', 'asset-pending-only', 'asset-add'
     ]);
-    expect(controls[1]).toMatchObject({ kind: 'menu', menuKind: 'inline', items: [
-      { kind: 'toggle', palette: 'rose', counter: 2, checked: false, showToggleIndicator: true }
+    expect(controls[0].trigger).toMatchObject({ label: 'assets', palette: 'teal', counter: { value: 6 } });
+    expect(controls[0].items.at(-2)).toMatchObject({ label: 'events', palette: 'orange' });
+    expect(controls[0].items.at(-1)).toMatchObject({ label: 'assets', palette: 'teal', counter: { value: 6 } });
+    expect(controls[1].items).toMatchObject([
+      { label: 'transport', counter: 1, palette: 'blue' },
+      { label: 'accommodation', counter: 2, palette: 'green' },
+      { label: 'supplies', counter: 3, counterTone: 'alert', icon: 'shopping_basket', palette: 'purple' }
+    ]);
+    expect((component as any).assetPopupHeaderControls()).toEqual([]);
+    expect(controls[2]).toMatchObject({ id: 'asset-pending-only', kind: 'menu', menuKind: 'inline', items: [
+      { kind: 'toggle', compactOnMobile: true, palette: 'rose', counter: 2, checked: false, showToggleIndicator: true }
     ] });
     for (const type of types) {
       expect((component as any).assetPendingRequestCount(type)).toBe(2);

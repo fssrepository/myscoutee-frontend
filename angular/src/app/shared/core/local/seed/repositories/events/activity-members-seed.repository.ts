@@ -1,3 +1,5 @@
+import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
+import { syncEventChatRequests } from '../../../source/repositories/events/event-chat-requests';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { EVENTS_TABLE_NAME } from '../../../source/entity/events/event.entity';
 import type { ActivityEventRecordCollection } from '../../../source/entity/events/event.entity';
@@ -112,29 +114,13 @@ export class SeedActivityMembersRepository {
     }
 
     const merge = this.mergeDesiredOwners(currentTable, desiredOwners, existingOwnerKeys);
-    if (merge.changed) {
-      this.memoryDb.write(currentState => {
-        const syncedEvents = this.syncEventSummariesFromMembers(
-          currentState[EVENTS_TABLE_NAME],
-          merge.table
-        );
-        return {
-          ...currentState,
-          [ACTIVITY_MEMBERS_TABLE_NAME]: merge.table,
-          [EVENTS_TABLE_NAME]: syncedEvents
-        };
-      });
-    } else {
-      const syncedEvents = this.syncEventSummariesFromMembers(eventsTable, currentTable);
-      if (syncedEvents !== eventsTable) {
-        this.memoryDb.write(currentState => ({
-          ...currentState,
-          [EVENTS_TABLE_NAME]: syncedEvents
-        }));
-      }
-    }
-
     const finalTable = merge.changed ? merge.table : currentTable;
+    this.memoryDb.write(currentState => ({
+      ...currentState,
+      [ACTIVITY_MEMBERS_TABLE_NAME]: finalTable,
+      [EVENTS_TABLE_NAME]: this.syncEventSummariesFromMembers(eventsTable, finalTable),
+      [CONTACTS_TABLE_NAME]: syncEventChatRequests(currentState[CONTACTS_TABLE_NAME], preferredEvents, finalTable)
+    }));
     this.lastSeedToken = [
       eventsTable.ids.length,
       finalTable.ids.length,

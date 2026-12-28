@@ -74,7 +74,17 @@
             editGuideField="navigation-profile"
             [model]="navigatorHeaderCardModel()!"
             (edit)="openNavigatorHeaderProfile($event)"
-          ></app-header-card>
+          >
+            <ng-container avatarStart>
+              @if (impressionButton(); as badge) {
+                <button type="button" class="impression-badge" data-guide-field="navigation-impressions"
+                  [attr.data-level]="badge.level" [attr.aria-label]="badge.label" [title]="badge.label"
+                  [disabled]="badge.disabled" (click)="openImpressions($event)">
+                  <mat-icon>{{ badge.icon }}</mat-icon>
+                </button>
+              }
+            </ng-container>
+          </app-header-card>
           @if (datingModeAvailable()) {
             <label class="interface-mode" data-guide-field="interface-mode" [class.is-advanced]="!datingLite()">
               <input #mode type="range" min="0" max="1" step="1"
@@ -106,6 +116,10 @@
               [model]="{ density: 'compact' }"
               [trigger]="workspaceTrigger()" [items]="workspaceItems()"
               (itemSelect)="selectWorkspace($event)"></app-menu>
+          }
+          @if (navigatorTableMenuModel(); as tableMenu) {
+            <app-menu class="navigator-table" kind="inline" [model]="tableMenu"
+              (itemSelect)="openCurrentMingleTable($event.sourceEvent)"></app-menu>
           }
           <div class="navigator-header-actions">
             <app-menu

@@ -11,6 +11,8 @@ import { environment as productionEnvironment } from '../environments/environmen
 import { ROUTE_CONFIG } from '@fssrepository/myscoutee-base/app/shared/core/base/config';
 import { prepareDemoFailover } from '@fssrepository/myscoutee-base/app/shared/core/common/demo-failover';
 import * as adapters from './shared/core/base/product-adapters';
+import { application } from '@fssrepository/myscoutee-base';
+import { landingLanguage } from './entry/landing-route';
 import { appConfig, initializeApplication, loadAppConfig } from './app.config';
 
 describe('Bootstrap adapter selection', () => {
@@ -116,6 +118,24 @@ describe('application startup requests', () => {
     base.remove();
     vi.restoreAllMocks();
     TestBed.resetTestingModule();
+  });
+
+  it.each([
+    ['/hu/work', 'myscoutee-work'],
+    ['/es/community/articles/bienvenido?mode=work', 'myscoutee-community'],
+    ['/entry?mode=work', 'myscoutee-work'],
+    ['/entry?mode=work&redirect=%2Fgame%3FpartnerInvite%3Dt%26mode%3Dcommunity', 'myscoutee-community'],
+    ['/en/dating', null]
+  ])('warms only the requested workspace on %s', (url, groupId) => {
+    const original = application.landingLanguage;
+    application.landingLanguage = landingLanguage;
+    try {
+      history.replaceState(null, '', url);
+      TestBed.runInInjectionContext(initializeApplication);
+      expect(loadOnce).toHaveBeenCalledExactlyOnceWith(groupId);
+    } finally {
+      application.landingLanguage = original;
+    }
   });
 
   it('starts the shared landing request and actual first image before translations finish', async () => {

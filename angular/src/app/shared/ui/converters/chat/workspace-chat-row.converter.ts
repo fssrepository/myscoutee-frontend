@@ -46,7 +46,6 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
       ownerId: ownerId || null,
       smartListKey: this.smartListKeyForIdentity(channelType, ownerId, dto.id),
       status: supportStatus ?? channelType,
-      dateIso: dto.dateIso ?? '2026-02-21T09:00:00',
       distanceMetersExact,
       title,
       subtitle: groupChannelLabel || row.subtitle,

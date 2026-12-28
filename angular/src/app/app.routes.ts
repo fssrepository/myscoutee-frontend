@@ -1,7 +1,9 @@
 import { documentRoutes, entryRedirect } from '@fssrepository/myscoutee-base/app/public-routes';
 import { Injector, inject } from '@angular/core';
-import { CanActivateFn, Router, Routes } from '@angular/router';
+import { type ActivatedRouteSnapshot, CanActivateFn, Router, Routes } from '@angular/router';
 
+import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
+import { localizedLanding } from './entry/landing-route';
 import { ActivityUtils } from './shared/core/base/activity-utils';
 import { CURRENT_PROFILE_FORM_VERSION } from './shared/core/common/workspace-constants';
 import { hasOperatorRole } from '@fssrepository/myscoutee-base/app/shared/core/common/user-role';
@@ -155,6 +157,13 @@ export const routes: Routes = [
   },
   {
     path: 'entry',
+    loadComponent: loadEntryPage
+  },
+  {
+    matcher: localizedLanding,
+    resolve: {
+      language: (route: ActivatedRouteSnapshot) => inject(I18nService).useLandingLanguage(route.params['lang'])
+    },
     loadComponent: loadEntryPage
   },
   ...documentRoutes(),

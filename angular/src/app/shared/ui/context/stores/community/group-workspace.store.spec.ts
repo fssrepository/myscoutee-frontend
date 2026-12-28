@@ -72,8 +72,8 @@ describe('Group workspace attention scope and live updates', () => {
     (userStore.activeUserProfile as ReturnType<typeof signal>).set(profile);
     const overrides = signal({ event: { all: 5 } });
     TestBed.inject(ActivityStore).getUserCounterOverrides = () => overrides() as never;
-    const expected = profileMenuBadgeCount(profile, {}, { host: true, member: false }, 'group');
-    expect(expected).toBe(20);
+    const expected = profileMenuBadgeCount(profile, {}, 'group');
+    expect(expected).toBe(14);
     expect(store.menuItems('design').find(item => item.id === 'design')?.counter).toBe(expected + 1);
     expect(store.menuItems('design').find(item => item.id === 'friends')?.counter).toBe(1);
     overrides.set({ event: { all: 7 } });
@@ -84,12 +84,12 @@ describe('Group workspace attention scope and live updates', () => {
   it('keeps default-profile badges on Main profile and omits counters in the notification filter', async () => {
     await store.refresh();
     TestBed.inject(WorkspaceUserProfileStore).getUserProfile = () => ({ id: 'account', activities: {
-      game: 2, invitations: 3, event: { all: 4 }, cars: 5, tickets: 6, contacts: 80,
+      menuCounters: { groups_hosting: 6, groups_participation: 2 }, game: 2, invitations: 3, event: { all: 4 }, cars: 5, tickets: 6, contacts: 80,
       contactRequestsPending: 1, paymentRefundsPending: 2, notifications: 99
     } } as unknown as UserDto);
-    expect(store.menuItems('main').find(item => item.id === 'main')?.counter).toBe(21);
+    expect(store.menuItems('main').find(item => item.id === 'main')?.counter).toBe(25);
     expect(store.menuItems('main').find(item => item.id === 'design')?.counter).toBe(1);
-    expect(store.avatarBadgeCount()).toBe(24);
+    expect(store.avatarBadgeCount()).toBe(28);
     expect(store.menuItems('all', true).every(item => !item.counter)).toBe(true);
   });
 

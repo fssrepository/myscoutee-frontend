@@ -115,6 +115,7 @@ export class SeedOperatorRegistryBuilder {
           }
         },
         configuration: {
+          enabledWorkspaceTypes: publicConfiguration.enabledWorkspaceTypes,
           capability: 'AVAILABLE',
           unavailableReason: null,
           adminEmails: [],

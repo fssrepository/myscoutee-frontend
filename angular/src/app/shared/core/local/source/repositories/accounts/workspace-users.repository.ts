@@ -1,3 +1,4 @@
+import { GroupWorkspaceContextService } from '../../../../base/services/groups/group-workspace-context.service';
 import { DEFAULT_GAME_SETTINGS, type UserGameSettings } from '../../../../contracts/accounts/workspace-user.interface';
 import { UsersRepository } from '@fssrepository/myscoutee-base/app/shared/core/local/source/repositories/accounts/users.repository';
 import { COMMUNITY_GROUPS_TABLE_NAME } from '../../entity/groups/community-group.entity';
@@ -25,6 +26,7 @@ import { LocalRatesRepository } from '../affinity/rates.repository';
 })
 export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecord, UserDto, WorkspaceMemorySchema> {
   protected readonly memoryDb = inject(WorkspaceLocalMemoryDb);
+  private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly ratesRepository = inject(LocalRatesRepository);
 
   protected readonly mapper = WorkspaceUsersMapper;
@@ -41,7 +43,9 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
 
   queryDemoBaseGroupTypes(accountIds: readonly string[]): Map<string, GroupType[]> {
     const state = this.memoryDb.read();
-    const result = new Map<string, GroupType[]>(accountIds.map(id => [id, ['dating']]));
+    const types = this.workspace.enabledTypes();
+    const result = new Map<string, GroupType[]>(accountIds.map(id => [id, types.includes('dating') ? ['dating'] : []]));
+    if (types.length === 1 && types[0] === 'dating') return result;
     const profilesByGroup = new Map<string, Set<string>>();
     for (const id of state[USERS_TABLE_NAME].ids) {
       const user = state[USERS_TABLE_NAME].byId[id];
@@ -52,7 +56,7 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
     const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
     for (const baseId of BASE_GROUP_IDS) {
       const group = state[COMMUNITY_GROUPS_TABLE_NAME].byId[baseId];
-      if (!group?.policy.workspace || group.lifecycleStatus === 'deleted') continue;
+      if (!group?.policy.workspace || !types.includes(groupType(group.groupType)) || group.lifecycleStatus === 'deleted') continue;
       for (const id of members.idsByOwnerKey[`community:${baseId}`] ?? []) {
         const member = members.byId[id];
         if (member?.status === 'accepted' && profilesByGroup.get(baseId)?.has(member.userId))

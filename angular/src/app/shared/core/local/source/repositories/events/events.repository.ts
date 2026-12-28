@@ -1,3 +1,5 @@
+import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
+import { syncEventChatRequests } from './event-chat-requests';
 import { upsertOwnerCollection } from '../../../common/record-collection';
 import { normalizeOwnerCollection } from '../../../common/record-collection';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
@@ -1081,6 +1083,7 @@ export class LocalEventsRepository {
       const membersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
       const nextById = { ...eventTable.byId };
       let changed = false;
+      const affected: ActivityEventRecord[] = [];
       for (const recordKey of eventTable.ids) {
         const current = eventTable.byId[recordKey];
         if (!current || current.id !== normalizedEventId) {
@@ -1124,11 +1127,13 @@ export class LocalEventsRepository {
           capacityTotal,
           full: this.directRecordFull(acceptedMembers, capacityTotal)
         };
+        affected.push(nextById[recordKey]);
         changed = true;
       }
       return changed
         ? {
             ...state,
+            [CONTACTS_TABLE_NAME]: syncEventChatRequests(state[CONTACTS_TABLE_NAME], affected, membersTable),
             [EVENTS_TABLE_NAME]: {
               ...eventTable,
               byId: nextById
@@ -2251,6 +2256,7 @@ export class LocalEventsRepository {
       const nextById = { ...table.byId };
       const nextIds = [...table.ids];
 
+      const affected: ActivityEventRecord[] = [];
       for (const recordKey of table.ids) {
         const current = table.byId[recordKey];
         if (!current || !idsToJoin.includes(current.id)) {
@@ -2281,10 +2287,12 @@ export class LocalEventsRepository {
           capacityTotal: Math.max(acceptedMembers, current.capacityTotal),
           full: this.directRecordFull(acceptedMembers, Math.max(acceptedMembers, current.capacityTotal))
         };
+        affected.push(nextById[recordKey]);
       }
 
       return {
         ...state,
+        [CONTACTS_TABLE_NAME]: syncEventChatRequests(state[CONTACTS_TABLE_NAME], affected, membersTable),
         [EVENTS_TABLE_NAME]: {
           byId: nextById,
           ids: nextIds
@@ -2366,6 +2374,7 @@ export class LocalEventsRepository {
       }
 
       const nextById = { ...eventTable.byId };
+      const affected: ActivityEventRecord[] = [];
       for (const recordKey of eventTable.ids) {
         const current = eventTable.byId[recordKey];
         if (!current || !idsToLeave.includes(current.id)) {
@@ -2396,6 +2405,7 @@ export class LocalEventsRepository {
           capacityTotal: Math.max(acceptedMembers, current.capacityTotal),
           full: this.directRecordFull(acceptedMembers, Math.max(acceptedMembers, current.capacityTotal))
         };
+        affected.push(nextById[recordKey]);
         if (current.id !== normalizedSourceId && current.generated && current.eventType === 'tournament-room'
             && current.acceptedMemberUserIds?.includes(normalizedUserId) && !acceptedMemberUserIds.includes(normalizedUserId)) {
           rooms.set(current.id, nextById[recordKey]);
@@ -2405,6 +2415,7 @@ export class LocalEventsRepository {
       return {
         ...state,
         [ACTIVITY_MEMBERS_TABLE_NAME]: nextMembersTable,
+        [CONTACTS_TABLE_NAME]: syncEventChatRequests(state[CONTACTS_TABLE_NAME], affected, nextMembersTable),
         [EVENTS_TABLE_NAME]: {
           byId: nextById,
           ids: [...eventTable.ids]

@@ -19,6 +19,11 @@ interface SideMenuPresentationCatalog {
   fallback: SideMenuPresentation;
 }
 
+export function impressionBadge(score: number) {
+  const level = score >= 100 ? 'platinum' : score >= 50 ? 'gold' : score >= 20 ? 'silver' : score >= 5 ? 'bronze' : 'starter';
+  return { level, labelKey: `impressions.level.${level}`, icon: level === 'starter' ? 'eco' : resolveSideMenuPresentation('hostTier', level).icon };
+}
+
 export function resolveSideMenuPresentation(
   kind: SideMenuPresentationKind,
   value: string
@@ -79,10 +84,11 @@ export function navigatorContentMenuModel(id: 'feed' | 'followed' | 'groups' | '
   };
 }
 
-export function navigatorTableMenuModel(label: string, attention: boolean): AppMenuModel {
+export function navigatorTableMenuModel(label: string, attention: boolean, viewportWidth = Infinity): AppMenuModel {
   return {
     layout: 'row', density: 'compact', groups: [{ id: 'table', items: [{
-      id: 'table', label, icon: 'table_restaurant', layout: 'pill',
+      id: 'table', label, ariaLabel: label, icon: 'table_restaurant', layout: 'pill',
+      trailingIcon: 'chevron_right', compactOnMobile: viewportWidth < 375,
       palette: 'rose', surface: 'tinted', counterTone: 'alert',
       counter: attention ? { value: '•' } : null
     }] }]

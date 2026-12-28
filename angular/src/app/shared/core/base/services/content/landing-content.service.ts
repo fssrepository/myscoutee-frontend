@@ -1,6 +1,9 @@
+import { GroupWorkspaceContextService } from '../groups/group-workspace-context.service';
+import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { WorkspaceHelpCenterService } from '../help/workspace-help-center.service';
 import { TRANSPORT_ADAPTERS, HTTP_ADAPTER, LOCAL_ADAPTER, type AdapterInstance } from '../../product-adapters';
-import { baseGroupId, type GroupType } from '../../../contracts/groups/group-type';
+import { WorkspaceDeploymentConfigurationService } from '../platform/workspace-deployment-configuration.service';
+import { baseGroupId, baseGroupType, type GroupType } from '../../../contracts/groups/group-type';
 import { Injectable, inject, signal } from '@angular/core';
 
 import type { HelpCenterStateDto, LandingContentStateDto } from '../../../contracts';
@@ -27,9 +30,12 @@ export class LandingContentService extends BaseRouteModeService {
   private readonly privacyPolicy = inject(PrivacyPolicyService);
   private readonly helpCenter = inject(WorkspaceHelpCenterService);
   private readonly termsPolicy = inject(TermsPolicyService);
+  private readonly i18n = inject(I18nService);
   private readonly stateRef = signal<LandingContentStateDto | null>(null);
   private readonly states = new Map<string, LandingContentStateDto>();
   private readonly loads = new Map<string, Promise<LandingContentStateDto>>();
+  private readonly deployment = inject(WorkspaceDeploymentConfigurationService);
+  private readonly workspace = inject(GroupWorkspaceContextService);
   readonly mode = signal<GroupType>('dating');
 
   readonly state = this.stateRef.asReadonly();
@@ -39,7 +45,9 @@ export class LandingContentService extends BaseRouteModeService {
   }
 
   async loadOnce(groupId: string | null = baseGroupId(this.mode())): Promise<LandingContentStateDto> {
-    const key = groupId ?? 'dating';
+    if (this.deployment.loading()) await this.deployment.initialize();
+    groupId = baseGroupId(this.workspace.resolveType(baseGroupType(groupId) ?? 'dating'));
+    const key = `${this.i18n.currentLanguage()}:${groupId ?? 'dating'}`;
     const cached = this.states.get(key);
     if (cached) return this.cloneState(cached);
     let pending = this.loads.get(key);
@@ -56,9 +64,9 @@ export class LandingContentService extends BaseRouteModeService {
   }
 
   async loadDisplayState(groupId: string | null = baseGroupId(this.mode())): Promise<LandingContentDisplayState> {
-    this.helpCenter.landingGroupId.set(groupId);
     const state = await this.loadOnce(groupId);
-    if (groupId === baseGroupId(this.mode())) {
+    if ((state.groupId ?? null) === baseGroupId(this.mode())) {
+      this.helpCenter.landingGroupId.set(state.groupId ?? null);
       this.privacyPolicy.applyState(state.privacy);
       this.termsPolicy.applyState(state.terms);
       this.stateRef.set(state);

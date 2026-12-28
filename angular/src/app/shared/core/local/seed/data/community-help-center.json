@@ -136,11 +136,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-activities.rates-en-v8",
+    "_id": "community:explanation-activities.rates-en-v9",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 8,
+    "version": 9,
     "active": true,
     "title": "Activity ratings guide",
     "summary": "Filter, arrange, and update rating cards.",
@@ -182,6 +182,14 @@
         "title": "Events",
         "blurb": "",
         "contentHtml": "<p>Switches to event activity, with event-specific categories and date views. It does not change a rating or join an event.</p>"
+      },
+      {
+        "id": "guide-primary-assets",
+        "guideStepId": "primary:assets",
+        "icon": "help_outline",
+        "title": "Assets",
+        "blurb": "",
+        "contentHtml": "<p>Manage transport, accommodation and supplies. The badge adds up the three categories. Open Ticket separately for entry and check-in.</p>"
       },
       {
         "id": "guide-rate-trigger",
@@ -245,7 +253,7 @@
         "icon": "help_outline",
         "title": "Received suggestions",
         "blurb": "",
-        "contentHtml": "<p>Shows pair suggestions other people sent you. A recommendation is their suggestion, not an automatic mutual match.</p>"
+        "contentHtml": "<p>The score is the average suggested for you and the person shown. Adjust it or the individual criteria, then save your own rating in Single Given.</p>"
       },
       {
         "id": "guide-secondary-trigger",
@@ -389,7 +397,7 @@
         "icon": "help_outline",
         "title": "Adjust the rating slider",
         "blurb": "",
-        "contentHtml": "<p>Move the slider from 1 to 10 to change your rating for the visible person or pair. Use Save to record it. A read-only rating cannot be adjusted.</p>"
+        "contentHtml": "<p>Move the slider from 1 to 10 to change your rating for the visible person or pair. Use Save to record it.</p>"
       },
       {
         "id": "guide-rating-details",
@@ -445,7 +453,7 @@
         "icon": "touch_app",
         "title": "A received pair score",
         "blurb": "",
-        "contentHtml": "<p>This is the score attached to a pair suggestion you received. It is read-only here: use the paging arrow to browse more suggestions without saving a rating.</p>"
+        "contentHtml": "<p>The score is the average suggested for you and the person shown. Adjust it or the individual criteria, then save your own rating in Single Given.</p>"
       },
       {
         "id": "guide-pair-images",
@@ -485,11 +493,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-activities.rates-hu-v8",
+    "_id": "community:explanation-activities.rates-hu-v9",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 8,
+    "version": 9,
     "active": true,
     "title": "Aktivitási értékelések kalauza",
     "summary": "Értékeléskártyák szűrése, rendezése és módosítása.",
@@ -531,6 +539,14 @@
         "title": "Események",
         "blurb": "",
         "contentHtml": "<p>Az eseményaktivitásra vált, saját kategóriákkal és dátumnézetekkel. Nem változtat értékelést, és nem csatlakozik eseményhez.</p>"
+      },
+      {
+        "id": "guide-primary-assets",
+        "guideStepId": "primary:assets",
+        "icon": "help_outline",
+        "title": "Eszközök",
+        "blurb": "",
+        "contentHtml": "<p>Itt kezelheted a járműveket, a szállásokat és a felszereléseket. A jelzés a három kategória összege. A belépéshez és a jegyellenőrzéshez nyisd meg a Jegy menüt.</p>"
       },
       {
         "id": "guide-rate-trigger",
@@ -594,7 +610,7 @@
         "icon": "help_outline",
         "title": "Kapott ajánlások",
         "blurb": "",
-        "contentHtml": "<p>A másoktól kapott páros ajánlásokat mutatja. Az ajánlás az ő javaslatuk, nem automatikus kölcsönös találat.</p>"
+        "contentHtml": "<p>A pontszám a neked és a képen látható személynek javasolt értékelések átlaga. Az összpontszámot és a részpontszámokat is módosíthatod. Mentés után a saját értékelésed az egyéni adott értékelések közé kerül.</p>"
       },
       {
         "id": "guide-secondary-trigger",
@@ -738,7 +754,7 @@
         "icon": "help_outline",
         "title": "Értékelés beállítása csúszkával",
         "blurb": "",
-        "contentHtml": "<p>A csúszkán 1–10 között módosíthatod a látható személy vagy pár értékelését. A Mentés rögzíti a választást. A csak olvasható érték nem módosítható.</p>"
+        "contentHtml": "<p>A csúszkán 1–10 között módosíthatod a látható személy vagy pár értékelését. A Mentés rögzíti a választást.</p>"
       },
       {
         "id": "guide-rating-details",
@@ -794,7 +810,7 @@
         "icon": "touch_app",
         "title": "Kapott páros pontszám",
         "blurb": "",
-        "contentHtml": "<p>Ez a neked küldött páros ajánláshoz tartozó pontszám. Itt csak megtekinthető: a lapozó nyíllal további ajánlásokat nézhetsz meg értékelés mentése nélkül.</p>"
+        "contentHtml": "<p>A pontszám a neked és a képen látható személynek javasolt értékelések átlaga. Az összpontszámot és a részpontszámokat is módosíthatod. Mentés után a saját értékelésed az egyéni adott értékelések közé kerül.</p>"
       },
       {
         "id": "guide-pair-images",
@@ -1159,9 +1175,9 @@
         "id": "guide-home-game",
         "guideStepId": "home-game",
         "icon": "help_outline",
-        "title": "Game and weekly groups",
+        "title": "Game settings",
         "blurb": "",
-        "contentHtml": "<p>Choose whether to play and which weekly groups to join. Turning the game off keeps your choices.</p>"
+        "contentHtml": "<p>Choose new people, people you’ve met, or both. For repeat meetings, you can limit the group to people you’ve met only once. Turn both group options off to pause the game.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -1332,9 +1348,9 @@
         "id": "guide-home-game",
         "guideStepId": "home-game",
         "icon": "help_outline",
-        "title": "Játék és heti csoportok",
+        "title": "Játékbeállítások",
         "blurb": "",
-        "contentHtml": "<p>Itt kapcsolhatod be a játékot és választhatod ki a heti csoportokat. Kikapcsoláskor megőrizzük a beállításaidat.</p>"
+        "contentHtml": "<p>Találkozhatsz új emberekkel, korábbi résztvevőkkel vagy mindkét körrel. Az újratalálkozást azokra szűkítheted, akikkel eddig csak egyszer találkoztál. A játék szüneteltetéséhez kapcsold ki mindkét csoportot.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -3600,11 +3616,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.transport-en-v5",
+    "_id": "community:explanation-assets.transport-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Transport assets",
     "summary": "Manage transport details, capacity, and requests.",
@@ -3616,12 +3632,20 @@
     "updatedUser": "system",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Activity sections",
+        "blurb": "",
+        "contentHtml": "<p>Switch between the available activity lists. The badges show the counts for each list.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Asset type",
         "blurb": "",
-        "contentHtml": "<p>Switch between transport, accommodation, supplies, and tickets. The count helps you see what is available in each category before opening its list.</p>"
+        "contentHtml": "<p>Choose transport, accommodation or supplies. The number beside each category shows its current count.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -3845,11 +3869,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.transport-hu-v5",
+    "_id": "community:explanation-assets.transport-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Járművek",
     "summary": "Járműadatok, kapacitás és kérések kezelése.",
@@ -3861,12 +3885,20 @@
     "updatedUser": "system",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Aktivitási szekciók",
+        "blurb": "",
+        "contentHtml": "<p>Itt válthatsz az elérhető listák között. A jelvények az egyes listákhoz tartozó számokat mutatják.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Eszköztípus",
         "blurb": "",
-        "contentHtml": "<p>Válts járművek, szállások, kellékek és jegyek között. A jelvények megmutatják, mi érhető el az egyes kategóriákban, mielőtt megnyitod a listát.</p>"
+        "contentHtml": "<p>Válassz a járművek, a szállások és a felszerelések közül. Minden kategória mellett a hozzá tartozó darabszám látható.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -4090,11 +4122,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.accommodation-en-v5",
+    "_id": "community:explanation-assets.accommodation-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Accommodation assets",
     "summary": "Manage places, capacity, location, and requests.",
@@ -4106,12 +4138,20 @@
     "updatedUser": "system",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Activity sections",
+        "blurb": "",
+        "contentHtml": "<p>Switch between the available activity lists. The badges show the counts for each list.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Asset type",
         "blurb": "",
-        "contentHtml": "<p>Switch between transport, accommodation, supplies, and tickets. The count helps you see what is available in each category before opening its list.</p>"
+        "contentHtml": "<p>Choose transport, accommodation or supplies. The number beside each category shows its current count.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -4335,11 +4375,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.accommodation-hu-v5",
+    "_id": "community:explanation-assets.accommodation-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Szállások",
     "summary": "Helyszín, kapacitás és kérések kezelése.",
@@ -4351,12 +4391,20 @@
     "updatedUser": "system",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Aktivitási szekciók",
+        "blurb": "",
+        "contentHtml": "<p>Itt válthatsz az elérhető listák között. A jelvények az egyes listákhoz tartozó számokat mutatják.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Eszköztípus",
         "blurb": "",
-        "contentHtml": "<p>Válts járművek, szállások, kellékek és jegyek között. A jelvények megmutatják, mi érhető el az egyes kategóriákban, mielőtt megnyitod a listát.</p>"
+        "contentHtml": "<p>Válassz a járművek, a szállások és a felszerelések közül. Minden kategória mellett a hozzá tartozó darabszám látható.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -4580,11 +4628,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.supplies-en-v5",
+    "_id": "community:explanation-assets.supplies-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Supply assets",
     "summary": "Manage supplies, quantities, and requests.",
@@ -4596,12 +4644,20 @@
     "updatedUser": "system",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Activity sections",
+        "blurb": "",
+        "contentHtml": "<p>Switch between the available activity lists. The badges show the counts for each list.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Asset type",
         "blurb": "",
-        "contentHtml": "<p>Switch between transport, accommodation, supplies, and tickets. The count helps you see what is available in each category before opening its list.</p>"
+        "contentHtml": "<p>Choose transport, accommodation or supplies. The number beside each category shows its current count.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -4825,11 +4881,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.supplies-hu-v5",
+    "_id": "community:explanation-assets.supplies-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Kellékek",
     "summary": "Kellékek, mennyiségek és kérések kezelése.",
@@ -4841,12 +4897,20 @@
     "updatedUser": "system",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Aktivitási szekciók",
+        "blurb": "",
+        "contentHtml": "<p>Itt válthatsz az elérhető listák között. A jelvények az egyes listákhoz tartozó számokat mutatják.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Eszköztípus",
         "blurb": "",
-        "contentHtml": "<p>Válts járművek, szállások, kellékek és jegyek között. A jelvények megmutatják, mi érhető el az egyes kategóriákban, mielőtt megnyitod a listát.</p>"
+        "contentHtml": "<p>Válassz a járművek, a szállások és a felszerelések közül. Minden kategória mellett a hozzá tartozó darabszám látható.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -5070,11 +5134,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.tickets-en-v5",
+    "_id": "community:explanation-assets.tickets-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Event tickets",
     "summary": "Open your ticket or check in an attendee.",
@@ -5085,14 +5149,6 @@
     "updatedDate": "2026-10-07T00:00:00.000Z",
     "updatedUser": "system",
     "sections": [
-      {
-        "id": "guide-asset-filter-trigger",
-        "guideStepId": "asset-filter:trigger",
-        "icon": "help_outline",
-        "title": "Asset type",
-        "blurb": "",
-        "contentHtml": "<p>Switch between transport, accommodation, supplies, and tickets. The count helps you see what is available in each category before opening its list.</p>"
-      },
       {
         "id": "guide-ticket-order-trigger",
         "guideStepId": "ticket-order:trigger",
@@ -5315,11 +5371,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-assets.tickets-hu-v5",
+    "_id": "community:explanation-assets.tickets-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Eseményjegyek",
     "summary": "Nyisd meg a jegyedet, vagy léptess be egy résztvevőt.",
@@ -5330,14 +5386,6 @@
     "updatedDate": "2026-10-07T00:00:00.000Z",
     "updatedUser": "system",
     "sections": [
-      {
-        "id": "guide-asset-filter-trigger",
-        "guideStepId": "asset-filter:trigger",
-        "icon": "help_outline",
-        "title": "Eszköztípus",
-        "blurb": "",
-        "contentHtml": "<p>Válts járművek, szállások, kellékek és jegyek között. A jelvények megmutatják, mi érhető el az egyes kategóriákban, mielőtt megnyitod a listát.</p>"
-      },
       {
         "id": "guide-ticket-order-trigger",
         "guideStepId": "ticket-order:trigger",
@@ -5560,11 +5608,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-events-en-v5",
+    "_id": "community:explanation-events-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Events",
     "summary": "Find, join, create, and manage events.",
@@ -5581,7 +5629,7 @@
         "icon": "help_outline",
         "title": "Activity sections",
         "blurb": "",
-        "contentHtml": "<p>Switch between ratings, conversations, and events. The badges show matching items, and choosing a section changes the list below.</p>"
+        "contentHtml": "<p>Switch between the available activity lists. The badges show the counts for each list.</p>"
       },
       {
         "id": "guide-event-scope-trigger",
@@ -5933,11 +5981,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-events-hu-v5",
+    "_id": "community:explanation-events-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Események",
     "summary": "Események keresése, csatlakozás, létrehozás és kezelés.",
@@ -5954,7 +6002,7 @@
         "icon": "help_outline",
         "title": "Aktivitási szekciók",
         "blurb": "",
-        "contentHtml": "<p>Válts az értékelések, beszélgetések és események között. A jelvények az elemek számát mutatják, a választás pedig módosítja az alábbi listát.</p>"
+        "contentHtml": "<p>Itt válthatsz az elérhető listák között. A jelvények az egyes listákhoz tartozó számokat mutatják.</p>"
       },
       {
         "id": "guide-event-scope-trigger",
@@ -15890,11 +15938,11 @@
     "baseGroupId": "myscoutee-community"
   },
   {
-    "_id": "community:explanation-navigation.menu-en-v12",
+    "_id": "community:explanation-navigation.menu-en-v13",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 12,
+    "version": 13,
     "active": true,
     "title": "Avatar menu",
     "summary": "Choose a workspace or application section.",
@@ -15978,38 +16026,6 @@
         "contentHtml": "<p>Shows feedback-based impressions of you as host and attendee. These describe past experiences, rather than editable profile preferences.</p>"
       },
       {
-        "id": "guide-navigation-feedback",
-        "guideStepId": "navigation-feedback",
-        "icon": "help_outline",
-        "title": "Reflect on attended events",
-        "blurb": "",
-        "contentHtml": "<p>Review pending and completed feedback. This is feedback about participation; application support is available separately in Settings.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Review profile ratings",
-        "blurb": "",
-        "contentHtml": "<p>Shows your rating activity and its available filters. Rating a profile is separate from accepting an invitation or joining an event.</p>"
-      },
-      {
-        "id": "guide-chat",
-        "guideStepId": "chat",
-        "icon": "help_outline",
-        "title": "Conversations by context",
-        "blurb": "",
-        "contentHtml": "<p>Open Chats to read messages and manage chat requests.</p>"
-      },
-      {
-        "id": "guide-invitations",
-        "guideStepId": "invitations",
-        "icon": "help_outline",
-        "title": "Requests for your participation",
-        "blurb": "",
-        "contentHtml": "<p>Review invitations and their event details before responding. An invitation alone does not mean your participation or payment is confirmed.</p>"
-      },
-      {
         "id": "guide-events",
         "guideStepId": "events",
         "icon": "help_outline",
@@ -16018,36 +16034,12 @@
         "contentHtml": "<p>Find events you attend or manage, plus pending and other states. The scope selector separates these roles and lifecycle states.</p>"
       },
       {
-        "id": "guide-payment-history",
-        "guideStepId": "payment-history",
+        "id": "guide-assets",
+        "guideStepId": "assets",
         "icon": "help_outline",
-        "title": "Payments and refunds",
+        "title": "Assets",
         "blurb": "",
-        "contentHtml": "<p>Review payment records and refund states. A pending refund is still in progress; opening this list does not start a payment or refund.</p>"
-      },
-      {
-        "id": "guide-transport",
-        "guideStepId": "transport",
-        "icon": "help_outline",
-        "title": "Vehicles and rides",
-        "blurb": "",
-        "contentHtml": "<p>Manage transport assets and inspect their availability. Owning a vehicle and joining a place on an event’s assigned vehicle are different actions.</p>"
-      },
-      {
-        "id": "guide-accommodation",
-        "guideStepId": "accommodation",
-        "icon": "help_outline",
-        "title": "Places to stay",
-        "blurb": "",
-        "contentHtml": "<p>Manage accommodation assets, capacity and availability. Booking or joining an assigned stay has its own review and confirmation flow.</p>"
-      },
-      {
-        "id": "guide-supplies",
-        "guideStepId": "supplies",
-        "icon": "help_outline",
-        "title": "Equipment and contributions",
-        "blurb": "",
-        "contentHtml": "<p>Manage supply assets and quantities. Event assignments and contributions determine how those supplies are used by a particular activity.</p>"
+        "contentHtml": "<p>Manage transport, accommodation and supplies. The badge adds up the three categories. Open Ticket separately for entry and check-in.</p>"
       },
       {
         "id": "guide-tickets",
@@ -16058,12 +16050,20 @@
         "contentHtml": "<p>View available ticket records and their state. Tickets represent entry rights; payment history records the associated financial transactions.</p>"
       },
       {
-        "id": "guide-contacts",
-        "guideStepId": "contacts",
+        "id": "guide-navigation-feedback",
+        "guideStepId": "navigation-feedback",
         "icon": "help_outline",
-        "title": "Contacts",
+        "title": "Reflect on attended events",
         "blurb": "",
-        "contentHtml": "<p>Open your saved contacts. Incoming chat requests are in Chats.</p>"
+        "contentHtml": "<p>Review pending and completed feedback. This is feedback about participation; application support is available separately in Settings.</p>"
+      },
+      {
+        "id": "guide-payment-history",
+        "guideStepId": "payment-history",
+        "icon": "help_outline",
+        "title": "Payments and refunds",
+        "blurb": "",
+        "contentHtml": "<p>Review payment records and refund states. A pending refund is still in progress; opening this list does not start a payment or refund.</p>"
       },
       {
         "id": "guide-close",
@@ -16192,11 +16192,11 @@
     "isSystem": false
   },
   {
-    "_id": "community:explanation-navigation.menu-hu-v12",
+    "_id": "community:explanation-navigation.menu-hu-v13",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 12,
+    "version": 13,
     "active": true,
     "title": "Avatar menü",
     "summary": "Munkatér és alkalmazásfelület választása.",
@@ -16280,38 +16280,6 @@
         "contentHtml": "<p>Megmutatja a rólad mint szervezőről és résztvevőről alkotott benyomásokat. Ezek korábbi tapasztalatok, nem szerkeszthető profilpreferenciák.</p>"
       },
       {
-        "id": "guide-navigation-feedback",
-        "guideStepId": "navigation-feedback",
-        "icon": "help_outline",
-        "title": "Visszajelzés eseményekről",
-        "blurb": "",
-        "contentHtml": "<p>A függő és kitöltött eseményértékeléseket éred el. Ez részvételi visszajelzés; az alkalmazástámogatás külön, a Beállításokban található.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Profilértékelések áttekintése",
-        "blurb": "",
-        "contentHtml": "<p>Az értékelési aktivitásodat és szűrőit mutatja. Egy profil értékelése nem fogad el meghívást, és nem jelentkezik eseményre.</p>"
-      },
-      {
-        "id": "guide-chat",
-        "guideStepId": "chat",
-        "icon": "help_outline",
-        "title": "Beszélgetések témakörönként",
-        "blurb": "",
-        "contentHtml": "<p>A Beszélgetésekben olvashatod az üzeneteket és kezelheted a csevegési kérelmeket.</p>"
-      },
-      {
-        "id": "guide-invitations",
-        "guideStepId": "invitations",
-        "icon": "help_outline",
-        "title": "Részvételi meghívások",
-        "blurb": "",
-        "contentHtml": "<p>Válasz előtt nézd meg a meghívást és az esemény részleteit. A meghívás önmagában még nem igazol részvételt vagy rendezett fizetést.</p>"
-      },
-      {
         "id": "guide-events",
         "guideStepId": "events",
         "icon": "help_outline",
@@ -16320,36 +16288,12 @@
         "contentHtml": "<p>Résztvevőként vagy szervezőként érintett eseményeidet és függő ügyeidet találod itt. A szűrő elkülöníti a szerepeket és állapotokat.</p>"
       },
       {
-        "id": "guide-payment-history",
-        "guideStepId": "payment-history",
+        "id": "guide-assets",
+        "guideStepId": "assets",
         "icon": "help_outline",
-        "title": "Fizetések és visszatérítések",
+        "title": "Eszközök",
         "blurb": "",
-        "contentHtml": "<p>Fizetési bizonylatokat és visszatérítési állapotokat látsz. A függő visszatérítés még folyamatban van; a lista megnyitása nem indít pénzmozgást.</p>"
-      },
-      {
-        "id": "guide-transport",
-        "guideStepId": "transport",
-        "icon": "help_outline",
-        "title": "Járművek és fuvarok",
-        "blurb": "",
-        "contentHtml": "<p>Közlekedési eszközeidet és elérhetőségüket kezeled. Saját jármű kezelése és egy esemény járművére helyet kérni külön művelet.</p>"
-      },
-      {
-        "id": "guide-accommodation",
-        "guideStepId": "accommodation",
-        "icon": "help_outline",
-        "title": "Szálláshelyek",
-        "blurb": "",
-        "contentHtml": "<p>Szálláshelyeket, kapacitást és elérhetőséget kezelsz. Foglalás vagy eseményhez rendelt szálláshoz csatlakozás külön ellenőrzést és megerősítést igényel.</p>"
-      },
-      {
-        "id": "guide-supplies",
-        "guideStepId": "supplies",
-        "icon": "help_outline",
-        "title": "Felszerelések és hozzájárulások",
-        "blurb": "",
-        "contentHtml": "<p>Felszereléseket és mennyiségeket kezelsz. Az eseményhez rendelés és hozzájárulás szabja meg, hogyan használja őket az adott programrész.</p>"
+        "contentHtml": "<p>Itt kezelheted a járműveket, a szállásokat és a felszereléseket. A jelzés a három kategória összege. A belépéshez és a jegyellenőrzéshez nyisd meg a Jegy menüt.</p>"
       },
       {
         "id": "guide-tickets",
@@ -16360,12 +16304,20 @@
         "contentHtml": "<p>Jegyeidet és állapotukat mutatja. A jegy belépési jogosultságot jelöl; a kapcsolódó pénzmozgás a fizetési előzményekben szerepel.</p>"
       },
       {
-        "id": "guide-contacts",
-        "guideStepId": "contacts",
+        "id": "guide-navigation-feedback",
+        "guideStepId": "navigation-feedback",
         "icon": "help_outline",
-        "title": "Kapcsolatok",
+        "title": "Visszajelzés eseményekről",
         "blurb": "",
-        "contentHtml": "<p>Itt találod a mentett névjegyeidet. A beérkező csevegési kérelmeket a Beszélgetésekben kezelheted.</p>"
+        "contentHtml": "<p>A függő és kitöltött eseményértékeléseket éred el. Ez részvételi visszajelzés; az alkalmazástámogatás külön, a Beállításokban található.</p>"
+      },
+      {
+        "id": "guide-payment-history",
+        "guideStepId": "payment-history",
+        "icon": "help_outline",
+        "title": "Fizetések és visszatérítések",
+        "blurb": "",
+        "contentHtml": "<p>Fizetési bizonylatokat és visszatérítési állapotokat látsz. A függő visszatérítés még folyamatban van; a lista megnyitása nem indít pénzmozgást.</p>"
       },
       {
         "id": "guide-close",
@@ -31589,13 +31541,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-activities.rates-de-v8",
+    "_id": "community:explanation-activities.rates-de-v9",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "activities.rates",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 8,
+    "version": 9,
     "active": true,
     "presentation": "tour",
     "sections": [
@@ -31630,6 +31582,14 @@
         "title": "Ereignisse",
         "blurb": "",
         "contentHtml": "<p>Wechselt zur Ereignisaktivität mit ereignisspezifischen Kategorien und Datumsansichten. Es ändert weder eine Bewertung noch die Teilnahme an einer Veranstaltung.</p>"
+      },
+      {
+        "id": "guide-primary-assets",
+        "guideStepId": "primary:assets",
+        "icon": "help_outline",
+        "title": "Ressourcen",
+        "blurb": "",
+        "contentHtml": "<p>Verwalte Transport, Unterkünfte und Ausrüstung. Die Zahl fasst alle drei Kategorien zusammen. Für den Einlass und den Check-in öffne Ticket.</p>"
       },
       {
         "id": "guide-rate-trigger",
@@ -31693,7 +31653,7 @@
         "icon": "help_outline",
         "title": "Vorschläge erhalten",
         "blurb": "",
-        "contentHtml": "<p>Zeigt Paarvorschläge an, die Ihnen andere Personen gesendet haben. Eine Empfehlung ist ihr Vorschlag, keine automatische gegenseitige Übereinstimmung.</p>"
+        "contentHtml": "<p>Die Zahl zeigt den Durchschnitt der Vorschläge für dich und die angezeigte Person. Du kannst den Wert und die Einzelkriterien ändern. Deine Bewertung erscheint danach bei den abgegebenen Einzelbewertungen.</p>"
       },
       {
         "id": "guide-secondary-trigger",
@@ -31837,7 +31797,7 @@
         "icon": "help_outline",
         "title": "Passen Sie den Bewertungsschieberegler an",
         "blurb": "",
-        "contentHtml": "<p>Bewegen Sie den Schieberegler von 1 auf 10, um Ihre Bewertung für die sichtbare Person oder das sichtbare Paar zu ändern. Verwenden Sie Speichern, um es aufzuzeichnen. Eine schreibgeschützte Bewertung kann nicht angepasst werden.</p>"
+        "contentHtml": "<p>Bewegen Sie den Schieberegler von 1 auf 10, um Ihre Bewertung für die sichtbare Person oder das sichtbare Paar zu ändern. Verwenden Sie Speichern, um es aufzuzeichnen.</p>"
       },
       {
         "id": "guide-rating-details",
@@ -31893,7 +31853,7 @@
         "icon": "touch_app",
         "title": "Ein empfangener Paarwert",
         "blurb": "",
-        "contentHtml": "<p>Dies ist die Punktzahl, die einem Paarvorschlag zugeordnet ist, den Sie erhalten haben. Hier ist es schreibgeschützt: Verwenden Sie den Seitenpfeil, um weitere Vorschläge zu durchsuchen, ohne eine Bewertung zu speichern.</p>"
+        "contentHtml": "<p>Die Zahl zeigt den Durchschnitt der Vorschläge für dich und die angezeigte Person. Du kannst den Wert und die Einzelkriterien ändern. Deine Bewertung erscheint danach bei den abgegebenen Einzelbewertungen.</p>"
       },
       {
         "id": "guide-pair-images",
@@ -31938,13 +31898,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-activities.rates-es-v8",
+    "_id": "community:explanation-activities.rates-es-v9",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "activities.rates",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 8,
+    "version": 9,
     "active": true,
     "presentation": "tour",
     "sections": [
@@ -31979,6 +31939,14 @@
         "title": "Eventos",
         "blurb": "",
         "contentHtml": "<p>Cambia a actividad de eventos, con categorías específicas de eventos y vistas de fecha. No cambia una calificación ni se une a un evento.</p>"
+      },
+      {
+        "id": "guide-primary-assets",
+        "guideStepId": "primary:assets",
+        "icon": "help_outline",
+        "title": "Recursos",
+        "blurb": "",
+        "contentHtml": "<p>Gestiona el transporte, el alojamiento y los suministros. El contador suma las tres categorías. Para el acceso y el registro de entrada, abre la entrada por separado.</p>"
       },
       {
         "id": "guide-rate-trigger",
@@ -32042,7 +32010,7 @@
         "icon": "help_outline",
         "title": "Sugerencias recibidas",
         "blurb": "",
-        "contentHtml": "<p>Muestra sugerencias de pares que te enviaron otras personas. Una recomendación es su sugerencia, no una coincidencia mutua automática.</p>"
+        "contentHtml": "<p>La puntuación es la media de las sugerencias para ti y la persona de la tarjeta. Puedes cambiar la media o cada criterio. Al guardar, tu valoración aparece entre las individuales enviadas.</p>"
       },
       {
         "id": "guide-secondary-trigger",
@@ -32186,7 +32154,7 @@
         "icon": "help_outline",
         "title": "Ajustar el control deslizante de calificación",
         "blurb": "",
-        "contentHtml": "<p>Mueva el control deslizante de 1 a 10 para cambiar su calificación para la persona o pareja visible. Utilice Guardar para grabarlo. No se puede ajustar una clasificación de solo lectura.</p>"
+        "contentHtml": "<p>Mueva el control deslizante de 1 a 10 para cambiar su calificación para la persona o pareja visible. Utilice Guardar para grabarlo.</p>"
       },
       {
         "id": "guide-rating-details",
@@ -32242,7 +32210,7 @@
         "icon": "touch_app",
         "title": "Una puntuación de par recibida",
         "blurb": "",
-        "contentHtml": "<p>Esta es la puntuación adjunta a una sugerencia de par que recibió. Aquí es de solo lectura: use la flecha de paginación para explorar más sugerencias sin guardar una calificación.</p>"
+        "contentHtml": "<p>La puntuación es la media de las sugerencias para ti y la persona de la tarjeta. Puedes cambiar la media o cada criterio. Al guardar, tu valoración aparece entre las individuales enviadas.</p>"
       },
       {
         "id": "guide-pair-images",
@@ -38721,13 +38689,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-navigation.menu-de-v12",
+    "_id": "community:explanation-navigation.menu-de-v13",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "navigation.menu",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 12,
+    "version": 13,
     "active": true,
     "presentation": "tour",
     "title": "Avatar-Menü",
@@ -38807,38 +38775,6 @@
         "contentHtml": "<p>Zeigt Feedback-basierte Eindrücke von Ihnen als Gastgeber und Teilnehmer. Diese beschreiben frühere Erfahrungen und keine bearbeitbaren Profilpräferenzen.</p>"
       },
       {
-        "id": "guide-navigation-feedback",
-        "guideStepId": "navigation-feedback",
-        "icon": "help_outline",
-        "title": "Reflektieren Sie über besuchte Veranstaltungen",
-        "blurb": "",
-        "contentHtml": "<p>Überprüfung ausstehender und abgeschlossener Rückmeldungen. Dabei handelt es sich um Feedback zur Teilnahme; Anwendungsunterstützung ist separat in den Einstellungen verfügbar.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Überprüfen Sie die Profilbewertungen",
-        "blurb": "",
-        "contentHtml": "<p>Zeigt Ihre Bewertungsaktivität und die verfügbaren Filter an. Die Bewertung eines Profils ist unabhängig von der Annahme einer Einladung oder der Teilnahme an einer Veranstaltung.</p>"
-      },
-      {
-        "id": "guide-chat",
-        "guideStepId": "chat",
-        "icon": "help_outline",
-        "title": "Gespräche nach Kontext",
-        "blurb": "",
-        "contentHtml": "<p>Öffne Chats, um Nachrichten zu lesen und Chatanfragen zu verwalten.</p>"
-      },
-      {
-        "id": "guide-invitations",
-        "guideStepId": "invitations",
-        "icon": "help_outline",
-        "title": "Bitte um Ihre Teilnahme",
-        "blurb": "",
-        "contentHtml": "<p>Überprüfen Sie Einladungen und ihre Veranstaltungsdetails, bevor Sie antworten. Eine Einladung allein bedeutet nicht, dass Ihre Teilnahme oder Zahlung bestätigt ist.</p>"
-      },
-      {
         "id": "guide-events",
         "guideStepId": "events",
         "icon": "help_outline",
@@ -38847,36 +38783,12 @@
         "contentHtml": "<p>Finden Sie Veranstaltungen, an denen Sie teilnehmen oder die Sie verwalten, sowie ausstehende und andere Status. Der Bereichsselektor trennt diese Rollen und Lebenszyklusstatus.</p>"
       },
       {
-        "id": "guide-payment-history",
-        "guideStepId": "payment-history",
+        "id": "guide-assets",
+        "guideStepId": "assets",
         "icon": "help_outline",
-        "title": "Zahlungen und Rückerstattungen",
+        "title": "Ressourcen",
         "blurb": "",
-        "contentHtml": "<p>Überprüfen Sie Zahlungsaufzeichnungen und Rückerstattungsstatus. Eine ausstehende Rückerstattung ist noch in Bearbeitung; Durch das Öffnen dieser Liste wird weder eine Zahlung noch eine Rückerstattung eingeleitet.</p>"
-      },
-      {
-        "id": "guide-transport",
-        "guideStepId": "transport",
-        "icon": "help_outline",
-        "title": "Fahrzeuge und Fahrgeschäfte",
-        "blurb": "",
-        "contentHtml": "<p>Transportressourcen verwalten und deren Verfügbarkeit prüfen. Der Besitz eines Fahrzeugs und die Teilnahme an einem Platz mit dem einer Veranstaltung zugewiesenen Fahrzeug sind unterschiedliche Aktionen.</p>"
-      },
-      {
-        "id": "guide-accommodation",
-        "guideStepId": "accommodation",
-        "icon": "help_outline",
-        "title": "Übernachtungsmöglichkeiten",
-        "blurb": "",
-        "contentHtml": "<p>Unterkunftsvermögen, -kapazität und -verfügbarkeit verwalten. Für die Buchung oder den Beitritt zu einem zugewiesenen Aufenthalt gibt es einen eigenen Überprüfungs- und Bestätigungsablauf.</p>"
-      },
-      {
-        "id": "guide-supplies",
-        "guideStepId": "supplies",
-        "icon": "help_outline",
-        "title": "Ausrüstung und Beiträge",
-        "blurb": "",
-        "contentHtml": "<p>Versorgungsressourcen und -mengen verwalten. Ereigniszuweisungen und Beiträge bestimmen, wie diese Vorräte von einer bestimmten Aktivität verwendet werden.</p>"
+        "contentHtml": "<p>Verwalte Transport, Unterkünfte und Ausrüstung. Die Zahl fasst alle drei Kategorien zusammen. Für den Einlass und den Check-in öffne Ticket.</p>"
       },
       {
         "id": "guide-tickets",
@@ -38887,12 +38799,20 @@
         "contentHtml": "<p>Verfügbare Ticketdatensätze und deren Status anzeigen. Tickets stellen Eintrittsrechte dar; Die Zahlungshistorie erfasst die zugehörigen Finanztransaktionen.</p>"
       },
       {
-        "id": "guide-contacts",
-        "guideStepId": "contacts",
+        "id": "guide-navigation-feedback",
+        "guideStepId": "navigation-feedback",
         "icon": "help_outline",
-        "title": "Kontakte",
+        "title": "Reflektieren Sie über besuchte Veranstaltungen",
         "blurb": "",
-        "contentHtml": "<p>Hier findest du deine gespeicherten Kontakte. Eingehende Chatanfragen findest du unter Chats.</p>"
+        "contentHtml": "<p>Überprüfung ausstehender und abgeschlossener Rückmeldungen. Dabei handelt es sich um Feedback zur Teilnahme; Anwendungsunterstützung ist separat in den Einstellungen verfügbar.</p>"
+      },
+      {
+        "id": "guide-payment-history",
+        "guideStepId": "payment-history",
+        "icon": "help_outline",
+        "title": "Zahlungen und Rückerstattungen",
+        "blurb": "",
+        "contentHtml": "<p>Überprüfen Sie Zahlungsaufzeichnungen und Rückerstattungsstatus. Eine ausstehende Rückerstattung ist noch in Bearbeitung; Durch das Öffnen dieser Liste wird weder eine Zahlung noch eine Rückerstattung eingeleitet.</p>"
       },
       {
         "id": "guide-close",
@@ -39022,13 +38942,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-navigation.menu-es-v12",
+    "_id": "community:explanation-navigation.menu-es-v13",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "navigation.menu",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 12,
+    "version": 13,
     "active": true,
     "presentation": "tour",
     "title": "Menú de avatar",
@@ -39108,38 +39028,6 @@
         "contentHtml": "<p>muestra impresiones basadas en comentarios sobre usted como anfitrión y asistente. Estos describen experiencias pasadas, en lugar de preferencias de perfil editables.</p>"
       },
       {
-        "id": "guide-navigation-feedback",
-        "guideStepId": "navigation-feedback",
-        "icon": "help_outline",
-        "title": "Reflexionar sobre eventos asistidos",
-        "blurb": "",
-        "contentHtml": "<p>Revisión de comentarios pendientes y completados. Esta es una retroalimentación sobre la participación; El soporte de la aplicación está disponible por separado en Configuración.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Revisar calificaciones de perfil",
-        "blurb": "",
-        "contentHtml": "<p>Muestra tu actividad de calificación y sus filtros disponibles. Calificar un perfil es independiente de aceptar una invitación o unirse a un evento.</p>"
-      },
-      {
-        "id": "guide-chat",
-        "guideStepId": "chat",
-        "icon": "help_outline",
-        "title": "Conversaciones por contexto",
-        "blurb": "",
-        "contentHtml": "<p>Abre Chats para leer mensajes y gestionar solicitudes de chat.</p>"
-      },
-      {
-        "id": "guide-invitations",
-        "guideStepId": "invitations",
-        "icon": "help_outline",
-        "title": "Solicitudes para su participación",
-        "blurb": "",
-        "contentHtml": "<p>revise las invitaciones y los detalles del evento antes de responder. Una invitación por sí sola no significa que su participación o pago esté confirmado.</p>"
-      },
-      {
         "id": "guide-events",
         "guideStepId": "events",
         "icon": "help_outline",
@@ -39148,36 +39036,12 @@
         "contentHtml": "<p>encuentre eventos a los que asiste o administra, además de estados pendientes y otros. El selector de alcance separa estos roles y estados del ciclo de vida.</p>"
       },
       {
-        "id": "guide-payment-history",
-        "guideStepId": "payment-history",
+        "id": "guide-assets",
+        "guideStepId": "assets",
         "icon": "help_outline",
-        "title": "Pagos y devoluciones",
+        "title": "Recursos",
         "blurb": "",
-        "contentHtml": "<p>Revisar registros de pago y estados de reembolso. Todavía hay un reembolso pendiente en curso; Abrir esta lista no inicia un pago ni un reembolso.</p>"
-      },
-      {
-        "id": "guide-transport",
-        "guideStepId": "transport",
-        "icon": "help_outline",
-        "title": "Vehículos y atracciones",
-        "blurb": "",
-        "contentHtml": "<p>Gestionar activos de transporte e inspeccionar su disponibilidad. Ser propietario de un vehículo y unirse a un lugar en el vehículo asignado a un evento son acciones diferentes.</p>"
-      },
-      {
-        "id": "guide-accommodation",
-        "guideStepId": "accommodation",
-        "icon": "help_outline",
-        "title": "Lugares para quedarse",
-        "blurb": "",
-        "contentHtml": "<p>Gestionar activos, capacidad y disponibilidad de alojamiento. Reservar o unirse a una estadía asignada tiene su propio flujo de revisión y confirmación.</p>"
-      },
-      {
-        "id": "guide-supplies",
-        "guideStepId": "supplies",
-        "icon": "help_outline",
-        "title": "Equipos y aportes",
-        "blurb": "",
-        "contentHtml": "<p>Gestionar activos y cantidades de suministro. Las asignaciones y contribuciones de eventos determinan cómo se utilizan esos suministros en una actividad en particular.</p>"
+        "contentHtml": "<p>Gestiona el transporte, el alojamiento y los suministros. El contador suma las tres categorías. Para el acceso y el registro de entrada, abre la entrada por separado.</p>"
       },
       {
         "id": "guide-tickets",
@@ -39188,12 +39052,20 @@
         "contentHtml": "<p>Ver registros de tickets disponibles y su estado. Los boletos representan derechos de entrada; El historial de pagos registra las transacciones financieras asociadas.</p>"
       },
       {
-        "id": "guide-contacts",
-        "guideStepId": "contacts",
+        "id": "guide-navigation-feedback",
+        "guideStepId": "navigation-feedback",
         "icon": "help_outline",
-        "title": "Contactos",
+        "title": "Reflexionar sobre eventos asistidos",
         "blurb": "",
-        "contentHtml": "<p>Abre tus contactos guardados. Las solicitudes de chat están en Chats.</p>"
+        "contentHtml": "<p>Revisión de comentarios pendientes y completados. Esta es una retroalimentación sobre la participación; El soporte de la aplicación está disponible por separado en Configuración.</p>"
+      },
+      {
+        "id": "guide-payment-history",
+        "guideStepId": "payment-history",
+        "icon": "help_outline",
+        "title": "Pagos y devoluciones",
+        "blurb": "",
+        "contentHtml": "<p>Revisar registros de pago y estados de reembolso. Todavía hay un reembolso pendiente en curso; Abrir esta lista no inicia un pago ni un reembolso.</p>"
       },
       {
         "id": "guide-close",
@@ -48534,9 +48406,9 @@
         "id": "guide-home-game",
         "guideStepId": "home-game",
         "icon": "help_outline",
-        "title": "Spiel und wöchentliche Gruppen",
+        "title": "Spieleinstellungen",
         "blurb": "",
-        "contentHtml": "<p>Wähle, ob du mitspielst und welchen wöchentlichen Gruppen du beitrittst. Deine Auswahl bleibt beim Ausschalten gespeichert.</p>"
+        "contentHtml": "<p>Wähle neue Leute, frühere Bekanntschaften oder beides. Für ein Wiedersehen kannst du die Auswahl auf Personen beschränken, die du erst einmal getroffen hast. Schalte beide Gruppenoptionen aus, um das Spiel zu pausieren.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -48707,9 +48579,9 @@
         "id": "guide-home-game",
         "guideStepId": "home-game",
         "icon": "help_outline",
-        "title": "Juego y grupos semanales",
+        "title": "Ajustes del juego",
         "blurb": "",
-        "contentHtml": "<p>Elige si quieres jugar y en qué grupos semanales participar. Si desactivas el juego, conservaremos tus preferencias.</p>"
+        "contentHtml": "<p>Elige gente nueva, personas que ya conoces o ambas opciones. Puedes limitar los reencuentros a personas que solo has visto una vez. Desactiva las dos opciones de grupo para pausar el juego.</p>"
       },
       {
         "id": "guide-home-mode",
@@ -50939,13 +50811,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.accommodation-de-v5",
+    "_id": "community:explanation-assets.accommodation-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.accommodation",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Unterkunftsvermögen",
@@ -50953,12 +50825,20 @@
     "description": "Erfahren Sie, wie Sie Unterkünfte hinzufügen, bearbeiten, teilen und zuweisen.",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Aktivitätsabschnitte",
+        "blurb": "",
+        "contentHtml": "<p>Wechsle zwischen den verfügbaren Listen. Die Zahlen beziehen sich jeweils auf die angezeigte Kategorie.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Vermögenswerttyp",
         "blurb": "",
-        "contentHtml": "<p>Wechseln Sie zwischen Transport, Unterkunft, Versorgung und Tickets. Anhand der Anzahl können Sie sehen, was in den einzelnen Kategorien verfügbar ist, bevor Sie deren Liste öffnen.</p>"
+        "contentHtml": "<p>Wähle Transport, Unterkunft oder Ausrüstung. Die Zahl neben der Kategorie zeigt den jeweiligen Stand.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -51184,13 +51064,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.accommodation-es-v5",
+    "_id": "community:explanation-assets.accommodation-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.accommodation",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Activos de alojamiento",
@@ -51198,12 +51078,20 @@
     "description": "Aprenda a agregar, editar, compartir y asignar alojamiento.",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Secciones de actividad",
+        "blurb": "",
+        "contentHtml": "<p>Cambia entre las listas disponibles. Los indicadores muestran el recuento de cada lista.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "tipo de activo",
         "blurb": "",
-        "contentHtml": "<p>Cambiar entre transporte, alojamiento, suministros y billetes. El recuento te ayuda a ver lo que está disponible en cada categoría antes de abrir su lista.</p>"
+        "contentHtml": "<p>Elige transporte, alojamiento o suministros. Cada categoría muestra su propio contador.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -52595,13 +52483,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.supplies-de-v5",
+    "_id": "community:explanation-assets.supplies-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.supplies",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Versorgungsanlagen",
@@ -52609,12 +52497,20 @@
     "description": "Erfahren Sie, wie Sie Verbrauchsmaterialien hinzufügen, bearbeiten, teilen und zuweisen.",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Aktivitätsabschnitte",
+        "blurb": "",
+        "contentHtml": "<p>Wechsle zwischen den verfügbaren Listen. Die Zahlen beziehen sich jeweils auf die angezeigte Kategorie.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Vermögenswerttyp",
         "blurb": "",
-        "contentHtml": "<p>Wechseln Sie zwischen Transport, Unterkunft, Versorgung und Tickets. Anhand der Anzahl können Sie sehen, was in den einzelnen Kategorien verfügbar ist, bevor Sie deren Liste öffnen.</p>"
+        "contentHtml": "<p>Wähle Transport, Unterkunft oder Ausrüstung. Die Zahl neben der Kategorie zeigt den jeweiligen Stand.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -52840,13 +52736,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.supplies-es-v5",
+    "_id": "community:explanation-assets.supplies-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.supplies",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Activos de suministro",
@@ -52854,12 +52750,20 @@
     "description": "Aprenda a agregar, editar, compartir y asignar suministros.",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Secciones de actividad",
+        "blurb": "",
+        "contentHtml": "<p>Cambia entre las listas disponibles. Los indicadores muestran el recuento de cada lista.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "tipo de activo",
         "blurb": "",
-        "contentHtml": "<p>Cambiar entre transporte, alojamiento, suministros y billetes. El recuento te ayuda a ver lo que está disponible en cada categoría antes de abrir su lista.</p>"
+        "contentHtml": "<p>Elige transporte, alojamiento o suministros. Cada categoría muestra su propio contador.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -53085,27 +52989,19 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.tickets-de-v5",
+    "_id": "community:explanation-assets.tickets-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.tickets",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Veranstaltungstickets",
     "summary": "Öffnen Sie Ihr Ticket oder melden Sie einen Teilnehmer an.",
     "description": "Sehen Sie, wie Ticket-QR-Codes, einmaliger Check-in und Status verwendeter Tickets funktionieren.",
     "sections": [
-      {
-        "id": "guide-asset-filter-trigger",
-        "guideStepId": "asset-filter:trigger",
-        "icon": "help_outline",
-        "title": "Vermögenswerttyp",
-        "blurb": "",
-        "contentHtml": "<p>Wechseln Sie zwischen Transport, Unterkunft, Versorgung und Tickets. Anhand der Anzahl können Sie sehen, was in den einzelnen Kategorien verfügbar ist, bevor Sie deren Liste öffnen.</p>"
-      },
       {
         "id": "guide-ticket-order-trigger",
         "guideStepId": "ticket-order:trigger",
@@ -53330,27 +53226,19 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.tickets-es-v5",
+    "_id": "community:explanation-assets.tickets-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.tickets",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Entradas para eventos",
     "summary": "abra su ticket o registre a un asistente.",
     "description": "vea cómo funcionan los códigos QR de boletos, el check-in único y el estado de los boletos usados.",
     "sections": [
-      {
-        "id": "guide-asset-filter-trigger",
-        "guideStepId": "asset-filter:trigger",
-        "icon": "help_outline",
-        "title": "tipo de activo",
-        "blurb": "",
-        "contentHtml": "<p>Cambiar entre transporte, alojamiento, suministros y billetes. El recuento te ayuda a ver lo que está disponible en cada categoría antes de abrir su lista.</p>"
-      },
       {
         "id": "guide-ticket-order-trigger",
         "guideStepId": "ticket-order:trigger",
@@ -53575,13 +53463,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.transport-de-v5",
+    "_id": "community:explanation-assets.transport-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.transport",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Transportmittel",
@@ -53589,12 +53477,20 @@
     "description": "Erfahren Sie, wie Sie Transportressourcen hinzufügen, bearbeiten, teilen und zuweisen.",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Aktivitätsabschnitte",
+        "blurb": "",
+        "contentHtml": "<p>Wechsle zwischen den verfügbaren Listen. Die Zahlen beziehen sich jeweils auf die angezeigte Kategorie.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "Vermögenswerttyp",
         "blurb": "",
-        "contentHtml": "<p>Wechseln Sie zwischen Transport, Unterkunft, Versorgung und Tickets. Anhand der Anzahl können Sie sehen, was in den einzelnen Kategorien verfügbar ist, bevor Sie deren Liste öffnen.</p>"
+        "contentHtml": "<p>Wähle Transport, Unterkunft oder Ausrüstung. Die Zahl neben der Kategorie zeigt den jeweiligen Stand.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -53820,13 +53716,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-assets.transport-es-v5",
+    "_id": "community:explanation-assets.transport-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "assets.transport",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Activos de transporte",
@@ -53834,12 +53730,20 @@
     "description": "Aprenda a agregar, editar, compartir y asignar activos de transporte.",
     "sections": [
       {
+        "id": "guide-primary-trigger",
+        "guideStepId": "primary:trigger",
+        "icon": "help_outline",
+        "title": "Secciones de actividad",
+        "blurb": "",
+        "contentHtml": "<p>Cambia entre las listas disponibles. Los indicadores muestran el recuento de cada lista.</p>"
+      },
+      {
         "id": "guide-asset-filter-trigger",
         "guideStepId": "asset-filter:trigger",
         "icon": "help_outline",
         "title": "tipo de activo",
         "blurb": "",
-        "contentHtml": "<p>Cambiar entre transporte, alojamiento, suministros y billetes. El recuento te ayuda a ver lo que está disponible en cada categoría antes de abrir su lista.</p>"
+        "contentHtml": "<p>Elige transporte, alojamiento o suministros. Cada categoría muestra su propio contador.</p>"
       },
       {
         "id": "guide-asset-pending-only",
@@ -58905,13 +58809,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-events-de-v5",
+    "_id": "community:explanation-events-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "events",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Ereignisse",
@@ -58924,7 +58828,7 @@
         "icon": "help_outline",
         "title": "Aktivitätsabschnitte",
         "blurb": "",
-        "contentHtml": "<p>Wechseln Sie zwischen Bewertungen, Gesprächen und Ereignissen. Die Abzeichen zeigen übereinstimmende Elemente an, und wenn Sie einen Abschnitt auswählen, ändert sich die Liste unten.</p>"
+        "contentHtml": "<p>Wechsle zwischen den verfügbaren Listen. Die Zahlen beziehen sich jeweils auf die angezeigte Kategorie.</p>"
       },
       {
         "id": "guide-event-scope-trigger",
@@ -59278,13 +59182,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-events-es-v5",
+    "_id": "community:explanation-events-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "events",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Eventos",
@@ -59297,7 +59201,7 @@
         "icon": "help_outline",
         "title": "Secciones de actividad",
         "blurb": "",
-        "contentHtml": "<p>alternar entre calificaciones, conversaciones y eventos. Las insignias muestran elementos coincidentes y al elegir una sección se cambia la lista a continuación.</p>"
+        "contentHtml": "<p>Cambia entre las listas disponibles. Los indicadores muestran el recuento de cada lista.</p>"
       },
       {
         "id": "guide-event-scope-trigger",

@@ -61,17 +61,18 @@ export class WorkHomeComponent implements OnDestroy {
     const kind = this.store.filters().kind ?? 'both';
     return [{ id: 'kind', guideId: 'work-kind', label: `campaign.kind.${kind}`, ...CAMPAIGN_KIND_STYLE[kind], kind: 'select-trigger', layout: 'pill',
       items: CAMPAIGN_KINDS.map(id => ({ id, label: `campaign.kind.${id}`, ...CAMPAIGN_KIND_STYLE[id], surface:'tinted', kind: 'radio', checked: id === kind, active: id === kind, showCheck: true })) },
-      {id:'category',label:this.store.filters().category?`campaign.category.${this.store.filters().category}`:'groups.category.all',
+      {id:'category',compactOnMobile:true,label:this.store.filters().category?`campaign.category.${this.store.filters().category}`:'groups.category.all',
         ...(this.store.filters().category?CAMPAIGN_CATEGORY_STYLE[this.store.filters().category!]:{icon:'category',palette:'teal' as const}),kind:'select-trigger',layout:'pill',
         items:([{id:'all',label:'groups.category.all',icon:'category',palette:'teal' as const},
           ...CAMPAIGN_CATEGORIES.map(id=>({id,label:`campaign.category.${id}`,...CAMPAIGN_CATEGORY_STYLE[id]}))]).map(item=>({...item,kind:'radio',surface:'tinted',
             checked:item.id===(this.store.filters().category??'all'),active:item.id===(this.store.filters().category??'all')}))},
-      { id: 'rates', label: 'ratings', icon: 'history', palette: 'gold', layout: 'pill', counterTone: 'alert', kind: 'action', compactOnMobile: true,
-        counter: this.profile.activeUserProfile()?.activities?.game ?? 0 }];
+      { ...this.activities.homeRatingsItem(), compactOnMobile: true },
+      { ...this.activities.homeChatItem(), compactOnMobile: true }];
   });
   protected headerAction(event: AppMenuItemSelectEvent): void {
     if (CAMPAIGN_KINDS.includes(event.id as CampaignKind)) this.store.filters.update(filters => ({ ...filters, kind: event.id as CampaignKind }));
     if(event.id==='all'||CAMPAIGN_CATEGORIES.includes(event.id as CampaignCategory))this.store.filters.update(filters=>({...filters,category:event.id==='all'?null:event.id as CampaignCategory}));
+    if (event.id === 'home-chat') this.activities.openActivities('chats');
     if (event.id === 'rates') {
       this.campaigns.activityCampaign.set(null);
       this.activities.openActivities('rates', undefined, 'individual-given', false);

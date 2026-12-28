@@ -36,10 +36,10 @@ describe('confirmed logout revokes the server session once', () => {
   });
 
   it('retains the session and reports a rejected server action', async () => {
-    logoutUser.mockResolvedValue({ submitted: false, message: 'Try again' });
+    logoutUser.mockResolvedValue({ submitted: false, message: 'Http failure response for https://example.test/api/auth/me/logout: 502' });
     menu.openLogoutConfirm();
     await confirm();
-    expect(openInfo).toHaveBeenCalledWith('Try again', expect.any(Object));
+    expect(openInfo).toHaveBeenCalledWith('account.logout.error', expect.any(Object));
     expect(logout).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
   });

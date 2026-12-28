@@ -1,9 +1,11 @@
+import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import { MOBILE_VIEWPORT_QUERY } from '@fssrepository/myscoutee-components/foundation';
 import { GUIDE_CONTEXT } from '@fssrepository/myscoutee-components';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { finishLandingDebug, markLandingDebug } from '@fssrepository/myscoutee-base/app/shared/core/common/landing-debug';
-import { baseGroupId, groupType, type GroupType } from '../../../shared/core/contracts/groups/group-type';
+import { landingMode } from '../../landing-route';
+import { baseGroupId, type GroupType } from '../../../shared/core/contracts/groups/group-type';
 import { backendUnavailable, frontendUnavailable } from '@fssrepository/myscoutee-base/app/shared/core/common/backend-connectivity';
 import { demoFailoverEnabled } from '@fssrepository/myscoutee-base/app/shared/core/common/demo-failover';
 import { environment } from '../../../../environments/environment';
@@ -47,7 +49,7 @@ import {
   Router
 } from '@angular/router';
 import {
-  Subscription
+  combineLatest, Subscription
 } from 'rxjs';
 
 import {
@@ -211,6 +213,22 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   protected entryPrivacySaveMessage = '';
   protected entryPrivacySaveError = '';
   protected landingArticlesLoading = true;
+  protected articleSlug = '';
+  protected landingSection = '';
+
+  protected selectArticle(slug: string): void {
+    const path = ['/', this.i18n.currentLanguage(), this.landingContent.mode()];
+    if (slug) path.push('articles', slug);
+    void this.router.navigate(path, { queryParamsHandling: 'preserve', replaceUrl: !!this.articleSlug });
+  }
+
+  protected selectSection(fragment: string): void {
+    void this.router.navigate([], { relativeTo: this.route, fragment, replaceUrl: !fragment, queryParamsHandling: 'preserve' });
+  }
+
+  protected selectLandingMode(mode: GroupType): void {
+    void this.router.navigate(['/', this.i18n.currentLanguage(), mode], { queryParamsHandling: 'merge', queryParams: { mode: null } });
+  }
   protected landingContentError = '';
   protected landingIdeaCards: InfoCardData[] = [];
   protected landingIdeaCount = 0;
@@ -285,6 +303,12 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       }));
       onCleanup(() => ref.destroy());
     });
+    this.landingContent.mode.set(this.routeMode());
+    effect(() => {
+      const current = this.landingContent.mode();
+      const resolved = this.workspace.resolveType(current);
+      if (current !== resolved) this.changeLandingMode(resolved);
+    });
     this.initializeEntryFlow();
     effect(() => {
       if (!this.appSetupStore.privacyRequested()) return;
@@ -293,6 +317,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     });
   }
 
+  private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly affiliateReferral = inject(AffiliateReferralService);
 
   private async loadUsersService(): Promise<WorkspaceUsersService> {
@@ -301,19 +326,28 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     return this.usersService ??= this.injector.get(WorkspaceUsersService);
   }
 
+  private routeMode(): GroupType {
+    const { paramMap, queryParamMap } = this.route.snapshot;
+    return this.workspace.resolveType(landingMode(this.router, paramMap.get('mode'), queryParamMap));
+  }
+
   ngOnInit(): void {
     this.landingGuide.beginVisit();
     this.syncMobileView();
-    this.queryParamSubscription = this.route.queryParamMap.subscribe(queryParams => {
+    let language = this.i18n.currentLanguage();
+    let lastQuery: typeof this.route.snapshot.queryParamMap | undefined;
+    this.queryParamSubscription = combineLatest([this.route.paramMap, this.route.queryParamMap, this.route.fragment]).subscribe(() => {
+      this.articleSlug = this.route.snapshot.paramMap.get('slug') ?? '';
+      this.landingSection = this.route.snapshot.fragment ?? '';
+      this.changeDetectorRef.markForCheck();
+      const queryParams = this.route.snapshot.queryParamMap;
+      const nextLanguage = this.i18n.currentLanguage();
+      this.changeLandingMode(this.routeMode(), language !== nextLanguage);
+      language = nextLanguage;
+      if (queryParams === lastQuery) return;
+      lastQuery = queryParams;
       this.affiliateReferral.capture(queryParams.get('affiliate'));
       const redirect = queryParams.get('redirect');
-      const redirectParams = redirect?.startsWith('/') && !redirect.startsWith('//')
-        ? this.router.parseUrl(redirect).queryParams : {};
-      // An invite keeps its context inside the existing authentication redirect.
-      // The hint only selects public landing content; claiming the token owns
-      // authorization and group membership after login.
-      const sharedMode = redirectParams['partnerInvite'] ? redirectParams['mode'] : queryParams.get('mode');
-      this.changeLandingMode(groupType(sharedMode));
       if (redirect?.startsWith('/') && !redirect.startsWith('//')) {
         this.affiliateReferral.capture(this.router.parseUrl(redirect).queryParams['affiliate'] ?? null);
       }
@@ -1382,8 +1416,8 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
   }
 
-  protected changeLandingMode(mode: GroupType): void {
-    if (mode === this.landingContent.mode()) return;
+  protected changeLandingMode(mode: GroupType, languageChanged = false): void {
+    if (!languageChanged && mode === this.landingContent.mode()) return;
     this.landingContent.mode.set(mode);
     this.landingContentRequestToken++;
     this.entryContentLoadPromise = null;

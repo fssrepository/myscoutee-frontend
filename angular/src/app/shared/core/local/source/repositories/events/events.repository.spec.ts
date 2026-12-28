@@ -8,6 +8,7 @@ import type { UserDto } from '../../../../contracts/accounts/workspace-user.inte
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
+import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
 import { EVENTS_TABLE_NAME } from '../../entity/events/event.entity';
 
 import { LocalFollowingService } from '../../services/accounts/following.service';
@@ -26,6 +27,25 @@ describe('LocalEventsRepository event membership pages', () => {
 
   afterEach(() => {
     TestBed.resetTestingModule();
+  });
+
+  it.each([true, false])('stores and resolves a separate invitation request on membership change (accept=%s)', accept => {
+    seedUsers([user('owner-1', 'Owner'), user('viewer-1', 'Guest')]);
+    seedEvents([eventRecord()]);
+    repository.requestJoin('viewer-1', 'event-1', null, false);
+    memoryDb.write(state => {
+      const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
+      const id = table.idsByOwnerKey['event:event-1'][0];
+      const invitation = { ...table.byId[id], pendingSource: 'admin' as const, requestKind: 'invite' as const, invitedByUserId: 'owner-1' };
+      return { ...state, [ACTIVITY_MEMBERS_TABLE_NAME]: { ...table, byId: { ...table.byId, [id]: invitation } } };
+    });
+    const requests = () => Object.values(memoryDb.read()[CONTACTS_TABLE_NAME].chatAccessById ?? {}).filter(r => r.eventId === 'event-1');
+    repository.synchronizeEventMemberProjection('event-1');
+    repository.synchronizeEventMemberProjection('event-1');
+    expect(requests()).toMatchObject([{ rightUserId: 'viewer-1', requestedBy: 'owner-1', message: 'Waitlist Test Event', status: 'pending', version: 1 }]);
+    if (accept) repository.requestJoin('viewer-1', 'event-1', null, true);
+    else repository.leaveEvent('viewer-1', 'event-1', { removeMembershipOnly: true });
+    expect(requests()).toMatchObject([{ status: accept ? 'approved' : 'rejected', version: 2 }]);
   });
 
   it('returns only the tournament room actually left with the parent event', () => {

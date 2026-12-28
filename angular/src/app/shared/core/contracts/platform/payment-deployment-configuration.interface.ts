@@ -4,6 +4,7 @@ import {
 
 export interface PaymentDeploymentConfigurationDto extends DeploymentConfigurationDto {
   paymentProviderId: string | null;
+  enabledWorkspaceTypes?: readonly string[];
   interfaceModeSwitchEnabled?: boolean;
 }
 

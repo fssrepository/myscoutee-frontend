@@ -1,6 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 
-import type { EventCheckoutBasket, EventCheckoutSelection } from '../../../../core/contracts/common/activity.interface';
+import type { EventCheckoutBasket, EventCheckoutSelection, EventInvitationContextDTO } from '../../../../core/contracts/common/activity.interface';
 import type { ActivityEventRecord } from '../../../../core/contracts/common/activity.interface';
 import type { ActivityPendingReason } from '../../../../core/common/workspace-constants';
 import type { SavedPaymentMethodDto } from '../../../../core/contracts/payments/payment-method.interface';
@@ -21,6 +21,7 @@ export interface EventCheckoutDialogConfig {
   allowBackdropClose?: boolean;
   allowEscapeClose?: boolean;
   readOnlySummary?: boolean;
+  invitationContext?: EventInvitationContextDTO;
   preloadedCheckoutBasket?: EventCheckoutBasket | null;
   paymentMethod?: SavedPaymentMethodDto | null;
   paymentProvider?: string | null;
@@ -47,6 +48,7 @@ export interface EventCheckoutDialogState {
   allowBackdropClose: boolean;
   allowEscapeClose: boolean;
   readOnlySummary: boolean;
+  invitationContext?: EventInvitationContextDTO;
   hasPreloadedCheckoutBasket: boolean;
   preloadedCheckoutBasket: EventCheckoutBasket | null;
   paymentMethod: SavedPaymentMethodDto | null;
@@ -115,6 +117,7 @@ export class EventCheckoutDialogStore {
       allowBackdropClose: config.allowBackdropClose !== false,
       allowEscapeClose: config.allowEscapeClose !== false,
       readOnlySummary: config.readOnlySummary === true,
+      invitationContext: config.invitationContext,
       hasPreloadedCheckoutBasket: Object.prototype.hasOwnProperty.call(config, 'preloadedCheckoutBasket'),
       preloadedCheckoutBasket: config.preloadedCheckoutBasket ?? null,
       paymentMethod: config.paymentMethod ? { ...config.paymentMethod } : null,

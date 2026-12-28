@@ -35,9 +35,11 @@ describe('startup authentication routing', () => {
   const peekCachedUserById = vi.fn();
   const loadUserById = vi.fn();
   const ensureLanguageLoaded = vi.fn();
+  const useLandingLanguage = vi.fn();
 
   beforeEach(() => {
     storedSession = firebaseSession;
+    useLandingLanguage.mockReset().mockResolvedValue(undefined);
     ensureLanguageLoaded.mockReset().mockResolvedValue(undefined);
     ensureSession.mockReset().mockImplementation(async () => storedSession);
     peekCachedUserById.mockReset().mockReturnValue(null);
@@ -46,7 +48,7 @@ describe('startup authentication routing', () => {
     });
     TestBed.configureTestingModule({ providers: [
       provideRouter(guardRoutes(routes)),
-      { provide: I18nService, useValue: { ensureLanguageLoaded } },
+      { provide: I18nService, useValue: { ensureLanguageLoaded, useLandingLanguage } },
       { provide: SessionService, useValue: {
         currentSession: () => storedSession, ensureSession
       } },
@@ -57,6 +59,35 @@ describe('startup authentication routing', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('routes all public languages, workspaces and article slugs to the existing entry page', async () => {
+    storedSession = null;
+    const harness = await RouterTestingHarness.create();
+    const router = TestBed.inject(Router);
+    const entry = routes.find(route => route.path === 'entry')!;
+    expect(routes.find(route => route.matcher)?.loadComponent).toBe(entry.loadComponent);
+    for (const lang of ['en', 'hu', 'de', 'es']) {
+      for (const mode of ['dating', 'work', 'community']) {
+        for (const suffix of ['', '/articles/first-post']) {
+          const url = `/${lang}/${mode}${suffix}`;
+          await harness.navigateByUrl(url);
+          expect(router.url).toBe(url);
+          expect(router.routerState.snapshot.root.firstChild?.params).toEqual(
+            suffix ? { lang, mode, slug: 'first-post' } : { lang, mode });
+          expect(useLandingLanguage).toHaveBeenLastCalledWith(lang);
+        }
+      }
+    }
+    expect(ensureSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['/xx/work', '/en/admin', '/de/work/articles', '/hu/work/other/post'])(
+    'keeps the existing fallback for %s', async url => {
+      storedSession = null;
+      await RouterTestingHarness.create(url);
+      expect(TestBed.inject(Router).url).toBe('/');
+      expect(useLandingLanguage).not.toHaveBeenCalled();
+    });
 
   it('loads localized guides for a restored local session entering Game directly', async () => {
     storedSession = { kind: 'demo', userId: 'demo-member', sessionId: 'demo-session' };

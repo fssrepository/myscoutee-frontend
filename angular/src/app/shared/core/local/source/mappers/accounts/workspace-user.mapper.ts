@@ -80,6 +80,7 @@ export class WorkspaceUsersMapper {
         : undefined,
       impressions: user.impressions
         ? {
+          score: user.impressions.score,
           host: user.impressions.host
             ? {
               ...user.impressions.host,

@@ -68,7 +68,7 @@
         <mat-icon>block</mat-icon>
         <h2>{{ 'profile.blocked.title' | i18n: 'Your account is blocked' }}</h2>
         <p>{{ 'profile.blocked.activity.description' | i18n: 'Your profile is still visible to you, but rating, matching, profile editing, assets, events, and invitations are paused.' }}</p>
-        <p>{{ 'profile.blocked.support.description' | i18n: 'Open Chats from the menu to contact MyScoutee support. They can review the block and tell you what information is needed.' }}</p>
+        <p>{{ 'profile.blocked.support.description' | i18n: 'Use App support above to contact MyScoutee. The team can review the block and tell you what information is needed.' }}</p>
       </div>
     } @else if (isGameVisibilityPaused) {
       <div class="game-blocked-panel game-visibility-panel">
@@ -141,6 +141,7 @@
 @if (!isAccountReactivationPending && localPopup === 'game' && !isGameVisibilityPaused) {
   <app-popup [model]="gamePopup()" [zIndex]="10020">
     <div class="game-settings">
+      <p class="game-hint">{{ 'game.settings.intro' | i18n }}</p>
       <fieldset>
         <legend>{{ 'game.settings.weekly' | i18n }}</legend>
         @for (choice of gameChoices(); track choice.id) {

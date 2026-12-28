@@ -4,6 +4,7 @@
   "logoUrl": "assets/logo/heart.webp",
   "logoCharacterIndex": 0,
   "revision": 0,
+  "enabledWorkspaceTypes": ["dating", "work", "community"],
   "paymentProviderId": "stripe",
   "firebaseMessagingConfigured": false,
   "privacyContact": {

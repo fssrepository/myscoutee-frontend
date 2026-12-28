@@ -202,7 +202,7 @@ export class EventCheckoutPopupComponent {
       : null;
     if (!dialog.readOnlySummary) {
       try {
-        const context = await this.eventsService.loadInvitationContext(dialog.userId, dialog.record.id);
+        const context = dialog.invitationContext ?? await this.eventsService.loadInvitationContext(dialog.userId, dialog.record.id);
         if (this.dialogStore.dialog()?.id !== dialogId || loadSequence !== this.checkoutReviewLoadSequence) {
           return;
         }
@@ -918,7 +918,7 @@ export class EventCheckoutPopupComponent {
 
   private buildBasketItemsFromCurrentSelection(): ActivityContracts.EventCheckoutBasketItem[] {
     const dialog = this.dialog();
-    if (!dialog) {
+    if (!dialog || dialog.loading) {
       return [];
     }
     const slot = this.selectedSlot();

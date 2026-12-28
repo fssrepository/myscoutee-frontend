@@ -42,7 +42,7 @@ export class LocalIdeaPostsService {
         await this.ideaPostsRepository.whenReady();
         const language = this.requestContentLang(lang);
         let page = this.ideaPostsRepository.queryPublishedPostPage(language, query);
-        if (page.total === 0 && language !== 'en') {
+        if (!query.contentKey && page.total === 0 && language !== 'en') {
           page = this.ideaPostsRepository.queryPublishedPostPage('en', query);
         }
         return LocalIdeaPostsMapper.toDtoPage(page);

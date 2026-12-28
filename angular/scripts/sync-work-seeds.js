@@ -55,7 +55,7 @@ function flush() {
       const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
       const order = new Map(previous.map((row,index) => [row._id,index]));
       const family = row => JSON.stringify([row.baseGroupId, row.documentType, row.lang, row.contextKey]);
-      const groupOrder = new Map(previous.filter(row => row.baseGroupId).map(row => [family(row), order.get(row._id)]));
+      const groupOrder = new Map(previous.filter(row => row.baseGroupId && row.active).map(row => [family(row), order.get(row._id)]));
       const position = row => order.get(row._id) ?? (row.baseGroupId ? groupOrder.get(family(row)) : undefined) ?? Infinity;
       value.sort((a,b) => position(a) - position(b) || a._id.localeCompare(b._id));
     }
@@ -499,6 +499,40 @@ for (const file of targets) {
     row.updatedDate = policy.updatedAtIso;
   }
   write(file, rows);
+}
+// Match the owner counters written by RefreshAssetCounters and feedback submissions.
+if (process.argv.includes('--menu-counters-only')) staged.clear();
+if (!locationsOnly && !contentOnly && !articlesOnly && !process.argv.includes('--policies-only')) for (const database of ['demo_db', 'e2e_db']) {
+  const dir = path.join(mongo, database);
+  const file = path.join(dir, 'users.json');
+  const users = read(file);
+  const keys = { Transport: 'cars', Accommodation: 'accommodation', Supplies: 'supplies' };
+  const owners = new Map();
+  for (const asset of read(path.join(dir, 'assets.json'))) {
+    const key = keys[asset.type];
+    if (!key || ['UR', 'B', 'D', 'I', 'T'].includes(asset.status)) continue;
+    const counts = owners.get(asset.ownerUserId) ?? {};
+    counts[key] = (counts[key] ?? 0) + 1;
+    const pending = (asset.requests ?? []).filter(r => r.status === 'pending' && r.requestKind !== 'manual').length;
+    counts[key + 'Pending'] = (counts[key + 'Pending'] ?? 0) + pending;
+    owners.set(asset.ownerUserId, counts);
+  }
+  for (const user of users) {
+    if (user.accountUserId || !user.activities) continue;
+    const a = user.activities;
+    const counts = owners.get(user.userId);
+    if (counts || a.asset) {
+      a.asset ??= {};
+      for (const key of Object.values(keys)) {
+        a[key] = a.asset[key] = counts?.[key] ?? 0;
+        a.asset[key + 'Pending'] = counts?.[key + 'Pending'] ?? 0;
+      }
+    }
+    if (a.feedbackCounts) {
+      a.feedback = (a.feedbackCounts.pending ?? 0) + (a.feedbackCounts.ownEvents ?? 0) + (user.menuCounters?.feedback ?? 0);
+    }
+  }
+  write(file, users);
 }
 flush();
 if (stale) process.exitCode = 1;

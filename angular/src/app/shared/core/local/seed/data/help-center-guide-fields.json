@@ -29,263 +29,270 @@
       "order": 3
     },
     {
+      "id": "primary:assets",
+      "screenKey": "activities.rates",
+      "group": "menus",
+      "i18nKey": "guide.navigation.menu.assets",
+      "order": 4
+    },
+    {
       "id": "rate:trigger",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.trigger",
-      "order": 4
+      "order": 5
     },
     {
       "id": "rate-social",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.social",
-      "order": 5
+      "order": 6
     },
     {
       "id": "rate:individual-given",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.individual.given",
-      "order": 6
+      "order": 7
     },
     {
       "id": "rate:individual-received",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.individual.received",
-      "order": 7
+      "order": 8
     },
     {
       "id": "rate:individual-mutual",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.individual.mutual",
-      "order": 8
+      "order": 9
     },
     {
       "id": "rate:individual-met",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.individual.met",
-      "order": 9
+      "order": 10
     },
     {
       "id": "rate:pair-given",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.pair.given",
-      "order": 10
+      "order": 11
     },
     {
       "id": "rate:pair-received",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rate.pair.received",
-      "order": 11
+      "order": 12
     },
     {
       "id": "secondary:trigger",
       "screenKey": "activities.rates",
       "group": "order",
       "i18nKey": "guide.activities.rates.secondary.trigger",
-      "order": 12
+      "order": 13
     },
     {
       "id": "secondary:recent",
       "screenKey": "activities.rates",
       "group": "order",
       "i18nKey": "guide.activities.rates.secondary.recent",
-      "order": 13
+      "order": 14
     },
     {
       "id": "secondary:relevant",
       "screenKey": "activities.rates",
       "group": "order",
       "i18nKey": "guide.activities.rates.secondary.relevant",
-      "order": 14
+      "order": 15
     },
     {
       "id": "secondary:past",
       "screenKey": "activities.rates",
       "group": "order",
       "i18nKey": "guide.activities.rates.secondary.past",
-      "order": 15
+      "order": 16
     },
     {
       "id": "view:trigger",
       "screenKey": "activities.rates",
       "group": "view",
       "i18nKey": "guide.activities.rates.view.trigger",
-      "order": 16
+      "order": 17
     },
     {
       "id": "view:month",
       "screenKey": "activities.rates",
       "group": "view",
       "i18nKey": "guide.activities.rates.view.month",
-      "order": 17
+      "order": 18
     },
     {
       "id": "view:week",
       "screenKey": "activities.rates",
       "group": "view",
       "i18nKey": "guide.activities.rates.view.week",
-      "order": 18
+      "order": 19
     },
     {
       "id": "view:day",
       "screenKey": "activities.rates",
       "group": "view",
       "i18nKey": "guide.activities.rates.view.day",
-      "order": 19
+      "order": 20
     },
     {
       "id": "view:distance",
       "screenKey": "activities.rates",
       "group": "view",
       "i18nKey": "guide.activities.rates.view.distance",
-      "order": 20
+      "order": 21
     },
     {
       "id": "fullscreen",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.fullscreen",
-      "order": 21
+      "order": 22
     },
     {
       "id": "score",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.score",
-      "order": 22
+      "order": 23
     },
     {
       "id": "pagination-prev",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.pagination.prev",
-      "order": 23
+      "order": 24
     },
     {
       "id": "pagination-next",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.pagination.next",
-      "order": 24
+      "order": 25
     },
     {
       "id": "pair-resize",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.pair.resize",
-      "order": 25
+      "order": 26
     },
     {
       "id": "related-profile",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.related.profile",
-      "order": 26
+      "order": 27
     },
     {
       "id": "image-switch",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.image.switch",
-      "order": 27
+      "order": 28
     },
     {
       "id": "profile",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.profile",
-      "order": 28
+      "order": 29
     },
     {
       "id": "rating-input",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rating-input",
-      "order": 29
+      "order": 30
     },
     {
       "id": "rating-details",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rating-details",
-      "order": 30
+      "order": 31
     },
     {
       "id": "rating-save",
       "screenKey": "activities.rates",
       "group": "ratings",
       "i18nKey": "guide.activities.rates.rating-save",
-      "order": 31
+      "order": 32
     },
     {
       "id": "card-badge-start",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.card-badge-start",
-      "order": 32
+      "order": 33
     },
     {
       "id": "card-badge-end",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.card-badge-end",
-      "order": 33
+      "order": 34
     },
     {
       "id": "card-actions",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.activities.rates.card-actions",
-      "order": 34
+      "order": 35
     },
     {
       "id": "close",
       "screenKey": "activities.rates",
       "group": "popup",
       "i18nKey": "guide.activities.rates.close",
-      "order": 35
+      "order": 36
     },
     {
       "id": "pair-score-received",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.common.pair-score-received",
-      "order": 36
+      "order": 37
     },
     {
       "id": "pair-images",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.common.pair-images",
-      "order": 37
+      "order": 38
     },
     {
       "id": "pair-profiles",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.common.pair-profiles",
-      "order": 38
+      "order": 39
     },
     {
       "id": "pair-score-summary",
       "screenKey": "activities.rates",
       "group": "card",
       "i18nKey": "guide.common.pair-score-summary",
-      "order": 39
+      "order": 40
     },
     {
       "id": "setup-launcher",
       "screenKey": "activities.rates",
       "group": "menus",
       "i18nKey": "guide.app.setup.launcher",
-      "order": 40
+      "order": 41
     }
   ],
   "home.game": [
@@ -1275,794 +1282,808 @@
   ],
   "assets.transport": [
     {
+      "id": "primary:trigger",
+      "screenKey": "assets.transport",
+      "group": "menus",
+      "i18nKey": "guide.events.primary.trigger",
+      "order": 0
+    },
+    {
       "id": "asset-filter:trigger",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.assets.transport.asset.filter.trigger",
-      "order": 0
+      "order": 1
     },
     {
       "id": "asset-pending-only",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.assets.transport.asset.pending",
-      "order": 1
+      "order": 2
     },
     {
       "id": "asset-list",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.assets.transport.asset.list",
-      "order": 2
+      "order": 3
     },
     {
       "id": "card-badge-start",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-start",
-      "order": 3
+      "order": 4
     },
     {
       "id": "card-badge-end",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-end",
-      "order": 4
+      "order": 5
     },
     {
       "id": "card-actions",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.assets.card-actions",
-      "order": 5
+      "order": 6
     },
     {
       "id": "card-actions:editAsset",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.editAsset",
-      "order": 6
+      "order": 7
     },
     {
       "id": "card-actions:viewAsset",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.viewAsset",
-      "order": 7
+      "order": 8
     },
     {
       "id": "card-actions:borrowAsset",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.borrowAsset",
-      "order": 8
+      "order": 9
     },
     {
       "id": "card-actions:assetAvailability",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.assetAvailability",
-      "order": 9
+      "order": 10
     },
     {
       "id": "card-actions:capacity",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.capacity",
-      "order": 10
+      "order": 11
     },
     {
       "id": "card-actions:route",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.route",
-      "order": 11
+      "order": 12
     },
     {
       "id": "card-actions:contactOwner",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.contactOwner",
-      "order": 12
+      "order": 13
     },
     {
       "id": "card-actions:shareAsset",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.shareAsset",
-      "order": 13
+      "order": 14
     },
     {
       "id": "card-actions:reportOwner",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.reportOwner",
-      "order": 14
+      "order": 15
     },
     {
       "id": "card-actions:publish",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.publish",
-      "order": 15
+      "order": 16
     },
     {
       "id": "card-actions:unpublish",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.unpublish",
-      "order": 16
+      "order": 17
     },
     {
       "id": "card-actions:delete",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.card.action.delete",
-      "order": 17
+      "order": 18
     },
     {
       "id": "pagination-prev",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.common.pagination.prev",
-      "order": 18
+      "order": 19
     },
     {
       "id": "pagination-next",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.common.pagination.next",
-      "order": 19
+      "order": 20
     },
     {
       "id": "close",
       "screenKey": "assets.transport",
       "group": "popup",
       "i18nKey": "guide.common.close",
-      "order": 20
+      "order": 21
     },
     {
       "id": "card-actions:edit",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.assets.transport.card-actions.edit",
-      "order": 21
+      "order": 22
     },
     {
       "id": "card-pending-count",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.assets.transport.card-pending-count",
-      "order": 22
+      "order": 23
     },
     {
       "id": "card-status",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.assets.transport.card-status",
-      "order": 23
+      "order": 24
     },
     {
       "id": "card-actions:externalInfo",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.assets.transport.card-actions.externalInfo",
-      "order": 24
+      "order": 25
     },
     {
       "id": "card-actions:takeOver",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.assets.transport.card-actions.takeOver",
-      "order": 25
+      "order": 26
     },
     {
       "id": "card-static-state",
       "screenKey": "assets.transport",
       "group": "card",
       "i18nKey": "guide.assets.transport.card-static-state",
-      "order": 26
+      "order": 27
     },
     {
       "id": "setup-launcher",
       "screenKey": "assets.transport",
       "group": "menus",
       "i18nKey": "guide.app.setup.launcher",
-      "order": 27
+      "order": 28
     }
   ],
   "assets.accommodation": [
+    {
+      "id": "primary:trigger",
+      "screenKey": "assets.accommodation",
+      "group": "menus",
+      "i18nKey": "guide.events.primary.trigger",
+      "order": 0
+    },
     {
       "id": "asset-filter:trigger",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.assets.accommodation.asset.filter.trigger",
-      "order": 0
+      "order": 1
     },
     {
       "id": "asset-pending-only",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.assets.accommodation.asset.pending",
-      "order": 1
+      "order": 2
     },
     {
       "id": "asset-list",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.assets.accommodation.asset.list",
-      "order": 2
+      "order": 3
     },
     {
       "id": "card-badge-start",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-start",
-      "order": 3
+      "order": 4
     },
     {
       "id": "card-badge-end",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-end",
-      "order": 4
+      "order": 5
     },
     {
       "id": "card-actions",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.assets.card-actions",
-      "order": 5
+      "order": 6
     },
     {
       "id": "card-actions:editAsset",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.editAsset",
-      "order": 6
+      "order": 7
     },
     {
       "id": "card-actions:viewAsset",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.viewAsset",
-      "order": 7
+      "order": 8
     },
     {
       "id": "card-actions:borrowAsset",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.borrowAsset",
-      "order": 8
+      "order": 9
     },
     {
       "id": "card-actions:assetAvailability",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.assetAvailability",
-      "order": 9
+      "order": 10
     },
     {
       "id": "card-actions:capacity",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.capacity",
-      "order": 10
+      "order": 11
     },
     {
       "id": "card-actions:route",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.route",
-      "order": 11
+      "order": 12
     },
     {
       "id": "card-actions:contactOwner",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.contactOwner",
-      "order": 12
+      "order": 13
     },
     {
       "id": "card-actions:shareAsset",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.shareAsset",
-      "order": 13
+      "order": 14
     },
     {
       "id": "card-actions:reportOwner",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.reportOwner",
-      "order": 14
+      "order": 15
     },
     {
       "id": "card-actions:publish",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.publish",
-      "order": 15
+      "order": 16
     },
     {
       "id": "card-actions:unpublish",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.unpublish",
-      "order": 16
+      "order": 17
     },
     {
       "id": "card-actions:delete",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.card.action.delete",
-      "order": 17
+      "order": 18
     },
     {
       "id": "pagination-prev",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.common.pagination.prev",
-      "order": 18
+      "order": 19
     },
     {
       "id": "pagination-next",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.common.pagination.next",
-      "order": 19
+      "order": 20
     },
     {
       "id": "close",
       "screenKey": "assets.accommodation",
       "group": "popup",
       "i18nKey": "guide.common.close",
-      "order": 20
+      "order": 21
     },
     {
       "id": "card-actions:edit",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.assets.accommodation.card-actions.edit",
-      "order": 21
+      "order": 22
     },
     {
       "id": "card-pending-count",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.assets.accommodation.card-pending-count",
-      "order": 22
+      "order": 23
     },
     {
       "id": "card-status",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.assets.accommodation.card-status",
-      "order": 23
+      "order": 24
     },
     {
       "id": "card-actions:externalInfo",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.assets.accommodation.card-actions.externalInfo",
-      "order": 24
+      "order": 25
     },
     {
       "id": "card-actions:takeOver",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.assets.accommodation.card-actions.takeOver",
-      "order": 25
+      "order": 26
     },
     {
       "id": "card-static-state",
       "screenKey": "assets.accommodation",
       "group": "card",
       "i18nKey": "guide.assets.accommodation.card-static-state",
-      "order": 26
+      "order": 27
     },
     {
       "id": "setup-launcher",
       "screenKey": "assets.accommodation",
       "group": "menus",
       "i18nKey": "guide.app.setup.launcher",
-      "order": 27
+      "order": 28
     }
   ],
   "assets.supplies": [
+    {
+      "id": "primary:trigger",
+      "screenKey": "assets.supplies",
+      "group": "menus",
+      "i18nKey": "guide.events.primary.trigger",
+      "order": 0
+    },
     {
       "id": "asset-filter:trigger",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.assets.supplies.asset.filter.trigger",
-      "order": 0
+      "order": 1
     },
     {
       "id": "asset-pending-only",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.assets.supplies.asset.pending",
-      "order": 1
+      "order": 2
     },
     {
       "id": "asset-list",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.assets.supplies.asset.list",
-      "order": 2
+      "order": 3
     },
     {
       "id": "card-badge-start",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-start",
-      "order": 3
+      "order": 4
     },
     {
       "id": "card-badge-end",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-end",
-      "order": 4
+      "order": 5
     },
     {
       "id": "card-actions",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.assets.card-actions",
-      "order": 5
+      "order": 6
     },
     {
       "id": "card-actions:editAsset",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.editAsset",
-      "order": 6
+      "order": 7
     },
     {
       "id": "card-actions:viewAsset",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.viewAsset",
-      "order": 7
+      "order": 8
     },
     {
       "id": "card-actions:borrowAsset",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.borrowAsset",
-      "order": 8
+      "order": 9
     },
     {
       "id": "card-actions:assetAvailability",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.assetAvailability",
-      "order": 9
+      "order": 10
     },
     {
       "id": "card-actions:capacity",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.capacity",
-      "order": 10
+      "order": 11
     },
     {
       "id": "card-actions:route",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.route",
-      "order": 11
+      "order": 12
     },
     {
       "id": "card-actions:contactOwner",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.contactOwner",
-      "order": 12
+      "order": 13
     },
     {
       "id": "card-actions:shareAsset",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.shareAsset",
-      "order": 13
+      "order": 14
     },
     {
       "id": "card-actions:reportOwner",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.reportOwner",
-      "order": 14
+      "order": 15
     },
     {
       "id": "card-actions:publish",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.publish",
-      "order": 15
+      "order": 16
     },
     {
       "id": "card-actions:unpublish",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.unpublish",
-      "order": 16
+      "order": 17
     },
     {
       "id": "card-actions:delete",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.card.action.delete",
-      "order": 17
+      "order": 18
     },
     {
       "id": "pagination-prev",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.common.pagination.prev",
-      "order": 18
+      "order": 19
     },
     {
       "id": "pagination-next",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.common.pagination.next",
-      "order": 19
+      "order": 20
     },
     {
       "id": "close",
       "screenKey": "assets.supplies",
       "group": "popup",
       "i18nKey": "guide.common.close",
-      "order": 20
+      "order": 21
     },
     {
       "id": "card-actions:edit",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.assets.supplies.card-actions.edit",
-      "order": 21
+      "order": 22
     },
     {
       "id": "card-pending-count",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.assets.supplies.card-pending-count",
-      "order": 22
+      "order": 23
     },
     {
       "id": "card-status",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.assets.supplies.card-status",
-      "order": 23
+      "order": 24
     },
     {
       "id": "card-actions:externalInfo",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.assets.supplies.card-actions.externalInfo",
-      "order": 24
+      "order": 25
     },
     {
       "id": "card-actions:takeOver",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.assets.supplies.card-actions.takeOver",
-      "order": 25
+      "order": 26
     },
     {
       "id": "card-static-state",
       "screenKey": "assets.supplies",
       "group": "card",
       "i18nKey": "guide.assets.supplies.card-static-state",
-      "order": 26
+      "order": 27
     },
     {
       "id": "setup-launcher",
       "screenKey": "assets.supplies",
       "group": "menus",
       "i18nKey": "guide.app.setup.launcher",
-      "order": 27
+      "order": 28
     }
   ],
   "assets.tickets": [
-    {
-      "id": "asset-filter:trigger",
-      "screenKey": "assets.tickets",
-      "group": "menus",
-      "i18nKey": "guide.assets.tickets.asset.filter.trigger",
-      "order": 0
-    },
     {
       "id": "ticket-order:trigger",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.assets.tickets.ticket.order.trigger",
-      "order": 1
+      "order": 0
     },
     {
       "id": "ticket-list",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.assets.tickets.ticket.list",
-      "order": 2
+      "order": 1
     },
     {
       "id": "card-badge-start",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-start",
-      "order": 3
+      "order": 2
     },
     {
       "id": "card-badge-end",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.assets.card-badge-end",
-      "order": 4
+      "order": 3
     },
     {
       "id": "card-actions",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.assets.card-actions",
-      "order": 5
+      "order": 4
     },
     {
       "id": "card-actions:editAsset",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.editAsset",
-      "order": 6
+      "order": 5
     },
     {
       "id": "card-actions:viewAsset",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.viewAsset",
-      "order": 7
+      "order": 6
     },
     {
       "id": "card-actions:borrowAsset",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.borrowAsset",
-      "order": 8
+      "order": 7
     },
     {
       "id": "card-actions:assetAvailability",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.assetAvailability",
-      "order": 9
+      "order": 8
     },
     {
       "id": "card-actions:capacity",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.capacity",
-      "order": 10
+      "order": 9
     },
     {
       "id": "card-actions:route",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.route",
-      "order": 11
+      "order": 10
     },
     {
       "id": "card-actions:contactOwner",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.contactOwner",
-      "order": 12
+      "order": 11
     },
     {
       "id": "card-actions:shareAsset",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.shareAsset",
-      "order": 13
+      "order": 12
     },
     {
       "id": "card-actions:reportOwner",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.reportOwner",
-      "order": 14
+      "order": 13
     },
     {
       "id": "card-actions:publish",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.publish",
-      "order": 15
+      "order": 14
     },
     {
       "id": "card-actions:unpublish",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.unpublish",
-      "order": 16
+      "order": 15
     },
     {
       "id": "card-actions:delete",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.card.action.delete",
-      "order": 17
+      "order": 16
     },
     {
       "id": "pagination-prev",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.common.pagination.prev",
-      "order": 18
+      "order": 17
     },
     {
       "id": "pagination-next",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.common.pagination.next",
-      "order": 19
+      "order": 18
     },
     {
       "id": "close",
       "screenKey": "assets.tickets",
       "group": "popup",
       "i18nKey": "guide.common.close",
-      "order": 20
+      "order": 19
     },
     {
       "id": "card-actions:edit",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.assets.tickets.card-actions.edit",
-      "order": 21
+      "order": 20
     },
     {
       "id": "card-pending-count",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.assets.tickets.card-pending-count",
-      "order": 22
+      "order": 21
     },
     {
       "id": "card-status",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.assets.tickets.card-status",
-      "order": 23
+      "order": 22
     },
     {
       "id": "card-actions:externalInfo",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.assets.tickets.card-actions.externalInfo",
-      "order": 24
+      "order": 23
     },
     {
       "id": "card-actions:takeOver",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.assets.tickets.card-actions.takeOver",
-      "order": 25
+      "order": 24
     },
     {
       "id": "card-static-state",
       "screenKey": "assets.tickets",
       "group": "card",
       "i18nKey": "guide.assets.tickets.card-static-state",
-      "order": 26
+      "order": 25
     },
     {
       "id": "setup-launcher",
       "screenKey": "assets.tickets",
       "group": "menus",
       "i18nKey": "guide.app.setup.launcher",
-      "order": 27
+      "order": 26
     }
   ],
   "events": [
@@ -6240,186 +6261,144 @@
       "order": 8
     },
     {
-      "id": "navigation-feedback",
-      "screenKey": "navigation.menu",
-      "group": "fields",
-      "i18nKey": "guide.navigation.menu.feedback",
-      "order": 9
-    },
-    {
-      "id": "rates",
-      "screenKey": "navigation.menu",
-      "group": "fields",
-      "i18nKey": "guide.navigation.menu.rates",
-      "order": 10
-    },
-    {
-      "id": "chat",
-      "screenKey": "navigation.menu",
-      "group": "fields",
-      "i18nKey": "guide.navigation.menu.chat",
-      "order": 11
-    },
-    {
-      "id": "invitations",
-      "screenKey": "navigation.menu",
-      "group": "fields",
-      "i18nKey": "guide.navigation.menu.invitations",
-      "order": 12
-    },
-    {
       "id": "events",
       "screenKey": "navigation.menu",
       "group": "fields",
       "i18nKey": "guide.navigation.menu.events",
-      "order": 13
+      "order": 9
     },
     {
-      "id": "payment-history",
+      "id": "assets",
       "screenKey": "navigation.menu",
       "group": "fields",
-      "i18nKey": "guide.navigation.menu.payment-history",
-      "order": 14
-    },
-    {
-      "id": "transport",
-      "screenKey": "navigation.menu",
-      "group": "fields",
-      "i18nKey": "guide.navigation.menu.transport",
-      "order": 15
-    },
-    {
-      "id": "accommodation",
-      "screenKey": "navigation.menu",
-      "group": "fields",
-      "i18nKey": "guide.navigation.menu.accommodation",
-      "order": 16
-    },
-    {
-      "id": "supplies",
-      "screenKey": "navigation.menu",
-      "group": "fields",
-      "i18nKey": "guide.navigation.menu.supplies",
-      "order": 17
+      "i18nKey": "guide.navigation.menu.assets",
+      "order": 10
     },
     {
       "id": "tickets",
       "screenKey": "navigation.menu",
       "group": "fields",
       "i18nKey": "guide.navigation.menu.tickets",
-      "order": 18
+      "order": 11
     },
     {
-      "id": "contacts",
+      "id": "navigation-feedback",
       "screenKey": "navigation.menu",
       "group": "fields",
-      "i18nKey": "guide.navigation.menu.contacts",
-      "order": 19
+      "i18nKey": "guide.navigation.menu.feedback",
+      "order": 12
+    },
+    {
+      "id": "payment-history",
+      "screenKey": "navigation.menu",
+      "group": "fields",
+      "i18nKey": "guide.navigation.menu.payment-history",
+      "order": 13
     },
     {
       "id": "close",
       "screenKey": "navigation.menu",
       "group": "fields",
       "i18nKey": "guide.navigation.menu.close",
-      "order": 20
+      "order": 14
     },
     {
       "id": "settings:permissions",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.permissions",
-      "order": 21
+      "order": 15
     },
     {
       "id": "settings:share",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.share",
-      "order": 22
+      "order": 16
     },
     {
       "id": "settings:help",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.help",
-      "order": 23
+      "order": 17
     },
     {
       "id": "settings:feedback",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.feedback",
-      "order": 24
+      "order": 18
     },
     {
       "id": "settings:report-bugs",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.report-bugs",
-      "order": 25
+      "order": 19
     },
     {
       "id": "settings:privacy",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.privacy",
-      "order": 26
+      "order": 20
     },
     {
       "id": "settings:terms",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.terms",
-      "order": 27
+      "order": 21
     },
     {
       "id": "settings:delete-account",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.delete-account",
-      "order": 28
+      "order": 22
     },
     {
       "id": "settings:logout",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.navigation.menu.settings.logout",
-      "order": 29
+      "order": 23
     },
     {
       "id": "campaigns",
       "screenKey": "navigation.menu",
       "group": "overview",
       "i18nKey": "guide.navigation.menu.campaigns",
-      "order": 30
+      "order": 24
     },
     {
       "id": "cases",
       "screenKey": "navigation.menu",
       "group": "overview",
       "i18nKey": "guide.navigation.menu.cases",
-      "order": 31
+      "order": 25
     },
     {
       "id": "services",
       "screenKey": "navigation.menu",
       "group": "overview",
       "i18nKey": "guide.navigation.menu.services",
-      "order": 32
+      "order": 26
     },
     {
       "id": "votes",
       "screenKey": "navigation.menu",
       "group": "fields",
       "i18nKey": "guide.navigation.menu.votes",
-      "order": 10.1
+      "order": 27
     },
     {
       "id": "setup-launcher",
       "screenKey": "navigation.menu",
       "group": "menus",
       "i18nKey": "guide.app.setup.launcher",
-      "order": 33
+      "order": 28
     }
   ],
   "members": [

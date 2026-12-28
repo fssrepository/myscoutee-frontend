@@ -38,6 +38,7 @@ import { LocalOperatorRegistryMapper } from '../../../source/mappers/operator/op
 import { LocalOperatorRegistryRepository } from '../../../source/repositories/operator/operator-registry.repository';
 import { LocalOperatorRegistryService } from '../../../source/services/operator/operator-registry.service';
 import { LocalEventsRepository } from '../../../source/repositories/events/events.repository';
+import { WorkspaceNotificationsRepository } from '../../../source/repositories/notifications/workspace-notifications.repository';
 import { LocalLandingContentService } from '../../../source/services/content/landing-content.service';
 
 describe('Demo bootstrap seeding', () => {
@@ -161,8 +162,30 @@ describe('Demo bootstrap seeding', () => {
     expect(state[FEEDBACK_STATES_TABLE_NAME].ids.length).toBeGreaterThan(0);
     expect(state[NOTIFICATIONS_TABLE_NAME].idsByRecipientUserId['u3']?.length).toBe(33);
     expect(state[USERS_TABLE_NAME].byId['u3']?.activities.notifications).toBe(25);
+    const owned = Object.values(state[ASSETS_TABLE_NAME].byId).filter(asset => asset.ownerUserId === 'u3');
+    const pending = owned.flatMap(asset => asset.requests).filter(request =>
+      request.recordStatus !== 'D' && request.status === 'pending' && request.requestKind !== 'manual');
+    const counts = state[USERS_TABLE_NAME].byId['u3'].activities.asset!;
+    expect(counts.cars! + counts.accommodation! + counts.supplies!).toBe(owned.length);
+    expect(counts.carsPending! + counts.accommodationPending! + counts.suppliesPending!).toBe(pending.length);
     expect(state[EVENTS_TABLE_NAME].ids).toEqual(eventIdsBefore);
     expect(JSON.stringify(state[EVENTS_TABLE_NAME].byId)).toBe(eventRecordsBefore);
+  });
+
+  it('keeps the local member badge in sync when reopening a partially read demo inbox', async () => {
+    const bootstrap = TestBed.inject(SeedDemoBootstrapService);
+    const inbox = TestBed.inject(WorkspaceNotificationsRepository);
+    await bootstrap.ensureDemoSelectorReady('member');
+    await bootstrap.ensureUserReady('u3', 'member');
+    const before = inbox.unreadCount('u3');
+    const ids = memoryDb.read()[NOTIFICATIONS_TABLE_NAME].idsByRecipientUserId['u3'];
+    const unread = ids.find(id => inbox.isUnread('u3', id));
+    expect(unread).toBeDefined();
+    inbox.markRead('u3', unread!);
+
+    await bootstrap.ensureUserReady('u3', 'member');
+    expect(inbox.unreadCount('u3')).toBe(before - 1);
+    expect(memoryDb.read()[USERS_TABLE_NAME].byId['u3'].activities.notifications).toBe(before - 1);
   });
 
   it('seeds common collections and admin users for the admin selector without workspace data', async () => {

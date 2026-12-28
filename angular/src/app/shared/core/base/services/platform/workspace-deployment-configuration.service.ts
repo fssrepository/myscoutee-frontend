@@ -1,4 +1,5 @@
 import { inject, Injectable, signal } from '@angular/core';
+import { GROUP_TYPES } from '../../../contracts/groups/group-type';
 import { GroupWorkspaceContextService } from '../groups/group-workspace-context.service';
 import { DeploymentConfigurationService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/deployment-configuration.service';
 import type { PaymentDeploymentConfigurationDto } from '../../../contracts/platform/payment-deployment-configuration.interface';
@@ -44,6 +45,8 @@ export class WorkspaceDeploymentConfigurationService extends DeploymentConfigura
   }
 
   protected override applyConfiguration(value: PaymentDeploymentConfigurationDto) {
+    const enabled = GROUP_TYPES.filter(type => value.enabledWorkspaceTypes?.includes(type));
+    this.workspace.enabledTypes.set(enabled.length ? enabled : GROUP_TYPES);
     this.workspace.interfaceModeSwitchEnabled.set(value.interfaceModeSwitchEnabled !== false);
     this.applyPaymentProviderId(value.paymentProviderId);
     return super.applyConfiguration(value);

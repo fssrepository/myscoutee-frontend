@@ -102,6 +102,7 @@ export interface ActivityEventCounters {
 }
 
 export interface ActivityAssetCounters {
+  all?: number;
   cars: number;
   accommodation: number;
   supplies: number;
@@ -576,6 +577,7 @@ export class ActivityStore {
         break;
     }
 
+    asset.all = asset.cars + asset.accommodation + asset.supplies;
     this.patchUserCounterOverrides(normalizedUserId, patch);
   }
 
@@ -624,6 +626,7 @@ export class ActivityStore {
       ['cars', 'accommodation', 'supplies', 'tickets', 'carsPending', 'accommodationPending', 'suppliesPending']
     );
     if (asset) {
+      asset.all = asset.cars + asset.accommodation + asset.supplies;
       normalizedPatch.asset = asset;
     }
 

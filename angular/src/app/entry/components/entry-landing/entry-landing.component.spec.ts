@@ -82,6 +82,7 @@ describe('EntryLandingComponent article lists', () => {
             branding,
             socialLinks,
             loading: signal(false),
+            applyPageMetadata: vi.fn(),
             initialize: vi.fn().mockResolvedValue(DEFAULT_DEPLOYMENT_BRANDING)
           }
         },
@@ -109,6 +110,20 @@ describe('EntryLandingComponent article lists', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
     vi.unstubAllGlobals();
+  });
+
+  it('hides the only workspace and leaves disabled types out of the landing menu', () => {
+    const context = TestBed.inject(GroupWorkspaceContextService);
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    context.enabledTypes.set(['community']);
+    fixture.detectChanges();
+    expect(context.resolveType('dating')).toBe('community');
+    expect(fixture.nativeElement.querySelector('.entry-usage-menu')).toBeNull();
+    context.enabledTypes.set(['dating', 'community']);
+    fixture.detectChanges();
+    expect(fixture.componentInstance['heroKeys']().usageModeItems?.[0].items?.map(item => item.id))
+      .toEqual(['dating', 'community']);
+    fixture.destroy();
   });
 
   it('hides just the workspace selector when only Lite is offered', () => {
@@ -194,7 +209,8 @@ describe('EntryLandingComponent article lists', () => {
       contentHtml: `<p>Text</p><figure><img src="${managedImageUrl('medium')}"></figure>`
     };
     fixture.componentRef.setInput('ideaCards', [item]);
-    const desktop = component.featuredDetailConfig.detailCard!.data(item);
+    const featured = await firstValueFrom(component.entryFeaturedIdeaSmartListLoadPage({ page: 0, pageSize: 4 }));
+    const desktop = (featured.items[0] as { detail?: unknown }).detail;
     expect(desktop).toMatchObject({ imageUrl: item.imageUrl, contentHtml: '<p>Text</p>' });
 
     fixture.componentRef.setInput('mobile', true);
@@ -212,6 +228,7 @@ describe('EntryLandingComponent article lists', () => {
     const items = Array.from({ length: 5 }, (_, i) => card('item-' + i, true));
     items[0] = {
       ...items[0], titleLines: 1, textSize: 'large', description: 'Short excerpt', descriptionLines: 3,
+      footerChips: [{ label: 'read.more', actionId: 'viewArticle' }],
       metaRows: ['Jul 20, 2026'],
       mediaEnd: { variant: 'badge', label: 'Featured', tone: 'selected' }
     };
@@ -241,6 +258,10 @@ describe('EntryLandingComponent article lists', () => {
     const mobile = root.querySelector('#articles app-info-card')!;
     const title = mobile.querySelector<HTMLElement>('.ui-info-card__title')!;
     expect(title.textContent?.trim()).toBe(post.title);
+    expect(title.querySelector('a')?.getAttribute('href')).toBe('/en/dating/articles/' + post.contentKey);
+    const action = mobile.querySelector('.ui-info-card__footer-chips--actions button.ui-info-card__footer-chip--action-accent');
+    expect(action?.querySelector('mat-icon')?.textContent?.trim()).toBe('auto_stories');
+    expect(action?.closest('a')).toBeNull();
     expect(title.style.getPropertyValue('--ui-info-card-title-lines')).toBe('1');
     expect(mobile.querySelector('.ui-info-card--large-text')).not.toBeNull();
     expect(mobile.querySelector('.ui-info-card__meta-row')).toBeNull();
@@ -260,6 +281,43 @@ describe('EntryLandingComponent article lists', () => {
     });
     expect(root.querySelector('.entry-ideas-more-btn')).toBeNull();
     expect(loadPublishedIdeaCardsPage).not.toHaveBeenCalled();
+  });
+
+  it('opens a translated article by its stable key and follows history without another request', async () => {
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    const item = card('translated-id', true);
+    item.eagerDetail!.contentKey = 'stable-key';
+    fixture.componentRef.setInput('ideaCards', [item]);
+    fixture.componentRef.setInput('articleSlug', 'stable-key');
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('h2 .entry-article-link')?.getAttribute('href')).toBe('/en/dating/articles/stable-key');
+    });
+    expect(fixture.nativeElement.querySelector('.entry-featured-list .ui-detail-card__copy a')?.textContent).toBe('translated-id');
+    expect(fixture.nativeElement.querySelector('.entry-featured-list > a')).toBeNull();
+    expect(view(fixture.componentInstance).selectedIdeaDetail()?.id).toBe('translated-id');
+    expect(fixture.nativeElement.querySelector('.entry-idea-article-popup-panel')).not.toBeNull();
+    fixture.componentRef.setInput('articleSlug', '');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.entry-idea-article-popup-panel')).toBeNull();
+    expect(loadPublishedIdeaCardsPage).not.toHaveBeenCalled();
+  });
+
+  it('requests a non-featured link by key and discards a late response after Back', async () => {
+    const fixture = TestBed.createComponent(EntryLandingComponent);
+    let resolve!: (value: unknown) => void;
+    loadPublishedIdeaCardsPage.mockReturnValue(new Promise(done => resolve = done));
+    fixture.componentRef.setInput('articleSlug', 'older');
+    fixture.detectChanges();
+    expect(loadPublishedIdeaCardsPage).toHaveBeenCalledWith(
+      { groupId: null, contentKey: 'older', pageSize: 1 }, { lang: 'en', signal: expect.any(AbortSignal) });
+    fixture.componentRef.setInput('articleSlug', '');
+    fixture.detectChanges();
+    resolve({ items: [card('older', false)] });
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.entry-idea-article-popup-panel')).toBeNull();
   });
 
   it('keeps non-featured articles out of the horizontal list', () => {
@@ -302,7 +360,7 @@ describe('EntryLandingComponent article lists', () => {
       pageSize: 10,
       cursor: null
     }, { lang, signal: undefined });
-    expect(result).toEqual({ items: [lazyCard], total: 21, nextCursor: 'next-page' });
+    expect(result).toMatchObject({ items: [{ ...lazyCard, href: `/${lang}/dating/articles/lazy-page-article` }], total: 21, nextCursor: 'next-page' });
     expect(view(component).entryIdeaSmartListConfig.headerProgress?.enabled).toBe(true);
 
     view(component).onFeaturedIdeaCardAction(lazyCard, 'viewArticle');
@@ -641,7 +699,7 @@ function card(id: string, featured: boolean): InfoCardData<IdeaArticleDetailDto>
     id: `entry-idea:${id}`,
     title: id,
     eagerDetail: {
-      id,
+      id, contentKey: id,
       title: id,
       excerpt: `${id} excerpt`,
       contentHtml: `<p>${id}</p>`,

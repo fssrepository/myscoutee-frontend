@@ -706,7 +706,7 @@ export class ContactsPopupComponent implements OnDestroy {
   private contactListItems(): ContactListItem[] {
     const byUser = new Map(this.contactsRef().map(contact => [contact.userId || contact.id, this.toListItem(contact)]));
     for (const access of this.chatAccess.records()) {
-      if (access.groupChatId) continue;
+      if (access.groupChatId || access.eventId) continue;
       const item = byUser.get(access.contact.userId);
       if (item) byUser.set(access.contact.userId, { ...item, chatAccess: access });
     }

@@ -1,10 +1,15 @@
 import { Injectable, computed, signal } from '@angular/core';
 import type { GroupWorkspace } from '../../../contracts/groups/community-group.interface';
-import { groupType } from '../../../contracts/groups/group-type';
+import { GROUP_TYPES, groupType, type GroupType } from '../../../contracts/groups/group-type';
 
 /** Account authentication stays unchanged when the active profile changes. */
 @Injectable({ providedIn: 'root' })
 export class GroupWorkspaceContextService {
+  readonly enabledTypes = signal<readonly GroupType[]>(GROUP_TYPES);
+  resolveType(requested: GroupType): GroupType {
+    const types = this.enabledTypes();
+    return types.includes(requested) ? requested : types[0];
+  }
   readonly interfaceModeSwitchEnabled = signal(true);
   readonly accountUserId = signal('');
   readonly active = signal<GroupWorkspace | null>(null);

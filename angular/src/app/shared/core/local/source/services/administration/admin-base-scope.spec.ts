@@ -1,3 +1,4 @@
+import { GroupWorkspaceContextService } from '../../../../base/services/groups/group-workspace-context.service';
 import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
 import { WorkspaceLocalHelpCenterService } from '../help/workspace-help-center.service';
 import { WorkspaceHelpSeedRepository } from '../../../seed/repositories/help/workspace-help-center-seed.repository';
@@ -58,7 +59,13 @@ describe('App-admin base group data isolation', () => {
     expect(await jobs.loadNotificationCenter(options, workAdmin)).toEqual(work);
     const users = TestBed.inject(WorkspaceUsersRepository);
     const alex = Object.values(db.read().users.byId).find(u => !u.workspaceGroupId && u.name === 'Alex Turner')!;
+    const workspace = TestBed.inject(GroupWorkspaceContextService);
     expect(users.queryDemoBaseGroupTypes([alex.id]).get(alex.id)).toEqual(['dating', 'work', 'community']);
+    workspace.enabledTypes.set(['community']);
+    expect(users.queryDemoBaseGroupTypes([alex.id]).get(alex.id)).toEqual(['community']);
+    workspace.enabledTypes.set(['dating']);
+    expect(users.queryDemoBaseGroupTypes([alex.id]).get(alex.id)).toEqual(['dating']);
+    workspace.enabledTypes.set(['dating', 'work', 'community']);
   });
 
   it('isolates job schedules and retains an omitted Work random-room job after reseeding', async () => {

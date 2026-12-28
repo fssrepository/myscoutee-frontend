@@ -6,6 +6,19 @@ import type { UserDto } from '../../../core/contracts/accounts/workspace-user.in
 import { WorkspaceChatRowConverter } from './workspace-chat-row.converter';
 
 describe('WorkspaceChatRowConverter group context', () => {
+  it('shows the last activity time independently of the event schedule and skips missing dates', () => {
+    const convert = (dateIso?: string) => WorkspaceChatRowConverter.convert(
+      { ...groupChat(), dateIso, contextStartAtIso: '2027-01-03T08:30:00Z' },
+      { activeUser: { id: 'viewer' } as UserDto }
+    );
+    const sent = '2026-03-20T14:15:00Z';
+    expect(convert(sent).timestampLabel).toBe(new Intl.DateTimeFormat(navigator.languages, {
+      dateStyle: 'short', timeStyle: 'short'
+    }).format(new Date(sent)));
+    expect(convert().timestampLabel).toBeNull();
+    expect(convert().dateIso).toBeUndefined();
+  });
+
   it('offers departure only to an eligible participant in linked rooms', () => {
     const room = { ...groupChat(), channelType: 'mainEvent' as const, ownerId: 'ev', canLeave: true };
     const actions = (dto: ChatDTO) => WorkspaceChatRowConverter.convert(dto, { activeUser: { id: 'viewer' } as UserDto }).menuActions;

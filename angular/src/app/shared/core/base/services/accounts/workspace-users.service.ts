@@ -336,13 +336,14 @@ export class WorkspaceUsersService extends AccountActions {
 
   readonly savingInterfaceMode = signal(false);
 
-  async saveInterfaceMode(interfaceMode: InterfaceMode): Promise<boolean> {
+  async saveInterfaceMode(interfaceMode: InterfaceMode, offline = false): Promise<boolean> {
     const profile = this.userProfileStore.activeUserProfile();
     if (!profile || !this.userProfileStore.datingModeAvailable() || this.savingInterfaceMode()) return false;
     const previous = profile.interfaceMode ?? 'lite';
     if (previous === interfaceMode) return true;
-    this.savingInterfaceMode.set(true);
     this.userProfileStore.patchProfilePreference(profile.id, { interfaceMode });
+    if (offline) return true;
+    this.savingInterfaceMode.set(true);
     try {
       await this.userService.saveInterfaceMode(profile.id, interfaceMode);
       return true;
@@ -662,6 +663,7 @@ export class WorkspaceUsersService extends AccountActions {
       };
     }
 
+    const assetAll = normalizeWithFallback(counterOverrides.asset?.all, fallbackActivities.asset?.all);
     const assetCars = normalizeWithFallback(counterOverrides.asset?.cars, fallbackActivities.asset?.cars);
     const assetAccommodation = normalizeWithFallback(counterOverrides.asset?.accommodation, fallbackActivities.asset?.accommodation);
     const assetSupplies = normalizeWithFallback(counterOverrides.asset?.supplies, fallbackActivities.asset?.supplies);
@@ -669,9 +671,10 @@ export class WorkspaceUsersService extends AccountActions {
     const assetCarsPending = normalizeWithFallback(counterOverrides.asset?.carsPending, fallbackActivities.asset?.carsPending);
     const assetAccommodationPending = normalizeWithFallback(counterOverrides.asset?.accommodationPending, fallbackActivities.asset?.accommodationPending);
     const assetSuppliesPending = normalizeWithFallback(counterOverrides.asset?.suppliesPending, fallbackActivities.asset?.suppliesPending);
-    if (assetCars !== undefined || assetAccommodation !== undefined || assetSupplies !== undefined || assetTickets !== undefined
+    if (assetAll !== undefined || assetCars !== undefined || assetAccommodation !== undefined || assetSupplies !== undefined || assetTickets !== undefined
       || assetCarsPending !== undefined || assetAccommodationPending !== undefined || assetSuppliesPending !== undefined) {
       patch.asset = {
+        all: assetAll ?? 0,
         cars: assetCars ?? 0,
         accommodation: assetAccommodation ?? 0,
         supplies: assetSupplies ?? 0,
@@ -760,6 +763,7 @@ export class WorkspaceUsersService extends AccountActions {
           trash: Math.max(0, Math.trunc(Number(user.activities?.event?.trash) || 0))
         },
         asset: {
+          all: Math.max(0, Math.trunc(Number(user.activities?.asset?.all) || 0)),
           cars: Math.max(0, Math.trunc(Number(user.activities?.asset?.cars) || 0)),
           accommodation: Math.max(0, Math.trunc(Number(user.activities?.asset?.accommodation) || 0)),
           supplies: Math.max(0, Math.trunc(Number(user.activities?.asset?.supplies) || 0)),

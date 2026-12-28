@@ -311,6 +311,7 @@ export class IdeaPostsService extends BaseRouteModeService {
     return {
       id: post.id,
       contentKey: post.contentKey,
+      lang: post.lang,
       title: post.title,
       excerpt: post.excerpt,
       contentHtml: this.articleContentHtml(post),

@@ -20,7 +20,7 @@ export class AssetDefaultsBuilder {
     if (type === AppConstants.ASSET_FILTER_TICKET) {
       return 'qr_code_2';
     }
-    return 'inventory_2';
+    return 'shopping_basket';
   }
 
   static assetTypeClass(type: AppConstants.AssetFilterType): string {

@@ -80,7 +80,8 @@
   </app-popup>
 
   @defer (when requestsOpen) {
-    @if (requestsOpen) { <app-chat-requests-popup [access]="chatAccess" (approved)="onChatAvailable($event)" /> }
+    @if (requestsOpen) { <app-chat-requests-popup [access]="chatAccess" (approved)="onChatAvailable($event)"
+      (invitationDecision)="onInvitationDecision($event)" /> }
   }
   @defer (when blockedOpen) {
     @if (blockedOpen) { <app-blocked-contacts-popup [access]="chatAccess" /> }

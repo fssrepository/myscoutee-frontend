@@ -40,11 +40,6 @@ export class AssetPopupStore {
   readonly ticketDateOrder = this.ticketDateOrderRef.asReadonly();
   readonly assetPopupComponent = this.assetPopupComponentRef.asReadonly();
   readonly assetMemberPickerPopupComponent = this.assetMemberPickerPopupComponentRef.asReadonly();
-  readonly ticketHeaderSummary = computed(() => {
-    const count = this.ticketTotalCountRef();
-    return count === 1 ? '1 ticketed event' : `${count} ticketed events`;
-  });
-  readonly ticketDateOrderLabel = computed(() => this.ticketDateOrderRef() === 'upcoming' ? 'Upcoming' : 'Past');
   readonly ticketDateOrderIcon = computed(() => this.ticketDateOrderRef() === 'upcoming' ? 'schedule' : 'history');
 
   prepareTicketPopupOpen(totalCount: number): void {

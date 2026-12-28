@@ -28,6 +28,7 @@ export interface UserImpressionsSectionDto {
 }
 
 export interface UserImpressionsDto {
+  score?: number;
   host?: UserImpressionsSectionDto;
   member?: UserImpressionsSectionDto;
 }
@@ -123,6 +124,7 @@ export interface UserEventCounterDeltasDto {
 }
 
 export interface UserAssetCountersDto {
+  all?: number;
   cars?: number;
   accommodation?: number;
   supplies?: number;

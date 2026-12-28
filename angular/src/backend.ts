@@ -3,6 +3,7 @@ import { ROUTE_CONFIG } from '@fssrepository/myscoutee-base/app/shared/core/base
 import { version as packageVersion } from '../package.json';
 import { version as catalogVersion } from './assets/i18n/en.json';
 import { environment } from './environments/environment';
+import { landingLanguage } from './app/entry/landing-route';
 import { productRoutes } from './app/shared/core/base/product-routes';
 
 async function demoUserIds(): Promise<Map<string, string>> {
@@ -24,6 +25,7 @@ ROUTE_CONFIG.entries.push(...productRoutes);
 configureApplication(environment, {
   storagePrefix: 'myscoutee',
   packageVersion, catalogVersion, seedVersion: packageVersion,
+  landingLanguage,
   locales: { de: 'de-DE', es: 'es-ES' },
   demo: {
     homePath: '/game',

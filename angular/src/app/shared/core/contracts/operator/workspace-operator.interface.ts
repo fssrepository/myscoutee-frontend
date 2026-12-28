@@ -376,6 +376,7 @@ export interface OperatorPaymentConfigurationDto {
 }
 
 export interface OperatorConfigurationDto extends Shared.OperatorConfigurationDto {
+  enabledWorkspaceTypes?: readonly string[];
   payment: OperatorPaymentConfigurationDto;
 }
 

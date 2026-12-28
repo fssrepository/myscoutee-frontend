@@ -965,7 +965,7 @@ export class ActivitiesEventsController {
         mode: 'invitation',
         userId: activeUserId,
         record,
-        preloadedCheckoutBasket: invitationContext?.checkoutBasket ?? null,
+        invitationContext: invitationContext ?? undefined,
         requiresApprovalBeforePayment: requiresAdminApproval,
         title: 'confirmation.accept.invitation',
         subtitle: record.timeframe,

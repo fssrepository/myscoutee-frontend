@@ -251,6 +251,7 @@ export class LocalOperatorRegistryMapper {
       provider => provider.id.trim().toLowerCase() === requestedProviderId
     )?.id ?? null;
     return {
+      enabledWorkspaceTypes: legacy.enabledWorkspaceTypes ?? initial.enabledWorkspaceTypes,
       capability: legacy.capability ?? initial.capability,
       unavailableReason: legacy.unavailableReason ?? initial.unavailableReason,
       adminEmails: PaymentConfigurationMapper.adminEmails(

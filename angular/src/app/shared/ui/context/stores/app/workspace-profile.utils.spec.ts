@@ -5,8 +5,6 @@ import {
   normalizeFilterPreferences, profileMenuBadgeCount
 } from './workspace-profile.utils';
 
-const flags = { host: true, member: false };
-
 describe('workspace profile attention', () => {
   it('counts event attention once even when hosting and invitations have separate shortcuts', () => {
     const profile = new UserDto();
@@ -14,19 +12,19 @@ describe('workspace profile attention', () => {
       game: 2, chats: 3, feedback: 1, invitations: 3, hosting: 2, events: 7,
       event: { all: 7, invitations: 3, hosting: 2 }, notifications: 50
     });
-    expect(profileMenuBadgeCount(profile, {}, flags)).toBe(14);
-    expect(profileMenuBadgeCount(profile, { chats: 0 }, flags)).toBe(11);
+    expect(profileMenuBadgeCount(profile, {})).toBe(8);
+    expect(profileMenuBadgeCount(profile, { chats: 0 })).toBe(8);
     expect(profile.activities.chats).toBe(3);
   });
 
-  it('separates personal asset and contact attention from the active group', () => {
+  it('counts personal assets once and excludes contact and block shortcuts', () => {
     const profile = new UserDto();
     Object.assign(profile.activities, {
-      chats: 1, paymentRefundsPending: 2, contactRequestsPending: 3,
+      chats: 1, paymentRefundsPending: 2, contactRequestsPending: 3, blockedCount: 6,
       cars: 1, accommodation: 2, supplies: 3, tickets: 4
     });
-    expect(profileMenuBadgeCount(profile, {}, flags, 'group')).toBe(4);
-    expect(profileMenuBadgeCount(profile, {}, flags)).toBe(17);
+    expect(profileMenuBadgeCount(profile, {}, 'group')).toBe(2);
+    expect(profileMenuBadgeCount(profile, {})).toBe(12);
   });
 
   it('uses the actionable support buckets for administrators and omits solved and aggregate counts', () => {
@@ -36,8 +34,8 @@ describe('workspace profile attention', () => {
       chats: 100, game: 1, feedback: 2, adminJobs: 3, adminMetrics: 4,
       chat: { supportCases: { pending: 1, warned: 2, picked: 3, blocked: 4, solved: 25, all: 35 } }
     });
-    expect(profileMenuBadgeCount(profile, {}, flags)).toBe(20);
-    expect(profileMenuBadgeCount(profile, { adminJobs: 0 }, flags)).toBe(17);
+    expect(profileMenuBadgeCount(profile, {})).toBe(20);
+    expect(profileMenuBadgeCount(profile, { adminJobs: 0 })).toBe(17);
   });
 
   it('ignores malformed and negative badge values without rounding a fractional count up', () => {
@@ -121,7 +119,8 @@ describe('workspace profile snapshots', () => {
 
   it('detaches impression traits and badges without creating a missing section', () => {
     const host = { vibeBadges: ['welcome'], personalityTraits: [{ id: 'a', label: 'Warm' }] };
-    const copy = cloneImpressions({ host });
+    const copy = cloneImpressions({ host, score: 50 });
+    expect(copy.score).toBe(50);
     copy.host!.personalityTraits![0].label = 'Changed';
     copy.host!.vibeBadges!.pop();
     expect(host.personalityTraits[0].label).toBe('Warm');

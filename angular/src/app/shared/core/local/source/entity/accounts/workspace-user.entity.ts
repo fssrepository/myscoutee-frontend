@@ -36,6 +36,7 @@ export interface UserImpressionsSectionRecord {
 }
 
 export interface UserImpressionsRecord {
+  score?: number;
   host?: UserImpressionsSectionRecord;
   member?: UserImpressionsSectionRecord;
 }

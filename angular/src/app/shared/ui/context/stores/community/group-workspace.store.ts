@@ -1,4 +1,4 @@
-import { baseGroupType, isBaseGroupId } from '../../../../core/contracts/groups/group-type';
+import { baseGroupType, isBaseGroupId, groupType, baseGroupId } from '../../../../core/contracts/groups/group-type';
 import { groupTypeTrigger } from '../../../converters/community/group-type-menu';
 import { AdminWorkspaceStore } from "../admin/admin-workspace.store";
 import { AdminMenuStore } from "../admin/admin-menu.store";
@@ -41,14 +41,14 @@ export class GroupWorkspaceStore {
   private readonly attentionRows = computed(() => {
     const active = this.context.active();
     const profile = this.profile.activeUserProfile();
-    return this.workspaceSnapshots().map(workspace => {
+    return this.workspaceSnapshots().filter(w => this.context.enabledTypes().includes(groupType(w.groupType))).map(workspace => {
       const previousPending = workspace.moderationPending ?? 0;
       const attention = workspace.role === 'Admin' && workspace.membershipStatus === 'accepted'
         ? this.moderation.attention(workspace.groupId, previousPending, workspace.moderationQueueRevision)
         : { pending: 0, revision: 0 };
       let activity = workspace.membershipStatus === 'accepted' && active?.groupId === workspace.groupId && profile?.id === workspace.profileId
         ? (profile.admin ? this.adminMenuCount(profile, workspace.groupId)
-          : profileMenuBadgeCount(profile, { ...this.activities.getUserCounterOverrides(profile.id), feedback: this.feedback.counters().attention }, this.profile.getUserImpressionChangeFlags(profile.id), 'group')) + (profile.admin ? 0 : workspace.membersActivity ?? 0)
+          : profileMenuBadgeCount(profile, { ...this.activities.getUserCounterOverrides(profile.id), feedback: this.feedback.counters().attention }, 'group')) + (profile.admin ? 0 : workspace.membersActivity ?? 0)
         : Math.max(0, workspace.activity - previousPending);
       if (profile?.admin && active?.groupId !== workspace.groupId && isBaseGroupId(workspace.groupId)) {
         const reviews = this.admin.reviewCountsForScope(workspace.groupId);
@@ -71,9 +71,8 @@ export class GroupWorkspaceStore {
       return count + (this.moderation.forScope(null)?.pendingCount ?? 0);
     }
     if (!account) return 0;
-    const flags = this.profile.getUserImpressionChangeFlags(account.id);
     return profileMenuBadgeCount(account, { ...this.activities.getUserCounterOverrides(account.id),
-      ...(account.id === this.feedback.userId() ? { feedback: this.feedback.counters().attention } : {}) }, flags)
+      ...(account.id === this.feedback.userId() ? { feedback: this.feedback.counters().attention } : {}) })
       + (account.admin ? this.moderation.forScope(null)?.pendingCount ?? 0 : 0);
   });
   readonly avatarBadgeCount = computed(() => this.accountAttention()
@@ -83,7 +82,7 @@ export class GroupWorkspaceStore {
     return profileMenuBadgeCount({ ...profile, admin: true }, {
       ...this.activities.getUserCounterOverrides(profile.id),
       ...(reviews ? { game: reviews.reportsUnresolved, feedback: reviews.feedbackUnresolved } : {})
-    }, { host: false, member: false }, 'group');
+    }, 'group');
   }
   readonly error = signal('');
   readonly counters = computed(() => this.attentionRows().reduce((counts, workspace) => {
@@ -177,8 +176,8 @@ export class GroupWorkspaceStore {
     const accountCount = this.accountAttention();
     const items: AppMenuItem[] = [
       ...(includeAll ? [{ id: 'all', label: 'all', icon: 'apps', palette: 'slate' as const }] : []),
-      { id: 'main', ...this.trigger(null),
-        counter: includeAll ? null : accountCount || null, counterTone: 'alert' },
+      ...(this.context.enabledTypes().includes('dating') ? [{ id: 'main', ...this.trigger(null),
+        counter: includeAll ? null : accountCount || null, counterTone: 'alert' as const }] : []),
       ...this.workspaces().filter(workspace => !this.profile.activeUserProfile()?.admin || isBaseGroupId(workspace.groupId))
         .sort((left, right) => Number(isBaseGroupId(right.groupId)) - Number(isBaseGroupId(left.groupId)))
         .map(workspace => ({
@@ -203,7 +202,7 @@ export class GroupWorkspaceStore {
       if (active) {
         const updated = workspaces.find(w => w.groupId === active.groupId && w.membershipStatus === 'accepted' && w.policy.workspace && w.profileId);
         if (updated) this.context.active.set(updated);
-        else await this.select(null);
+        else await this.select(baseGroupId(this.context.resolveType('dating')));
       } else if (this.profile.activeUserProfile()?.admin) {
         // Admin sessions can restore a scoped dashboard before the selector.
         const restored = workspaces.find(workspace => workspace.profileId === this.profile.activeUserId()
