@@ -113,6 +113,7 @@ import {
   type ActivityEventEditorAction,
   type ActivityEventInfoCardMenuSubject
 } from '../../../shared/ui/converters';
+import { deduplicateChatMessages, fallbackChatMessageId, isSameChatMessage, matchPendingMessageId } from './chat-message-identity';
 import { mergeChatReadAvatars } from './chat-message-read-state';
 import { ChatCallPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/chat-call-popup/chat-call-popup.component';
 import { ChatCallService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/chat/chat-call.service';
@@ -315,12 +316,6 @@ export class EventChatPopupComponent implements OnDestroy {
   protected chatComposeDetachedSpace = 108;
   protected readonly chatHeaderContext = signal<AppUiTypes.PopupHeaderContext | null>(null);
   private readonly selectedChatNavigationState = signal<SelectedChatNavigationState | null>(null);
-  private resolvedChatEventRecord: ActivityEventRecord | null = null;
-  private resolvedChatEventRecordKey = '';
-  private resolvedChatResourceState: AppDTOs.ActivitySubEventResourceStateDTO | null = null;
-  private resolvedChatResourceStateKey = '';
-  private resolvedChatGroupSnapshot: ContractTypes.EventTournamentGroupDTO | null = null;
-  private resolvedChatGroupSnapshotKey = '';
   private lastAppliedActivityChatMetricBucketPatchUpdatedMs = 0;
   protected readonly typingIndicators = signal<ContractTypes.ChatTypingIndicator[]>([]);
   protected voiceComposerOpen = false;
@@ -369,7 +364,6 @@ export class EventChatPopupComponent implements OnDestroy {
   private readonly chatTypingRemoteTtlMs = 3200;
   private readonly chatTransientFxMs = 1600;
   private readonly pendingMessageTimeoutMs = 3000;
-  private readonly pendingMessageMatchWindowMs = 45000;
   private chatThreadRevision = 0;
   protected chatThreadQuery: Partial<ListQuery<ChatThreadFilters>> = {};
   protected readonly chatThreadSmartListConfig: SmartListConfig<ContractTypes.ChatMessageDto, ChatThreadFilters> = {
@@ -426,7 +420,7 @@ export class EventChatPopupComponent implements OnDestroy {
   private initialChatLoadedSessionKey: string | null = null;
   private chatComposeBoxRef?: ElementRef<HTMLDivElement>;
   private chatComposeResizeObserver: ResizeObserver | null = null;
-  private liveChatUnsubscribe: (() => void) | null = null;
+  private readonly liveChatUnsubscribe = signal<(() => void) | null>(null);
   private typingIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private localTypingActive = false;
   private visibleChatThreadTotal = 0;
@@ -441,6 +435,7 @@ export class EventChatPopupComponent implements OnDestroy {
   private readonly pollVoteMutationSequenceByMessageId = new Map<string, number>();
   private readonly queuedReactionByPendingMessageId = new Map<string, string | null>();
   private voiceRecorder: MediaRecorder | null = null;
+  private voiceRecordingGeneration = 0;
   private voiceRecorderStream: MediaStream | null = null;
   private voiceRecorderChunks: BlobPart[] = [];
   private voiceRecorderTimer: ReturnType<typeof setInterval> | null = null;
@@ -1042,11 +1037,17 @@ export class EventChatPopupComponent implements OnDestroy {
     });
   }
 
+  private isCurrentChatSession(session: EventChatViewSession, actorId: string): boolean {
+    const current = this.session();
+    return !this.destroyed && current?.item.id === session.item.id
+      && current.openedAtIso === session.openedAtIso && this.activeUserId() === actorId;
+  }
+
   private async openContactChatInvite(): Promise<void> {
     const session = this.session();
     if (!session || session.item.channelType !== 'contact' || this.contactInviteLoading) return;
     const actorId = this.activeUserId();
-    const isCurrent = () => !this.destroyed && this.activeUserId() === actorId && this.session()?.openedAtIso === session.openedAtIso;
+    const isCurrent = () => this.isCurrentChatSession(session, actorId);
     this.contactInviteLoading = true;
     try {
       this.contactInviteStore.openActivityInvitePopup({
@@ -1909,14 +1910,19 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
     this.resetVoiceRecorder({ keepOpen: true });
+    const generation = this.voiceRecordingGeneration;
     this.voiceComposerOpen = true;
     this.voiceRecordingState = 'recording';
     this.voiceRecorderError = '';
     this.cdr.markForCheck();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream, this.preferredVoiceRecorderOptions());
+      if (generation !== this.voiceRecordingGeneration) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       this.voiceRecorderStream = stream;
+      const recorder = new MediaRecorder(stream, this.preferredVoiceRecorderOptions());
       this.voiceRecorder = recorder;
       this.voiceClipMimeType = recorder.mimeType || 'audio/webm';
       recorder.ondataavailable = dataEvent => {
@@ -1933,6 +1939,7 @@ export class EventChatPopupComponent implements OnDestroy {
         this.cdr.markForCheck();
       }, 1000);
     } catch {
+      if (generation !== this.voiceRecordingGeneration) return;
       this.voiceRecorderError = 'Microphone access was blocked.';
       this.resetVoiceRecorder({ keepOpen: true, keepError: true });
       this.cdr.markForCheck();
@@ -1966,11 +1973,17 @@ export class EventChatPopupComponent implements OnDestroy {
     this.voiceRecorderError = '';
     this.cdr.markForCheck();
     const voiceKey = `voice:${this.activeUserId() || 'self'}:${Date.now()}`;
-    const voiceUrl = await this.persistVoiceClipByConfiguredMode(voiceKey);
+    const generation = this.voiceRecordingGeneration;
+    const voiceUrl = await this.persistVoiceClipByConfiguredMode(voiceKey).catch(() => null);
+    if (generation !== this.voiceRecordingGeneration) return;
     if (!voiceUrl) {
+      this.voiceRecorderError = 'Voice upload failed.';
       this.voiceRecordingState = 'recorded';
       this.cdr.markForCheck();
       return;
+    }
+    if (this.chatVoiceClipsService.isVoiceClipUrl(voiceUrl)) {
+      this.voiceSources.set(voiceUrl, of(this.voiceClipDataUrl));
     }
     this.sendLocalAttachmentMessage({
       id: voiceKey,
@@ -2255,6 +2268,7 @@ export class EventChatPopupComponent implements OnDestroy {
       entityId: targetUrl,
       ownerUserId: activeUserId
     });
+    if (!this.isCurrentChatSession(session, activeUserId) || !this.canShareWorkspaceWithSupport()) return;
     if (!token) {
       this.dialogStore.openInfo(this.i18n.translate(
         'event.chat.support.token.unavailable'
@@ -2846,7 +2860,9 @@ export class EventChatPopupComponent implements OnDestroy {
       this.commitEditMessage(text);
       return;
     }
+    const actorId = this.activeUserId();
     const sharedAttachment = await this.resolveShareAttachmentFromText(text);
+    if (!this.isCurrentChatSession(session, actorId)) return;
     if (sharedAttachment) {
       this.sendLocalAttachmentMessage(sharedAttachment, '');
       return;
@@ -2943,9 +2959,10 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!session || this.chatInitialLoadPending) {
       return;
     }
-    const previewUrl = await this.readFileAsDataUrl(file);
-    const sentAt = new Date();
     const activeUserId = this.activeUserId();
+    const previewUrl = await this.readFileAsDataUrl(file);
+    if (!this.isCurrentChatSession(session, activeUserId)) return;
+    const sentAt = new Date();
     const senderPresentation = this.resolveOptimisticSenderPresentation(activeUserId);
     const clientId = `pending:image:${activeUserId || 'self'}:${sentAt.getTime()}:${++this.optimisticMessageSequence}`;
     const attachmentId = `${clientId}:image`;
@@ -2971,7 +2988,6 @@ export class EventChatPopupComponent implements OnDestroy {
       replyTo: this.replyTarget ? { ...this.replyTarget } : null,
       attachments: [{ ...imageAttachment }]
     };
-    const caption = AppUtils.convertAsciiEmojis(this.draftMessage.trim());
     const sessionKey = `${session.item.id}:${session.openedAtIso}`;
     this.draftMessage = '';
     this.replyTarget = null;
@@ -2984,7 +3000,7 @@ export class EventChatPopupComponent implements OnDestroy {
       const persistedAttachment = await this.resolvePersistableImageAttachment(session.item, imageAttachment, file);
       const persistedMessage = await this.sendPersistedChatMessageWithAttachments(
         session.item,
-        caption,
+        imageMessage.text,
         [persistedAttachment],
         imageMessage.clientId,
         imageMessage.replyTo
@@ -3281,14 +3297,7 @@ export class EventChatPopupComponent implements OnDestroy {
       durationSeconds: this.voiceRecorderSeconds(),
       sizeBytes: this.voiceClipSizeBytes
     });
-    if (upload.uploaded && upload.audioUrl) {
-      if (this.chatVoiceClipsService.isVoiceClipUrl(upload.audioUrl)) {
-        this.voiceSources.set(upload.audioUrl, of(this.voiceClipDataUrl));
-      }
-      return upload.audioUrl;
-    }
-    this.voiceRecorderError = 'Voice upload failed.';
-    return null;
+    return upload.uploaded && upload.audioUrl ? upload.audioUrl : null;
   }
 
   private serializePollState(poll: ChatPollState): string {
@@ -3453,7 +3462,7 @@ export class EventChatPopupComponent implements OnDestroy {
       .sort((first, second) =>
         UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)
       );
-    this.messages.set(this.deduplicateChatMessages(options.replace === true
+    this.messages.set(deduplicateChatMessages(options.replace === true
       ? items
       : [...this.messages(), ...items]
     ).sort((first, second) =>
@@ -3500,20 +3509,31 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   private async startLiveChatUpdates(chat: ChatDTO, sessionKey: string): Promise<void> {
-    if (this.loadedSessionKey !== sessionKey || this.liveChatUnsubscribe) {
+    if (this.destroyed || this.loadedSessionKey !== sessionKey || this.liveChatUnsubscribe()) {
       return;
     }
-    this.liveChatUnsubscribe = await this.chatsService.watchChatEvents(chat, event => {
-      if (this.loadedSessionKey !== sessionKey) {
-        return;
-      }
-      this.handleLiveChatEvent(chat, event);
-    });
+    // Reserve this connection before the service starts delivering events.
+    let stop: (() => void) | undefined;
+    const disconnect = () => stop?.();
+    this.liveChatUnsubscribe.set(disconnect);
+    try {
+      stop = await this.chatsService.watchChatEvents(chat, event => {
+        if (this.liveChatUnsubscribe() === disconnect && this.loadedSessionKey === sessionKey) {
+          this.handleLiveChatEvent(chat, event);
+        }
+      });
+    } catch (error) {
+      if (this.liveChatUnsubscribe() !== disconnect) return;
+      this.liveChatUnsubscribe.set(null);
+      throw error;
+    }
+    if (this.liveChatUnsubscribe() !== disconnect) disconnect();
   }
 
   private teardownLiveChatUpdates(): void {
-    this.liveChatUnsubscribe?.();
-    this.liveChatUnsubscribe = null;
+    const disconnect = untracked(this.liveChatUnsubscribe);
+    this.liveChatUnsubscribe.set(null);
+    disconnect?.();
     this.clearRemoteTypingIndicators();
   }
 
@@ -3562,17 +3582,17 @@ export class EventChatPopupComponent implements OnDestroy {
     if (this.confirmPendingStoredMessageEcho(normalizedMessage)) {
       return;
     }
-    const matchedPendingId = this.matchPendingMessageId(normalizedMessage);
+    const matchedPendingId = matchPendingMessageId(this.messages(), normalizedMessage);
     if (matchedPendingId) {
       this.replacePendingMessage(matchedPendingId, normalizedMessage, shouldStickToEnd);
       return;
     }
-    if (this.messages().some(existingMessage => this.isSameChatMessage(existingMessage, normalizedMessage))) {
+    if (this.messages().some(existingMessage => isSameChatMessage(existingMessage, normalizedMessage))) {
       this.replaceExistingChatMessage(normalizedMessage);
       return;
     }
     this.flagFreshMessage(normalizedMessage.id);
-    this.messages.set(this.deduplicateChatMessages([...this.messages(), normalizedMessage])
+    this.messages.set(deduplicateChatMessages([...this.messages(), normalizedMessage])
       .sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)));
     this.rebuildVisibleReadReceipts();
     this.syncEventChatSummaryFromMessage(normalizedMessage);
@@ -3586,7 +3606,7 @@ export class EventChatPopupComponent implements OnDestroy {
     const normalizedMessage = this.normalizeChatMessage(message);
     let changed = false;
     this.messages.set(this.messages().map(existingMessage => {
-      if (!this.isSameChatMessage(existingMessage, normalizedMessage)) {
+      if (!isSameChatMessage(existingMessage, normalizedMessage)) {
         return existingMessage;
       }
       changed = true;
@@ -3603,7 +3623,7 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!changed) {
       return;
     }
-    this.messages.set(this.deduplicateChatMessages(this.messages())
+    this.messages.set(deduplicateChatMessages(this.messages())
       .sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)));
     this.rebuildVisibleReadReceipts();
     this.syncEventChatSummaryFromMessage(normalizedMessage);
@@ -3624,90 +3644,6 @@ export class EventChatPopupComponent implements OnDestroy {
     this.clearPendingMessageState(messageId);
     this.syncEventChatSummaryFromMessage(existing);
     return true;
-  }
-
-  private isSameChatMessage(
-    first: ContractTypes.ChatMessageDto,
-    second: ContractTypes.ChatMessageDto
-  ): boolean {
-    const firstId = `${first.id ?? ''}`.trim();
-    const secondId = `${second.id ?? ''}`.trim();
-    if (firstId && secondId && firstId === secondId) {
-      return true;
-    }
-
-    const firstClientId = `${first.clientId ?? ''}`.trim();
-    const secondClientId = `${second.clientId ?? ''}`.trim();
-    if (firstClientId && secondClientId && firstClientId === secondClientId) {
-      return true;
-    }
-
-    const firstSentAtIso = `${first.sentAtIso ?? ''}`.trim();
-    const secondSentAtIso = `${second.sentAtIso ?? ''}`.trim();
-    if (!firstSentAtIso || firstSentAtIso !== secondSentAtIso) {
-      return false;
-    }
-
-    return `${first.senderAvatar?.id ?? ''}`.trim() === `${second.senderAvatar?.id ?? ''}`.trim()
-      && `${first.text ?? ''}`.trim() === `${second.text ?? ''}`.trim()
-      && this.chatMessageAttachmentIdentity(first) === this.chatMessageAttachmentIdentity(second);
-  }
-
-  private deduplicateChatMessages(messages: readonly ContractTypes.ChatMessageDto[]): ContractTypes.ChatMessageDto[] {
-    const deduped: ContractTypes.ChatMessageDto[] = [];
-    const indexByKey = new Map<string, number>();
-    for (const message of messages) {
-      const keys = this.chatMessageIdentityKeys(message);
-      const existingIndex = keys
-        .map(key => indexByKey.get(key))
-        .find((index): index is number => typeof index === 'number');
-      if (existingIndex === undefined) {
-        const nextIndex = deduped.length;
-        deduped.push(message);
-        keys.forEach(key => indexByKey.set(key, nextIndex));
-        continue;
-      }
-      deduped[existingIndex] = this.mergeDuplicateChatMessages(deduped[existingIndex], message);
-      this.chatMessageIdentityKeys(deduped[existingIndex]).forEach(key => indexByKey.set(key, existingIndex));
-    }
-    return deduped;
-  }
-
-  private chatMessageIdentityKeys(message: ContractTypes.ChatMessageDto): string[] {
-    const id = `${message.id ?? ''}`.trim();
-    const clientId = `${message.clientId ?? ''}`.trim();
-    return [
-      id ? `id:${id}` : '',
-      clientId ? `client:${clientId}` : ''
-    ].filter(Boolean);
-  }
-
-  private mergeDuplicateChatMessages(
-    existing: ContractTypes.ChatMessageDto,
-    candidate: ContractTypes.ChatMessageDto
-  ): ContractTypes.ChatMessageDto {
-    const existingPending = existing.deliveryState === 'pending' || existing.deliveryState === 'timed-out';
-    const candidatePending = candidate.deliveryState === 'pending' || candidate.deliveryState === 'timed-out';
-    const preferred = candidatePending && !existingPending ? existing : candidate;
-    const fallback = preferred === existing ? candidate : existing;
-    const preferredReactions = preferred.reactions ?? [];
-    const fallbackReactions = fallback.reactions ?? [];
-    return {
-      ...preferred,
-      clientId: preferred.clientId || fallback.clientId,
-      reactions: preferredReactions.length >= fallbackReactions.length ? preferredReactions : fallbackReactions,
-      readBy: mergeChatReadAvatars(existing.readBy, candidate.readBy)
-    };
-  }
-
-  private chatMessageAttachmentIdentity(message: ContractTypes.ChatMessageDto): string {
-    return (message.attachments ?? [])
-      .map(attachment => [
-        `${attachment.id ?? ''}`.trim(),
-        `${attachment.type ?? ''}`.trim(),
-        `${attachment.title ?? ''}`.trim()
-      ].join(':'))
-      .join(',');
   }
 
   private handleLiveChatEvent(chat: ChatDTO, event: ContractTypes.ChatLiveEvent): void {
@@ -3842,44 +3778,6 @@ export class EventChatPopupComponent implements OnDestroy {
     }
   }
 
-  private matchPendingMessageId(message: ContractTypes.ChatMessageDto): string | null {
-    if (!message.mine) {
-      return null;
-    }
-    const normalizedClientId = `${message.clientId ?? ''}`.trim();
-    if (normalizedClientId) {
-      const exactPendingMatch = this.messages().find(pendingMessage =>
-        pendingMessage.mine
-        && (pendingMessage.deliveryState === 'pending' || pendingMessage.deliveryState === 'timed-out')
-        && `${pendingMessage.clientId ?? ''}`.trim() === normalizedClientId
-      );
-      if (exactPendingMatch) {
-        return exactPendingMatch.id;
-      }
-    }
-    let matchedId: string | null = null;
-    let matchedDiff = Number.POSITIVE_INFINITY;
-    const messageSentAtMs = UiDateUtils.toSortableDate(message.sentAtIso);
-
-    for (const pendingMessage of this.messages()) {
-      if (
-        !pendingMessage.mine
-        || (pendingMessage.deliveryState !== 'pending' && pendingMessage.deliveryState !== 'timed-out')
-        || pendingMessage.text !== message.text
-      ) {
-        continue;
-      }
-      const diffMs = Math.abs(UiDateUtils.toSortableDate(pendingMessage.sentAtIso) - messageSentAtMs);
-      if (diffMs > this.pendingMessageMatchWindowMs || diffMs >= matchedDiff) {
-        continue;
-      }
-      matchedId = pendingMessage.id;
-      matchedDiff = diffMs;
-    }
-
-    return matchedId;
-  }
-
   private replacePendingMessage(
     pendingMessageId: string,
     message: ContractTypes.ChatMessageDto,
@@ -3925,7 +3823,7 @@ export class EventChatPopupComponent implements OnDestroy {
       nextMessages[pendingIndex] = nextMessage;
     }
 
-    this.messages.set(this.deduplicateChatMessages(nextMessages)
+    this.messages.set(deduplicateChatMessages(nextMessages)
       .sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)));
     this.rebuildVisibleReadReceipts();
     this.syncEventChatSummaryFromMessage(nextMessage);
@@ -4018,12 +3916,12 @@ export class EventChatPopupComponent implements OnDestroy {
   ): ContractTypes.ChatMessageDto[] {
     const matchedPendingIds = new Set<string>();
     const snapshotMessages = snapshot.map(message => {
-      const liveMessage = this.messages().find(existingMessage => this.isSameChatMessage(existingMessage, message));
+      const liveMessage = this.messages().find(existingMessage => isSameChatMessage(existingMessage, message));
       const messageWithLiveReadState = {
         ...message,
         readBy: mergeChatReadAvatars(liveMessage?.readBy, message.readBy)
       };
-      const pendingId = this.matchPendingMessageId(messageWithLiveReadState);
+      const pendingId = matchPendingMessageId(this.messages(), messageWithLiveReadState);
       if (!pendingId) {
         return messageWithLiveReadState;
       }
@@ -4108,13 +4006,30 @@ export class EventChatPopupComponent implements OnDestroy {
     this.cdr.markForCheck();
   }
 
-  private refreshVisibleChatThreadSurface(): void {
-    const previousTotal = this.visibleChatThreadTotal;
+  private updateChatThreadTotal(): number {
     const nextTotal = this.messages().length;
+    const previousTotal = this.visibleChatThreadTotal;
+    const added = Math.max(0, nextTotal - previousTotal);
     this.visibleChatThreadTotal = nextTotal;
-    if (this.chatThreadKnownTotal > previousTotal && nextTotal > previousTotal) {
-      this.chatThreadKnownTotal += nextTotal - previousTotal;
+    // The server total includes older pages which may not have been loaded yet.
+    if (this.chatThreadKnownTotal > previousTotal) {
+      this.chatThreadKnownTotal += added;
     }
+    return added;
+  }
+
+  private currentVisibleMessages(snapshot: readonly ContractTypes.ChatMessageDto[]): ContractTypes.ChatMessageDto[] {
+    const latest = this.messagesById();
+    const visible: ContractTypes.ChatMessageDto[] = [];
+    for (const row of snapshot) {
+      const current = latest.get(row.id);
+      if (current) visible.push(current);
+    }
+    return visible;
+  }
+
+  private refreshVisibleChatThreadSurface(): void {
+    const addedCount = this.updateChatThreadTotal();
     const visibleTotal = this.chatThreadVisibleTotal();
     const smartList = this.chatThreadSmartList;
     if (!smartList) {
@@ -4123,43 +4038,26 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
 
-    const latestMessageById = new Map(this.messages().map(message => [message.id, message] as const));
-    const currentVisibleItems = smartList.itemsSnapshot()
-      .map(message => latestMessageById.get(message.id) ?? message)
-      .filter(message => latestMessageById.has(message.id));
+    const currentVisibleItems = this.currentVisibleMessages(smartList.itemsSnapshot());
     if (currentVisibleItems.length === 0) {
-      const nextVisibleCount = Math.min(nextTotal, this.chatInitialLoadMessageCount);
-      if (nextVisibleCount === 0) {
-        smartList.replaceVisibleItems([], { total: 0 });
-        return;
-      }
       smartList.replaceVisibleItems(
-        this.messages().slice(0, nextVisibleCount),
-        { total: visibleTotal }
+        this.messages().slice(0, this.chatInitialLoadMessageCount),
+        { total: this.messages().length ? visibleTotal : 0 }
       );
       return;
     }
 
-    const addedCount = Math.max(0, nextTotal - previousTotal);
-    const visibleMessageIds = new Set(currentVisibleItems.map(message => message.id));
-    const addedBottomItems = addedCount > 0
-      ? this.messages().filter(message => !visibleMessageIds.has(message.id)).slice(0, addedCount)
-      : [];
-    const nextVisibleItems = addedBottomItems.length > 0
-      ? [...addedBottomItems, ...currentVisibleItems]
-      : currentVisibleItems;
-    if (nextVisibleItems.length === 0) {
-      smartList.replaceVisibleItems([], { total: 0 });
+    if (!addedCount) {
+      smartList.replaceVisibleItems(currentVisibleItems, { total: visibleTotal });
       return;
     }
-    smartList.replaceVisibleItems(
-      nextVisibleItems,
-      { total: visibleTotal }
-    );
+    const visibleMessageIds = new Set(currentVisibleItems.map(message => message.id));
+    const addedBottomItems = this.messages().filter(message => !visibleMessageIds.has(message.id)).slice(0, addedCount);
+    smartList.replaceVisibleItems([...addedBottomItems, ...currentVisibleItems], { total: visibleTotal });
   }
 
   private addMessageToVisibleThreadBottom(messageId: string, stickToEnd: boolean): void {
-    const normalizedMessageId = `${messageId ?? ''}`.trim();
+    this.updateChatThreadTotal();
     const smartList = this.chatThreadSmartList;
     if (!smartList) {
       this.chatThreadRevision++;
@@ -4167,11 +4065,8 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
 
-    const latestMessageById = new Map(this.messages().map(message => [message.id, message] as const));
-    const currentVisibleItems = smartList.itemsSnapshot()
-      .map(message => latestMessageById.get(message.id) ?? message)
-      .filter(message => latestMessageById.has(message.id));
-    const bottomMessage = normalizedMessageId ? latestMessageById.get(normalizedMessageId) : null;
+    const currentVisibleItems = this.currentVisibleMessages(smartList.itemsSnapshot());
+    const bottomMessage = this.messagesById().get(messageId.trim());
     const nextVisibleItems = bottomMessage && !currentVisibleItems.some(message => message.id === bottomMessage.id)
       ? [bottomMessage, ...currentVisibleItems]
       : currentVisibleItems;
@@ -4179,8 +4074,6 @@ export class EventChatPopupComponent implements OnDestroy {
     smartList.replaceVisibleItems(nextVisibleItems, {
       total: this.chatThreadVisibleTotal()
     });
-    this.visibleChatThreadTotal = this.messages().length;
-
     if (stickToEnd) {
       this.scheduleChatThreadScrollToEnd();
     }
@@ -4285,11 +4178,11 @@ export class EventChatPopupComponent implements OnDestroy {
       unread: nextUnread,
       unreadDelta
     });
-    this.patchCurrentEventChatHeader(header =>
-      `${header.chatId ?? ''}`.trim() === `${chat.id ?? ''}`.trim()
-        ? { ...header, unread: nextUnread }
-        : header
-    );
+    if (this.hostedSessionRef()) {
+      this.hostedHeaderRef.update(header => ActivitiesPopupStore.withUnread(header, chat.id, nextUnread));
+    } else {
+      this.activitiesStore.setEventChatUnread(chat.id, nextUnread);
+    }
   }
 
   private currentChatUnread(chat: ChatDTO): number {
@@ -4320,14 +4213,12 @@ export class EventChatPopupComponent implements OnDestroy {
   private normalizeChatMessages(
     messages: readonly ContractTypes.ChatMessageDto[]
   ): ContractTypes.ChatMessageDto[] {
-    return messages.map((message, index) => this.normalizeChatMessage(message, index));
+    return messages.map(message => this.normalizeChatMessage(message));
   }
 
-  private normalizeChatMessage(
-    message: ContractTypes.ChatMessageDto,
-    fallbackIndex: number | null = null
-  ): ContractTypes.ChatMessageDto {
-    const normalizedMessage = this.withResolvedChatMessageId(message, fallbackIndex);
+  private normalizeChatMessage(message: ContractTypes.ChatMessageDto): ContractTypes.ChatMessageDto {
+    const id = message.id?.trim() || fallbackChatMessageId(message, this.session()?.item.id);
+    const normalizedMessage = id === message.id ? message : { ...message, id };
     if (normalizedMessage.deletedAtIso) {
       return {
         ...normalizedMessage,
@@ -4355,34 +4246,6 @@ export class EventChatPopupComponent implements OnDestroy {
         gender: senderAvatar?.gender ?? senderPresentation.senderAvatar.gender,
         imageUrl: senderAvatar?.imageUrl ?? senderPresentation.senderAvatar.imageUrl ?? null
       }
-    };
-  }
-
-  private withResolvedChatMessageId(
-    message: ContractTypes.ChatMessageDto,
-    _fallbackIndex: number | null
-  ): ContractTypes.ChatMessageDto {
-    const messageId = `${message.id ?? ''}`.trim();
-    if (messageId) {
-      return messageId === message.id ? message : { ...message, id: messageId };
-    }
-    const attachmentKey = (message.attachments ?? [])
-      .map(attachment => [
-        `${attachment.id ?? ''}`.trim(),
-        `${attachment.type ?? ''}`.trim(),
-        `${attachment.title ?? ''}`.trim()
-      ].join(':'))
-      .join(',');
-    const seed = [
-      `${this.session()?.item.id ?? ''}`.trim(),
-      `${message.senderAvatar?.id ?? ''}`.trim(),
-      `${message.sentAtIso ?? ''}`.trim(),
-      `${message.text ?? ''}`.trim(),
-      attachmentKey
-    ].join('|');
-    return {
-      ...message,
-      id: `chat-message:${AppUtils.hashText(seed)}`
     };
   }
 
@@ -4501,11 +4364,14 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   private async finalizeVoiceRecording(): Promise<void> {
+    const generation = this.voiceRecordingGeneration;
     this.clearVoiceRecorderTimer();
     this.stopVoiceRecorderStream();
     const blob = new Blob(this.voiceRecorderChunks, { type: this.voiceClipMimeType || 'audio/webm' });
     this.voiceClipSizeBytes = blob.size;
-    this.voiceClipDataUrl = blob.size > 0 ? await this.blobToDataUrl(blob) : '';
+    const dataUrl = blob.size > 0 ? await this.blobToDataUrl(blob).catch(() => '') : '';
+    if (generation !== this.voiceRecordingGeneration) return;
+    this.voiceClipDataUrl = dataUrl;
     this.voiceRecordingState = this.voiceClipDataUrl ? 'recorded' : 'idle';
     this.voiceRecorder = null;
     this.voiceRecorderChunks = [];
@@ -4516,12 +4382,15 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   private resetVoiceRecorder(options: { keepOpen?: boolean; keepError?: boolean } = {}): void {
+    // Permission prompts and audio reads can finish after cancellation or a room change.
+    this.voiceRecordingGeneration++;
     this.clearVoiceRecorderTimer();
     const recorder = this.voiceRecorder;
     this.voiceRecorder = null;
-    if (recorder?.state === 'recording') {
+    if (recorder) {
+      recorder.ondataavailable = null;
       recorder.onstop = null;
-      recorder.stop();
+      if (recorder.state === 'recording') recorder.stop();
     }
     this.stopVoiceRecorderStream();
     this.voiceRecorderChunks = [];
@@ -4630,12 +4499,6 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!chat) {
       this.chatHeaderContext.set(null);
       this.selectedChatNavigationState.set(null);
-      this.resolvedChatEventRecord = null;
-      this.resolvedChatEventRecordKey = '';
-      this.resolvedChatResourceState = null;
-      this.resolvedChatResourceStateKey = '';
-      this.resolvedChatGroupSnapshot = null;
-      this.resolvedChatGroupSnapshotKey = '';
       return;
     }
     this.selectedChatNavigationState.set(this.buildSelectedChatNavigationState(chat));
@@ -4647,13 +4510,10 @@ export class EventChatPopupComponent implements OnDestroy {
 
   private buildSelectedChatHeaderContext(
     chat: ChatDTO,
-    state: SelectedChatNavigationState | null,
-    loadedContext: AppUiTypes.PopupHeaderContext | null = null
+    state: SelectedChatNavigationState | null
   ): AppUiTypes.PopupHeaderContext {
-    const baseContext = loadedContext
-      ? this.clonePopupHeaderContext(loadedContext)
-      : ChatPopupHeaderContextConverter.convert(chat, { includeThumbs: true });
-    const controls = [...(baseContext.controls ?? []).map(control => ({ ...control }))];
+    const baseContext = ChatPopupHeaderContextConverter.convert(chat, { includeThumbs: true });
+    const controls = [...(baseContext.controls ?? [])];
     if (chat.channelType === 'appSupport') {
       if (this.canShareWorkspaceWithSupport()) {
         controls.push(this.buildAppSupportChatContextControl());
@@ -4667,40 +4527,6 @@ export class EventChatPopupComponent implements OnDestroy {
         ? this.selectedChatGroupDisplayLabel(chat, state)
         : baseContext.title,
       controls
-    };
-  }
-
-  private clonePopupHeaderContext(context: AppUiTypes.PopupHeaderContext): AppUiTypes.PopupHeaderContext {
-    return {
-      ...context,
-      titleBadge: context.titleBadge ? { ...context.titleBadge } : null,
-      controls: (context.controls ?? []).map(control => ({
-        ...control,
-        badge: control.badge ? { ...control.badge } : null,
-        lookup: control.lookup ? { ...control.lookup } : null,
-        visual: control.visual?.kind === 'thumbStack'
-          ? {
-              ...control.visual,
-              thumbs: control.visual.thumbs.map(thumb => ({ ...thumb }))
-            }
-          : control.visual
-            ? { ...control.visual }
-            : null,
-        menu: control.menu
-          ? {
-              ...control.menu,
-              groups: control.menu.groups.map(group => ({
-                ...group,
-                controls: group.controls.map(menuControl => ({
-                  ...menuControl,
-                  badge: menuControl.badge ? { ...menuControl.badge } : null,
-                  lookup: menuControl.lookup ? { ...menuControl.lookup } : null,
-                  visual: menuControl.visual ? { ...menuControl.visual } : null
-                }))
-              }))
-            }
-          : null
-      }))
     };
   }
 
@@ -4831,8 +4657,8 @@ export class EventChatPopupComponent implements OnDestroy {
     const ownerParts = this.chatOwnerParts(chat);
     const navigationContext = chat.navigationContext ?? null;
     const eventId = navigationContext?.eventId ?? ownerParts.eventId;
-    const eventRecord = this.resolveSelectedChatEventRecord(chat);
-    const rawSubEvent = this.resolveSelectedChatSubEvent(chat, eventRecord);
+    const eventRecord = this.selectedChatEventRecord(ownerParts.eventId);
+    const rawSubEvent = this.resolveSelectedChatSubEvent(chat, eventRecord, ownerParts.subEventId);
     const resourceState = rawSubEvent && eventId
       ? this.resolveSelectedChatResourceState(eventId, rawSubEvent.id)
       : null;
@@ -4852,14 +4678,14 @@ export class EventChatPopupComponent implements OnDestroy {
         ? this.eventEditorTargetForRecord(eventRecord)
         : navigationContext?.eventTarget ?? 'events',
       eventTitle: eventRecord?.title ?? navigationContext?.eventTitle ?? chat.title ?? null,
-      eventPendingMembers: this.chatMetricCount(
+      eventPendingMembers: this.chatCountValue(
         navigationContext?.eventPendingMembers ?? eventRecord?.pendingMembers
       ),
       resourceStartAtIso: resourceRange?.startAtIso ?? null,
       resourceEndAtIso: resourceRange?.endAtIso ?? null,
       subEvent: metricsSubEvent,
       group: this.applyChatMetricsToGroup(
-        this.resolveSelectedChatGroup(chat, metricsSubEvent, (eventRecord?.id ?? eventId) || null),
+        this.resolveSelectedChatGroup(chat, metricsSubEvent, ownerParts.groupId),
         chat.metrics
       ),
       assetAssignmentIds: ActivityResourceBuilder.cloneAssetAssignmentIds(resourceState?.assetAssignmentIds),
@@ -4917,9 +4743,6 @@ export class EventChatPopupComponent implements OnDestroy {
     const normalizedEventId = `${eventId ?? ''}`.trim();
     if (!normalizedEventId) {
       return null;
-    }
-    if (this.resolvedChatEventRecordKey === normalizedEventId) {
-      return this.resolvedChatEventRecord;
     }
     return this.eventsService.peekKnownRecordById(this.activeUserId(), normalizedEventId);
   }
@@ -5054,22 +4877,11 @@ export class EventChatPopupComponent implements OnDestroy {
       .filter(Boolean);
   }
 
-  private resolveSelectedChatEventRecord(chat: ChatDTO): ActivityEventRecord | null {
-    const eventId = this.chatOwnerParts(chat).eventId;
-    if (!eventId) {
-      return null;
-    }
-    if (this.resolvedChatEventRecordKey === eventId) {
-      return this.resolvedChatEventRecord;
-    }
-    return this.eventsService.peekKnownRecordById(this.activeUserId(), eventId);
-  }
-
   private resolveSelectedChatSubEvent(
     chat: ChatDTO,
-    eventRecord: ActivityEventRecord | null
+    eventRecord: ActivityEventRecord | null,
+    subEventId: string
   ): ContractTypes.SubEventDTO | null {
-    const subEventId = this.chatOwnerParts(chat).subEventId;
     if (!subEventId) {
       return null;
     }
@@ -5080,35 +4892,22 @@ export class EventChatPopupComponent implements OnDestroy {
   private resolveSelectedChatGroup(
     chat: ChatDTO,
     subEvent: ContractTypes.SubEventDTO | null,
-    eventId: string | null
+    groupId: string
   ): SelectedChatGroupState | null {
-    const groupId = this.chatOwnerParts(chat).groupId;
     if (!groupId || !subEvent) {
       return null;
     }
-    const groupKey = this.selectedChatGroupSnapshotKey(eventId, subEvent.id, groupId);
-    const snapshot = groupKey && this.resolvedChatGroupSnapshotKey === groupKey
-      ? this.resolvedChatGroupSnapshot
-      : null;
     const contextGroup = chat.navigationContext?.group?.id === groupId
       ? chat.navigationContext.group
       : null;
     return {
       id: groupId,
-      label: `${snapshot?.name ?? contextGroup?.name ?? groupId}`.trim() || groupId,
-      source: snapshot?.source ?? contextGroup?.source ?? null,
-      accepted: snapshot
-        ? this.chatCountValue(snapshot.membersAccepted)
-        : contextGroup ? this.chatCountValue(contextGroup.accepted) : undefined,
-      pending: snapshot
-        ? this.chatCountValue(snapshot.membersPending)
-        : contextGroup ? this.chatCountValue(contextGroup.pending) : undefined,
-      capacityMin: snapshot
-        ? this.chatCountValue(snapshot.capacityMin)
-        : contextGroup ? this.chatCountValue(contextGroup.capacityMin) : undefined,
-      capacityMax: snapshot
-        ? this.chatCountValue(snapshot.capacityMax)
-        : contextGroup ? this.chatCountValue(contextGroup.capacityMax) : undefined
+      label: `${contextGroup?.name ?? groupId}`.trim() || groupId,
+      source: contextGroup?.source ?? null,
+      accepted: contextGroup ? this.chatCountValue(contextGroup.accepted) : undefined,
+      pending: contextGroup ? this.chatCountValue(contextGroup.pending) : undefined,
+      capacityMin: contextGroup ? this.chatCountValue(contextGroup.capacityMin) : undefined,
+      capacityMax: contextGroup ? this.chatCountValue(contextGroup.capacityMax) : undefined
     };
   }
 
@@ -5200,27 +4999,10 @@ export class EventChatPopupComponent implements OnDestroy {
     return label;
   }
 
-  private selectedChatGroupSnapshotKey(
-    eventId: string | null | undefined,
-    subEventId: string | null | undefined,
-    groupId: string | null | undefined
-  ): string {
-    const normalizedEventId = `${eventId ?? ''}`.trim();
-    const normalizedSubEventId = `${subEventId ?? ''}`.trim();
-    const normalizedGroupId = `${groupId ?? ''}`.trim();
-    return normalizedEventId && normalizedSubEventId && normalizedGroupId
-      ? `${normalizedEventId}:${normalizedSubEventId}:${normalizedGroupId}`
-      : '';
-  }
-
   private resolveSelectedChatResourceState(
     ownerId: string,
     subEventId: string
   ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    const resourceKey = `${ownerId}:${subEventId}`;
-    if (this.resolvedChatResourceStateKey === resourceKey) {
-      return ActivityResourceBuilder.cloneState(this.resolvedChatResourceState);
-    }
     return ActivityResourceBuilder.cloneState(
       this.activityResourcesService.peekSubEventResourceState(ownerId, subEventId)
     );
@@ -5262,7 +5044,6 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
     const nextMetrics = this.chatMetricsWithBucket(state.metrics, patch);
-    this.resolvedChatResourceState = null;
     this.patchCurrentEventChatHeader(header => {
       const headerChat = this.chatFromHeader(header);
       if (this.chatMetricIdentity(headerChat) !== patch.identity) {
@@ -5320,15 +5101,15 @@ export class EventChatPopupComponent implements OnDestroy {
       accommodation: metrics.accommodation ? { ...metrics.accommodation } : null,
       supplies: metrics.supplies ? { ...metrics.supplies } : null,
       groupsCount: metrics.groupsCount ?? null,
-      pendingTotal: this.chatMetricCount(metrics.pendingTotal)
+      pendingTotal: this.chatCountValue(metrics.pendingTotal)
     };
   }
 
   private chatMetricPendingTotal(metrics: ContractTypes.ChatMetricsDTO): number {
-    return this.chatMetricCount(metrics.members?.pending)
-      + this.chatMetricCount(metrics.transport?.pending)
-      + this.chatMetricCount(metrics.accommodation?.pending)
-      + this.chatMetricCount(metrics.supplies?.pending);
+    return this.chatCountValue(metrics.members?.pending)
+      + this.chatCountValue(metrics.transport?.pending)
+      + this.chatCountValue(metrics.accommodation?.pending)
+      + this.chatCountValue(metrics.supplies?.pending);
   }
 
   private cloneSubEvent(subEvent: ContractTypes.SubEventDTO): ContractTypes.SubEventDTO {
@@ -5393,10 +5174,10 @@ export class EventChatPopupComponent implements OnDestroy {
       return this.subEventPendingTotal(state.subEvent);
     }
     if (chat.metrics) {
-      return this.chatMetricCount(chat.metrics.pendingTotal);
+      return this.chatCountValue(chat.metrics.pendingTotal);
     }
     const eventPending = Math.max(0, Math.trunc(Number(state?.eventPendingMembers) || 0));
-    const eventRecord = this.resolveSelectedChatEventRecord(chat);
+    const eventRecord = this.selectedChatEventRecord(this.chatOwnerParts(chat).eventId);
     const subEventPending = eventRecord?.subEvents?.reduce((sum, subEvent) => {
       const cloned = this.cloneSubEvent(subEvent);
       const resourceState = this.resolveSelectedChatResourceState(eventRecord.id, cloned.id);
@@ -5416,10 +5197,6 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   private chatCountValue(value: unknown): number {
-    return Math.max(0, Math.trunc(Number(value) || 0));
-  }
-
-  private chatMetricCount(value: unknown): number {
     return Math.max(0, Math.trunc(Number(value) || 0));
   }
 

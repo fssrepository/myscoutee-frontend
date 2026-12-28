@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
-import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
+import { WorkspaceHttpMemoryDb, WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
+import { WorkspaceNotificationsRepository } from '../notifications/workspace-notifications.repository';
 import { RateOutboxRepository } from '../../../../base/repositories/affinity/rate-outbox.repository';
 import { BaseUserRatesMapper } from '../../../../base/mappers/affinity/rate.mapper';
 import type { ActivityRateDTO } from '../../../../contracts/common/activity.interface';
@@ -29,6 +30,8 @@ describe('pair vote projections', () => {
 describe('LocalRatesRepository Met rating lifecycle', () => {
   let db: WorkspaceLocalMemoryDb;
   let repository: LocalRatesRepository;
+  let outbox: RateOutboxRepository;
+  const append = vi.fn();
   const emptyMet: ActivityRateDTO = {
     id: 'meeting', userId: 'b', mode: 'individual', direction: 'met',
     scoreGiven: 0, scoreReceived: 0, met: true,
@@ -36,12 +39,15 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
   };
 
   beforeEach(async () => {
+    append.mockClear();
     TestBed.configureTestingModule({ providers: [
-      { provide: RateOutboxRepository, useValue: { queryPendingUserRateRecords: () => [] } }
+      { provide: WorkspaceHttpMemoryDb, useExisting: WorkspaceLocalMemoryDb },
+      { provide: WorkspaceNotificationsRepository, useValue: { append } }
     ] });
     db = TestBed.inject(WorkspaceLocalMemoryDb);
     await db.resetStorage();
     repository = TestBed.inject(LocalRatesRepository);
+    outbox = TestBed.inject(RateOutboxRepository);
     const record = BaseUserRatesMapper.toRecord('a', emptyMet);
     db.write(state => ({ ...state,
       [USERS_TABLE_NAME]: { ids: ['a', 'b'], byId: {
@@ -54,6 +60,88 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  function addUsers(...ids: string[]): void {
+    db.write(state => ({ ...state, users: {
+      ids: [...state.users.ids, ...ids],
+      byId: { ...state.users.byId, ...Object.fromEntries(ids.map(id => [id, { id, profileStatus: 'public' } as UserDto])) }
+    } }));
+  }
+
+  it('combines pending and persisted exclusions by voter and card mode without duplicates', () => {
+    addUsers('c', 'd', 'x');
+    const pair = (raterUserId: string, firstRatedUserId: string) => BaseUserRatesMapper.toRecord({
+      kind: 'game-card-pair', raterUserId, firstRatedUserId, secondRatedUserId: 'b', rating: 7
+    })!;
+    const saved = pair('x', 'a');
+    repository.upsertGameCardRatings([saved]);
+    for (const vote of [saved, pair('x', 'c'), pair('a', 'd')]) outbox.enqueueUserRateOutbox(vote);
+    outbox.enqueueUserRateOutbox(BaseUserRatesMapper.toRecord({
+      kind: 'game-card', raterUserId: 'x', ratedUserId: 'd', rating: 6
+    })!);
+    expect(repository.queryRatedGameCardUserIds(' x ')).toEqual(['d']);
+    expect(repository.queryRatedGameCardUserIds('x', 'outside-network').sort()).toEqual(['a', 'b', 'c']);
+    expect(repository.queryRatedGameCardPairKeys(' x ').sort()).toEqual(['a:b', 'b:c']);
+    expect(repository.queryRatedGameCardUserIds('a')).toEqual(['b']);
+    expect(repository.queryRatedGameCardPairKeys('b')).toEqual([]);
+  });
+
+  it('returns empty results for a blank viewer even with a populated index', async () => {
+    expect(repository.queryRatedGameCardUserIds(' ')).toEqual([]);
+    expect(repository.queryRatedGameCardPairKeys(' ')).toEqual([]);
+    expect(repository.queryUserRatesByUserId(' ')).toEqual([]);
+    expect(await repository.queryRateItemsByUserId(' ')).toEqual([]);
+    expect(await repository.queryActivityRateItemsPage({
+      ownerUserId: ' ', mode: 'single', displayDirection: 'met', sort: 'happenedAt'
+    })).toEqual({ items: [], total: 0, nextCursor: null });
+  });
+
+  it('pages distinct meetings in both time orders with plain and JSON cursors and inclusive boundaries', async () => {
+    addUsers('c', 'd');
+    const middle = '2026-01-02T10:00:00Z';
+    repository.projectMetTables([{ memberUserIds: ['a', 'a'] }], 'Solo', middle);
+    repository.projectMetTables([{ memberUserIds: ['c', 'a', 'c'] }, { memberUserIds: ['a', 'c'] }], 'Second', middle);
+    repository.projectMetTables([{ memberUserIds: ['a', 'd'] }], 'Third', '2026-01-03T10:00:00Z');
+    const query = { ownerUserId: ' a ', mode: 'single', displayDirection: 'met', sort: 'happenedAt' } as const;
+    const first = await repository.queryActivityRateItemsPage({ ...query, limit: 1 });
+    expect(first).toMatchObject({ total: 3, items: [{ userId: 'd' }], nextCursor: 'met:a:d' });
+    for (const cursor of [first.nextCursor, JSON.stringify({ id: first.nextCursor })]) {
+      const page = await repository.queryActivityRateItemsPage({ ...query, cursor });
+      expect(page).toMatchObject({ total: 3, items: [{ userId: 'c' }, { userId: 'b' }], nextCursor: null });
+    }
+    const past = await repository.queryActivityRateItemsPage({ ...query, secondaryFilter: 'past', cursor: '{}' });
+    expect(past.items.map(row => row.userId)).toEqual(['b', 'c', 'd']);
+    const range = await repository.queryActivityRateItemsPage({ ...query, rangeStartIso: middle, rangeEndIso: middle });
+    expect(range).toMatchObject({ total: 1, items: [{ userId: 'c', eventName: 'Second' }] });
+    const rows = repository.queryUserRatesByUserId(' c ');
+    expect(rows).toHaveLength(1);
+    rows[0].eventName = 'Edited';
+    expect(item('c').eventName).toBe('Second');
+  });
+
+  it('acknowledges saved edits, keeps rejected votes for retry and only notifies on score changes', async () => {
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'activity-rate', ownerUserId: 'a', item: emptyMet,
+      rating: 7, direction: 'given' })!;
+    await repository.flushPendingUserRatesOutboxBatch();
+    expect(append).not.toHaveBeenCalled();
+    outbox.enqueueUserRateOutbox(vote);
+    outbox.enqueueUserRateOutbox({ ...vote, id: 'invalid', ownerUserId: ' ' });
+    await repository.flushPendingUserRatesOutboxBatch();
+    expect(item('b')).toMatchObject({ scoreReceived: 7 });
+    expect(outbox.queryPendingUserRatesOutbox()).toMatchObject([
+      { rateId: 'invalid', retryCount: 1, lastError: 'Invalid demo rate payload' }
+    ]);
+    expect(append).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({
+      kind: 'user-rated', recipientUserId: 'b', senderUserId: 'a', actionPath: '/game?ratings=1'
+    })]);
+    outbox.enqueueUserRateOutbox(vote);
+    await repository.flushPendingUserRatesOutboxBatch();
+    expect(append).toHaveBeenCalledOnce();
+    outbox.enqueueUserRateOutbox({ ...vote, scoreGiven: 9, rate: 9 });
+    await repository.flushPendingUserRatesOutboxBatch();
+    expect(append).toHaveBeenCalledTimes(2);
+    expect(item('b').scoreReceived).toBe(9);
+  });
 
   function item(user: string): ActivityRateDTO {
     const items = repository.queryActivityRateItemsByUserId(user);

@@ -115,6 +115,7 @@ import { resolveActivityRateOrder } from '../../../shared/core/base/activity-rat
 import {
   WorkspaceChatRowConverter,
   type ActivityChatSingleRowData,
+  type ActivityEventInfoCard as ActivityEventListItem,
   ActivityEventInfoCardConverter,
   ActivityEventInfoCardMenuConverter,
   ActivityRateImageCardConverter
@@ -153,14 +154,13 @@ import {
 import { shouldApplyActivitiesEventBucketLoad } from './activities-event-bucket-state-policy';
 import { POPUP_ADAPTERS, POPUP_WARMUP } from '../../../shared/ui/context/popup-adapter-loaders';
 
-import { ActivityMembersBuilder, ActivitiesService, ActivityInviteCandidatesService, ActivityMembersService, ActivityResourcesService, EventChatsService, EventsService, RatesService, WorkspaceUsersService } from '../../../shared/core';
+import { ActivitiesService, ActivityInviteCandidatesService, ActivityMembersService, ActivityResourcesService, EventChatsService, EventsService, RatesService, WorkspaceUsersService } from '../../../shared/core';
 import {
   I18nService
 } from '../../../shared/core';
 import type * as ActivityContracts from '../../../shared/core/contracts/common/activity.interface';
 
 import type * as AppDTOs from '../../../shared/core/contracts';
-import type * as AppConstants from '../../../shared/core/common/workspace-constants';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 import {
@@ -171,11 +171,10 @@ import { MemberMenuStore } from '../../../shared/ui/context/stores/app/member-me
 import { EventSubeventsPopupStore } from '../../../shared/ui/context/stores/event/event-subevents-popup.store';
 // ---------------------------------------------------------------------------
 
-type ActivitiesSmartListFilters = ActivitiesFeedFilters;
+type ActivitiesSmartListFilters = ActivitiesFeedFilters & { viewerId?: string };
 type ActivityEventCounterKey = keyof NonNullable<ActivityCounters['event']>;
 type ActivitiesChatContextUnreadCounts = Partial<Record<ContractTypes.ActivitiesChatContextFilter, number>>;
 type ActivityEventListType = ActivityContracts.ActivityEventRepositoryItemType;
-type ActivityEventListItem = InfoCardData;
 type ActivityRateListItem = ImageCardData;
 type ActivityChatListItem = ActivityChatSingleRowData;
 type ActivityListItem = ActivityEventListItem | ActivityRateListItem | ActivityChatListItem;
@@ -333,17 +332,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
 
   protected activityDateTimeRangeById: Record<string, ActivityDateTimeRange> = {};
 
-  protected eventDatesById: Record<string, string> = {};
-  protected hostingDatesById: Record<string, string> = {};
-
-  protected eventDistanceById: Record<string, number> = {};
-  protected hostingDistanceById: Record<string, number> = {};
-  protected readonly activityImageById: Record<string, string> = {};
   protected readonly activityCapacityById: Record<string, string> = {};
   protected readonly activityPendingMembersById: Record<string, number> = {};
-  protected readonly eventVisibilityById: Record<string, AppConstants.EventVisibility> = {};
-  private readonly eventCapacityById: Record<string, ContractTypes.EventCapacityRange> = {};
-  protected readonly activityMembersByRowId: Record<string, ActivityContracts.ActivityMemberDTO[]> = {};
   private readonly activitiesEventCardRevision = signal(0);
   private readonly eventRevisions = new Map<string, WritableSignal<number>>();
   private readonly activitiesRateCardRevision = signal(0);
@@ -417,13 +407,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     const filter = this.activitiesStore.activitiesRateFilter();
     return this.workspace.isWork() && filter.startsWith('pair-') ? 'individual-given' : filter;
   });
-  protected showActivitiesViewPicker     = false;
-  protected showActivitiesSecondaryPicker = false;
-  protected showActivitiesPrimaryPicker = false;
-  protected showActivitiesEventScopePicker = false;
-  protected showActivitiesChatContextPicker = false;
-  protected showActivitiesRatePicker      = false;
-  protected showActivitiesQuickActionsMenu = false;
   private readonly activitySmartListItemConverter: UiListConverter<
     unknown,
     ActivityListItem,
@@ -510,12 +493,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   protected stackedActivitiesPopup: 'activityMembers' | null = null;
   protected activityMembersReadOnly = false;
   protected activityMembersPendingOnly = false;
-  protected pendingActivityMemberDelete: ActivityContracts.ActivityMemberDTO | null = null;
-  protected selectedActivityMembers: ActivityContracts.ActivityMemberDTO[] = [];
-  protected selectedActivityMembersTitle = '';
-  protected selectedActivityMembersRow: ActivityEventListItem | null = null;
-  protected selectedActivityMembersRowId: string | null = null;
-  protected readonly trashedActivityRowsByKey: Record<string, ActivityListItem> = {};
+  protected readonly trashedActivityKeys = new Set<string>();
 
   protected getChatLastSender(item: ChatDTO): UserDto {
     return this.activitiesChats.getChatLastSender(item);
@@ -627,19 +605,24 @@ export class ActivitiesPopupComponent implements OnDestroy {
 
   private async removeActivityEventFromWatchlist(row: ActivityEventListItem): Promise<void> {
     const activeUserId = this.activeUser.id.trim();
-    const dto = this.activityEventDTOFromVisibleSource(row);
     if (!activeUserId || !row.id.trim()) {
       return;
     }
     const result = await this.eventsService.unwatchEvent(activeUserId, row.id);
-    if (!result) {
+    if (!result || this.activeUser.id.trim() !== activeUserId) {
       return;
     }
     this.activityStore.signalUserEventCounterSnapshot(activeUserId, result.eventCounters);
+    if (!this.isEventActivitiesPrimaryFilter()) {
+      return;
+    }
     if (!result.watched && this.activitiesEventScope() === 'watchlist') {
       this.removeVisibleActivityEventRow(row.id);
-    } else if (dto) {
-      this.applyActivityEventSync({ ...dto, watched: result.watched });
+    } else {
+      const current = this.activityEventDTOFromVisibleSource(row);
+      if (current) {
+        this.applyActivityEventSync({ ...current, watched: result.watched });
+      }
     }
     this.cdr.markForCheck();
   }
@@ -795,33 +778,16 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (!userId) {
       return false;
     }
-    const pendingRequestUserIds = [
-      ...(dto?.pendingRequestMemberUserIds ?? []),
-      ...(record?.pendingRequestMemberUserIds ?? [])
-    ].map(candidate => `${candidate ?? ''}`.trim());
-    if (pendingRequestUserIds.some(candidate => candidate === userId)) {
+    const includesViewer = (ids?: readonly string[]) => ActivityEventInfoCardConverter.includesUserId(ids, userId);
+    if (includesViewer(dto?.pendingRequestMemberUserIds) || includesViewer(record?.pendingRequestMemberUserIds)) {
       return true;
     }
-
-    const invitedUserIds = new Set([
-      ...(dto?.invitedMemberUserIds ?? []),
-      ...(record?.invitedMemberUserIds ?? [])
-    ].map(candidate => `${candidate ?? ''}`.trim()).filter(Boolean));
-    if (invitedUserIds.has(userId)) {
+    if (includesViewer(dto?.invitedMemberUserIds) || includesViewer(record?.invitedMemberUserIds)) {
       return false;
     }
-
-    const pendingReason = `${dto?.pendingReason ?? record?.pendingReason ?? ''}`.trim();
-    if (pendingReason === 'waitlist' || pendingReason === 'approval') {
-      return true;
-    }
-    return [
-      ...(dto?.pendingMemberUserIds ?? []),
-      ...(record?.pendingMemberUserIds ?? [])
-    ].some(candidate => {
-      const candidateUserId = `${candidate ?? ''}`.trim();
-      return candidateUserId === userId && !invitedUserIds.has(candidateUserId);
-    });
+    const reason = `${dto?.pendingReason ?? record?.pendingReason ?? ''}`.trim();
+    return reason === 'waitlist' || reason === 'approval'
+      || includesViewer(dto?.pendingMemberUserIds) || includesViewer(record?.pendingMemberUserIds);
   }
 
   private activityCheckoutDraftResultState(draft: EventCheckoutDraft | null | undefined): EventCheckoutResultState | null {
@@ -874,8 +840,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       }
       this.requestsOpen = this.chatAccess.requestsOpen();
       this.blockedOpen = this.chatAccess.blockedOpen();
-      this.showActivitiesViewPicker      = store.activitiesShowViewPicker();
-      this.showActivitiesSecondaryPicker = store.activitiesShowSecondaryPicker();
       this.activitiesStickyValue         = store.activitiesStickyValue();
       this.selectedActivityRateId        = store.activitiesSelectedRateId();
       this.cdr.markForCheck();
@@ -1039,11 +1003,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     this.rateRevisions.clear();
     this.activitiesStickyValue = '';
     this.lastRateIndicatorPulseRowId = null;
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
   }
 
   ngOnDestroy(): void {
@@ -2200,19 +2159,9 @@ export class ActivitiesPopupComponent implements OnDestroy {
     const normalizedFilter = this.normalizeSupportCaseFilter(filter);
     const currentFilter = this.normalizeSupportCaseFilter(this.activitiesStore.activitiesSupportCaseFilter());
     if (currentFilter === normalizedFilter) {
-      this.showActivitiesPrimaryPicker = false;
-      this.showActivitiesEventScopePicker = false;
-      this.showActivitiesChatContextPicker = false;
-      this.showActivitiesRatePicker = false;
-      this.showActivitiesQuickActionsMenu = false;
       return;
     }
     this.activitiesStore.setActivitiesSupportCaseFilter(normalizedFilter);
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -2587,48 +2536,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       .reduce((sum, key) => sum + Math.max(0, Math.trunc(Number(metrics[key]?.pending) || 0)), 0);
   }
 
-  private syncActivityEventMetadata(item: ActivityEventDTO): void {
-    if (item.startAtIso) {
-      this.activityDateTimeRangeById[item.id] = {
-        startIso: item.startAtIso,
-        endIso: item.endAtIso ?? item.startAtIso
-      };
-    }
-    this.eventDatesById[item.id] = item.startAtIso;
-    this.hostingDatesById[item.id] = item.startAtIso;
-    this.eventDistanceById[item.id] = item.distanceKm;
-    this.hostingDistanceById[item.id] = item.distanceKm;
-    if (this.activityEventStatusCode(item) === 'T') {
-      const row = ActivityEventInfoCardConverter.convert(
-        item,
-        this.activityEventInfoCardConverterOptions()
-      );
-      this.trashedActivityRowsByKey[this.activityRowIdentity(row)] = row;
-    } else {
-      delete this.trashedActivityRowsByKey[`events:${item.id}`];
-      delete this.trashedActivityRowsByKey[`hosting:${item.id}`];
-      delete this.trashedActivityRowsByKey[`invitations:${item.id}`];
-    }
-    if (item.imageUrl?.trim()) {
-      this.activityImageById[item.id] = item.imageUrl;
-    } else {
-      delete this.activityImageById[item.id];
-    }
-    this.activityCapacityById[item.id] = `${item.acceptedMembers} / ${item.capacityTotal}`;
-    this.activityPendingMembersById[item.id] = item.pendingMembers;
-    this.eventVisibilityById[item.id] = item.visibility;
-    this.eventCapacityById[item.id] = { min: item.capacityMin ?? null, max: item.capacityMax ?? null };
-  }
-
-  private applyActivityEventDTO(update: ActivityEventDTO): ActivityEventDTO {
-    const existingDTO = this.eventsService.peekKnownItemById(this.activeUser.id, update.id);
-    const nextDTO = existingDTO
-      ? this.patchActivityEventDTO(existingDTO, update)
-      : this.cloneActivityEventDTO(update);
-    this.syncActivityEventMetadata(nextDTO);
-    return nextDTO;
-  }
-
   private cloneActivityEventDTO(item: ActivityEventDTO): ActivityEventDTO {
     return {
       ...item,
@@ -2659,16 +2566,14 @@ export class ActivitiesPopupComponent implements OnDestroy {
 
   private upsertVisibleEventRowFromSync(
     sync: ActivityEventDTO,
-    options: { loadedRange?: 'any' | 'before-or-within' } = {}
+    status: NonNullable<ActivityEventDTO['status']>,
+    isAdmin: boolean
   ): void {
-    if (!this.isEventActivitiesPrimaryFilter() || this.activitiesView() === 'week' || this.activitiesView() === 'month') {
-      return;
-    }
     const smartList = this.activitiesSmartList;
-    if (!smartList) {
+    if (!smartList || !this.isEventActivitiesPrimaryFilter() || this.isCalendarLayoutView()) {
       return;
     }
-    const shouldShow = this.activityEventSyncMatchesCurrentScope(sync);
+    const shouldShow = this.activityEventSyncMatchesCurrentScope(sync, status, isAdmin);
     const removedExisting = smartList.removeVisibleItems(
       row => this.activityEventSyncMatchesVisibleRow(row, sync),
       { totalDelta: shouldShow ? 0 : -1 }
@@ -2679,7 +2584,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     smartList.upsertConvertedVisibleItem(sync, {
       predicate: row => this.activityEventSyncMatchesVisibleRow(row, sync),
       totalDelta: removedExisting ? 0 : 1,
-      loadedRange: options.loadedRange
+      loadedRange: 'before-or-within'
     });
   }
 
@@ -2699,11 +2604,13 @@ export class ActivitiesPopupComponent implements OnDestroy {
       || rowIdentity === `invitations:${eventId}`;
   }
 
-  private activityEventSyncMatchesCurrentScope(sync: ActivityEventDTO): boolean {
-    const status = this.activityEventStatusCode(sync);
+  private activityEventSyncMatchesCurrentScope(
+    sync: ActivityEventDTO,
+    status: NonNullable<ActivityEventDTO['status']>,
+    isAdmin: boolean
+  ): boolean {
     const activeUserId = this.activeUser.id.trim();
     const isTrashed = status === 'T';
-    const isAdmin = this.activityEventDTOIsAdmin(sync);
     const isInvited = activeUserId.length > 0 && (sync.invitedMemberUserIds ?? []).includes(activeUserId);
     const isAccepted = activeUserId.length > 0 && (sync.acceptedMemberUserIds ?? []).includes(activeUserId);
     const isPending = activeUserId.length > 0 && (sync.pendingRequestMemberUserIds ?? []).includes(activeUserId);
@@ -2761,90 +2668,20 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private eventRowLocalSortKey(row: ActivityListItem): SmartListLocalSortKey {
-    const secondaryFilter = this.effectiveActivitiesSecondaryFilter();
+    const event = this.eventsService.peekKnownItemById(this.activeUser.id, row.id);
+    const timestamp = UiDateUtils.toSortableDate(event?.startAtIso ?? row.dateIso ?? '');
+    const identity = this.activityRowIdentity(row, event ?? null);
     if (this.activitiesView() === 'distance') {
-      if (secondaryFilter === 'relevant') {
-        return [
-          this.activityRowDistanceOrderValue(row),
-          -this.activityRowBoostOrderValue(row),
-          -this.activityRowTimestampOrderValue(row),
-          this.activityRowIdentity(row)
-        ];
-      }
-      return [
-        this.activityRowDistanceOrderValue(row),
-        -this.activityRowTimestampOrderValue(row),
-        this.activityRowIdentity(row)
-      ];
+      return [row.distanceMetersExact ?? 0, -timestamp, identity];
     }
-    if (secondaryFilter === 'relevant') {
-      return [
-        this.activityRowDayOrderValue(row),
-        -this.activityRowBoostOrderValue(row),
-        -this.activityRowTimestampOrderValue(row),
-        this.activityRowIdentity(row)
-      ];
-    }
-    if (secondaryFilter === 'past') {
-      return [
-        -this.activityRowDayOrderValue(row),
-        -this.activityRowTimestampOrderValue(row),
-        this.activityRowIdentity(row)
-      ];
-    }
-    return [
-      this.activityRowDayOrderValue(row),
-      this.activityRowTimestampOrderValue(row),
-      this.activityRowIdentity(row)
-    ];
-  }
-
-  private activityRowDistanceOrderValue(row: ActivityListItem): number {
-    return row.distanceMetersExact ?? 0;
-  }
-
-  private activityRowBoostOrderValue(row: ActivityListItem): number {
-    const sourceBoost = Number(this.isEventStyleActivity(row)
-      ? this.eventsService.peekKnownItemById(this.activeUser.id, row.id)?.boost
-      : row.sortScore);
-    if (Number.isFinite(sourceBoost)) {
-      return Math.max(0, sourceBoost);
-    }
-    return Math.max(0, Number(row.sortScore) || 0);
-  }
-
-  private activityRowTimestampOrderValue(row: ActivityListItem): number {
-    const startAtIso = this.isEventStyleActivity(row)
-      ? this.eventsService.peekKnownItemById(this.activeUser.id, row.id)?.startAtIso
-      : null;
-    return UiDateUtils.toSortableDate(startAtIso ?? row.dateIso ?? '');
-  }
-
-  private activityRowDayOrderValue(row: ActivityListItem): number {
-    const timestamp = this.activityRowTimestampOrderValue(row);
-    if (!Number.isFinite(timestamp)) {
-      return 0;
-    }
-    return UiDateUtils.dateOnly(new Date(timestamp)).getTime();
+    const day = Number.isFinite(timestamp) ? UiDateUtils.dateOnly(new Date(timestamp)).getTime() : 0;
+    return this.activitiesSecondaryFilter() === 'past'
+      ? [-day, -timestamp, identity]
+      : [day, timestamp, identity];
   }
 
   protected refreshSectionBadges(): void {
     this.cdr.markForCheck();
-  }
-
-  private activityEventStatusCode(item: Pick<ActivityEventDTO, 'status'>): NonNullable<ActivityEventDTO['status']> {
-    const status = `${item.status ?? ''}`.trim();
-    switch (status) {
-      case 'DR':
-      case 'T':
-      case 'UR':
-      case 'B':
-      case 'D':
-      case 'I':
-        return status;
-      default:
-        return 'A';
-    }
   }
 
   private activityEventDTOIsAdmin(item: ActivityEventDTO | null | undefined): boolean {
@@ -2854,15 +2691,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
         `${item?.creatorUserId ?? ''}`.trim() === activeUserId
         || (item?.adminIds ?? []).includes(activeUserId)
       );
-  }
-
-  private isOwnedActivityEventSync(sync: ActivityEventDTO): boolean {
-    const activeUserId = this.activeUser?.id?.trim() ?? '';
-    if (!activeUserId) {
-      return false;
-    }
-    return `${sync.creatorUserId ?? ''}`.trim() === activeUserId
-      || (sync.adminIds ?? []).includes(activeUserId);
   }
 
   private syncMobileViewFromViewport(): void {
@@ -3004,11 +2832,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
   selectActivitiesPrimaryFilter(filter: ContractTypes.ActivitiesPrimaryFilter): void {
     const currentFilter = this.activitiesStore.activitiesPrimaryFilter() as ContractTypes.ActivitiesPrimaryFilter;
     if (currentFilter === filter) {
-      this.showActivitiesPrimaryPicker = false;
-      this.showActivitiesEventScopePicker = false;
-      this.showActivitiesChatContextPicker = false;
-      this.showActivitiesRatePicker = false;
-      this.showActivitiesQuickActionsMenu = false;
       return;
     }
     if (filter !== 'rates') {
@@ -3019,42 +2842,17 @@ export class ActivitiesPopupComponent implements OnDestroy {
       this.activitiesStore.setActivitiesSecondaryFilter('recent');
     }
     this.lastRateIndicatorPulseRowId = null;
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
-  }
-
-  toggleActivitiesEventScopePicker(event: Event): void {
-    if (!this.isEventActivitiesPrimaryFilter()) {
-      return;
-    }
-    event.stopPropagation();
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesViewPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesQuickActionsMenu = false;
-    this.showActivitiesEventScopePicker = !this.showActivitiesEventScopePicker;
   }
 
   selectActivitiesEventScope(scope: ContractTypes.ActivitiesEventScope): void {
     const currentScope = this.activitiesStore.activitiesEventScope() as ContractTypes.ActivitiesEventScope;
     if (!this.isEventActivitiesPrimaryFilter() || currentScope === scope) {
-      this.showActivitiesEventScopePicker = false;
       return;
     }
     this.activitiesStore.setActivitiesEventScope(scope);
     this.lastRateIndicatorPulseRowId = null;
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -3065,19 +2863,9 @@ export class ActivitiesPopupComponent implements OnDestroy {
     }
     const currentFilter = this.activitiesStore.activitiesChatContextFilter() as ContractTypes.ActivitiesChatContextFilter;
     if (currentFilter === filter) {
-      this.showActivitiesChatContextPicker = false;
-      this.showActivitiesPrimaryPicker = false;
-      this.showActivitiesEventScopePicker = false;
-      this.showActivitiesRatePicker = false;
-      this.showActivitiesQuickActionsMenu = false;
       return;
     }
     this.activitiesStore.setActivitiesChatContextFilter(filter);
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -3097,20 +2885,10 @@ export class ActivitiesPopupComponent implements OnDestroy {
       : filter;
     const currentFilter = this.activitiesStore.activitiesSecondaryFilter() as ContractTypes.ActivitiesSecondaryFilter;
     if (currentFilter === normalizedFilter) {
-      this.showActivitiesPrimaryPicker = false;
-      this.showActivitiesEventScopePicker = false;
-      this.showActivitiesChatContextPicker = false;
-      this.showActivitiesRatePicker = false;
-      this.showActivitiesQuickActionsMenu = false;
       return;
     }
     this.activitiesStore.setActivitiesSecondaryFilter(normalizedFilter);
     this.lastRateIndicatorPulseRowId = null;
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -3118,65 +2896,20 @@ export class ActivitiesPopupComponent implements OnDestroy {
   selectActivitiesRateFilter(filter: ContractTypes.RateFilterKey): void {
     const currentFilter = this.activitiesStore.activitiesRateFilter() as ContractTypes.RateFilterKey;
     if (currentFilter === filter) {
-      this.showActivitiesPrimaryPicker = false;
-      this.showActivitiesEventScopePicker = false;
-      this.showActivitiesChatContextPicker = false;
-      this.showActivitiesSecondaryPicker = false;
-      this.showActivitiesRatePicker = false;
-      this.showActivitiesQuickActionsMenu = false;
       return;
     }
     this.activitiesStore.setActivitiesRateFilter(filter);
     this.lastRateIndicatorPulseRowId = null;
     this.selectedActivityRateId = null;
     this.activitiesStore.setActivitiesSelectedRateId(null);
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
-  }
-
-  toggleActivitiesViewPicker(event: Event): void {
-    event.stopPropagation();
-    if (this.activitiesPrimaryFilter() === 'chats') {
-      return;
-    }
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
-    this.activitiesStore.toggleActivitiesViewPicker();
-  }
-
-  toggleActivitiesSecondaryPicker(event: Event): void {
-    event.stopPropagation();
-    if (this.activitiesPrimaryFilter() === 'chats') {
-      return;
-    }
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
-    this.activitiesStore.toggleActivitiesSecondaryPicker();
   }
 
   setActivitiesView(view: ContractTypes.ActivitiesView, event?: Event): void {
     event?.stopPropagation();
     const currentView = this.activitiesStore.activitiesView() as ContractTypes.ActivitiesView;
     if (currentView === view) {
-      this.showActivitiesViewPicker = false;
-      this.showActivitiesSecondaryPicker = false;
-      this.showActivitiesPrimaryPicker = false;
-      this.showActivitiesEventScopePicker = false;
-      this.showActivitiesChatContextPicker = false;
-      this.showActivitiesRatePicker = false;
-      this.showActivitiesQuickActionsMenu = false;
       return;
     }
     if (view !== 'distance') {
@@ -3184,92 +2917,14 @@ export class ActivitiesPopupComponent implements OnDestroy {
     }
     this.activitiesStore.setActivitiesView(view as 'day' | 'week' | 'month' | 'distance');
     this.lastRateIndicatorPulseRowId = null;
-    this.showActivitiesViewPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesQuickActionsMenu = false;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
-  }
-
-  toggleActivitiesQuickActionsMenu(event: Event): void {
-    if (!this.shouldShowActivitiesQuickActions()) {
-      return;
-    }
-    event.stopPropagation();
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesViewPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesQuickActionsMenu = !this.showActivitiesQuickActionsMenu;
-  }
-
-  openMobileActivitiesPrimaryFilterSelector(event: Event): void {
-    if (!this.isMobileView()) {
-      return;
-    }
-    event.stopPropagation();
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesViewPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesQuickActionsMenu = false;
-    this.showActivitiesPrimaryPicker = !this.showActivitiesPrimaryPicker;
-  }
-
-  openMobileActivitiesEventScopeSelector(event: Event): void {
-    if (!this.isMobileView() || !this.isEventActivitiesPrimaryFilter()) {
-      return;
-    }
-    event.stopPropagation();
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesViewPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesQuickActionsMenu = false;
-    this.showActivitiesEventScopePicker = !this.showActivitiesEventScopePicker;
-  }
-
-  openMobileActivitiesChatContextFilterSelector(event: Event): void {
-    if (!this.isMobileView() || this.activitiesPrimaryFilter() !== 'chats') {
-      return;
-    }
-    event.stopPropagation();
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesRatePicker = false;
-    this.showActivitiesViewPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesQuickActionsMenu = false;
-    this.showActivitiesChatContextPicker = !this.showActivitiesChatContextPicker;
-  }
-
-  openMobileActivitiesRateFilterSelector(event: Event): void {
-    event.stopPropagation();
-    if (!this.isMobileView() || this.activitiesPrimaryFilter() !== 'rates') {
-      return;
-    }
-    this.showActivitiesPrimaryPicker = false;
-    this.showActivitiesEventScopePicker = false;
-    this.showActivitiesChatContextPicker = false;
-    this.showActivitiesViewPicker = false;
-    this.showActivitiesSecondaryPicker = false;
-    this.showActivitiesQuickActionsMenu = false;
-    this.showActivitiesRatePicker = !this.showActivitiesRatePicker;
   }
 
   requestOpenEventEditor(): void {
     const target: ContractTypes.EventEditorTarget = this.isEventActivitiesPrimaryFilter()
       ? (this.activitiesEventScope() === 'my-events' || this.activitiesEventScope() === 'drafts' ? 'hosting' : 'events')
       : 'events';
-    this.showActivitiesQuickActionsMenu = false;
     this.memberMenuStore.requestActivitiesNavigation({
       type: 'eventEditorCreate',
       target
@@ -3286,7 +2941,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   requestOpenEventExplore(): void {
-    this.showActivitiesQuickActionsMenu = false;
     this.memberMenuStore.requestActivitiesNavigation({ type: 'eventExplore' });
   }
 
@@ -3298,10 +2952,10 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (this.activitiesPrimaryFilter() === 'rates') {
       return this.i18nService.translate('activity.rates.empty.description');
     }
-    if (this.activitiesEventScope() === 'drafts') {
-      return this.i18nService.translate('activity.events.drafts.empty.description');
-    }
     if (this.isEventActivitiesPrimaryFilter()) {
+      if (this.activitiesEventScope() === 'drafts') {
+        return this.i18nService.translate('activity.events.drafts.empty.description');
+      }
       if (this.activitiesEventScope() === 'trash') {
         return this.i18nService.translate('list.trash.empty.description');
       }
@@ -3396,12 +3050,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return row;
   }
 
-  private activityEventListTypeForRow(row: ActivityEventListItem): ActivityEventListType {
+  private activityEventListTypeForRow(row: ActivityEventListItem, knownEvent?: ActivityEventDTO | null): ActivityEventListType {
     const rowType = this.activityEventListTypeFromSmartListKey(row.smartListKey);
     if (rowType) {
       return rowType;
     }
-    const dto = this.eventsService.peekKnownItemById(this.activeUser.id, row.id);
+    const dto = knownEvent === undefined ? this.eventsService.peekKnownItemById(this.activeUser.id, row.id) : knownEvent;
     if (dto) {
       return this.resolveActivityEventCardTypeFromDTO(dto);
     }
@@ -3441,15 +3095,15 @@ export class ActivitiesPopupComponent implements OnDestroy {
     });
   }
 
-  private activityCapacityTotal(row: ActivityEventListItem, fallbackBase = 0): number {
+  private activityCapacityTotal(row: ActivityEventListItem): number {
     const dto = this.eventsService.peekKnownItemById(this.activeUser.id, row.id);
     const dtoCapacityMax = Number(dto?.capacityMax);
     if (Number.isFinite(dtoCapacityMax) && dtoCapacityMax >= 0) {
-      return Math.max(fallbackBase, Math.trunc(dtoCapacityMax));
+      return Math.trunc(dtoCapacityMax);
     }
     const dtoCapacityTotal = Number(dto?.capacityTotal);
     if (Number.isFinite(dtoCapacityTotal) && dtoCapacityTotal >= 0) {
-      return Math.max(fallbackBase, Math.trunc(dtoCapacityTotal));
+      return Math.trunc(dtoCapacityTotal);
     }
     const source = this.activityCapacityById[row.id];
     if (source) {
@@ -3458,7 +3112,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
         return parts[1];
       }
     }
-    return fallbackBase;
+    return 0;
   }
 
   private activityCalendarDateRange(row: ActivityListItem): { start: Date; end: Date } | null {
@@ -3469,15 +3123,13 @@ export class ActivitiesPopupComponent implements OnDestroy {
       }
       return { start: point, end: new Date(point.getTime() + 60 * 1000) };
     }
-    const explicit = this.activityDateTimeRangeById[row.id];
-    if (explicit) {
-      const start = new Date(explicit.startIso);
-      const end = new Date(explicit.endIso);
-      if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end.getTime() > start.getTime()) {
-        return { start, end };
-      }
-    }
-    return null;
+    const stored = this.activityDateTimeRangeById[row.id];
+    const startIso = 'endAtIso' in row ? row.dateIso : stored?.startIso;
+    const endIso = 'endAtIso' in row ? row.endAtIso : stored?.endIso;
+    if (!startIso || !endIso) return null;
+    const start = new Date(startIso);
+    const end = new Date(endIso);
+    return end > start ? { start, end } : null;
   }
 
   private resolveInvitationActivityMembersRow(row: ActivityEventListItem): ActivityEventListItem {
@@ -3494,13 +3146,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return row;
   }
 
-  private applyActivityMembersSummary(row: ActivityEventListItem, summary: ActivityMembersSummaryDto): void {
-    this.activityCapacityById[row.id] = `${summary.acceptedMembers} / ${summary.capacityTotal}`;
-    this.activityPendingMembersById[row.id] = summary.pendingMembers;
-    this.applyActivityMembersSummaryToRow(row, summary);
-    this.bumpActivitiesEventCardRevision(row);
-  }
-
   private applyActivityMembersSyncState(sync: ActivityMembersSyncState): void {
     if (sync.viewerMembershipRemoved) {
       this.activitiesStore.clearActivityEventSave();
@@ -3510,38 +3155,25 @@ export class ActivitiesPopupComponent implements OnDestroy {
       this.bumpActivitiesEventCardRevision(`invitations:${sync.id}`);
       return;
     }
-    const capacityParts = `${this.activityCapacityById[sync.id] ?? ''}`.split('/');
-    const hasCurrentAcceptedMembers = (capacityParts[0] ?? '').trim().length > 0;
-    const fallbackAcceptedMembers = Math.max(0, Math.trunc(Number(sync.acceptedMembers) || 0));
-    const currentAcceptedMembers = hasCurrentAcceptedMembers
-      ? Math.max(0, Math.trunc(Number(capacityParts[0]) || 0))
-      : fallbackAcceptedMembers;
+    const [savedAccepted, savedCapacity] = this.activityCapacityById[sync.id]?.split('/') ?? [];
+    const savedPending = this.activityPendingMembersById[sync.id];
+    const acceptedDelta = Number(sync.acceptedMemberDelta);
+    const pendingDelta = Number(sync.pendingMemberDelta);
     const eventDTO = this.activityEventDTOById(sync.id);
-    const knownCapacityTotal = Math.max(
-      0,
-      Math.trunc(Number(eventDTO?.capacityTotal) || 0),
-      Math.trunc(Number(eventDTO?.capacityMax) || 0)
-    );
-    const currentCapacityTotal = Math.max(
-      currentAcceptedMembers,
-      Math.trunc(Number(capacityParts[1]) || 0),
-      Math.trunc(Number(sync.capacityTotal) || 0),
-      knownCapacityTotal
-    );
-    const hasCurrentPendingMembers = this.activityPendingMembersById[sync.id] !== undefined;
-    const fallbackPendingMembers = Math.max(0, Math.trunc(Number(sync.pendingMembers) || 0));
-    const currentPendingMembers = hasCurrentPendingMembers
-      ? Math.max(0, Math.trunc(Number(this.activityPendingMembersById[sync.id]) || 0))
-      : fallbackPendingMembers;
-    const acceptedMembers = Number.isFinite(Number(sync.acceptedMemberDelta))
-      ? Math.max(0, currentAcceptedMembers + Math.trunc(Number(sync.acceptedMemberDelta)))
-      : Math.max(0, Math.trunc(Number(sync.acceptedMembers) || 0));
-    const pendingMembers = Number.isFinite(Number(sync.pendingMemberDelta))
-      ? Math.max(0, currentPendingMembers + Math.trunc(Number(sync.pendingMemberDelta)))
-      : Math.max(0, Math.trunc(Number(sync.pendingMembers) || 0));
+    // The incoming totals already include this change. Only apply a delta to a previous count.
+    const acceptedMembers = savedAccepted?.trim() && Number.isFinite(acceptedDelta)
+      ? this.normalizeBadgeCounter(Number(savedAccepted) + Math.trunc(acceptedDelta))
+      : this.normalizeBadgeCounter(sync.acceptedMembers);
+    const pendingMembers = savedPending !== undefined && Number.isFinite(pendingDelta)
+      ? this.normalizeBadgeCounter(savedPending + Math.trunc(pendingDelta))
+      : this.normalizeBadgeCounter(sync.pendingMembers);
     const capacityTotal = Math.max(
       acceptedMembers,
-      currentCapacityTotal
+      this.normalizeBadgeCounter(savedAccepted),
+      this.normalizeBadgeCounter(savedCapacity),
+      this.normalizeBadgeCounter(sync.capacityTotal),
+      this.normalizeBadgeCounter(eventDTO?.capacityTotal),
+      this.normalizeBadgeCounter(eventDTO?.capacityMax)
     );
     this.activityCapacityById[sync.id] = `${acceptedMembers} / ${capacityTotal}`;
     this.activityPendingMembersById[sync.id] = pendingMembers;
@@ -3627,38 +3259,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       || this.activitiesEventScope() === 'drafts';
   }
 
-  private applyActivityMembersSummaryToRow(row: ActivityEventListItem, summary: ActivityMembersSummaryDto): void {
-    const dto = this.eventsService.peekKnownItemById(this.activeUser.id, row.id);
-    if (!dto) {
-      return;
-    }
-    Object.assign(row, ActivityEventInfoCardConverter.convert(this.patchActivityEventDTO(dto, {
-      acceptedMembers: summary.acceptedMembers,
-      pendingMembers: summary.pendingMembers,
-      capacityTotal: summary.capacityTotal
-    }), this.activityEventInfoCardConverterOptions()));
-  }
-
-  protected persistSelectedActivityMembers(): void {
-    if (!this.selectedActivityMembersRow || !this.selectedActivityMembersRowId) {
-      return;
-    }
-    const owner = ActivityEventInfoCardConverter.toActivityMembersOwner(this.selectedActivityMembersRow);
-    if (!owner) {
-      return;
-    }
-    const acceptedMembers = this.selectedActivityMembers
-      .filter(member => member.status === 'accepted' && member.organizerOnly !== true)
-      .length;
-    const summary = ActivityMembersBuilder.buildActivityMembersSummary(
-      owner,
-      this.selectedActivityMembers,
-      this.activityCapacityTotal(this.selectedActivityMembersRow, acceptedMembers)
-    );
-    this.applyActivityMembersSummary(this.selectedActivityMembersRow, summary);
-    void this.activityMembersService.replaceMembersByOwner(owner, this.selectedActivityMembers, summary.capacityTotal);
-  }
-
   private maybeDismissActivityRateEditor(target: Element): void {
     if (!this.activitiesRates.isEditorOpen()) {
       return;
@@ -3715,36 +3315,14 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   // =========================================================================
-  // Surface click (closes pickers / menus)
+  // Rate editor dismissal
   // =========================================================================
 
   protected onActivitiesPopupSurfaceClick(event: MouseEvent): void {
     const target = event.target;
-    if (target instanceof Element && this.isInsideActivitiesFilterSurface(target)) {
-      return;
+    if (target instanceof Element && !this.isInsideActivitiesFilterSurface(target)) {
+      this.maybeDismissActivityRateEditor(target);
     }
-    if (
-      this.showActivitiesViewPicker
-      || this.showActivitiesSecondaryPicker
-      || this.showActivitiesPrimaryPicker
-      || this.showActivitiesEventScopePicker
-      || this.showActivitiesChatContextPicker
-      || this.showActivitiesRatePicker
-      || this.showActivitiesQuickActionsMenu
-    ) {
-      this.showActivitiesViewPicker      = false;
-      this.showActivitiesSecondaryPicker = false;
-      this.showActivitiesPrimaryPicker = false;
-      this.showActivitiesEventScopePicker = false;
-      this.showActivitiesChatContextPicker = false;
-      this.showActivitiesRatePicker = false;
-      this.showActivitiesQuickActionsMenu = false;
-      this.cdr.markForCheck();
-    }
-    if (!(target instanceof Element)) {
-      return;
-    }
-    this.maybeDismissActivityRateEditor(target);
   }
 
   // =========================================================================
@@ -3762,46 +3340,30 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   protected applyActivityEventSync(sync: ActivityEventDTO): void {
-    const dto = this.applyActivityEventDTO(sync);
-    const status = this.activityEventStatusCode(dto);
-    const isOwned = this.isOwnedActivityEventSync(sync);
-
+    const existing = this.eventsService.peekKnownItemById(this.activeUser.id, sync.id);
+    const dto = existing ? this.patchActivityEventDTO(existing, sync) : this.cloneActivityEventDTO(sync);
+    const status = ActivityEventInfoCardConverter.statusCode(dto.status);
+    const isAdmin = this.activityEventDTOIsAdmin(dto);
+    const activeHost = isAdmin && status === 'A';
+    if (this.activeHostingIds.has(dto.id) !== activeHost) {
+      const ids = new Set(this.activeHostingIds);
+      if (activeHost) ids.add(dto.id);
+      else ids.delete(dto.id);
+      this.activeHostingIds = ids;
+    }
+    if (status === 'T') {
+      this.trashedActivityKeys.add(ActivityEventInfoCardConverter.smartListKey(dto));
+    } else {
+      this.trashedActivityKeys.delete(`events:${dto.id}`);
+      this.trashedActivityKeys.delete(`hosting:${dto.id}`);
+      this.trashedActivityKeys.delete(`invitations:${dto.id}`);
+    }
     this.activityDateTimeRangeById[dto.id] = {
       startIso: dto.startAtIso,
       endIso: dto.endAtIso ?? dto.startAtIso
     };
-    this.eventDatesById[dto.id] = dto.startAtIso;
-    this.hostingDatesById[dto.id] = dto.startAtIso;
-    this.eventDistanceById[dto.id] = dto.distanceKm;
-    this.hostingDistanceById[dto.id] = dto.distanceKm;
-    if (isOwned) {
-      const nextActiveIds = new Set(this.activeHostingIds);
-      if (status === 'A') {
-        nextActiveIds.add(dto.id);
-      } else {
-        nextActiveIds.delete(dto.id);
-      }
-      this.activeHostingIds = nextActiveIds;
-    }
-    if (dto.imageUrl.trim().length > 0) {
-      this.activityImageById[dto.id] = dto.imageUrl;
-    } else {
-      delete this.activityImageById[dto.id];
-    }
-    if (dto.visibility) {
-      this.eventVisibilityById[dto.id] = dto.visibility;
-    }
-    if (dto.capacityMin !== undefined || dto.capacityMax !== undefined) {
-      const existingCapacity = this.eventCapacityById[dto.id] ?? { min: 0, max: 0 };
-      this.eventCapacityById[dto.id] = {
-        min: dto.capacityMin ?? existingCapacity.min,
-        max: dto.capacityMax ?? existingCapacity.max
-      };
-    }
-    this.clearInvitationMemberCacheFromActivityEventSync(dto);
-
-    this.upsertVisibleEventRowFromSync(dto, { loadedRange: 'before-or-within' });
     this.applyActivitiesEventMemberSnapshot(dto);
+    this.upsertVisibleEventRowFromSync(dto, status, isAdmin);
     this.bumpActivitiesEventCardRevision(`events:${dto.id}`);
     this.bumpActivitiesEventCardRevision(`hosting:${dto.id}`);
     this.bumpActivitiesEventCardRevision(`invitations:${dto.id}`);
@@ -3854,68 +3416,21 @@ export class ActivitiesPopupComponent implements OnDestroy {
     smartList.removeVisibleItemByIdentity(`rates:${item.id}`);
   }
 
-  private clearInvitationMemberCacheFromActivityEventSync(sync: ActivityEventDTO): void {
-    const activeUserId = this.activeUser.id.trim();
-    if (!activeUserId) {
+  private applyActivitiesEventMemberSnapshot(dto: ActivityEventDTO): void {
+    if (!Number.isFinite(Number(dto.acceptedMembers)) && !Number.isFinite(Number(dto.pendingMembers))) {
       return;
     }
-    delete this.activityMembersByRowId[`invitations:${sync.id}`];
+    const accepted = this.normalizeBadgeCounter(dto.acceptedMembers);
+    const total = Math.max(accepted, this.normalizeBadgeCounter(dto.capacityTotal));
+    this.activityCapacityById[dto.id] = `${accepted} / ${total}`;
+    this.activityPendingMembersById[dto.id] = this.normalizeBadgeCounter(dto.pendingMembers);
   }
 
-  protected cloneSyncedSubEventForms(items: readonly ContractTypes.SubEventDTO[]): ContractTypes.SubEventDTO[] {
-    return items.map(item => ({
-      ...item
-    }));
-  }
-
-  protected cloneSyncedSlotTemplates(
-    items: readonly ContractTypes.EventSlotTemplateDTO[] | null | undefined
-  ): ContractTypes.EventSlotTemplateDTO[] | undefined {
-    if (!Array.isArray(items)) {
-      return undefined;
-    }
-    return items.map(item => ({ ...item }));
-  }
-
-  private applyActivitiesEventMemberSnapshot(sync: ActivityEventDTO): void {
-    const dto = sync;
-    const acceptedRaw = Number(dto.acceptedMembers);
-    const pendingRaw = Number(dto.pendingMembers);
-    const hasAccepted = Number.isFinite(acceptedRaw);
-    const hasPending = Number.isFinite(pendingRaw);
-    if (!hasAccepted && !hasPending) {
-      return;
-    }
-    const acceptedMembers = hasAccepted ? Math.max(0, Math.trunc(acceptedRaw)) : 0;
-    const pendingMembers = hasPending ? Math.max(0, Math.trunc(pendingRaw)) : 0;
-    const capacityRaw = Number(dto.capacityTotal);
-    const capacityTotal = Number.isFinite(capacityRaw)
-      ? Math.max(acceptedMembers, Math.trunc(capacityRaw))
-      : acceptedMembers;
-    this.activityCapacityById[sync.id] = `${acceptedMembers} / ${capacityTotal}`;
-    this.activityPendingMembersById[sync.id] = pendingMembers;
-
-    const eventRow = ActivityEventInfoCardConverter.convert(
-      dto,
-      this.activityEventInfoCardConverterOptions()
-    );
-    const summary: ActivityMembersSummaryDto = {
-      ownerType: 'event',
-      ownerId: sync.id,
-      acceptedMembers,
-      pendingMembers,
-      capacityTotal,
-      acceptedMemberUserIds: [],
-      pendingMemberUserIds: []
-    };
-    this.applyActivityMembersSummary(eventRow, summary);
-    delete this.activityMembersByRowId[`events:${sync.id}`];
-    delete this.activityMembersByRowId[`hosting:${sync.id}`];
-    delete this.activityMembersByRowId[`invitations:${sync.id}`];
-  }
+  private readonly activitiesViewerId = computed(() => this.activeUser.id);
 
   protected readonly activitiesSmartListQuery = computed<Partial<ListQuery<ActivitiesSmartListFilters>>>(() => {
-    const nextFilters: Record<string, unknown> = {
+    const nextFilters: ActivitiesSmartListFilters = {
+      viewerId: this.activitiesViewerId(),
       campaignId: this.activitiesPrimaryFilter() !== 'chats' ? this.campaigns.activityCampaign()?.id ?? null : null,
       primaryFilter: this.activitiesPrimaryFilter(),
       eventScopeFilter: this.activitiesEventScope(),
@@ -3927,7 +3442,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       rateSocialBadgeEnabled: this.activitiesRateSocialBadgeEnabled(),
       adminServiceOnly: this.activitiesStore.activitiesAdminServiceOnly()
     };
-    return { view: this.activitiesView(), filters: nextFilters as ActivitiesSmartListFilters };
+    return { view: this.activitiesView(), filters: nextFilters };
   });
 
   protected onActivitiesSmartListStateChange(change: SmartListStateChange<ActivityListItem, ActivitiesSmartListFilters>): void {
@@ -3957,7 +3472,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     }
   }
 
-  protected activityRowIdentity(row: ActivityListItem): string {
+  protected activityRowIdentity(row: ActivityListItem, knownEvent?: ActivityEventDTO | null): string {
     const smartListKey = `${row.smartListKey ?? ''}`.trim();
     if (smartListKey) {
       return smartListKey;
@@ -3969,7 +3484,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return `rates:${row.id}`;
     }
     if (this.isEventActivitiesPrimaryFilter()) {
-      return `${this.activityEventListTypeForRow(row as ActivityEventListItem)}:${row.id}`;
+      return `${this.activityEventListTypeForRow(row as ActivityEventListItem, knownEvent)}:${row.id}`;
     }
     return row.id;
   }
@@ -3978,6 +3493,10 @@ export class ActivitiesPopupComponent implements OnDestroy {
     query: ListQuery<ActivitiesSmartListFilters>,
     context?: SmartListLoadContext
   ): Promise<PageResult<ActivityListItem>> {
+    const userId = this.activeUser.id;
+    if (query.filters?.viewerId !== undefined && query.filters.viewerId !== userId) {
+      return { items: [], total: 0, nextCursor: null };
+    }
     const requestedPrimaryFilter = query.filters?.primaryFilter ?? this.activitiesPrimaryFilter();
     if (query.page === 0 && !query.cursor) {
       const phase = requestedPrimaryFilter === 'rates' ? POPUP_WARMUP.activityRates
@@ -3986,11 +3505,11 @@ export class ActivitiesPopupComponent implements OnDestroy {
       this.popupAdapters.prepare(phase, context?.signal);
     }
     if (requestedPrimaryFilter === 'rates') {
-      const userId = this.activeUser.id;
       const page = await this.activitiesService.loadActivityRates(query, {
         signal: context?.signal
       });
-      if (!context?.signal?.aborted && this.activitiesPrimaryFilter() === requestedPrimaryFilter && this.activeUser.id === userId) {
+      if (this.activeUser.id !== userId) return { items: [], total: 0, nextCursor: null };
+      if (!context?.signal?.aborted && this.activitiesPrimaryFilter() === requestedPrimaryFilter) {
         if (!query.cursor) {
           const counters = page.context?.rateCounters;
           this.rateCounterSnapshot.set(counters ? { userId, campaignId: query.filters?.campaignId ?? null, counters } : undefined);
@@ -4011,6 +3530,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       const page = await this.eventsService.loadActivityEvents(query, {
         signal: context?.signal
       });
+      if (this.activeUser.id !== userId) return { items: [], total: 0, nextCursor: null };
       const queryEventScope = query.filters?.eventScopeFilter ?? this.activitiesEventScope();
       if (shouldApplyActivitiesEventBucketLoad({
         currentPrimaryFilter: this.activitiesPrimaryFilter(),
@@ -4021,10 +3541,10 @@ export class ActivitiesPopupComponent implements OnDestroy {
         currentView: query.view ?? null
       })) {
         if (page.context?.eventCounters) {
-          this.activityStore.signalUserEventCounterSnapshot(this.activeUser.id, page.context.eventCounters);
+          this.activityStore.signalUserEventCounterSnapshot(userId, page.context.eventCounters);
         } else {
           this.activityStore.signalUserEventBucketCount(
-            this.activeUser.id,
+            userId,
             queryEventScope,
             page.total,
             this.activeUser.activities
@@ -4037,13 +3557,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
         nextCursor: page.nextCursor ?? null
       };
     }
-    const userId = this.activeUser.id;
     const before = this.activityStore.getUserCounterOverrides(userId);
     const page = await this.activitiesService.loadActivityChats(query, { signal: context?.signal });
+    if (this.activeUser.id !== userId) return { items: [], total: 0, nextCursor: null };
     const current = this.activityStore.getUserCounterOverrides(userId);
     if (
       context?.signal?.aborted !== true
-      && this.activeUser.id === userId
       && this.activitiesPrimaryFilter() === requestedPrimaryFilter
       && current.chats === before.chats && current.chat === before.chat
       && Number.isFinite(page.context?.chats)

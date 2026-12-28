@@ -13,7 +13,6 @@ import {
   AppMenuComponent,
   PopupComponent,
   type PopupModel,
-  CARD_MENU_ACTIONS,
   type CardMenuAction,
   type CardMenuActionEvent,
   type CardMenuRequestEvent,
@@ -84,9 +83,6 @@ import {
   ActivityResourcesService
 } from '../../../../shared/core/base/services/events/activity-resources.service';
 import {
-  EventChatsService
-} from '../../../../shared/core/base/services/chat/event-chats.service';
-import {
   AssetsService as SharedAssetsService
 } from '../../../../shared/core/base/services/assets/assets.service';
 import {
@@ -141,6 +137,7 @@ import {
   WorkspaceProfileStore
 } from '../../../../shared/ui/context/stores/profile/workspace-profile.store';
 import type * as ActivityContracts from '../../../../shared/core/contracts/common/activity.interface';
+import { RESOURCE_FILTER_PALETTES, resourceCardMenuItems } from '../resource-menu';
 import * as AppConstants from '../../../../shared/core/common/workspace-constants';
 import type * as AppDTOs from '../../../../shared/core/contracts';
 import type * as ContractTypes from '../../../../shared/core/contracts';
@@ -186,6 +183,12 @@ type AssetExploreMenuContext =
       infoCard: InfoCardData;
       action: CardMenuAction;
     };
+
+const AGGREGATE_PALETTES: Readonly<Record<AppConstants.AssetType, AppMenuPalette>> = {
+  Transport: 'blue',
+  Accommodation: 'teal',
+  Supplies: 'orange'
+};
 
 const ASSET_EXPLORE_ORDER_OPTIONS: readonly AssetExploreOrderOption[] = [
   { key: 'availability', label: 'available.first', icon: 'inventory_2' },
@@ -265,7 +268,6 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   private readonly activityStore = inject(ActivityStore);
   private readonly activitiesStore = inject(ActivitiesPopupStore);
   private readonly activityResourcesService = inject(ActivityResourcesService);
-  private readonly chatsService = inject(EventChatsService);
   private readonly assetsService = inject(SharedAssetsService);
   private readonly eventsService = inject(EventsService);
   private readonly deploymentConfiguration = inject(WorkspaceDeploymentConfigurationService);
@@ -285,14 +287,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   private listReady = false;
   private listVisibleCount = 0;
   private listTotal = 0;
-  private pendingBorrowRequestVersion = 0;
   private lastAssetExploreOutletActionRequestId = 0;
-  private readonly localReservationsByKey = new Map<string, {
-    startAtIso: string;
-    endAtIso: string;
-    quantity: number;
-  }>();
-
   readonly parentZIndex = input(2530);
 
   protected readonly order = signal<AssetExploreOrder>('availability');
@@ -590,13 +585,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       ? [
           explore.title,
           explore.subtitle,
-          explore.type,
-          explore.category,
-          this.order(),
-          explore.startDate?.getTime() ?? 'start',
-          explore.endDate?.getTime() ?? 'end',
-          explore.startTime,
-          explore.endTime
+          this.queryKey()
         ].join(':')
       : '';
     const signature = `${contextKey}:${cards.map(card => [
@@ -763,7 +752,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         : AssetDefaultsBuilder.assetCategoryIcon(explore.category),
       ariaLabel: 'open.asset.explore.category',
       palette: wholeType
-        ? this.assetTypeAggregatePalette(explore.type)
+        ? AGGREGATE_PALETTES[explore.type]
         : this.assetCategoryPalette(explore.category),
       layout: 'pill'
     };
@@ -783,7 +772,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         icon: AssetDefaultsBuilder.assetTypeIcon(type),
         kind: 'branch',
         active: selectedType === type,
-        palette: this.resourceTypePalette(type),
+        palette: RESOURCE_FILTER_PALETTES[type],
         surface: 'tinted',
         items: [
           this.wholeAssetTypeMenuItem(type, explore),
@@ -828,7 +817,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       active,
       checked: active,
       showCheck: true,
-      palette: this.assetTypeAggregatePalette(type),
+      palette: AGGREGATE_PALETTES[type],
       surface: 'tinted',
       context: { menu: 'asset-explore-category', type, category: '' }
     };
@@ -1082,7 +1071,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
 
   protected setBorrowDateRange(start: Date | null, end: Date | null): void {
     const dialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-    if (!dialog || !dialog.borrowWindow) {
+    if (!dialog?.borrowWindow || dialog.busy) {
       return;
     }
     const card = this.resolveCard(dialog.cardId);
@@ -1099,7 +1088,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
 
   protected setBorrowTime(edge: 'start' | 'end', value: string): void {
     const dialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-    if (!dialog || !dialog.borrowWindow) {
+    if (!dialog?.borrowWindow || dialog.busy) {
       return;
     }
     const card = this.resolveCard(dialog.cardId);
@@ -1177,26 +1166,17 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     });
   }
 
-  protected canSubmitBorrow(): boolean {
-    const dialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-    if (!dialog || dialog.busy || dialog.availableQuantity <= 0) {
-      return false;
-    }
-    const card = this.resolveCard(dialog.cardId);
-    if (!card) {
-      return false;
-    }
+  private canSubmitBorrow(
+    card: ResourceAssetDTO,
+    dialog: AssetExploreBorrowDialogState,
+    pricing: AssetExploreBorrowPricingPreview
+  ): boolean {
+    if (dialog.busy || dialog.availableQuantity <= 0) return false;
     const acceptedPolicyIds = new Set(dialog.acceptedPolicyIds.map(item => item.trim()).filter(Boolean));
     if ((AssetCardBuilder.assetPoliciesEnabled(card) ? card.policies ?? [] : [])
       .some(policy => policy.required !== false && !acceptedPolicyIds.has(`${policy.id ?? ''}`.trim()))) {
       return false;
     }
-    const pricing = this.resolveBorrowPricing(
-      card,
-      dialog.startAtIso,
-      dialog.endAtIso,
-      EventResourceAssetExploreComponent.BORROW_QUANTITY
-    );
     if (
       dialog.paymentStep
       && !this.cashOnly()
@@ -1210,12 +1190,22 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       && this.isBorrowSelectionWithinWindow(dialog.startAtIso, dialog.endAtIso, borrowWindow);
   }
 
+  private isCurrentBorrow(dialog: AssetExploreBorrowDialogState, context: ResourcePopupContext, userId: string): boolean {
+    const current = this.resourcePopupStore.popupContextRef();
+    return this.resourcePopupStore.assetExploreBorrowDialogRef() === dialog
+      && current?.ownerId === context.ownerId
+      && current.groupId === context.groupId
+      && current.subEvent.id === context.subEvent.id
+      && this.resourcePopupStore.assetExplorePopupRef()?.subEventId === context.subEvent.id
+      && this.activeUser().id === userId;
+  }
+
   protected confirmBorrow(event?: Event): void {
     event?.stopPropagation();
     const dialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
     const popup = this.resourcePopupStore.assetExplorePopupRef();
     const context = this.resourcePopupStore.popupContextRef();
-    if (!dialog || !popup || !context) {
+    if (!dialog || dialog.busy || !popup || !context) {
       return;
     }
     const card = this.resolveCard(dialog.cardId);
@@ -1241,13 +1231,20 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       });
       return;
     }
-    if (!this.canSubmitBorrow()) {
+    const pricing = this.resolveBorrowPricing(card, dialog.startAtIso, dialog.endAtIso, quantity);
+    if (!this.canSubmitBorrow(card, dialog, pricing)) {
       return;
     }
 
     const activeUser = this.activeUser();
-    const requestVersion = ++this.pendingBorrowRequestVersion;
-    const pricing = this.resolveBorrowPricing(card, dialog.startAtIso, dialog.endAtIso, quantity);
+    let pending = { ...dialog, busy: true, error: null };
+    const isCurrent = () => {
+      if (this.isCurrentBorrow(pending, context, activeUser.id)) return true;
+      if (this.resourcePopupStore.assetExploreBorrowDialogRef() === pending) {
+        this.dismissBorrowDialog(pending);
+      }
+      return false;
+    };
     const paymentRequired = pricing.amount > 0;
     const onlinePayment = paymentRequired && !this.cashOnly();
     const lineItems: ActivityContracts.EventCheckoutLineItem[] = [
@@ -1325,24 +1322,19 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         this.saveBorrowDraft(activeUser.id, context.subEvent.id, nextDialog);
         return;
       }
-      this.resourcePopupStore.assetExploreBorrowDialogRef.set({
-        ...dialog,
-        checkoutSessionId: null,
-        paymentStep: false,
-        busy: true,
-        error: null
-      });
+      pending.checkoutSessionId = null;
+      this.resourcePopupStore.assetExploreBorrowDialogRef.set(pending);
       void this.eventsService.saveCheckoutBasket(checkoutRequest!)
         .then(savedBasket => {
-          const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-          if (!savedBasket || !currentDialog || requestVersion !== this.pendingBorrowRequestVersion) {
+          if (!isCurrent()) return;
+          if (!savedBasket) {
             throw new Error(this.i18n.translate('asset.borrow.error.checkout'));
           }
           const nextDialog: AssetExploreBorrowDialogState = {
-            ...currentDialog,
+            ...pending,
             checkoutSessionId: null,
             paymentStep: true,
-            confirmedSelectionSignature: this.borrowSelectionSignature(currentDialog),
+            confirmedSelectionSignature: this.borrowSelectionSignature(pending),
             expiresAtIso: savedBasket.expiresAtIso?.trim()
               || savedBasket.items.find(item => item.expiresAtIso?.trim())?.expiresAtIso?.trim()
               || expiresAtIso,
@@ -1353,12 +1345,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
           this.saveBorrowDraft(activeUser.id, context.subEvent.id, nextDialog);
         })
         .catch(error => {
-          const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-          if (!currentDialog || requestVersion !== this.pendingBorrowRequestVersion) {
-            return;
-          }
+          if (!isCurrent()) return;
           this.resourcePopupStore.assetExploreBorrowDialogRef.set({
-            ...currentDialog,
+            ...pending,
             busy: false,
             error: this.errorMessage(error, this.i18n.translate('asset.borrow.error.checkout'))
           });
@@ -1370,40 +1359,28 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       ? this.paymentAuthorization.openProviderWindow()
       : null;
     let submittedRequestId: string | null = null;
-    this.resourcePopupStore.assetExploreBorrowDialogRef.set({
-      ...dialog,
-      busy: true,
-      error: null
-    });
+    this.resourcePopupStore.assetExploreBorrowDialogRef.set(pending);
     const checkoutSessionPromise = onlinePayment
       ? this.eventsService.authorizeCheckout(checkoutRequest!)
       : Promise.resolve(null);
 
     void checkoutSessionPromise
       .then(async session => {
-        if (onlinePayment && (!session || !session.id)) {
-          throw new Error(this.i18n.translate('asset.borrow.error.payment'));
-        }
-        if (onlinePayment && session) {
-          const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-          if (!currentDialog || requestVersion !== this.pendingBorrowRequestVersion) {
+        if (!isCurrent()) return null;
+        if (onlinePayment) {
+          if (!session?.id) {
             throw new Error(this.i18n.translate('asset.borrow.error.payment'));
           }
-          const pendingDialog: AssetExploreBorrowDialogState = {
-            ...currentDialog,
-            checkoutSessionId: session.id,
-            paymentStep: true,
-            busy: true,
-            error: null
-          };
-          this.resourcePopupStore.assetExploreBorrowDialogRef.set(pendingDialog);
-          this.saveBorrowDraft(activeUser.id, context.subEvent.id, pendingDialog);
+          pending = { ...pending, checkoutSessionId: session.id };
+          this.resourcePopupStore.assetExploreBorrowDialogRef.set(pending);
+          this.saveBorrowDraft(activeUser.id, context.subEvent.id, pending);
           await this.paymentAuthorization.completeCustomerAction(
             session,
             activeUser.id,
             card.id,
             providerWindow
           );
+          if (!isCurrent()) return null;
         }
         submittedRequestId = this.newBorrowRequestId(activeUser.id, card.id, context.subEvent.id);
         const nextRequest: AppDTOs.AssetMemberRequestDTO = {
@@ -1457,20 +1434,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         return this.assetsService.saveOwnedAsset(dialog.ownerUserId, this.toAssetDetailDto(nextCard));
       })
       .then(async savedCard => {
-        const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-        const currentPopup = this.resourcePopupStore.assetExplorePopupRef();
-        if (!currentDialog || !currentPopup || requestVersion !== this.pendingBorrowRequestVersion) {
-          return;
-        }
-        const persistedState = await this.persistBorrowedAssetAssignment(
-          context,
-          savedCard
-        );
-        const persistedDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-        const persistedPopup = this.resourcePopupStore.assetExplorePopupRef();
-        if (!persistedDialog || !persistedPopup || requestVersion !== this.pendingBorrowRequestVersion) {
-          return;
-        }
+        if (!isCurrent()) return;
+        if (!savedCard) throw new Error(this.i18n.translate('asset.borrow.error.send'));
+        const persistedState = await this.persistBorrowedAssetAssignment(context, savedCard);
+        if (!isCurrent()) return;
         if (checkoutRequest) {
           await this.eventsService.updateCheckoutBasketState({
             userId: activeUser.id,
@@ -1478,11 +1445,13 @@ export class EventResourceAssetExploreComponent implements DoCheck {
             slotSourceId: null,
             checkoutState: onlinePayment ? 'pay' : 'confirmed',
             resultState: 'succeeded',
-            checkoutSessionId: persistedDialog.checkoutSessionId,
+            checkoutSessionId: pending.checkoutSessionId,
             checkoutRequest
           });
+          if (!isCurrent()) return;
         }
-        this.clearBorrowDraftState(activeUser.id, context.subEvent.id, currentDialog.cardId);
+        const persistedPopup = this.resourcePopupStore.assetExplorePopupRef()!;
+        this.clearBorrowDraftState(activeUser.id, context.subEvent.id, pending.cardId);
         this.signalBorrowedAssetMemberDelta(
           context,
           savedCard,
@@ -1490,11 +1459,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
           submittedRequestId
         );
         this.attachBoughtAssetToSubEventLocally(context, savedCard, persistedState);
-        this.clearLocalReservation(context.subEvent.id, savedCard.id);
         const remainingAvailability = this.availableQuantityForWindow(
           savedCard,
-          currentDialog.startAtIso,
-          currentDialog.endAtIso
+          pending.startAtIso,
+          pending.endAtIso
         );
         const nextCards = remainingAvailability <= 0
           ? persistedPopup.cards.filter(cardItem => cardItem.id !== savedCard.id)
@@ -1503,13 +1471,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
           ...persistedPopup,
           cards: nextCards
         });
-        this.dismissBorrowDialog(persistedDialog);
+        this.dismissBorrowDialog(pending);
       })
       .catch(error => {
-        const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-        if (!currentDialog || requestVersion !== this.pendingBorrowRequestVersion) {
-          return;
-        }
+        if (!isCurrent()) return;
         if (checkoutRequest) {
           void this.eventsService.updateCheckoutBasketState({
             userId: activeUser.id,
@@ -1517,12 +1482,12 @@ export class EventResourceAssetExploreComponent implements DoCheck {
             slotSourceId: null,
             checkoutState: onlinePayment ? 'pay' : 'confirmed',
             resultState: 'failed',
-            checkoutSessionId: currentDialog.checkoutSessionId,
+            checkoutSessionId: pending.checkoutSessionId,
             checkoutRequest
           });
         }
         this.resourcePopupStore.assetExploreBorrowDialogRef.set({
-          ...currentDialog,
+          ...pending,
           busy: false,
           error: this.errorMessage(error, this.i18n.translate('asset.borrow.error.send'))
         });
@@ -1538,7 +1503,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     }
     const context = this.resourcePopupStore.popupContextRef();
     const activeUserId = this.activeUser().id.trim();
-    if (dialog && context && !dialog.busy && this.shouldPersistBorrowDraft(dialog, context.subEvent.id, activeUserId)) {
+    if (dialog && context && this.shouldPersistBorrowDraft(dialog, context.subEvent.id, activeUserId)) {
       this.saveBorrowDraft(activeUserId, context.subEvent.id, dialog);
     }
     this.dismissBorrowDialog(dialog);
@@ -1585,27 +1550,31 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       confirmTone: 'danger',
       confirmPalette: 'danger',
       failureMessage: 'asset.borrow.cancel.error',
-      onConfirm: async () => this.cancelBorrowLifecycle(dialog)
+      onConfirm: () => this.cancelBorrowLifecycle(dialog, context, activeUserId)
     });
   }
 
-  private async cancelBorrowLifecycle(dialog: AssetExploreBorrowDialogState): Promise<void> {
-    const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-    const context = this.resourcePopupStore.popupContextRef();
-    const activeUserId = this.activeUser().id.trim();
-    if (!currentDialog || currentDialog.cardId !== dialog.cardId || !context || !activeUserId) {
+  private async cancelBorrowLifecycle(
+    dialog: AssetExploreBorrowDialogState,
+    context: ResourcePopupContext | null,
+    activeUserId: string
+  ): Promise<void> {
+    if (!context || !activeUserId || !this.isCurrentBorrow(dialog, context, activeUserId)) {
       throw new Error('Unable to resolve the current borrow basket.');
     }
+    const cancelledDraft = this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId);
     await this.eventsService.updateCheckoutBasketState({
       userId: activeUserId,
       sourceId: dialog.cardId,
       slotSourceId: null,
       checkoutState: 'cancelled',
       resultState: 'deleted',
-      checkoutSessionId: currentDialog.checkoutSessionId
+      checkoutSessionId: dialog.checkoutSessionId
     });
-    this.clearBorrowDraftState(activeUserId, context.subEvent.id, dialog.cardId);
-    this.dismissBorrowDialog(currentDialog);
+    if (cancelledDraft && this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId) === cancelledDraft) {
+      this.clearBorrowDraftState(activeUserId, context.subEvent.id, dialog.cardId);
+    }
+    if (this.isCurrentBorrow(dialog, context, activeUserId)) this.dismissBorrowDialog(dialog);
   }
 
   protected resumeBorrowDraft(cardId: string, event?: Event): void {
@@ -1660,11 +1629,11 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       cursor: query.cursor ?? null,
       order: this.order()
     };
-    const requestKey = this.queryKey(pageQuery, pageQuery.order);
+    const requestKey = this.queryKey();
     try {
       const result = await this.assetsService.queryVisibleAssetsPage(pageQuery);
       const current = this.resourcePopupStore.assetExplorePopupRef();
-      if (!current || this.queryKey(this.queryFromPopup(current), pageQuery.order) !== requestKey) {
+      if (!current || this.queryKey() !== requestKey) {
         return {
           items: [],
           total: 0,
@@ -1688,7 +1657,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       };
     } catch {
       const current = this.resourcePopupStore.assetExplorePopupRef();
-      if (current && this.queryKey(this.queryFromPopup(current), pageQuery.order) === requestKey) {
+      if (current && this.queryKey() === requestKey) {
         this.resourcePopupStore.assetExplorePopupRef.set({
           ...current,
           loading: false,
@@ -1741,45 +1710,27 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     });
   }
 
-  private cardsForView(source: readonly ResourceAssetDTO[] = this.popupViewState()?.cards ?? []): ResourceAssetDTO[] {
-    const availability = (card: ResourceAssetDTO) => this.availableQuantity(card);
-    const cards = [...source].filter(card => availability(card) > 0);
-    const price = (card: ResourceAssetDTO) => this.priceAmount(card);
-    const policyCount = (card: ResourceAssetDTO) => AssetCardBuilder.assetPoliciesEnabled(card) ? (card.policies ?? []).length : 0;
-    cards.sort((left, right) => {
-      if (this.order() === 'lowest-price') {
-        const priceDelta = price(left) - price(right);
-        if (priceDelta !== 0) {
-          return priceDelta;
-        }
-        const availabilityDelta = availability(right) - availability(left);
-        if (availabilityDelta !== 0) {
-          return availabilityDelta;
-        }
-      } else if (this.order() === 'fewest-policies') {
-        const policyDelta = policyCount(left) - policyCount(right);
-        if (policyDelta !== 0) {
-          return policyDelta;
-        }
-        const availabilityDelta = availability(right) - availability(left);
-        if (availabilityDelta !== 0) {
-          return availabilityDelta;
-        }
+  private cardsForView(source: readonly ResourceAssetDTO[]): ResourceAssetDTO[] {
+    const order = this.order();
+    const ranked: { card: ResourceAssetDTO; primary: number; secondary: number }[] = [];
+    for (const card of source) {
+      const available = this.availableQuantity(card);
+      if (available <= 0) continue;
+      if (order === 'fewest-policies') {
+        const policies = AssetCardBuilder.assetPoliciesEnabled(card) ? (card.policies ?? []).length : 0;
+        ranked.push({ card, primary: policies, secondary: -available });
+      } else if (order === 'lowest-price') {
+        ranked.push({ card, primary: this.priceAmount(card), secondary: -available });
       } else {
-        const availabilityDelta = availability(right) - availability(left);
-        if (availabilityDelta !== 0) {
-          return availabilityDelta;
-        }
-        const priceDelta = price(left) - price(right);
-        if (priceDelta !== 0) {
-          return priceDelta;
-        }
+        ranked.push({ card, primary: -available, secondary: this.priceAmount(card) });
       }
-      return left.title.localeCompare(right.title)
-        || (left.ownerName ?? '').localeCompare(right.ownerName ?? '')
-        || left.id.localeCompare(right.id);
-    });
-    return cards;
+    }
+    ranked.sort((left, right) => left.primary - right.primary
+      || left.secondary - right.secondary
+      || left.card.title.localeCompare(right.card.title)
+      || (left.card.ownerName ?? '').localeCompare(right.card.ownerName ?? '')
+      || left.card.id.localeCompare(right.card.id));
+    return ranked.map(item => item.card);
   }
 
   private groupLabel(card: ResourceAssetDTO): string {
@@ -1866,16 +1817,15 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     };
   }
 
-  private queryKey(query: AppDTOs.AssetExploreQueryDTO, order: AssetExploreOrder = this.order()): string {
-    return [
-      query.userId.trim(),
-      query.type,
-      `${query.category ?? ''}`.trim(),
-      `${query.startAtIso ?? ''}`.trim(),
-      `${query.endAtIso ?? ''}`.trim(),
-      order
-    ].join('|');
-  }
+  private readonly queryKey = computed(() => {
+    const popup = this.resourcePopupStore.assetExplorePopupRef();
+    if (!popup) return '';
+    const context = this.resourcePopupStore.popupContextRef();
+    return JSON.stringify([
+      context?.ownerId, context?.groupId, popup.subEventId, this.activeUser().id,
+      popup.type, popup.category, popup.startAtIso, popup.endAtIso, this.order()
+    ]);
+  });
 
   private availabilityLabel(available: number): string {
     if (available <= 0) {
@@ -1893,56 +1843,17 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   }
 
   private availableQuantityForWindow(card: ResourceAssetDTO, startAtIso: string, endAtIso: string): number {
-    const totalQuantity = AssetCardBuilder.storedQuantityValue(card);
-    const overlappingCommitted = card.requests
-      .filter(request => request.status === 'accepted'
+    let available = AssetCardBuilder.storedQuantityValue(card);
+    for (const request of card.requests) {
+      const committed = request.status === 'accepted'
         || request.requestKind === 'manual'
-        || (request.status === 'pending' && request.requestKind === 'borrow'))
-      .filter(request => request.booking?.inventoryApplied !== true)
-      .filter(request => this.isWindowOverlap(request, startAtIso, endAtIso))
-      .reduce((sum, request) => sum + this.requestQuantity(request), 0);
-    const locallyReserved = this.localReservedQuantity(card, startAtIso, endAtIso);
-    return Math.max(0, totalQuantity - overlappingCommitted - locallyReserved);
-  }
-
-  private localReservedQuantity(card: ResourceAssetDTO, startAtIso: string, endAtIso: string): number {
-    const subEventId = `${this.resourcePopupStore.popupContextRef()?.subEvent.id ?? ''}`.trim();
-    if (!subEventId) {
-      return 0;
+        || (request.status === 'pending' && request.requestKind === 'borrow');
+      if (committed && request.booking?.inventoryApplied !== true
+        && PricingBuilder.isPricingWindowOverlap(request, startAtIso, endAtIso)) {
+        available -= this.requestQuantity(request);
+      }
     }
-    const reservation = this.localReservationsByKey.get(this.localReservationKey(subEventId, card.id));
-    if (!reservation) {
-      return 0;
-    }
-    return this.isRangeOverlap(reservation.startAtIso, reservation.endAtIso, startAtIso, endAtIso)
-      ? reservation.quantity
-      : 0;
-  }
-
-  private rememberLocalReservation(subEventId: string, assetId: string, startAtIso: string, endAtIso: string, quantity: number): void {
-    const normalizedSubEventId = subEventId.trim();
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedSubEventId || !normalizedAssetId) {
-      return;
-    }
-    this.localReservationsByKey.set(this.localReservationKey(normalizedSubEventId, normalizedAssetId), {
-      startAtIso: startAtIso.trim(),
-      endAtIso: endAtIso.trim(),
-      quantity: Math.max(1, Math.trunc(Number(quantity) || 1))
-    });
-  }
-
-  private clearLocalReservation(subEventId: string, assetId: string): void {
-    const normalizedSubEventId = subEventId.trim();
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedSubEventId || !normalizedAssetId) {
-      return;
-    }
-    this.localReservationsByKey.delete(this.localReservationKey(normalizedSubEventId, normalizedAssetId));
-  }
-
-  private localReservationKey(subEventId: string, assetId: string): string {
-    return `${subEventId}:${assetId}`;
+    return Math.max(0, available);
   }
 
   private async openServiceChat(card: ResourceAssetDTO, event?: Event): Promise<void> {
@@ -2234,6 +2145,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     card: ResourceAssetDTO,
     dialog: AssetExploreBorrowDialogState
   ): AssetEditorCheckoutState {
+    const pricing = this.resolveBorrowPricing(
+      card, dialog.startAtIso, dialog.endAtIso, EventResourceAssetExploreComponent.BORROW_QUANTITY
+    );
     return {
       sourceId: card.id,
       mode: 'borrow',
@@ -2250,15 +2164,14 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       },
       dateRangeModel: this.borrowCheckoutDateRangeModel(dialog),
       availableQuantity: dialog.availableQuantity,
-      pricingPreview: this.borrowPricingRuntimePreview(
-        card,
-        dialog.startAtIso,
-        dialog.endAtIso,
-        EventResourceAssetExploreComponent.BORROW_QUANTITY
-      ),
+      pricingPreview: {
+        rows: pricing.rows.map(row => ({ ...row })),
+        totalAmount: pricing.amount,
+        currency: pricing.currency.trim() || 'USD'
+      },
       acceptedPolicyIds: [...dialog.acceptedPolicyIds],
       paymentMethod: dialog.paymentMethod ? { ...dialog.paymentMethod } : null,
-      footerItems: this.borrowCheckoutFooterItems(card, dialog),
+      footerItems: this.borrowCheckoutFooterItems(card, dialog, pricing),
       busy: dialog.busy,
       error: dialog.error,
       onDateRangeChange: value => this.onBorrowCheckoutDateRangeChange(value),
@@ -2281,14 +2194,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
 
   private borrowCheckoutFooterItems(
     card: ResourceAssetDTO,
-    dialog: AssetExploreBorrowDialogState
+    dialog: AssetExploreBorrowDialogState,
+    pricing: AssetExploreBorrowPricingPreview
   ): readonly AppMenuItem<string>[] {
-    const pricing = this.resolveBorrowPricing(
-      card,
-      dialog.startAtIso,
-      dialog.endAtIso,
-      EventResourceAssetExploreComponent.BORROW_QUANTITY
-    );
     const submitLabel = dialog.busy
       ? (pricing.amount > 0 ? this.borrowBusyLabel(dialog) : this.i18n.translate('asset.borrow.sending.request'))
       : (pricing.amount > 0 ? this.borrowSubmitLabel(dialog) : this.i18n.translate('asset.borrow.send.request'));
@@ -2321,14 +2229,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
           : paymentReviewStarted
             ? (this.borrowSelectionChanged(dialog) ? 'orange' : 'success')
             : 'blue',
-        disabled: !this.canSubmitBorrow()
-          || dialog.busy
-          || (
-            pricing.amount > 0
-            && dialog.paymentStep
-            && !this.cashOnly()
-            && !dialog.paymentMethod
-          ),
+        disabled: !this.canSubmitBorrow(card, dialog, pricing),
         progress: dialog.busy || hasError
           ? {
               state: dialog.busy ? 'loading' : 'error',
@@ -2373,15 +2274,14 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   }
 
   private borrowCheckoutDateRangeModel(
-    dialog?: Pick<AssetExploreBorrowDialogState, 'borrowWindow' | 'paymentStep' | 'busy'>
+    dialog: Pick<AssetExploreBorrowDialogState, 'borrowWindow' | 'paymentStep' | 'busy'>
   ): DateInputModel {
-    const borrowWindow = dialog?.borrowWindow ?? null;
+    const borrowWindow = dialog.borrowWindow;
     return {
       mode: 'range',
       precision: 'minute',
       valueFormat: 'iso-date-time',
-      disabled: dialog !== undefined
-        && (!borrowWindow || dialog.paymentStep === true || dialog.busy === true),
+      disabled: !borrowWindow || dialog.paymentStep || dialog.busy,
       range: {
         bounds: borrowWindow
           ? { start: borrowWindow.startAtIso, end: borrowWindow.endAtIso }
@@ -2405,60 +2305,6 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       UiDateUtils.isoLocalDateTimeToDate(value.startAt),
       UiDateUtils.isoLocalDateTimeToDate(value.endAt)
     );
-  }
-
-  private borrowPricingRuntimePreview(
-    card: ResourceAssetDTO,
-    startAtIso: string,
-    endAtIso: string,
-    quantity: number,
-    storedAmount?: number | null,
-    storedCurrency?: string | null,
-    paymentAudit?: ActivityContracts.EventCheckoutPaymentAudit | null
-  ): AssetEditorCheckoutState['pricingPreview'] {
-    if (paymentAudit) {
-      const currency = `${paymentAudit.currency ?? 'USD'}`.trim() || 'USD';
-      const auditRows = paymentAudit.pricingSummaryRows.length > 0
-        ? paymentAudit.pricingSummaryRows.map(row => ({ ...row }))
-        : paymentAudit.lineItems.map((lineItem, index) => ({
-            key: `base-payment-audit-${lineItem.id || index}`,
-            label: lineItem.label,
-            detail: lineItem.detail || this.timeframeLabel(startAtIso, endAtIso),
-            amount: Math.max(0, Number(lineItem.amount) || 0),
-            currency: lineItem.currency?.trim() || currency,
-            multiplier: null
-          }));
-      return {
-        rows: auditRows.length > 0
-          ? auditRows
-          : [{
-              key: 'base-payment-audit',
-              label: card.title,
-              detail: this.timeframeLabel(startAtIso, endAtIso),
-              amount: Math.max(0, Number(paymentAudit.amount) || 0),
-              currency
-            }],
-        totalAmount: Math.max(0, Number(paymentAudit.amount) || 0),
-        currency
-      };
-    }
-    const calculated = this.resolveBorrowPricing(card, startAtIso, endAtIso, quantity);
-    const amount = Number.isFinite(storedAmount) ? Math.max(0, Number(storedAmount)) : calculated.amount;
-    const currency = `${storedCurrency ?? calculated.currency ?? 'USD'}`.trim() || 'USD';
-    const useCalculatedRows = !Number.isFinite(storedAmount) || amount === calculated.amount;
-    return {
-      rows: useCalculatedRows
-        ? calculated.rows.map(row => ({ ...row }))
-        : [{
-            key: 'base-borrow',
-            label: 'pricing.base',
-            detail: this.timeframeLabel(startAtIso, endAtIso),
-            amount,
-            currency
-          }],
-      totalAmount: amount,
-      currency
-    };
   }
 
   private invalidateBorrowCheckout(dialog: AssetExploreBorrowDialogState): AssetExploreBorrowDialogState {
@@ -2705,10 +2551,8 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         fallbackCardsByType: nextFallbackCards
       };
       this.resourcePopupStore.popupContextRef.set(nextContext);
-      this.syncMetrics(false, nextPersistedState, false);
-      return;
     }
-    this.syncMetrics(false, nextPersistedState, false);
+    this.syncMetrics(nextPersistedState);
   }
 
   private signalBorrowedAssetMemberDelta(
@@ -2863,16 +2707,11 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     return savedState;
   }
 
-  private syncMetrics(
-    persistResourceState = false,
-    persistedState: AppDTOs.ActivitySubEventResourceStateDTO | null = null,
-    publishUpdate = true
-  ): void {
+  private syncMetrics(persistedState: AppDTOs.ActivitySubEventResourceStateDTO): void {
     const context = this.resourcePopupStore.popupContextRef();
     if (!context) {
       return;
     }
-    const previousPendingActivity = this.resourcePendingActivityCount(context.subEvent);
     let nextSubEvent = this.cloneSubEvent(context.subEvent);
     const cars = this.capacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_TRANSPORT);
     const accommodation = this.capacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_ACCOMMODATION);
@@ -2884,36 +2723,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       subEvent: nextSubEvent
     };
     this.resourcePopupStore.popupContextRef.set(nextContext);
-    if (publishUpdate) {
-      this.resourcePopupStore.publishSubEventResourceMetrics(nextContext, {
-        activityDelta: this.resourcePendingActivityCount(nextSubEvent) - previousPendingActivity
-      });
-    }
-    if (persistResourceState) {
-      this.persistResourceState(nextContext);
-    }
   }
 
-  private resourcePendingActivityCount(subEvent: ContractTypes.SubEventDTO): number {
-    return [
-      subEvent.carsPending,
-      subEvent.accommodationPending,
-      subEvent.suppliesPending
-    ].reduce((sum, value) => sum + Math.max(0, Math.trunc(Number(value) || 0)), 0);
-  }
-
-  private persistResourceState(context: ResourcePopupContext | null = this.resourcePopupStore.popupContextRef()): void {
-    const nextState = this.buildResourceState(context);
-    if (!nextState) {
-      return;
-    }
-    void this.activityResourcesService.replaceSubEventResourceState(nextState);
-  }
-
-  private buildResourceState(context: ResourcePopupContext | null): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    if (!context) {
-      return null;
-    }
+  private buildResourceState(context: ResourcePopupContext): AppDTOs.ActivitySubEventResourceStateDTO | null {
     const ownerId = context.ownerId.trim();
     const subEventId = context.subEvent.id.trim();
     const assetOwnerUserId = this.activeUser().id;
@@ -3134,32 +2946,6 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     return requests.filter(request => request.status === 'accepted').length;
   }
 
-  private isWindowOverlap(request: AppDTOs.AssetMemberRequestDTO, startAtIso: string, endAtIso: string): boolean {
-    return PricingBuilder.isPricingWindowOverlap(request, startAtIso, endAtIso);
-  }
-
-  private isRangeOverlap(leftStartAtIso: string, leftEndAtIso: string, rightStartAtIso: string, rightEndAtIso: string): boolean {
-    const leftStart = this.parseLocalDateMs(leftStartAtIso);
-    const leftEnd = this.parseLocalDateMs(leftEndAtIso);
-    const rightStart = this.parseLocalDateMs(rightStartAtIso);
-    const rightEnd = this.parseLocalDateMs(rightEndAtIso);
-    if (leftStart !== null && leftEnd !== null && rightStart !== null && rightEnd !== null) {
-      return leftStart < rightEnd && rightStart < leftEnd;
-    }
-    const leftWindow = [leftStartAtIso.trim(), leftEndAtIso.trim()].filter(Boolean).join('|');
-    const rightWindow = [rightStartAtIso.trim(), rightEndAtIso.trim()].filter(Boolean).join('|');
-    if (leftWindow && rightWindow) {
-      return leftWindow === rightWindow;
-    }
-    return true;
-  }
-
-  private isValidWindow(startAtIso: string, endAtIso: string): boolean {
-    const start = UiDateUtils.isoLocalDateTimeToDate(startAtIso);
-    const end = UiDateUtils.isoLocalDateTimeToDate(endAtIso);
-    return !!start && !!end && start.getTime() < end.getTime();
-  }
-
   private isBorrowSelectionWithinWindow(
     startAtIso: string,
     endAtIso: string,
@@ -3361,30 +3147,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     card: ResourceAssetDTO,
     request: CardMenuRequestEvent<InfoCardData>
   ): readonly AppMenuItem<string, AssetExploreMenuContext>[] {
-    return (request.actions ?? []).flatMap(actionId => {
-      const config = CARD_MENU_ACTIONS[actionId];
-      if (!config) {
-        return [];
-      }
-      const action: CardMenuAction = {
-        id: actionId,
-        ...config
-      };
-      const continueBorrow = actionId === 'borrowAsset' && this.hasBorrowDraft(card.id);
-      return [{
-        id: actionId,
-        label: continueBorrow ? this.i18n.translate('asset.borrow.continue') : config.label,
-        icon: continueBorrow ? 'shopping_basket' : config.icon,
-        palette: continueBorrow ? 'orange' : this.infoCardActionPalette(config.tone),
-        surface: 'tinted',
-        context: {
-          menu: 'asset-explore-card',
-          card,
-          infoCard: request.card,
-          action
-        }
-      }];
-    });
+    const resumeLabel = request.actions?.includes('borrowAsset') && this.hasBorrowDraft(card.id)
+      ? this.i18n.translate('asset.borrow.continue')
+      : undefined;
+    return resourceCardMenuItems('asset-explore-card', card, request, resumeLabel);
   }
 
   private hasBorrowDraft(cardId: string): boolean {
@@ -3395,23 +3161,6 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       && activeUserId
       && this.readBorrowDraft(activeUserId, context.subEvent.id, cardId)?.confirmedSelectionSignature
     );
-  }
-
-  private infoCardActionPalette(tone: CardMenuAction['tone']): AppMenuPalette {
-    switch (tone) {
-      case 'accent':
-        return 'green';
-      case 'share':
-        return 'teal';
-      case 'review':
-        return 'violet';
-      case 'warning':
-        return 'warning';
-      case 'destructive':
-        return 'danger';
-      default:
-        return 'neutral';
-    }
   }
 
   private orderPalette(order: AssetExploreOrder): AppMenuPalette {
@@ -3425,35 +3174,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   }
 
   private assetCategoryPalette(category: AppConstants.AssetCategory): AppMenuPalette {
-    return this.resourceTypePalette(AssetDefaultsBuilder.assetCategoryType(category));
-  }
-
-  private assetTypeAggregatePalette(type: AppConstants.AssetType): AppMenuPalette {
-    switch (type) {
-      case AppConstants.ASSET_TYPE_TRANSPORT:
-        return 'blue';
-      case AppConstants.ASSET_TYPE_ACCOMMODATION:
-        return 'teal';
-      case AppConstants.ASSET_TYPE_SUPPLIES:
-        return 'orange';
-      default:
-        return 'default';
-    }
-  }
-
-  private resourceTypePalette(type: AppConstants.SubEventResourceFilter): AppMenuPalette {
-    switch (type) {
-      case 'Members':
-        return 'blue';
-      case AppConstants.ASSET_TYPE_TRANSPORT:
-        return 'sky';
-      case AppConstants.ASSET_TYPE_ACCOMMODATION:
-        return 'green';
-      case AppConstants.ASSET_TYPE_SUPPLIES:
-        return 'brown';
-      default:
-        return 'default';
-    }
+    return RESOURCE_FILTER_PALETTES[AssetDefaultsBuilder.assetCategoryType(category)];
   }
 
   private initialPageSize(basePageSize: number): number {
@@ -3493,8 +3214,4 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   }
 
   private createFallbackUser(userId: string): UserDto { return ActivityUtils.createFallbackUser(userId); }
-
-  private openGoogleMapsSearch(query: string): void { return ActivityUtils.openGoogleMapsSearch(query); }
-
-  private openGoogleMapsDirections(stops: string[]): void { return ActivityUtils.openGoogleMapsDirections(stops); }
 }

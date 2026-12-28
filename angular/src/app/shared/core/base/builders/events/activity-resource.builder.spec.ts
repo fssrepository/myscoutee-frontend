@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PricingBuilder } from '../payments/pricing.builder';
 
 import type {
   AssetDTO,
@@ -6,6 +7,28 @@ import type {
   ChatDTO
 } from '../../../contracts';
 import { ActivityResourceBuilder } from './activity-resource.builder';
+
+describe('asset request timeframe', () => {
+  const date = (value: Date) => value.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const time = (value: Date) => value.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const start = new Date(2030, 0, 1, 9, 5);
+  const end = new Date(2030, 0, 1, 12, 30);
+
+  it('uses the selected separator only for same-day bookings', () => {
+    const label = (separator?: string) => ActivityResourceBuilder.assetRequestTimeframeLabel(
+      '2030-01-01T09:05:00', '2030-01-01T12:30:00', separator);
+    expect(label()).toBe(`${date(start)} · ${time(start)} - ${time(end)}`);
+    expect(label(' / ')).toBe(`${date(start)} / ${time(start)} - ${time(end)}`);
+  });
+
+  it('shows both dates across midnight and skips incomplete ranges', () => {
+    const midnight = new Date(2030, 0, 2);
+    expect(ActivityResourceBuilder.assetRequestTimeframeLabel('2030-01-01T09:05:00', '2030-01-02T00:00:00', ' / '))
+      .toBe(`${date(start)} ${time(start)} - ${date(midnight)} ${time(midnight)}`);
+    expect(ActivityResourceBuilder.assetRequestTimeframeLabel('', '2030-01-02T00:00:00')).toBe('');
+    expect(ActivityResourceBuilder.assetRequestTimeframeLabel('2030-01-01T09:05:00', '')).toBe('');
+  });
+});
 
 describe('ActivityResourceBuilder group request scoping', () => {
   it('uses only the date range persisted on the chat channel', () => {
@@ -293,3 +316,308 @@ function asset(overrides: Partial<AssetDTO>): AssetDTO {
     ...overrides
   };
 }
+
+describe('resource state and capacity', () => {
+  const builder = ActivityResourceBuilder;
+  const ref = { ownerId: 'trip', subEventId: 'stage-1', assetOwnerUserId: 'alice' };
+  const entry = { userId: 'alice', id: 'one', quantity: 2, addedAtIso: '2030-07-12T12:00:00' };
+  const target = () => builder.runtimeResourceTarget({ ...ref, name: '' })!;
+
+  it('distinguishes owner and assignment keys from the shared event scope', () => {
+    expect(builder.ownerKey(ref)).toBe('alice:trip');
+    expect(builder.recordId(ref)).toBe('alice:trip:stage-1');
+    expect(builder.scopeId(ref)).toBe('trip:stage-1:alice');
+    expect(builder.subEventAssetAssignmentKey('stage-1', 'Transport')).toBe('stage-1:Transport');
+    expect(builder.subEventSupplyAssignmentKey('stage-1', 'water')).toBe('stage-1:water');
+    expect(builder.authorizationEventId('  ')).toBe('');
+    expect(builder.runtimeResourceTarget({ ownerId: null, subEventId: null, name: '' })).toBeNull();
+    expect(builder.runtimeResourceTarget({ ...ref, runtimeKind: 'MAIN_EVENT', name: '' }))
+      .toMatchObject({ eventId: 'trip', name: 'Event', optional: false });
+    expect(target()).toMatchObject({ name: 'Sub Event', optional: true });
+  });
+
+  it('resolves group and event member owners even for partial chat identities', () => {
+    const group = { ...ref, groupId: 'red' };
+    expect(builder.runtimeResourceScopeIdentity(group)).toMatchObject({
+      memberOwner: { ownerId: 'trip', ownerType: 'group' }, chatOwnerId: 'trip:stage-1:red'
+    });
+    expect(builder.runtimeResourceScopeIdentity({ ...group, memberOwnerId: 'event', memberOwnerType: 'event' }))
+      .toMatchObject({ memberOwner: { ownerId: 'event', ownerType: 'event' } });
+    for (const extra of [{}, { groupId: 'team' }, { runtimeKind: 'MAIN_EVENT' }]) {
+      expect(builder.runtimeResourceScopeIdentity({ ownerId: undefined, subEventId: null, ...extra }))
+        .toMatchObject({ chatChannelType: null, chatOwnerId: '', memberOwner: null });
+    }
+    expect(builder.runtimeResourceScopeIdentity({ ownerId: null, subEventId: 'stage' }).memberOwner?.ownerId).toBe('stage');
+  });
+
+  it('normalizes the viewer, removes foreign records and sorts distinct owners', () => {
+    const viewerState = builder.createEmptyState(ref);
+    const empty = builder.normalizeScope(null, ref);
+    expect(empty).toEqual({ viewerState, visibleStates: [] });
+    viewerState.assetAssignmentIds.Transport = [' car ', 'car', ' '];
+    const visibleStates = [
+      { ...viewerState, assetOwnerUserId: 'bob' },
+      { ...viewerState, assetAssignmentIds: { Transport: ['old'] } },
+      { ...viewerState, assetOwnerUserId: '' },
+      { ...viewerState, ownerId: 'other' },
+      { ...viewerState, subEventId: 'other' }
+    ];
+    const scope = builder.normalizeScope({ viewerState, visibleStates }, ref);
+    expect(scope.visibleStates.map(state => state.assetOwnerUserId)).toEqual(['alice', 'bob']);
+    expect(scope.visibleStates[0].assetAssignmentIds.Transport).toEqual(['car']);
+    scope.visibleStates[0].assetAssignmentIds.Transport!.push('other');
+    expect(scope.viewerState.assetAssignmentIds.Transport).toEqual(['car']);
+    expect(viewerState.assetAssignmentIds.Transport).toEqual([' car ', 'car', ' ']);
+    expect(builder.cloneState(null)).toBeNull();
+    expect(builder.normalizeState(null)).toBeNull();
+    expect(builder.hasResourceData(null)).toBe(false);
+  });
+
+  it('preserves a contribution without an owned assignment and orders valid entries by time', () => {
+    const viewerState = builder.createEmptyState(ref);
+    viewerState.supplyContributionEntriesByAssetId = { ' water ': [
+      entry, { ...entry, quantity: -2 }, { ...entry, id: 'early', addedAtIso: '2030-07-11T12:00:00' }
+    ], ' ': [entry] };
+    const scope = builder.normalizeScope({ viewerState, visibleStates: [] }, ref);
+    expect(scope.visibleStates).toHaveLength(1);
+    expect(builder.hasResourceData(scope.viewerState)).toBe(true);
+    expect(builder.resolveSupplyContributionEntries(scope.viewerState, 'water').map(item => item.id)).toEqual(['early', 'one']);
+    expect(builder.resolveSupplyContributionEntries(viewerState, '')).toEqual([]);
+    expect(builder.resolveSupplyContributionEntries(undefined, 'missing')).toEqual([]);
+    expect(builder.cloneSupplyContributionEntriesByAssetId(null)).toEqual({});
+  });
+
+  it.each([['Transport', 'cars'], ['Accommodation', 'accommodation'], ['Supplies', 'supplies']] as const)(
+    'uses %s counters from the subevent only until an assignment state is available', (type, prefix) => {
+      const blank = target();
+      const subEvent = { ...blank, [prefix + 'Accepted']: 2, [prefix + 'Pending']: 1,
+        [prefix + 'CapacityMin']: 4, [prefix + 'CapacityMax']: 6 };
+      expect(builder.resourceAcceptedCount(subEvent, type, null, [])).toBe(2);
+      expect(builder.resourcePendingCount(subEvent, type, null, [])).toBe(1);
+      expect(builder.resourceCapacityBounds(subEvent, type, null, [], 2, 1)).toEqual({ capacityMin: 4, capacityMax: 6 });
+      expect(builder.resourceCapacityBounds(blank, type, null, [], 2, 1)).toEqual({ capacityMin: 0, capacityMax: 3 });
+      const state = builder.createEmptyState(ref);
+      expect(builder.resourceAcceptedCount(subEvent, type, state, [])).toBe(0);
+      expect(builder.resourcePendingCount(subEvent, type, state, [])).toBe(0);
+      expect(builder.resourceCapacityBounds(subEvent, type, state, [], 2, 1)).toEqual({ capacityMin: 0, capacityMax: 0 });
+      const pending = request('r1', 'a', 'trip');
+      const card = asset({ id: 'item', type, capacityTotal: 7,
+        requests: [pending, { ...pending, id: 'r2', status: 'accepted' }] });
+      state.assetAssignmentIds[type] = ['item', 'missing'];
+      state.supplyContributionEntriesByAssetId['item'] = [entry];
+      expect(builder.resourceAcceptedCount(subEvent, type, state, [card])).toBe(type === 'Supplies' ? 2 : 1);
+      expect(builder.resourcePendingCount(subEvent, type, state, [card])).toBe(type === 'Supplies' ? 0 : 1);
+      expect(builder.resourceCapacityBounds(subEvent, type, state, [card], 2, 1)).toEqual({ capacityMin: 0, capacityMax: 7 });
+      state.resourceMetricsByType = { [type]: { accepted: 5.5, pending: -1, capacityMin: 1, capacityMax: 8 } };
+      expect(builder.withPersistedResourceMetrics(subEvent, state)).toMatchObject({
+        [prefix + 'Accepted']: 5, [prefix + 'Pending']: 0, [prefix + 'CapacityMin']: 1, [prefix + 'CapacityMax']: 8
+      });
+    });
+
+  it('prefers the owned card over its fallback while keeping other stored assignments', () => {
+    const state = builder.createEmptyState(ref);
+    const owned = asset({ id: 'car', capacityTotal: 3 });
+    const extra = { ...asset({ id: 'van', capacityTotal: 6 }), details: 'Extra', sourceLink: '' };
+    state.assetAssignmentIds.Transport = ['car', 'van'];
+    state.fallbackAssetCardsByType = { Transport: [
+      { ...owned, capacityTotal: 8, details: '', sourceLink: '' }, extra, { ...extra, type: 'Supplies' }
+    ] };
+    const metrics = builder.buildPersistedResourceMetrics(state, [owned]);
+    expect(metrics.Transport?.capacityMax).toBe(9);
+    expect(builder.subEventOccupancyRequestCount(owned, ' ', 'accepted')).toBe(0);
+    expect(builder.assetRequestQuantity(request('r', 'alice', 'trip'))).toBe(1);
+    expect(builder.assetRequestQuantity({ ...request('r', 'alice', 'trip'), booking: null })).toBe(1);
+  });
+
+  it('normalizes locations, partial timeframes and a range that spans midnight', () => {
+    expect(builder.normalizeAssetRoutes('Accommodation', [' Paris ', 'Paris', 'Lyon'])).toEqual(['Paris']);
+    expect(builder.normalizeAssetRoutes('Accommodation', undefined)).toEqual(['']);
+    expect(builder.normalizeAssetRoutes('Supplies', ['Paris'])).toEqual([]);
+    expect(builder.normalizeAssetRoutes('Transport', ['A', ' B ', 'A'])).toEqual(['A', 'B']);
+    expect(builder.reportContextTimeframe({ subEvent: { startAt: ' 12:00 ' } })).toBe('12:00');
+    expect(builder.reportContextTimeframe({ subEvent: { endAt: '14:00' } })).toBe('14:00');
+    expect(builder.reportContextTimeframe({ subEvent: {} })).toBe('');
+    const range = builder.defaultAssetExploreRange({ ...target(), startAt: '2030-01-01T23:15:00' });
+    expect(range.endAtIso).toMatch(/^2030-01-02T01:15/);
+  });
+});
+
+describe('resource request snapshots', () => {
+  const builder = ActivityResourceBuilder;
+  const booking = request('r1', 'user', 'trip');
+
+  it('detaches nested bookings and routes from their source before editing', () => {
+    const source = {
+      ...asset({ requests: [booking, { ...booking, id: 'legacy', booking: null }] }),
+      details: 'Details', sourceLink: ' https://example.org ', topics: ['travel'], routes: ['A', 'B']
+    };
+    const copy = builder.cloneFallbackAssetCardsByType({ Transport: [source] }).Transport![0];
+    copy.routes!.push('C');
+    copy.requests[0].booking!.acceptedPolicyIds!.push('cover');
+    expect(copy.requests[1].booking).toBeNull();
+    expect(source.routes).toEqual(['A', 'B']);
+    expect(booking.booking?.acceptedPolicyIds).toEqual([]);
+    expect(builder.assetRequestSyncSignature(copy.requests[0])).not.toBe(builder.assetRequestSyncSignature(booking));
+    expect(builder.assetDetailText(copy)).toBe('Details');
+    expect(builder.assetSourceLink(copy)).toBe('https://example.org');
+  });
+
+  it('counts valid settings as resource data, trims stops and normalizes capacity and quantity', () => {
+    const state = builder.createEmptyState({ ownerId: 'trip', subEventId: 'stage-1', assetOwnerUserId: 'user' });
+    const settings = { capacityMin: -1, capacityMax: 3.8, addedByUserId: ' user ', quantity: 1.8,
+      routeEnabled: true, routes: [' A ', '', ' B'] };
+    state.assetSettingsByType = builder.cloneAssetSettingsByType({ Transport: { ' car ': settings, ' ': settings } });
+    expect(state.assetSettingsByType.Transport).toEqual({
+      car: { capacityMin: 0, capacityMax: 3, addedByUserId: 'user', quantity: 1, routeEnabled: true, routes: ['A', 'B'] }
+    });
+    expect(builder.hasResourceData(state)).toBe(true);
+    expect(builder.normalizeScope({ viewerState: state, visibleStates: [] }, state).visibleStates).toHaveLength(1);
+    expect(builder.hasResourceData(builder.createEmptyState(state))).toBe(false);
+  });
+
+  it('detects an actual change in every capacity counter', () => {
+    const subEvent = builder.runtimeResourceTarget({ ownerId: 'trip', subEventId: 'stage-1', name: 'Walk' })!;
+    const metrics = { joined: 2, pending: 1, capacityMin: 1, capacityMax: 8 };
+    builder.assignCapacityMetrics(subEvent, { cars: metrics, accommodation: metrics, supplies: metrics });
+    expect(builder.capacityMetricsChanged(subEvent, { ...subEvent })).toBe(false);
+    for (const prefix of ['cars', 'accommodation', 'supplies']) {
+      for (const suffix of ['Accepted', 'Pending', 'CapacityMin', 'CapacityMax']) {
+        expect(builder.capacityMetricsChanged(subEvent, { ...subEvent, [prefix + suffix]: 42 })).toBe(true);
+      }
+    }
+  });
+});
+
+describe('partially populated resource records', () => {
+  const builder = ActivityResourceBuilder;
+  const ref = { ownerId: 'trip', subEventId: 'stage-1', assetOwnerUserId: 'alice' };
+  const blank = builder.createEmptyState(ref);
+
+  it('falls back to the requested scope when any persisted owner field is missing', () => {
+    for (const key of Object.keys(ref)) {
+      const partial = { ...blank, [key]: null };
+      expect(builder.normalizeState(partial, ref)).toEqual(blank);
+      expect(builder.normalizeState(partial)).toBeNull();
+    }
+    expect(builder.normalizeState(blank, ref)).not.toBe(blank);
+    expect(builder.normalizeState(null, ref)).toEqual(blank);
+    expect(builder.authorizationEventId('event:slot:start')).toBe('event');
+    expect(builder.authorizationEventId('event', undefined)).toBe('event');
+    expect(builder.runtimeResourceTarget({ ownerId: null, subEventId: 'main', name: '', runtimeKind: 'MAIN_EVENT' }))
+      .toMatchObject({ name: 'Event', eventId: null });
+  });
+
+  it('uses the last owned card and falls back only to matching, otherwise unavailable assets', () => {
+    const source = asset({ id: 'car', capacityTotal: 7 });
+    const extra = { ...source, id: 'bus', details: '', sourceLink: '', capacityTotal: 5 };
+    const state = { ...blank, assetAssignmentIds: { Transport: ['car', 'ghost', 'bus'] },
+      fallbackAssetCardsByType: { Transport: [extra] } };
+    const owned = [asset({ id: 'car', capacityTotal: 3 }), source];
+    expect(builder.resolveAssignedAssetIds(state, 'Transport', owned)).toEqual(['car', 'bus']);
+    expect(builder.resolveAssignedAssetIds(null, 'Transport', owned)).toEqual([]);
+    expect(builder.buildPersistedResourceMetrics(state, owned).Transport?.capacityMax).toBe(12);
+    expect(builder.resolveAssignedAssetSettings(null, 'Transport')).toEqual({});
+  });
+
+  it('drops empty contribution rows and defaults legacy route and metric fields', () => {
+    const legacy = JSON.parse(JSON.stringify({
+      ...blank,
+      assetAssignmentIds: { Transport: [' car ', null, ''] },
+      assetSettingsByType: { Transport: { car: { routes: ['  Stop ', null] }, bus: {} } },
+      supplyContributionEntriesByAssetId: { water: [null, {}, { id: 'one', userId: 'a', quantity: 0 }] },
+      resourceMetricsByType: { Transport: {} }
+    }));
+    const normalized = builder.normalizeState(legacy)!;
+    expect(normalized.assetAssignmentIds.Transport).toEqual(['car']);
+    expect(normalized.assetSettingsByType.Transport).toMatchObject({
+      car: { routes: ['Stop'], routeEnabled: true, addedByUserId: '', quantity: 0, capacityMax: 0 },
+      bus: { routes: [], routeEnabled: false }
+    });
+    expect(normalized.supplyContributionEntriesByAssetId).toEqual({});
+    expect(normalized.resourceMetricsByType?.Transport).toEqual({ accepted: 0, pending: 0, capacityMin: 0, capacityMax: 0 });
+  });
+
+  it('treats missing inventory and quantities as zero when evaluating unassigned capacity', () => {
+    const subEvent = builder.runtimeResourceTarget({ ...ref, name: 'Trip' })!;
+    for (const type of ['Transport', 'Accommodation', 'Supplies'] as const) {
+      expect(builder.resourceAcceptedCount(subEvent, type, undefined, [])).toBe(0);
+      expect(builder.resourcePendingCount(subEvent, type, undefined, [])).toBe(0);
+    }
+    const card = asset({ type: 'Supplies', id: 'water' });
+    const state = { ...blank, assetAssignmentIds: { Supplies: ['water'] },
+      supplyContributionEntriesByAssetId: { water: [{ id: 'empty', quantity: 0, userId: 'alice', addedAtIso: '' }] } };
+    expect(builder.resourceAcceptedCount(subEvent, 'Supplies', state, [card])).toBe(0);
+    expect(builder.resourceCapacityBounds(subEvent, 'Supplies', state, [card], 0, 0).capacityMax).toBe(0);
+    expect(builder.buildPersistedResourceMetrics(state, [card]).Supplies).toEqual({
+      accepted: 0, pending: 0, capacityMin: 0, capacityMax: 0
+    });
+  });
+
+  it('compares both directions of slot bookings and handles an unbooked request', () => {
+    const booked = request('r', 'user', 'trip:slot:2026-07-12');
+    expect(builder.isSubEventScopedAssetRequest(booked, 'stage-1', 'trip')).toBe(true);
+    expect(builder.isSubEventScopedAssetRequest(booked, 'stage-1', 'other')).toBe(false);
+    const unbooked = { ...booked, userId: undefined, requestKind: undefined, booking: null };
+    expect(builder.isSubEventScopedAssetRequest(unbooked, 'stage-1')).toBe(false);
+    expect(builder.isSubEventScopedAssetRequest(booked, '', 'trip:slot:2026-07-12')).toBe(false);
+    expect(JSON.parse(builder.assetRequestSyncSignature(unbooked))).toMatchObject({
+      userId: '', requestKind: '', bookingQuantity: '', bookingAcceptedPolicyIds: []
+    });
+    expect(builder.assetDetailText({ description: ' Description ' })).toBe('Description');
+    expect(builder.assetDetailText({})).toBe('');
+    expect(builder.assetSourceLink({})).toBe('');
+  });
+});
+
+describe('resource defaults and legacy payloads', () => {
+  const builder = ActivityResourceBuilder;
+  const ref = { ownerId: 'trip', subEventId: 'stage-1', assetOwnerUserId: 'alice' };
+
+  it('uses the supplied times as-is, with a two hour default when missing or invalid', () => {
+    const startAt = '2030-07-12T12:00';
+    const endAt = '2030-07-12T14:00';
+    const subEvent = builder.runtimeResourceTarget({ ...ref, name: 'Walk', startAt, endAt })!;
+    expect(builder.reportContextTimeframe({ subEvent })).toBe(startAt + ' - ' + endAt);
+    expect(builder.defaultAssetExploreRange(subEvent)).toEqual({ startAtIso: startAt, endAtIso: endAt });
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2030, 6, 12, 12, 0));
+      const missing = JSON.parse('{"id":"stage-1"}');
+      expect(builder.defaultAssetExploreRange(missing)).toEqual({ startAtIso: startAt, endAtIso: endAt });
+      expect(builder.defaultAssetExploreRange({ ...missing, startAt: 'invalid' }).endAtIso).toBe(endAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recognizes manual requests only for their own stage and removes them from occupancy', () => {
+    const manual = { ...request('manual:stage-1:car', 'alice', 'trip'), requestKind: 'manual' as const };
+    expect(builder.isSubEventManualAssignmentRequest(manual, 'stage-1')).toBe(true);
+    expect(builder.isSubEventManualAssignmentRequest(manual, 'stage-2')).toBe(false);
+    expect(builder.isSubEventManualAssignmentRequest(manual, '')).toBe(false);
+    expect(builder.subEventOccupancyRequestCount(asset({ requests: [manual] }), 'stage-1', 'pending', 'trip')).toBe(0);
+  });
+
+  it('copies pricing, policies and missing collection defaults independently', () => {
+    const policy = { id: 'terms', title: 'Terms', description: 'Details', required: true };
+    const pending = request('r1', 'alice', 'trip');
+    delete pending.booking!.acceptedPolicyIds;
+    const source = { ...asset({ requests: [pending] }), details: 'Car', sourceLink: '', policies: [policy],
+      pricing: PricingBuilder.createDefaultPricingConfig('asset') };
+    const copy = builder.cloneFallbackAssetCardsByType({ Transport: [source] }).Transport![0];
+    expect(copy).toMatchObject({ policies: [policy], routes: [], topics: [], requests: [{ booking: { acceptedPolicyIds: [] } }] });
+    expect(copy.pricing).not.toBe(source.pricing);
+    expect(copy.policies![0]).not.toBe(policy);
+  });
+
+  it('accepts a legacy payload with no contribution map, routes, title or owner', () => {
+    const legacy = JSON.parse('{"runtimeStageId":null,"subEventId":"stage-1","assetAssignmentIds":{},"assetSettingsByType":{},"routes":[null," "]}');
+    expect(builder.authorizationEventId(legacy.ownerId, legacy.runtimeStageId)).toBe('');
+    expect(builder.runtimeResourceTarget(legacy)?.name).toBe('Sub Event');
+    expect(builder.hasResourceData(legacy)).toBe(false);
+    expect(builder.hasResourceData({ ...legacy, supplyContributionEntriesByAssetId: { water: null } })).toBe(false);
+    expect(builder.buildPersistedResourceMetrics(legacy, []).Supplies?.accepted).toBe(0);
+    expect(builder.cloneAssetSettingsByType({ Transport: {} })).toEqual({});
+    expect(builder.normalizeAssetRoutes('Transport', legacy.routes)).toEqual(['']);
+  });
+});

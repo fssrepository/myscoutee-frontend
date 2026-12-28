@@ -118,8 +118,11 @@ describe('LocalAdminNotificationsService', () => {
     expect(writeStore).toHaveBeenCalledOnce();
   });
 
-  it('loads saved runtime state by rule key for polling fallback', async () => {
+  it('loads saved daily interval state by rule key for polling fallback', async () => {
     const rule = stored.rules.find(item => item.ruleKey === 'event-random-groups')!;
+    rule.enabled = true;
+    rule.scheduleSlots = [];
+    rule.timing = { ...rule.timing, mode: 'interval', intervalAmount: 1, intervalUnit: 'days' };
     rule.runState = {
       ...rule.runState,
       currentStatus: 'completed',
@@ -136,6 +139,14 @@ describe('LocalAdminNotificationsService', () => {
       ...rule.runState,
       nextRunAtIso: '2026-07-26T00:40:32.000Z'
     });
+  });
+
+  it('leaves weekly rooms on their schedule without adding a daily interval', async () => {
+    const rule = stored.rules.find(item => item.ruleKey === 'event-random-groups')!;
+    rule.enabled = true;
+    rule.runState.lastRunAtIso = '2026-07-25T00:40:32.000Z';
+    const runtime = await TestBed.inject(LocalAdminNotificationsService).loadNotificationRuleRuntime(rule.ruleKey);
+    expect(runtime?.runState).toEqual({ ...rule.runState, nextRunAtIso: '' });
   });
 
   it('projects the next interval run in the local service layer', async () => {

@@ -4,6 +4,7 @@ import '@angular/compiler';
 import { createEnvironmentInjector, runInInjectionContext } from '@angular/core';
 import { describe, expect, it } from 'vitest';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
+import { GroupWorkspaceContextService } from '../../../../base/services/groups/group-workspace-context.service';
 import { PartnerIntegrationRepository } from './partner-integration.repository';
 import { WorkspaceUsersMapper } from '../../mappers/accounts/workspace-user.mapper';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
@@ -15,7 +16,11 @@ describe('Local affiliate summary', () => {
       owner:{id:'owner',languages:[],images:[]}, other:{id:'other',languages:[],images:[]}
     }}};
     const db={read:()=>state,write:(change:any)=>{state=change(state);}};
-    const injector=createEnvironmentInjector([{provide:WorkspaceLocalMemoryDb,useValue:db}, {provide:LocalRatesRepository,useValue:{}}],null as any);
+    const injector=createEnvironmentInjector([
+      GroupWorkspaceContextService,
+      { provide: WorkspaceLocalMemoryDb, useValue: db },
+      { provide: LocalRatesRepository, useValue: {} }
+    ], null as any);
     const repo=runInInjectionContext(injector,()=>new PartnerIntegrationRepository());
     const api=repo.createToken('owner','API',30),mcp=repo.createMcpClient('owner',{name:'MCP'});
     const foreign=repo.createToken('other','Other',30);

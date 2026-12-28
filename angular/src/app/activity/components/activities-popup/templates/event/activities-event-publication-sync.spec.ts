@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ActivityEventDTO } from '../../../../../shared/core/contracts/common/activity.interface';
@@ -47,8 +48,8 @@ describe('ActivitiesEventsController publication sync', () => {
     };
     const host = {
       activeUser: { id: 'casey', activities: {} },
-      activitiesEventScope: 'my-events',
-      hostingPublicationFilter: 'all',
+      activitiesEventScope: signal('my-events'),
+      hostingPublicationFilter: signal('all'),
       activeHostingIds: new Set(initialStatus === 'A' ? [row.id] : []),
       activityRowIdentity: (item: InfoCardData) => `hosting:${item.id}`,
       activitiesSmartList: {

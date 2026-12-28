@@ -153,8 +153,6 @@ export interface ActivitiesUiState {
   rateIndividualSocialBadgeEnabled: boolean;
   ratePairSocialBadgeEnabled: boolean;
   view: ContractTypes.ActivitiesView;
-  showViewPicker: boolean;
-  showSecondaryPicker: boolean;
   stickyValue: string;
   ratesFullscreenMode: boolean;
   selectedRateId: string | null;
@@ -175,8 +173,6 @@ export const DEFAULT_ACTIVITIES_UI_STATE: ActivitiesUiState = {
   rateIndividualSocialBadgeEnabled: false,
   ratePairSocialBadgeEnabled: false,
   view: 'day',
-  showViewPicker: false,
-  showSecondaryPicker: false,
   stickyValue: '',
   ratesFullscreenMode: false,
   selectedRateId: null,
@@ -265,8 +261,6 @@ export class ActivitiesPopupStore {
   readonly activitiesIndividualRateSocialBadgeEnabled = computed(() => this._uiState().rateIndividualSocialBadgeEnabled);
   readonly activitiesPairRateSocialBadgeEnabled = computed(() => this._uiState().ratePairSocialBadgeEnabled);
   readonly activitiesView = computed(() => this._uiState().view);
-  readonly activitiesShowViewPicker = computed(() => this._uiState().showViewPicker);
-  readonly activitiesShowSecondaryPicker = computed(() => this._uiState().showSecondaryPicker);
   readonly activitiesStickyValue = computed(() => this._uiState().stickyValue);
   readonly activitiesRatesFullscreenMode = computed(() => this._uiState().ratesFullscreenMode);
   readonly activitiesSelectedRateId = computed(() => this._uiState().selectedRateId);
@@ -318,8 +312,6 @@ export class ActivitiesPopupStore {
       hostingPublicationFilter: resolvedScope === 'drafts' ? 'drafts' : 'all',
       chatContextFilter: adminServiceOnly ? 'service' : 'all',
       supportCaseFilter: 'all',
-      showViewPicker: false,
-      showSecondaryPicker: false,
       view: normalizedPrimaryFilter === 'rates' ? 'distance' : 'day',
       stickyValue: '',
       ratesFullscreenMode: false,
@@ -342,10 +334,7 @@ export class ActivitiesPopupStore {
 
   closeActivities(): void {
     this.patchUiState({ open: false, adminServiceOnly: false, supportCaseFilter: 'all' });
-    this._eventChatSession.set(null);
-    this._eventChatHeader.set(null);
-    this._stackedEventChatSession.set(null);
-    this._stackedEventChatHeader.set(null);
+    this.closeEventChat();
   }
 
   get isActivitiesOpen(): boolean {
@@ -357,9 +346,7 @@ export class ActivitiesPopupStore {
       this.patchUiState({
         primaryFilter: 'chats',
         chatContextFilter: 'service',
-        supportCaseFilter: 'all',
-        showViewPicker: false,
-        showSecondaryPicker: false
+        supportCaseFilter: 'all'
       });
       return;
     }
@@ -369,8 +356,6 @@ export class ActivitiesPopupStore {
       primaryFilter: normalizedFilter,
       eventScope: normalizedFilter === 'events' ? 'all' : state.eventScope,
       hostingPublicationFilter: 'all',
-      showViewPicker: false,
-      showSecondaryPicker: false,
       chatContextFilter: 'all',
       supportCaseFilter: 'all',
       ratesFullscreenMode: normalizedFilter !== 'rates' ? false : state.ratesFullscreenMode,
@@ -395,10 +380,7 @@ export class ActivitiesPopupStore {
   }
 
   setActivitiesSecondaryFilter(filter: ContractTypes.ActivitiesSecondaryFilter): void {
-    this.patchUiState({
-      secondaryFilter: filter,
-      showSecondaryPicker: false
-    });
+    this.patchUiState({ secondaryFilter: filter });
   }
 
   setActivitiesChatContextFilter(filter: ContractTypes.ActivitiesChatContextFilter): void {
@@ -465,25 +447,8 @@ export class ActivitiesPopupStore {
   setActivitiesView(view: ContractTypes.ActivitiesView): void {
     this.patchUiState({
       view,
-      showViewPicker: false,
       ...(view !== 'distance' ? { stickyValue: '' } : {})
     });
-  }
-
-  toggleActivitiesViewPicker(): void {
-    this._uiState.update(state => ({
-      ...state,
-      showViewPicker: !state.showViewPicker,
-      showSecondaryPicker: false
-    }));
-  }
-
-  toggleActivitiesSecondaryPicker(): void {
-    this._uiState.update(state => ({
-      ...state,
-      showSecondaryPicker: !state.showSecondaryPicker,
-      showViewPicker: false
-    }));
   }
 
   setActivitiesStickyValue(value: string): void {
@@ -544,15 +509,24 @@ export class ActivitiesPopupStore {
       ...header,
       ...normalizedRequest
     }));
-    this._stackedEventChatSession.set(null);
-    this._stackedEventChatHeader.set(null);
+    this.closeStackedEventChat();
   }
 
   closeEventChat(): void {
     this._eventChatSession.set(null);
     this._eventChatHeader.set(null);
-    this._stackedEventChatSession.set(null);
-    this._stackedEventChatHeader.set(null);
+    this.closeStackedEventChat();
+  }
+
+  static withUnread(header: EventChatHeaderState | null, chatId: string, unread: number): EventChatHeaderState | null {
+    if (!header || header.unread === unread || header.chatId !== chatId.trim()) {
+      return header;
+    }
+    return { ...header, unread };
+  }
+
+  setEventChatUnread(chatId: string, unread: number): void {
+    this._eventChatHeader.update(header => ActivitiesPopupStore.withUnread(header, chatId, unread));
   }
 
   patchEventChatHeader(headerUpdater: (header: EventChatHeaderState) => EventChatHeaderState): void {
@@ -616,14 +590,9 @@ export class ActivitiesPopupStore {
     if (!chatId && !ownerId) {
       return;
     }
-    this.patchActiveChatCounterFromRowPatch(patch);
-    this._eventChatRowPatch.set({
-      ...patch,
-      chatId,
-      ownerId: ownerId || null,
-      channelType,
-      revision: ++this.eventChatRowPatchRevision
-    });
+    const row = { ...patch, chatId, ownerId: ownerId || null, channelType, revision: ++this.eventChatRowPatchRevision };
+    this.patchActiveChatCounterFromRowPatch(row);
+    this._eventChatRowPatch.set(row);
   }
 
   private patchActiveChatCounterFromRowPatch(patch: Omit<EventChatRowPatch, 'revision'>): void {
@@ -635,12 +604,14 @@ export class ActivitiesPopupStore {
       return;
     }
     const header = [this._eventChatHeader(), this._stackedEventChatHeader()]
-      .find(item => item?.chatId === patch.chatId);
+      .find(item => patch.chatId
+        ? item?.chatId === patch.chatId
+        : item?.ownerId === patch.ownerId && (!patch.channelType || item?.channelType === patch.channelType));
     const activeUserId = header?.ownerUserId?.trim() || this.userProfileStore.activeUserId().trim();
-    const activeUser = this.userProfileStore.getUserProfile(activeUserId);
     if (!activeUserId) {
       return;
     }
+    const activeUser = this.userProfileStore.getUserProfile(activeUserId);
     const overrides = this.activityStore.getUserCounterOverrides(activeUserId);
     const currentChatCounter = this.normalizeEventChatCounter(overrides.chats ?? activeUser?.activities?.chats);
     const nextChatCounter = this.normalizeEventChatCounter(currentChatCounter + unreadDelta);

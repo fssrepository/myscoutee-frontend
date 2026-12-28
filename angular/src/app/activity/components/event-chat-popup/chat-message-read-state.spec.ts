@@ -8,6 +8,13 @@ const firstReader: ChatReadAvatar = {
 };
 
 describe('mergeChatReadAvatars', () => {
+  it('ignores absent groups and blank identifiers and updates normalized reader details', () => {
+    const updated = { ...firstReader, id: ' reader-1 ', initials: 'AB', imageUrl: ' /new.webp ' };
+    const incomplete = JSON.parse('[null, {}, {"id":" "}]');
+    expect(mergeChatReadAvatars(null, incomplete, [firstReader], undefined, [updated]))
+      .toEqual([{ ...firstReader, initials: 'AB', imageUrl: '/new.webp' }]);
+  });
+
   it('keeps an early read receipt when a later message acknowledgement has no readers', () => {
     expect(mergeChatReadAvatars([firstReader], [])).toEqual([firstReader]);
   });

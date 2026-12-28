@@ -40,6 +40,7 @@ export {
 } from './activity/activity-member-image-card.converter';
 export {
   ActivityEventInfoCardConverter,
+  type ActivityEventInfoCard,
   activityEventInfoCardConverter,
   type ActivityEventInfoCardConverterOptions,
   type ActivityEventInfoCardSummaryOptions

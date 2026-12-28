@@ -1,4 +1,4 @@
-import { ActivityEventDTO } from '../../../core/contracts/common/activity.interface';
+import type { ActivityEventDTO } from '../../../core/contracts/common/activity.interface';
 import type { InfoCardData } from '@fssrepository/myscoutee-components';
 import {
   UiLinkUtils,
@@ -9,6 +9,7 @@ import {
   type UiConverter
 } from '@fssrepository/myscoutee-components';
 
+import { ActivityEventInfoCardConverter } from './activity-event-info-card.converter';
 import type { EventCheckoutState } from '../../../core/contracts/common/activity.interface';
 
 export type ActivityEventInfoCardMenuSubject = Record<string, unknown> & {
@@ -98,10 +99,26 @@ export class ActivityEventInfoCardMenuConverter {
       return [];
     }
     const availableActions = options.availableActions ?? this.availableActions;
-    const hiddenActions = new Set((options.hiddenActions ?? []).map(actionId => `${actionId ?? ''}`.trim()));
-    return availableActions
-      .filter(actionId => !hiddenActions.has(actionId))
-      .flatMap(actionId => this.menuItem(subject, actionId, options.activeUserId ?? ''));
+    const hidden = options.hiddenActions?.map(id => id.trim());
+    const visible = this.actionFilter(subject, options.activeUserId?.trim() ?? '');
+    const items: AppMenuItem<string, ActivityEventInfoCardMenuContext>[] = [];
+    for (const id of availableActions) {
+      const config = CARD_MENU_ACTIONS[id];
+      if (!config || hidden?.includes(id) || !visible(id)) continue;
+      const entry = id === 'manageEvent' || id === 'view';
+      const count = entry ? Number(subject.activity) : 0;
+      items.push({
+        id,
+        label: config.label,
+        icon: config.icon,
+        palette: this.actionPalette(id, config.tone),
+        surface: 'tinted',
+        counter: Number.isFinite(count) && count >= 1 ? { value: Math.trunc(count), max: 99 } : null,
+        counterTone: entry ? 'alert' : 'default',
+        context: { menu: 'activity-event-card', subject, action: { id, ...config } }
+      });
+    }
+    return items;
   }
 
   static canEditEvent(
@@ -115,240 +132,91 @@ export class ActivityEventInfoCardMenuConverter {
     subject: ActivityEventInfoCardMenuSubject | null | undefined,
     options: Pick<ActivityEventInfoCardMenuConverterOptions, 'activeUserId'> = {}
   ): ActivityEventEditorAction {
-    if (!subject) {
-      return 'view';
-    }
-    const activeUserId = options.activeUserId ?? '';
-    return this.isActionVisible(subject, 'manageEvent', activeUserId)
-      ? 'manage'
-      : 'view';
+    if (!subject) return 'view';
+    const status = ActivityEventInfoCardConverter.statusCode(subject.status);
+    const userId = options.activeUserId?.trim() ?? '';
+    return status !== 'T' && !this.isPendingReview(status) && this.isAdmin(subject, userId) ? 'manage' : 'view';
   }
 
-  private static menuItem(
-    subject: ActivityEventInfoCardMenuSubject,
-    actionId: string,
-    activeUserId: string
-  ): readonly AppMenuItem<string, ActivityEventInfoCardMenuContext>[] {
-    if (!this.isActionVisible(subject, actionId, activeUserId)) {
-      return [];
-    }
-    const config = CARD_MENU_ACTIONS[actionId];
-    if (!config) {
-      return [];
-    }
-    const action: CardMenuAction = {
-      id: actionId,
-      ...config
-    };
-    const isEventEntryAction = actionId === 'manageEvent' || actionId === 'view';
-    return [{
-      id: actionId,
-      label: config.label,
-      icon: config.icon,
-      palette: this.actionPalette(actionId, config.tone),
-      surface: 'tinted',
-      counter: isEventEntryAction && this.pendingActivityCount(subject) > 0
-        ? { value: this.pendingActivityCount(subject), max: 99 }
-        : null,
-      counterTone: isEventEntryAction ? 'alert' : 'default',
-      context: {
-        menu: 'activity-event-card',
-        subject,
-        action
-      }
-    }];
+  private static isAdmin(subject: ActivityEventInfoCardMenuSubject, userId: string): boolean {
+    return !!userId && (subject.ownerUserId?.trim() === userId
+      || ActivityEventInfoCardConverter.includesUserId(subject.adminIds, userId));
   }
 
-  private static isActionVisible(
-    subject: ActivityEventInfoCardMenuSubject,
-    actionId: string,
-    activeUserId: string
-  ): boolean {
-    if (this.isTrashed(subject)) {
-      if (this.isAdmin(subject, activeUserId)) {
-        return actionId === 'restore'
-          || actionId === 'view'
-          || actionId === 'notifyParticipants';
-      }
-      return actionId === 'restore'
-        || actionId === 'view'
-        || actionId === 'askOrganizer';
-    }
-    if (subject.cancelled === true && ['accept', 'continueBooking'].includes(actionId)) return false;
-    switch (actionId) {
-      case 'restore':
-        return false;
-      case 'removeWatchlist':
-        return subject.eventScope === 'watchlist' && subject.watched === true;
-      case 'takeOver':
-        return this.statusCode(subject.status) === 'UR'
-          && this.isAdmin(subject, activeUserId);
-      case 'publish':
-        if (subject.cancelled && subject.cancellationRefundsPending) return false;
-        return this.isAdmin(subject, activeUserId)
-          && this.isDraft(subject)
-          && !this.isPendingReview(subject);
-      case 'manageEvent':
-        return this.isAdmin(subject, activeUserId)
-          && !this.isPendingReview(subject);
-      case 'viewInvitation':
-        return this.hasOutstandingInvitation(subject, activeUserId) && !this.isPendingReview(subject);
-      case 'view':
-        return !this.isAdmin(subject, activeUserId)
-          && !this.hasOutstandingInvitation(subject, activeUserId);
-      case 'paymentSummary':
-        return subject.checkoutMenuAction === 'paymentSummary'
-          && !this.isAdmin(subject, activeUserId);
-      case 'continueBooking':
-        return subject.checkoutMenuAction === 'continueBooking'
-          && !this.isAdmin(subject, activeUserId);
-      case 'notifyParticipants':
-        return this.isAdmin(subject, activeUserId);
-      case 'askOrganizer':
-        return !this.isAdmin(subject, activeUserId);
-      case 'shareEvent':
-        return true;
-      case 'externalInfo':
-        return !!UiLinkUtils.normalizeHttpUrl(subject.sourceLink);
-      case 'followOrganizer':
-      case 'unfollowOrganizer':
-        return !!activeUserId.trim() && !!subject.ownerUserId?.trim()
-          && subject.ownerUserId.trim() !== activeUserId.trim()
-          && (actionId === 'unfollowOrganizer') === (subject.organizerFollowed === true);
-      case 'unpublish':
-        return this.isAdmin(subject, activeUserId)
-          && !this.isDraft(subject)
-          && !this.isPendingReview(subject);
-      case 'reportOrganizer':
-        return this.shouldReport(subject, activeUserId);
-      case 'accept':
-        return this.hasOutstandingInvitation(subject, activeUserId)
-          && !this.checkoutJoinStarted(subject);
-      case 'leaveEvent':
-        return !this.isAdmin(subject, activeUserId)
-          && this.isAcceptedOrActiveEventMember(subject, activeUserId)
-          && !this.hasOutstandingInvitation(subject, activeUserId);
-      case 'cancelEvent':
-        return this.isAdmin(subject, activeUserId) && subject.cancelled !== true;
-      case 'cancelBooking':
-        return !this.isAdmin(subject, activeUserId) && subject.canCancelForFullRefund === true && subject.cancelled !== true;
-      case 'deleteEvent':
-        return this.isAdmin(subject, activeUserId)
-          && !this.isPendingReview(subject);
-      case 'rejectInvitation':
-        return this.hasOutstandingInvitation(subject, activeUserId)
-          && !this.checkoutJoinStarted(subject)
-          && !this.isPendingReview(subject);
-      default:
-        return false;
-    }
-  }
-
-  private static isDraft(subject: ActivityEventInfoCardMenuSubject): boolean {
-    return this.statusCode(subject.status) === 'DR';
-  }
-
-  private static shouldReport(subject: ActivityEventInfoCardMenuSubject, activeUserId: string): boolean {
-    const ownerUserId = `${subject.ownerUserId ?? ''}`.trim();
-    return !!ownerUserId && ownerUserId !== activeUserId.trim();
-  }
-
-  private static isPendingReview(subject: ActivityEventInfoCardMenuSubject): boolean {
-    const status = this.statusCode(subject.status);
+  private static isPendingReview(status: string): boolean {
     return status === 'UR' || status === 'B';
   }
 
-  private static isTrashed(subject: ActivityEventInfoCardMenuSubject): boolean {
-    const status = this.statusCode(subject.status);
-    return status === 'T';
-  }
-
-  private static isAdmin(subject: ActivityEventInfoCardMenuSubject, activeUserId: string): boolean {
-    const userId = activeUserId.trim();
-    const ownerUserId = `${subject.ownerUserId ?? ''}`.trim();
-    return !!userId && (
-      ownerUserId === userId
-      || this.includesUserId(subject.adminIds, userId)
-    );
-  }
-
-  private static isInvited(subject: ActivityEventInfoCardMenuSubject, activeUserId: string): boolean {
-    return this.includesUserId(subject.invitedMemberUserIds, activeUserId);
-  }
-
-  private static hasOutstandingInvitation(
-    subject: ActivityEventInfoCardMenuSubject,
-    activeUserId: string
-  ): boolean {
-    return this.isInvited(subject, activeUserId)
-      && !this.isAcceptedMember(subject, activeUserId)
-      && !this.isPendingRequest(subject, activeUserId);
-  }
-
-  private static isPendingRequest(subject: ActivityEventInfoCardMenuSubject, activeUserId: string): boolean {
-    const userId = activeUserId.trim();
-    return this.includesUserId(subject.pendingRequestMemberUserIds, userId)
-      || (
-        this.includesUserId(subject.pendingMemberUserIds, userId)
-        && !this.includesUserId(subject.invitedMemberUserIds, userId)
-      );
-  }
-
-  private static isAcceptedMember(subject: ActivityEventInfoCardMenuSubject, activeUserId: string): boolean {
-    return this.includesUserId(subject.acceptedMemberUserIds, activeUserId);
-  }
-
-  private static pendingActivityCount(subject: ActivityEventInfoCardMenuSubject): number {
-    return this.nonNegativeInteger(subject.activity);
-  }
-
-  private static nonNegativeInteger(value: unknown): number {
-    const count = Number(value);
-    return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
-  }
-
-  private static checkoutJoinStarted(subject: ActivityEventInfoCardMenuSubject): boolean {
-    return subject.checkoutState === 'approved'
+  private static actionFilter(subject: ActivityEventInfoCardMenuSubject, userId: string): (id: string) => boolean {
+    const status = ActivityEventInfoCardConverter.statusCode(subject.status);
+    const admin = this.isAdmin(subject, userId);
+    if (status === 'T') {
+      const contact = admin ? 'notifyParticipants' : 'askOrganizer';
+      return id => id === 'restore' || id === 'view' || id === contact;
+    }
+    const reviewing = this.isPendingReview(status);
+    const canManage = admin && !reviewing;
+    const owner = subject.ownerUserId?.trim();
+    const otherOrganizer = !!owner && owner !== userId;
+    const invited = ActivityEventInfoCardConverter.includesUserId(subject.invitedMemberUserIds, userId);
+    const accepted = ActivityEventInfoCardConverter.includesUserId(subject.acceptedMemberUserIds, userId);
+    const pending = ActivityEventInfoCardConverter.includesUserId(subject.pendingRequestMemberUserIds, userId)
+      || (!invited && ActivityEventInfoCardConverter.includesUserId(subject.pendingMemberUserIds, userId));
+    const invitation = invited && !accepted && !pending;
+    const joinStarted = subject.checkoutState === 'approved'
       || subject.checkoutState === 'confirmed'
       || subject.checkoutState === 'pay';
-  }
+    const activeMember = accepted || subject.checkoutMenuAction === 'paymentSummary'
+      || (subject.eventScope === 'active-events' && !pending);
 
-  private static isAcceptedOrActiveEventMember(subject: ActivityEventInfoCardMenuSubject, activeUserId: string): boolean {
-    if (this.isAcceptedMember(subject, activeUserId)) {
-      return true;
-    }
-    if (subject.checkoutMenuAction === 'paymentSummary') {
-      return true;
-    }
-    return subject.eventScope === 'active-events'
-      && !this.isPendingRequest(subject, activeUserId);
-  }
-
-  private static includesUserId(userIds: readonly string[] | null | undefined, activeUserId: string): boolean {
-    const userId = activeUserId.trim();
-    return !!userId && (userIds ?? []).some(candidate => `${candidate ?? ''}`.trim() === userId);
-  }
-
-  private static statusCode(statusValue: string | null | undefined): string {
-    const status = `${statusValue ?? ''}`.trim();
-    switch (status) {
-      case 'A':
-        return 'A';
-      case 'DR':
-        return 'DR';
-      case 'T':
-        return 'T';
-      case 'UR':
-        return 'UR';
-      case 'B':
-        return 'B';
-      case 'D':
-        return 'D';
-      case 'I':
-        return 'I';
-      default:
-        return 'A';
-    }
+    return id => {
+      switch (id) {
+        case 'removeWatchlist':
+          return subject.eventScope === 'watchlist' && subject.watched === true;
+        case 'takeOver':
+          return status === 'UR' && admin;
+        case 'publish':
+          return admin && status === 'DR' && !(subject.cancelled && subject.cancellationRefundsPending);
+        case 'manageEvent':
+        case 'deleteEvent':
+          return canManage;
+        case 'viewInvitation':
+          return invitation && !reviewing;
+        case 'view':
+          return !admin && !invitation;
+        case 'paymentSummary':
+          return !admin && subject.checkoutMenuAction === 'paymentSummary';
+        case 'continueBooking':
+          return !admin && !subject.cancelled && subject.checkoutMenuAction === 'continueBooking';
+        case 'notifyParticipants':
+          return admin;
+        case 'askOrganizer':
+          return !admin;
+        case 'shareEvent':
+          return true;
+        case 'externalInfo':
+          return !!UiLinkUtils.normalizeHttpUrl(subject.sourceLink);
+        case 'followOrganizer':
+        case 'unfollowOrganizer':
+          return !!userId && otherOrganizer && (id === 'unfollowOrganizer') === (subject.organizerFollowed === true);
+        case 'unpublish':
+          return canManage && status !== 'DR';
+        case 'reportOrganizer':
+          return otherOrganizer;
+        case 'accept':
+          return invitation && !joinStarted && !subject.cancelled;
+        case 'leaveEvent':
+          return !admin && activeMember && !invitation;
+        case 'cancelEvent':
+          return admin && !subject.cancelled;
+        case 'cancelBooking':
+          return !admin && subject.canCancelForFullRefund === true && !subject.cancelled;
+        case 'rejectInvitation':
+          return invitation && !joinStarted && !reviewing;
+        default:
+          return false;
+      }
+    };
   }
 
   static actionPalette(actionId: string, tone: CardMenuAction['tone']): AppMenuPalette {

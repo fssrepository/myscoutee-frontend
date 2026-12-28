@@ -113,7 +113,7 @@ export class EventCheckoutPopupComponent {
   protected busy = false;
   protected errorMessage = '';
   protected readonly promoCodePopupOpen = signal(false);
-  private readonly validatedPromoCodeDefinitions = new Map<string, ContractTypes.PricingPromoCode>();
+  private readonly validatedPromoCodeDefinitions = signal<ReadonlyMap<string, ContractTypes.PricingPromoCode>>(new Map());
 
   private renderedDialogId = 0;
   private renderedDialogLoading = false;
@@ -146,7 +146,7 @@ export class EventCheckoutPopupComponent {
       if (dialogChanged) {
         this.vipPricingOffer.set(null);
         this.pricingContextFailed.set(false);
-        this.validatedPromoCodeDefinitions.clear();
+        this.validatedPromoCodeDefinitions.set(new Map());
       }
       this.renderedDialogId = dialog.id;
       this.renderedDialogLoading = dialog.loading;
@@ -621,7 +621,7 @@ export class EventCheckoutPopupComponent {
         definitions.set(definition.code, definition);
       }
     }
-    for (const [code, definition] of this.validatedPromoCodeDefinitions) {
+    for (const [code, definition] of this.validatedPromoCodeDefinitions()) {
       definitions.set(code, {
         ...definition,
         code,
@@ -656,11 +656,11 @@ export class EventCheckoutPopupComponent {
     }
     const definition = result.promoCode;
     if (definition?.action) {
-      this.validatedPromoCodeDefinitions.set(normalized, {
+      this.validatedPromoCodeDefinitions.update(current => new Map(current).set(normalized, {
         ...definition,
         code: normalized,
         action: { ...definition.action }
-      });
+      }));
     }
     this.updateAppliedPromoCodes([...this.appliedPromoCodes, normalized]);
   }
@@ -1203,13 +1203,16 @@ export class EventCheckoutPopupComponent {
     }
     const basketChangeContext = this.checkoutBasketChangeContext();
     await this.eventCheckoutSlotPickerStore.ensureSlotPickerPopupLoaded();
+    if (this.dialog()?.id !== dialog.id) return;
     this.eventCheckoutSlotPickerStore.open({
       userId: dialog.userId,
       record: dialog.record,
       checkoutBasket: this.checkoutBasketSnapshot(),
       checkoutSessionId: this.checkoutSessionId,
       selectedDateKey: this.checkoutSlotPickerSelectedDateKey(),
-      onSave: (basket, items) => this.applyCheckoutSlotPickerSave(basket, items, basketChangeContext)
+      onSave: (basket, items) => {
+        if (this.dialog()?.id === dialog.id) this.applyCheckoutSlotPickerSave(basket, items, basketChangeContext);
+      }
     });
   }
 
@@ -1320,12 +1323,7 @@ export class EventCheckoutPopupComponent {
     this.selectedSlotDateValue = selectedDateKey
       ? this.slotDateValueFromKey(selectedDateKey) ?? this.selectedSlotDateValue
       : null;
-    const validOptionalIds = new Set(this.optionalSubEvents().map(item => item.id));
-    this.selectedOptionalSubEventIds = new Set(
-      activeItems
-        .map(item => item.subEventId?.trim() ?? '')
-        .filter(id => Boolean(id) && validOptionalIds.has(id))
-    );
+    this.syncOptionalSelection(activeItems);
     this.checkoutBasket = this.repriceCheckoutBasketItems(activeItems) ?? this.checkoutBasket;
     if (basketChangeContext) {
       this.markCheckoutDraftBasketChanged(basketChangeContext.checkoutState, basketChangeContext.pendingReason);
@@ -1449,6 +1447,16 @@ export class EventCheckoutPopupComponent {
     return 'danger';
   }
 
+  private syncOptionalSelection(items: readonly ActivityContracts.EventCheckoutBasketItem[]): void {
+    const validIds = new Set(this.optionalSubEvents().map(item => item.id));
+    const selected = new Set<string>();
+    for (const item of items) {
+      const id = item.subEventId?.trim();
+      if (id && validIds.has(id)) selected.add(id);
+    }
+    this.selectedOptionalSubEventIds = selected;
+  }
+
   private async removeCheckoutBasketItem(itemId: string): Promise<void> {
     const normalizedItemId = itemId.trim();
     const dialog = this.dialog();
@@ -1471,14 +1479,16 @@ export class EventCheckoutPopupComponent {
     this.resetCheckoutSubmissionForEdit();
     this.checkoutBasket = this.buildRuntimeBasketFromItems(remainingItems);
     this.selectedSlotSourceId = remainingItems[0]?.slotSourceId ?? null;
+    const remainingDate = this.checkoutBasket?.selectedDateKey;
+    if (remainingDate) this.selectedSlotDateValue = this.slotDateValueFromKey(remainingDate);
+    this.syncOptionalSelection(remainingItems);
     const savedBasket = await this.eventsService.saveCheckoutBasket(this.buildCheckoutRequest({
       checkoutState: 'draft',
       pendingReason: null
     }));
+    if (this.dialog()?.id !== dialog.id) return;
     this.checkoutBasket = savedBasket ?? this.checkoutBasket;
     if (remainingItems.length === 0) {
-      this.selectedSlotSourceId = null;
-      this.selectedOptionalSubEventIds = new Set<string>();
       this.checkoutBasket = null;
       this.saveEmptyCheckoutDraft(dialog, previousSelectedDateKey, previousExpiresAtIso);
       if (basketChangeContext) {
@@ -1488,9 +1498,11 @@ export class EventCheckoutPopupComponent {
       return;
     }
     await this.persistCheckoutDraft(false, null, 'draft');
+    if (this.dialog()?.id !== dialog.id) return;
     if (basketChangeContext) {
       this.markCheckoutDraftBasketChanged(basketChangeContext.checkoutState, basketChangeContext.pendingReason);
     }
+    this.openCheckoutReviewEditorShell(dialog);
   }
 
   private saveEmptyCheckoutDraft(
@@ -1691,35 +1703,6 @@ export class EventCheckoutPopupComponent {
       ?? 'USD';
   }
 
-  protected continueLabel(): string {
-    const dialog = this.dialog();
-    if (!dialog) {
-      return 'continue';
-    }
-    if (this.checkoutTargetUnavailable()) {
-      return 'status.unavailable';
-    }
-    if (this.checkoutUpdateStepActive()) {
-      return 'update';
-    }
-    if (this.paymentStep) {
-      return this.cashOnly()
-        ? 'event.editor.payment.cash.confirm'
-        : 'payment';
-    }
-    if (this.checkoutPaymentReviewStarted()) {
-      return this.hasCheckoutSelectionChanges() ? 'update' : 'continue';
-    }
-    const pendingReason = this.checkoutActionPendingReason();
-    if (pendingReason) {
-      if (this.hasCheckoutSelectionChanges()) {
-        return 'update';
-      }
-      return pendingReason === 'waitlist' ? 'waiting.list' : 'event.editor.checkout.waiting.approval';
-    }
-    return 'join.resource';
-  }
-
   protected busyLabel(): string {
     const dialog = this.dialog();
     if (!dialog) {
@@ -1793,7 +1776,7 @@ export class EventCheckoutPopupComponent {
     const confirmBusy = this.checkoutBusyActionId === 'checkout-confirm';
     const confirmLabel = confirmBusy
       ? this.checkoutBusyLabel(footerState)
-      : this.checkoutContinueLabel(footerState);
+      : this.continueLabel(footerState);
     items.push(
       {
         id: 'checkout-confirm',
@@ -1839,7 +1822,7 @@ export class EventCheckoutPopupComponent {
     };
   }
 
-  private checkoutContinueLabel(state: CheckoutFooterDecisionState): string {
+  protected continueLabel(state = this.checkoutFooterDecisionState()): string {
     if (!state.dialog) {
       return 'continue';
     }
@@ -2055,53 +2038,6 @@ export class EventCheckoutPopupComponent {
     this.selectedSlotSourceId = null;
     this.selectedOptionalSubEventIds = new Set<string>();
     this.closeCheckoutDialog();
-  }
-
-  private async persistCheckoutLifecycleState(
-    checkoutState: ActivityContracts.EventCheckoutState,
-    resultState: ActivityContracts.EventCheckoutResultState,
-    pendingReason: AppConstants.ActivityPendingReason = null
-  ): Promise<void> {
-    const basket = this.checkoutBasketSnapshot();
-    if (!basket?.items?.length) {
-      return;
-    }
-    if (this.runtimeCheckoutBasketExists()) {
-      await this.eventsService.updateCheckoutBasketState(this.buildCheckoutStateChangeRequest(
-        checkoutState,
-        resultState,
-        pendingReason,
-        this.checkoutSessionId
-      ));
-      return;
-    }
-    await this.eventsService.saveCheckoutBasket(this.buildCheckoutRequest({
-      checkoutState,
-      resultState,
-      pendingReason
-    }));
-  }
-
-  private async markCheckoutFailed(): Promise<void> {
-    try {
-      await this.persistCheckoutLifecycleState(
-        this.currentCheckoutState(this.totalAmount()),
-        'failed',
-        this.checkoutDecisionPendingReason()
-      );
-    } catch {
-      // Keep the local draft visible; the next successful sync can repair the runtime state.
-    }
-  }
-
-  private successfulCheckoutLifecycleState(paymentSessionId: string | null): ActivityContracts.EventCheckoutState {
-    if (paymentSessionId || this.checkoutSessionId || this.totalAmount() > 0) {
-      return 'pay';
-    }
-    if (this.isApprovedAfterOwnerReview()) {
-      return 'approved';
-    }
-    return 'confirmed';
   }
 
   private resetCheckoutSubmissionForEdit(): void {
@@ -2973,12 +2909,7 @@ export class EventCheckoutPopupComponent {
     this.selectedSlotSourceId = firstSlotSourceId && validSlotIds.has(firstSlotSourceId)
       ? firstSlotSourceId
       : this.selectedSlotSourceId;
-    const validOptionalIds = new Set(this.optionalSubEvents().map(item => item.id));
-    this.selectedOptionalSubEventIds = new Set(
-      basket.items
-        .map(item => item.subEventId?.trim() ?? '')
-        .filter(id => Boolean(id) && validOptionalIds.has(id))
-    );
+    this.syncOptionalSelection(basket.items);
     this.checkoutBasket = dialog.readOnlySummary ? basket : this.repriceCheckoutBasketItems(basket.items) ?? basket;
     const selectedDateKey = basket.selectedDateKey
       ?? basket.items.find(item => item.selectedDateKey?.trim())?.selectedDateKey
@@ -3087,7 +3018,7 @@ export class EventCheckoutPopupComponent {
     this.selectedOptionalSubEventIds = new Set<string>();
     this.acceptedPolicyIds = new Set<string>();
     this.appliedPromoCodes = [];
-    this.validatedPromoCodeDefinitions.clear();
+    this.validatedPromoCodeDefinitions.set(new Map());
     this.promoCodePopupOpen.set(false);
     this.paymentStep = false;
     this.checkoutSessionId = null;
@@ -3325,7 +3256,7 @@ export class EventCheckoutPopupComponent {
           .map(item => [this.normalizePromoCode(item.code), item] as const)
           .filter(([code]) => Boolean(code))
       );
-      for (const [code, definition] of this.validatedPromoCodeDefinitions) {
+      for (const [code, definition] of this.validatedPromoCodeDefinitions()) {
         configuredPromoCodes.set(code, definition);
       }
       for (const code of this.normalizeAppliedPromoCodes(appliedPromoCodes)) {
@@ -3522,28 +3453,6 @@ export class EventCheckoutPopupComponent {
       return error.message.trim();
     }
     return fallback;
-  }
-
-  private async recoverStalePaymentSession(error: unknown): Promise<boolean> {
-    if (!this.isPaymentSessionConflict(error) || this.totalAmount() <= 0) {
-      return false;
-    }
-    this.clearCheckoutDraft();
-    try {
-      const session = await this.eventsService.createCheckoutSession(this.buildCheckoutRequest());
-      if (!session?.id) {
-        this.errorMessage = 'checkout.changed.restart.notice';
-        return true;
-      }
-      this.checkoutSessionId = session.id;
-      this.paymentStep = true;
-      await this.persistCheckoutDraft(false);
-      this.errorMessage = 'checkout.changed.ready.notice';
-      return true;
-    } catch (recoveryError) {
-      this.errorMessage = this.resolveErrorMessage(recoveryError, 'checkout.changed.restart.notice');
-      return true;
-    }
   }
 
   private isPaymentSessionConflict(error: unknown): boolean {

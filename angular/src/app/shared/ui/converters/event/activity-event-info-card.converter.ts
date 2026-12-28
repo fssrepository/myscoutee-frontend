@@ -28,6 +28,10 @@ export interface ActivityEventInfoCardSummaryOptions {
   capacityTotal?: number | null;
 }
 
+export interface ActivityEventInfoCard extends InfoCardData {
+  endAtIso?: string;
+}
+
 export class ActivityEventInfoCardConverter {
   static readonly calendarColors: Readonly<Record<string, SmartListCalendarBadgeColors>> = Object.fromEntries([
     ...(['review', 'blocked', 'deleted', 'inactive', 'orange', 'teal', 'purple', 'danger', 'full'] as const)
@@ -43,28 +47,31 @@ export class ActivityEventInfoCardConverter {
   static convert(
     dto: ActivityEventDTO,
     options: ActivityEventInfoCardConverterOptions = {}
-  ): InfoCardData {
-    const activeUserId = options.activeUserId ?? '';
+  ): ActivityEventInfoCard {
+    const activeUserId = options.activeUserId?.trim() ?? '';
     const status = this.statusCode(dto.status);
-    const statusBadgeLabelKey = this.statusBadgeLabelKey(status, dto, activeUserId);
-    const pending = this.isPending(dto, activeUserId);
-    const invited = this.isInvited(dto, activeUserId);
+    const invited = this.includesUserId(dto.invitedMemberUserIds, activeUserId);
+    const pendingRequest = this.hasPendingRequest(dto, activeUserId);
+    const pending = status === 'UR' || status === 'B' || pendingRequest;
+    const statusBadgeLabelKey = this.statusBadgeLabelKey(status, dto, activeUserId, pendingRequest);
+    const moderation = contentModerationBadge(dto.moderationStatus);
+    const surfaceStatus = status === 'B' && moderation ? 'A' : status;
     const trashView = options.trashView === true;
     const title = dto.title;
     const profileUserId = this.profileUserId(dto);
 
     return {
       id: dto.id,
-      smartListKey: `${this.rowType(dto)}:${dto.id}`,
+      smartListKey: this.smartListKey(dto),
       dateIso: dto.startAtIso,
+      endAtIso: dto.endAtIso,
       distanceMetersExact: Math.max(0, Math.round((Number(dto.distanceKm) || 0) * 1000)),
       status,
       ownerId: profileUserId,
       ownerUserId: profileUserId,
       groupLabel: options.groupLabel ?? null,
       title,
-      surfaceTone: trashView ? 'deleted' : status === 'B' && contentModerationBadge(dto.moderationStatus)
-        ? this.surfaceTone('A', { ...dto, status: 'A' }, activeUserId) : this.surfaceTone(status, dto, activeUserId),
+      surfaceTone: trashView ? 'deleted' : this.surfaceTone(surfaceStatus, dto, activeUserId, invited || pendingRequest),
       imageUrl: dto.imageUrl?.trim() || null,
       placeholderLabel: dto.imageUrl?.trim() ? null : title,
       metaRows: [
@@ -80,22 +87,22 @@ export class ActivityEventInfoCardConverter {
       footerChips: this.footerChips(dto, pending),
       descriptionLines: 2,
       leadingIcon: {
-        icon: this.leadingIcon(dto, status, pending, activeUserId)
+        icon: this.leadingIcon(dto, status, pending, invited)
       },
-      mediaStart: this.mediaStart(dto),
+      mediaStart: this.mediaStart(dto, profileUserId),
       mediaEnd: dto.cancelled ? {
         variant: 'badge', tone: 'orange', icon: 'event_busy',
         label: dto.cancellationRefundsPending ? 'event.cancellation.processing' : 'event.cancelled',
         ariaLabel: 'event.cancelled', interactive: false
-      } : contentModerationBadge(dto.moderationStatus) ?? {
+      } : moderation ?? {
         variant: 'badge',
-        tone: trashView ? 'deleted' : this.mediaEndTone(status, dto, activeUserId),
+        tone: trashView ? 'deleted' : this.mediaEndTone(status, dto, invited),
         label: statusBadgeLabelKey || this.capacityLabel(dto),
         ariaLabel: statusBadgeLabelKey || 'open.members',
         interactive: !statusBadgeLabelKey,
         pendingCount: statusBadgeLabelKey ? 0 : this.pendingMemberCount(dto)
       },
-      hasMenuOptions: this.hasMenuOptions(dto),
+      hasMenuOptions: status === 'T' || !!dto.id,
       menuBadgeCount: Math.max(0, Math.trunc(Number(dto.activity) || 0)),
       clickable: false,
       state: options.state ?? 'default'
@@ -105,7 +112,7 @@ export class ActivityEventInfoCardConverter {
   static convertList(
     dtos: readonly ActivityEventDTO[],
     options: ActivityEventInfoCardConverterOptions = {}
-  ): InfoCardData[] {
+  ): ActivityEventInfoCard[] {
     return dtos.map(dto => this.convert(dto, options));
   }
 
@@ -188,7 +195,7 @@ export class ActivityEventInfoCardConverter {
     return [{ label: 'waiting.for.approval' }];
   }
 
-  private static mediaStart(dto: ActivityEventDTO): InfoCardData['mediaStart'] {
+  private static mediaStart(dto: ActivityEventDTO, profileUserId: string): InfoCardData['mediaStart'] {
     if (dto.eventType === 'random-room') {
       return {
         variant: 'badge',
@@ -209,7 +216,7 @@ export class ActivityEventInfoCardConverter {
         tone: 'default'
       },
       ariaLabel: `View ${dto.creatorName || 'organizer'} profile`,
-      interactive: Boolean(this.profileUserId(dto))
+      interactive: Boolean(profileUserId)
     };
   }
 
@@ -217,17 +224,12 @@ export class ActivityEventInfoCardConverter {
     return `${dto.organizerUserId ?? ''}`.trim() || `${dto.creatorUserId ?? ''}`.trim();
   }
 
-  private static rowType(dto: ActivityEventDTO): 'events' | 'hosting' | 'invitations' {
-    return dto.type === 'events' || dto.type === 'hosting' || dto.type === 'invitations'
-      ? dto.type
-      : 'events';
+  static smartListKey(dto: ActivityEventDTO): string {
+    const type = dto.type === 'hosting' || dto.type === 'invitations' ? dto.type : 'events';
+    return `${type}:${dto.id}`;
   }
 
-  private static isPending(dto: ActivityEventDTO, activeUserId: string): boolean {
-    if (this.isPendingReview(dto)) {
-      return true;
-    }
-    const userId = activeUserId.trim();
+  private static hasPendingRequest(dto: ActivityEventDTO, userId: string): boolean {
     if (!userId) {
       return false;
     }
@@ -237,8 +239,8 @@ export class ActivityEventInfoCardConverter {
       || dto.pendingReason === 'waitlist';
   }
 
-  private static isFull(dto: ActivityEventDTO): boolean {
-    return this.statusCode(dto.status) === 'A'
+  private static isFull(dto: ActivityEventDTO, status: string): boolean {
+    return status === 'A'
       && (dto.full === true || (dto.capacityTotal > 0 && dto.acceptedMembers >= dto.capacityTotal));
   }
 
@@ -270,7 +272,7 @@ export class ActivityEventInfoCardConverter {
       return null;
     }
     const parts = normalizedLabel.split('/').map(part => Number.parseInt(part.trim(), 10));
-    if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+    if (!Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
       return null;
     }
     const acceptedMembers = Math.max(0, Math.trunc(parts[0]));
@@ -290,7 +292,8 @@ export class ActivityEventInfoCardConverter {
   private static surfaceTone(
     status: string,
     dto: ActivityEventDTO,
-    activeUserId: string
+    activeUserId: string,
+    pending: boolean
   ): InfoCardData['surfaceTone'] {
     switch (status) {
       case 'UR':
@@ -308,23 +311,15 @@ export class ActivityEventInfoCardConverter {
         if (dto.eventType === 'random-room' || dto.eventType === 'tournament-room') {
           return 'system';
         }
-        if (this.isInvited(dto, activeUserId)) {
-          return 'pending';
-        }
-        if (this.isPending(dto, activeUserId)) {
-          return 'pending';
-        }
-        if (this.statusCode(dto.status) === 'A') {
-          return this.isOwnedByActiveUser(dto, activeUserId) ? 'published' : 'series';
-        }
-        return 'default';
+        if (pending) return 'pending';
+        return this.isOwnedByActiveUser(dto, activeUserId) ? 'published' : 'series';
     }
   }
 
   private static mediaEndTone(
     status: string,
     dto: ActivityEventDTO,
-    activeUserId: string
+    invited: boolean
   ): NonNullable<InfoCardData['mediaEnd']>['tone'] {
     switch (status) {
       case 'UR':
@@ -337,10 +332,10 @@ export class ActivityEventInfoCardConverter {
       case 'I':
         return 'inactive';
       default:
-        if (this.isInvited(dto, activeUserId)) {
+        if (invited) {
           return 'invitation';
         }
-        return this.isFull(dto) ? 'full' : 'default';
+        return this.isFull(dto, status) ? 'full' : 'default';
     }
   }
 
@@ -348,7 +343,7 @@ export class ActivityEventInfoCardConverter {
     dto: ActivityEventDTO,
     status: string,
     pending: boolean,
-    activeUserId: string
+    invited: boolean
   ): string {
     if (status === 'UR') {
       return 'pending_actions';
@@ -365,7 +360,7 @@ export class ActivityEventInfoCardConverter {
     if (pending) {
       return 'pending_actions';
     }
-    if (this.isInvited(dto, activeUserId)) {
+    if (invited) {
       return 'mail';
     }
     if (dto.eventType === 'tournament-room') {
@@ -388,45 +383,19 @@ export class ActivityEventInfoCardConverter {
     }
   }
 
-  private static hasMenuOptions(dto: ActivityEventDTO): boolean {
-    if (this.isTrashed(dto)) {
-      return this.shouldRestore(dto);
-    }
-    return !!dto.id;
-  }
-
-  private static shouldRestore(dto: ActivityEventDTO): boolean {
-    return this.statusCode(dto.status) === 'T';
-  }
-
-  private static isPendingReview(dto: ActivityEventDTO): boolean {
-    const status = this.statusCode(dto.status);
-    return status === 'UR' || status === 'B';
-  }
-
-  private static isTrashed(dto: ActivityEventDTO): boolean {
-    const status = this.statusCode(dto.status);
-    return status === 'T';
-  }
-
-  private static isInvited(dto: ActivityEventDTO, activeUserId: string): boolean {
-    return this.includesUserId(dto.invitedMemberUserIds, activeUserId);
-  }
-
   private static isOwnedByActiveUser(dto: ActivityEventDTO, activeUserId: string): boolean {
-    const userId = activeUserId.trim();
-    return !userId || `${dto.creatorUserId ?? ''}`.trim() === userId;
+    return !activeUserId || `${dto.creatorUserId ?? ''}`.trim() === activeUserId;
   }
 
-  private static includesUserId(userIds: readonly string[] | null | undefined, activeUserId: string): boolean {
-    const userId = activeUserId.trim();
-    return !!userId && (userIds ?? []).some(candidate => `${candidate ?? ''}`.trim() === userId);
+  static includesUserId(userIds: readonly string[] | null | undefined, activeUserId: string): boolean {
+    return !!activeUserId && (userIds ?? []).some(candidate => `${candidate ?? ''}`.trim() === activeUserId);
   }
 
   private static statusBadgeLabelKey(
     status: string,
     dto: ActivityEventDTO,
-    activeUserId: string
+    activeUserId: string,
+    pendingRequest: boolean
   ): string {
     switch (status) {
       case 'UR':
@@ -434,7 +403,7 @@ export class ActivityEventInfoCardConverter {
       case 'B':
         return 'blocked.user';
       case 'T':
-        return this.trashedBadgeLabelKey(dto, activeUserId);
+        return this.trashedBadgeLabelKey(dto, activeUserId, pendingRequest);
       case 'D':
         return 'deleted.user';
       case 'I':
@@ -444,7 +413,7 @@ export class ActivityEventInfoCardConverter {
     }
   }
 
-  private static trashedBadgeLabelKey(dto: ActivityEventDTO, activeUserId: string): string {
+  private static trashedBadgeLabelKey(dto: ActivityEventDTO, activeUserId: string, pendingRequest: boolean): string {
     if (dto.type === 'invitations') {
       return 'trash.invitation';
     }
@@ -453,7 +422,7 @@ export class ActivityEventInfoCardConverter {
         ? 'trash.draft'
         : 'trash.own.event';
     }
-    if (this.isPending(dto, activeUserId)) {
+    if (pendingRequest) {
       return 'trash.pending.event';
     }
     if (this.includesUserId(dto.acceptedMemberUserIds, activeUserId)) {
@@ -462,23 +431,16 @@ export class ActivityEventInfoCardConverter {
     return 'trash.event';
   }
 
-  private static statusCode(statusValue: string | null | undefined): string {
+  static statusCode(statusValue: string | null | undefined): NonNullable<ActivityEventDTO['status']> {
     const status = `${statusValue ?? ''}`.trim();
     switch (status) {
-      case 'A':
-        return 'A';
       case 'DR':
-        return 'DR';
       case 'T':
-        return 'T';
       case 'UR':
-        return 'UR';
       case 'B':
-        return 'B';
       case 'D':
-        return 'D';
       case 'I':
-        return 'I';
+        return status;
       default:
         return 'A';
     }

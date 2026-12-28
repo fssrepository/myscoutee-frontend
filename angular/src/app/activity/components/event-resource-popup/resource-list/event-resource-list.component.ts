@@ -7,13 +7,13 @@ import {
   EventEmitter,
   Output,
   ViewEncapsulation,
-  inject,
   ChangeDetectionStrategy
 } from '@angular/core';
 import { of } from 'rxjs';
 
 import { APP_STATIC_DATA } from '../../../../shared/core/common/app-static-data';
 import { AssetDefaultsBuilder } from '../../../../shared/core/base/builders/assets/asset-defaults.builder';
+import { RESOURCE_FILTER_PALETTES, resourceCardMenuItems } from '../resource-menu';
 import * as AppConstants from '../../../../shared/core/common/workspace-constants';
 import type * as AppDTOs from '../../../../shared/core/contracts/common/activity.interface';
 import {
@@ -22,9 +22,7 @@ import {
   AppMenuComponent,
   type AppMenuItem,
   type AppMenuItemSelectEvent,
-  type AppMenuPalette,
   type AppMenuTrigger,
-  CARD_MENU_ACTIONS,
   type CardMenuAction,
   type CardMenuActionEvent,
   type CardMenuRequestEvent,
@@ -165,9 +163,9 @@ export class EventResourceListComponent implements DoCheck {
     const count = this.resourceFilterCount(model.filter);
     return {
       label: this.resourceTypeLabel(model.filter).toLowerCase(),
-      icon: this.resourceTypeIcon(model.filter),
+      icon: AssetDefaultsBuilder.assetTypeIcon(model.filter),
       ariaLabel: 'open.asset.filter',
-      palette: this.resourceTypePalette(model.filter),
+      palette: RESOURCE_FILTER_PALETTES[model.filter],
       counter: count > 0 ? { value: count, max: 99 } : null,
       layout: 'pill'
     };
@@ -180,11 +178,11 @@ export class EventResourceListComponent implements DoCheck {
       return {
         id: `resource-filter-${option}`,
         label: this.resourceTypeLabel(option).toLowerCase(),
-        icon: this.resourceTypeIcon(option),
+        icon: AssetDefaultsBuilder.assetTypeIcon(option),
         kind: 'radio',
         active: option === active,
         checked: option === active,
-        palette: this.resourceTypePalette(option),
+        palette: RESOURCE_FILTER_PALETTES[option],
         surface: 'tinted',
         counter: count > 0 ? { value: count, max: 99 } : null,
         context: { menu: 'resource-filter', filter: option }
@@ -307,47 +305,7 @@ export class EventResourceListComponent implements DoCheck {
     card: AppDTOs.SubEventResourceCardDTO,
     request: CardMenuRequestEvent<InfoCardData>
   ): readonly AppMenuItem<string, EventResourceListMenuContext>[] {
-    return (request.actions ?? []).flatMap(actionId => {
-      const config = CARD_MENU_ACTIONS[actionId];
-      if (!config) {
-        return [];
-      }
-      const action: CardMenuAction = {
-        id: actionId,
-        ...config
-      };
-      const context: EventResourceListMenuContext = {
-        menu: 'resource-card',
-        card,
-        infoCard: request.card,
-        action
-      };
-      return [{
-        id: actionId,
-        label: config.label,
-        icon: config.icon,
-        palette: this.infoCardActionPalette(config.tone),
-        surface: 'tinted',
-        context
-      }];
-    });
-  }
-
-  private infoCardActionPalette(tone: CardMenuAction['tone']): AppMenuPalette {
-    switch (tone) {
-      case 'accent':
-        return 'green';
-      case 'share':
-        return 'teal';
-      case 'review':
-        return 'violet';
-      case 'warning':
-        return 'warning';
-      case 'destructive':
-        return 'danger';
-      default:
-        return 'neutral';
-    }
+    return resourceCardMenuItems('resource-card', card, request);
   }
 
   private resourceFilterCount(type: AppConstants.AssetType): number {
@@ -358,26 +316,7 @@ export class EventResourceListComponent implements DoCheck {
     return this.model() ?? EMPTY_MODEL;
   }
 
-  private resourceTypeIcon(type: AppConstants.SubEventResourceFilter): string {
-    return type === 'Members' ? 'groups' : AssetDefaultsBuilder.assetTypeIcon(type);
-  }
-
-  private resourceTypeLabel(type: AppConstants.SubEventResourceFilter): string {
+  private resourceTypeLabel(type: AppConstants.AssetType): string {
     return APP_STATIC_DATA.subEventResourceFilterLabels[type];
-  }
-
-  private resourceTypePalette(type: AppConstants.SubEventResourceFilter): AppMenuPalette {
-    switch (type) {
-      case 'Members':
-        return 'blue';
-      case AppConstants.ASSET_TYPE_TRANSPORT:
-        return 'sky';
-      case AppConstants.ASSET_TYPE_ACCOMMODATION:
-        return 'green';
-      case AppConstants.ASSET_TYPE_SUPPLIES:
-        return 'brown';
-      default:
-        return 'default';
-    }
   }
 }

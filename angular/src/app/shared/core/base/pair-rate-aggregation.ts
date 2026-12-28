@@ -45,9 +45,8 @@ export function projectPairRateRecords(records: readonly UserRateRecord[], membe
     return false;
   };
   for (const [key, votes] of groups) {
-    const [first, ...others] = votes.values();
-    const latest = others.reduce((a, b) => a.updatedAtIso > b.updatedAtIso
-      || (a.updatedAtIso === b.updatedAtIso && a.id > b.id) ? a : b, first);
+    // Every group has a vote. Pick its latest metadata while summing the scores.
+    let [latest] = votes.values();
     const [a, b] = [latest.fromUserId, latest.toUserId].sort(AppUtils.compareCodeUnits);
     const connections = new Set<string>();
     const criteria: Record<string, number> = {};
@@ -55,6 +54,8 @@ export function projectPairRateRecords(records: readonly UserRateRecord[], membe
     let total = 0;
     let social = false;
     for (const [voter, vote] of votes) {
+      if (vote.updatedAtIso > latest.updatedAtIso
+        || (vote.updatedAtIso === latest.updatedAtIso && vote.id >= latest.id)) latest = vote;
       total += score(vote);
       const participant = voter === a || voter === b;
       if (vote.socialContext === 'separated-friends' || (!participant && met(voter, a) && met(voter, b))) {

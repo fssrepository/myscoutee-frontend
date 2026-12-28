@@ -174,7 +174,7 @@ export class EventResourceAssetViewComponent implements OnChanges {
     const mode = view.source?.pricing?.mode ?? 'fixed';
     return mode
       .split('-')
-      .map(part => part.length > 0 ? `${part[0].toUpperCase()}${part.slice(1)}` : part)
+      .map(part => part.charAt(0).toUpperCase() + part.slice(1))
       .join(' ');
   }
 

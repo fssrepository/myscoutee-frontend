@@ -254,27 +254,10 @@ export class ActivityResourceBuilder {
     state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
     fallbackRef?: AppDTOs.ActivitySubEventResourceStateRefDTO | null
   ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    const fallback = fallbackRef ? this.createEmptyState(fallbackRef) : null;
-    if (!state && !fallback) {
-      return null;
+    const next = this.cloneState(state);
+    if (!next?.ownerId || !next.subEventId || !next.assetOwnerUserId) {
+      return fallbackRef ? this.createEmptyState(fallbackRef) : null;
     }
-
-    const next = this.cloneState(state) ?? fallback;
-    if (!next) {
-      return null;
-    }
-
-    if (!next.ownerId || !next.subEventId || !next.assetOwnerUserId) {
-      return fallback;
-    }
-
-    next.assetAssignmentIds = this.cloneAssetAssignmentIds(next.assetAssignmentIds);
-    next.assetSettingsByType = this.cloneAssetSettingsByType(next.assetSettingsByType);
-    next.supplyContributionEntriesByAssetId = this.cloneSupplyContributionEntriesByAssetId(
-      next.supplyContributionEntriesByAssetId
-    );
-    next.fallbackAssetCardsByType = this.cloneFallbackAssetCardsByType(next.fallbackAssetCardsByType);
-    next.resourceMetricsByType = this.cloneResourceMetricsByType(next.resourceMetricsByType);
     return next;
   }
 
@@ -282,8 +265,7 @@ export class ActivityResourceBuilder {
     scope: AppDTOs.ActivitySubEventResourceScopeDTO | null | undefined,
     viewerRef: AppDTOs.ActivitySubEventResourceStateRefDTO
   ): AppDTOs.ActivitySubEventResourceScopeDTO {
-    const viewerState = this.normalizeState(scope?.viewerState, viewerRef)
-      ?? this.createEmptyState(viewerRef);
+    const viewerState = this.normalizeState(scope?.viewerState) ?? this.createEmptyState(viewerRef);
     const visibleByRecordId = new Map<string, AppDTOs.ActivitySubEventResourceStateDTO>();
     for (const source of scope?.visibleStates ?? []) {
       const state = this.normalizeState(source);
@@ -296,16 +278,14 @@ export class ActivityResourceBuilder {
       }
       visibleByRecordId.set(this.recordId(state), state);
     }
-    if ((viewerState.assetAssignmentIds && Object.keys(viewerState.assetAssignmentIds).length > 0)
-      || (viewerState.assetSettingsByType && Object.keys(viewerState.assetSettingsByType).length > 0)
-      || Object.keys(viewerState.supplyContributionEntriesByAssetId ?? {}).length > 0) {
-      visibleByRecordId.set(this.recordId(viewerState), viewerState);
+    if (this.hasResourceData(viewerState)) {
+      // The viewer can edit their state independently of the visible list.
+      visibleByRecordId.set(this.recordId(viewerState), this.cloneState(viewerState)!);
     }
     return {
-      viewerState: this.cloneState(viewerState) ?? this.createEmptyState(viewerRef),
+      viewerState,
       visibleStates: [...visibleByRecordId.values()]
         .sort((left, right) => left.assetOwnerUserId.localeCompare(right.assetOwnerUserId))
-        .map(state => this.cloneState(state) as AppDTOs.ActivitySubEventResourceStateDTO)
     };
   }
 
@@ -385,7 +365,7 @@ export class ActivityResourceBuilder {
       }
       const normalizedMap: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
       for (const [assetId, settings] of Object.entries(rawMap)) {
-        const normalizedAssetId = `${assetId ?? ''}`.trim();
+        const normalizedAssetId = assetId.trim();
         if (!normalizedAssetId || !settings) {
           continue;
         }
@@ -414,7 +394,7 @@ export class ActivityResourceBuilder {
       return next;
     }
     for (const [assetId, rawEntries] of Object.entries(source)) {
-      const normalizedAssetId = `${assetId ?? ''}`.trim();
+      const normalizedAssetId = assetId.trim();
       if (!normalizedAssetId || !Array.isArray(rawEntries)) {
         continue;
       }
@@ -453,8 +433,7 @@ export class ActivityResourceBuilder {
     type: AppConstants.AssetType,
     assets: readonly ActivityResourceAssetDTO[]
   ): string[] {
-    const eligibleIds = this.resolveAvailableAssetCards(type, state, assets).map(card => card.id);
-    const eligible = new Set(eligibleIds);
+    const eligible = this.resolveAvailableAssetCards(type, state, assets);
     const stored = state?.assetAssignmentIds?.[type] ?? [];
     return stored.filter(id => eligible.has(id));
   }
@@ -615,18 +594,18 @@ export class ActivityResourceBuilder {
     state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
     assets: readonly ActivityResourceAssetDTO[]
   ): ActivityResourceAssetDTO[] {
-    const assignedIds = this.resolveAssignedAssetIds(state, type, assets);
     const availableCards = this.resolveAvailableAssetCards(type, state, assets);
+    const assignedIds = state?.assetAssignmentIds?.[type] ?? [];
     return assignedIds
-      .map(id => availableCards.find(card => card.id === id && card.type === type) ?? null)
-      .filter((card): card is ActivityResourceAssetDTO => card !== null);
+      .map(id => availableCards.get(id))
+      .filter((card): card is ActivityResourceAssetDTO => card !== undefined);
   }
 
   private static resolveAvailableAssetCards(
     type: AppConstants.AssetType,
     state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
     assets: readonly ActivityResourceAssetDTO[]
-  ): ActivityResourceAssetDTO[] {
+  ): Map<string, ActivityResourceAssetDTO> {
     const nextById = new Map<string, ActivityResourceAssetDTO>();
     for (const card of assets) {
       if (card.type !== type) {
@@ -640,7 +619,7 @@ export class ActivityResourceBuilder {
       }
       nextById.set(card.id, card);
     }
-    return [...nextById.values()];
+    return nextById;
   }
 
   static isSubEventManualAssignmentRequest(request: AppDTOs.AssetMemberRequestDTO, subEventId: string): boolean {
@@ -745,20 +724,20 @@ export class ActivityResourceBuilder {
     return cleaned.length > 0 ? cleaned : [''];
   }
 
+  private static assetRequestDate?: Intl.DateTimeFormat;
+  private static assetRequestTime?: Intl.DateTimeFormat;
+
   static assetRequestTimeframeLabel(startAtIso: string, endAtIso: string, dateTimeSeparator = ' · '): string {
     const start = UiDateUtils.isoLocalDateTimeToDate(startAtIso);
     const end = UiDateUtils.isoLocalDateTimeToDate(endAtIso);
     if (!start || !end) {
       return '';
     }
-    const sameDay = start.toDateString() === end.toDateString();
-    const startDate = start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const endDate = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const startTime = start.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    const endTime = end.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    return sameDay
-      ? `${startDate}${dateTimeSeparator}${startTime} - ${endTime}`
-      : `${startDate} ${startTime} - ${endDate} ${endTime}`;
+    const date = this.assetRequestDate ??= new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+    const time = this.assetRequestTime ??= new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
+    return start.toDateString() === end.toDateString()
+      ? `${date.format(start)}${dateTimeSeparator}${time.format(start)} - ${time.format(end)}`
+      : `${date.format(start)} ${time.format(start)} - ${date.format(end)} ${time.format(end)}`;
   }
 
   static defaultAssetExploreRange(

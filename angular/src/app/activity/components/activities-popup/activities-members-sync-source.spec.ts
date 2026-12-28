@@ -12,6 +12,35 @@ describe('Activity calendar uses stored Event intervals', () => {
       activitiesPrimaryFilter: () => 'events', activityDateTimeRangeById: interval ? {'event-a': interval} : {}
     });
   }
+  it.each(['week', 'month'])('uses the full duration on the first %s page before receiving syncs', view => {
+    const popup = Object.assign(component(), {
+      userProfileStore: { activeUserProfile: signal({ id: 'casey' }) },
+      activitiesEventScope: () => 'all',
+      i18nService: { translateParams: (key: string) => key }
+    });
+    const first = activityEvent({ endAtIso: '2026-09-21T18:37:00Z' });
+    const second = activityEvent({ id: 'event-b', endAtIso: '2026-09-22T00:10:00Z' });
+    const query = { view, filters: { primaryFilter: 'events', eventScopeFilter: 'all' } };
+    const cards = popup.convertActivitySmartListItems([first, second], query);
+    expect(cards.map((card: InfoCardData) => popup.activityCalendarDateRange(card))).toEqual([
+      { start: new Date(first.startAtIso), end: new Date(first.endAtIso!) },
+      { start: new Date(second.startAtIso), end: new Date(second.endAtIso!) }
+    ]);
+  });
+
+  it('keeps the refreshed card interval even when an older interval was cached', () => {
+    const popup = Object.assign(component({ startIso: '2025-01-01T10:00:00Z', endIso: '2025-01-01T11:00:00Z' }), {
+      userProfileStore: { activeUserProfile: signal({ id: 'casey' }) },
+      activitiesEventScope: () => 'all',
+      i18nService: { translateParams: (key: string) => key }
+    });
+    const event = activityEvent({ endAtIso: '2026-09-21T18:55:00Z' });
+    const card = popup.convertActivitySmartListItem(event, { view: 'month' });
+    expect(popup.activityCalendarDateRange(card)).toEqual({
+      start: new Date(event.startAtIso), end: new Date(event.endAtIso!)
+    });
+  });
+
   it('uses the supplied duration exactly', () => {
     const interval = {startIso: '2099-03-10T12:00:00Z', endIso: '2099-03-10T12:37:00Z'};
     expect(component(interval).activityCalendarDateRange({id: 'event-a'})).toEqual({

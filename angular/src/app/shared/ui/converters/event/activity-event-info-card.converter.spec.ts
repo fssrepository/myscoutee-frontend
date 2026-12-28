@@ -147,3 +147,115 @@ describe('ActivityEventInfoCardConverter activity badge', () => {
     expect(card.metaRows?.[0]).toBe('Current stage: Final · 2/2');
   });
 });
+
+describe('activity event card state', () => {
+  function card(config: Partial<ActivityEventDTO>, trashView = false) {
+    return ActivityEventInfoCardConverter.convert({
+      id: 'trip', title: 'Weekend', type: 'events', acceptedMembers: 2, capacityTotal: 8,
+      startAtIso: '2030-07-12T12:00:00Z', endAtIso: '2030-07-12T16:30:00Z', ...config
+    } as ActivityEventDTO, { activeUserId: 'alice', trashView });
+  }
+
+  it.each([
+    ['payment', 'event.member.payment.pending'],
+    ['approval', 'waiting.for.approval'],
+    ['waitlist', 'waiting.list']
+  ] as const)('shows the pending reason for %s', (pendingReason, label) => {
+    const row = card({ pendingReason });
+    expect(row.footerChips).toEqual([{ label }]);
+    expect(row.surfaceTone).toBe('pending');
+    expect(row.leadingIcon?.icon).toBe('pending_actions');
+  });
+
+  it('distinguishes invitations, published cards and events from other organizers', () => {
+    const invited = card({ invitedMemberUserIds: ['bob', ' alice '], type: 'invitations', subtitle: 'Private' });
+    expect(invited).toMatchObject({ description: null, surfaceTone: 'pending', smartListKey: 'invitations:trip',
+      mediaEnd: { tone: 'invitation' }, leadingIcon: { icon: 'mail' } });
+    expect(card({ creatorUserId: 'alice', visibility: 'Friends only' })).toMatchObject({
+      surfaceTone: 'published', leadingIcon: { icon: 'groups' }
+    });
+    expect(card({ creatorUserId: 'bob', visibility: 'Public' })).toMatchObject({
+      surfaceTone: 'series', leadingIcon: { icon: 'public' }
+    });
+    expect(card({ pendingRequestMemberUserIds: ['alice'] }).surfaceTone).toBe('pending');
+  });
+
+  it.each([
+    [{ type: 'invitations' }, 'trash.invitation'],
+    [{ type: 'hosting', statusBeforeSuppression: 'DR' }, 'trash.draft'],
+    [{ type: 'hosting', statusBeforeSuppression: 'A' }, 'trash.own.event'],
+    [{ pendingReason: 'approval' }, 'trash.pending.event'],
+    [{ acceptedMemberUserIds: ['alice'] }, 'trash.joined.event'],
+    [{}, 'trash.event']
+  ] satisfies [Partial<ActivityEventDTO>, string][])('selects the appropriate restoration label for %j', (state, label) => {
+    const row = card({ status: 'T', ...state }, true);
+    expect(row).toMatchObject({ surfaceTone: 'deleted', hasMenuOptions: true,
+      mediaEnd: { label, tone: 'deleted', interactive: false } });
+  });
+
+  it('keeps list order and shows only available location details', () => {
+    const event = { title: 'Weekend', timeframe: 'Saturday' };
+    const rows = ActivityEventInfoCardConverter.convertList([
+      { ...event, id: 'nearby', location: ' Hall ', distanceKm: 0 },
+      { ...event, id: 'away', distanceKm: 1.5 },
+      { ...event, id: 'city', creatorCity: 'Bratislava', distanceKm: Number.NaN },
+      { ...event, id: 'online' }
+    ] as ActivityEventDTO[]);
+    expect(rows.map(row => [row.id, row.metaRows])).toEqual([
+      ['nearby', ['Saturday', 'Hall · 0 km']],
+      ['away', ['Saturday', '1.5 km']],
+      ['city', ['Saturday', 'Bratislava']],
+      ['online', ['Saturday']]
+    ]);
+  });
+
+  it('skips missing invitation ids and compares trimmed viewer ids', () => {
+    const row = ActivityEventInfoCardConverter.convert({
+      id: 'trip', title: 'Weekend', invitedMemberUserIds: [null, ' alice ']
+    } as ActivityEventDTO, { activeUserId: ' alice ' });
+    expect(row.mediaEnd?.tone).toBe('invitation');
+  });
+
+  it('distinguishes deletion, cancellation and pending refunds', () => {
+    expect(card({ status: 'D' })).toMatchObject({ surfaceTone: 'deleted', mediaEnd: { label: 'deleted.user' } });
+    expect(card({ cancelled: true, cancellationRefundsPending: true }).mediaEnd).toMatchObject({
+      label: 'event.cancellation.processing', interactive: false
+    });
+    expect(card({ status: 'B', moderationStatus: 'blocked', creatorUserId: 'alice' })).toMatchObject({
+      surfaceTone: 'published', mediaEnd: { tone: 'danger' }
+    });
+  });
+
+  it('uses the specific slot capacity and a stage fallback without translation', () => {
+    const first = card({ slotsEnabled: true, eventType: 'slot', subtitle: 'Morning',
+      currentStage: { id: 'start', name: 'Start', stageNumber: 0, totalStages: 0, status: 'A' } });
+    expect(first.description).toBe('Slot occurrence · Morning');
+    expect(first.mediaEnd?.label).toBe('2 / 8');
+    expect(first.metaRows?.[0]).toBe('Current stage: Start · 1/1');
+    expect(card({ eventType: 'slot', subtitle: '' }).description).toBe('Slot occurrence');
+  });
+
+  it('prefers synchronized counts to badges and never reports capacity below attendance', () => {
+    const row = card({ pendingMembers: 2 });
+    expect(ActivityEventInfoCardConverter.toActivityMembersSummary(row)).toEqual({
+      ownerId: 'trip', ownerType: 'event', acceptedMembers: 2, capacityTotal: 8, pendingMembers: 2,
+      acceptedMemberUserIds: [], pendingMemberUserIds: []
+    });
+    expect(ActivityEventInfoCardConverter.toActivityMembersSummary(row, {
+      capacityByRowId: { trip: '4 / 3' }, pendingMembersByRowId: { trip: 0 }
+    })).toMatchObject({ acceptedMembers: 4, capacityTotal: 4, pendingMembers: 0 });
+  });
+
+  it('uses separate numeric capacity for status badges and ignores malformed counts', () => {
+    const row = { id: 'trip', title: 'Trip' };
+    expect(ActivityEventInfoCardConverter.toActivityMembersSummary(row)).toBeNull();
+    for (const label of ['Multislot', '? / 8', '2 / ?']) {
+      expect(ActivityEventInfoCardConverter.toActivityMembersSummary(row, {
+        capacityByRowId: { trip: label }, capacityTotal: 5
+      })).toMatchObject({ acceptedMembers: 0, pendingMembers: 0, capacityTotal: 5 });
+    }
+    expect(ActivityEventInfoCardConverter.toActivityMembersSummary(row, {
+      pendingMembersByRowId: { trip: 3 }
+    })).toMatchObject({ acceptedMembers: 0, pendingMembers: 3, capacityTotal: 0 });
+  });
+});

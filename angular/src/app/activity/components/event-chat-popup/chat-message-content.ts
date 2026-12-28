@@ -29,7 +29,7 @@ interface ChatTextSegment {
 
 @Pipe({ name: 'chatTextSegments' })
 export class ChatTextSegmentsPipe implements PipeTransform {
-  transform(text: string): ChatTextSegment[] {
+  transform(text: string | null | undefined): ChatTextSegment[] {
     const value = `${text ?? ''}`;
     const urlPattern = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/gi;
     const segments: ChatTextSegment[] = [];

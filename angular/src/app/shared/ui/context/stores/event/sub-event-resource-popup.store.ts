@@ -268,6 +268,64 @@ export class SubEventResourcePopupStore {
       .filter((state): state is AppDTOs.ActivitySubEventResourceStateDTO => Boolean(state)));
   }
 
+  removeDeletedAsset(cardId: string): void {
+    this.visibleResourceStatesRef.update(states => {
+      const remaining: typeof states = [];
+      let changed = false;
+      for (const state of states) {
+        let next = state;
+        for (const type of AppConstants.ASSET_TYPES) {
+          const ids = state.assetAssignmentIds[type];
+          if (!ids?.includes(cardId)) {
+            continue;
+          }
+          const settings = { ...state.assetSettingsByType[type] };
+          delete settings[cardId];
+          const cards = state.fallbackAssetCardsByType?.[type];
+          next = {
+            ...next,
+            assetAssignmentIds: { ...next.assetAssignmentIds, [type]: ids.filter(id => id !== cardId) },
+            assetSettingsByType: { ...next.assetSettingsByType, [type]: settings },
+            fallbackAssetCardsByType: cards
+              ? { ...next.fallbackAssetCardsByType, [type]: cards.filter(card => card.id !== cardId) }
+              : next.fallbackAssetCardsByType
+          };
+        }
+        if (next !== state) {
+          changed = true;
+          next.supplyContributionEntriesByAssetId = { ...state.supplyContributionEntriesByAssetId };
+          delete next.supplyContributionEntriesByAssetId[cardId];
+          if (!ActivityResourceBuilder.hasResourceData(next)) {
+            continue;
+          }
+        }
+        remaining.push(next);
+      }
+      return changed ? remaining : states;
+    });
+    for (const key of Object.keys(this.supplyContributionEntriesByAssignmentKey)) {
+      if (key.endsWith(`:${cardId}`)) {
+        delete this.supplyContributionEntriesByAssignmentKey[key];
+      }
+    }
+    for (const key of Object.keys(this.assignedAssetIdsByKey)) {
+      this.assignedAssetIdsByKey[key] = this.assignedAssetIdsByKey[key].filter(id => id !== cardId);
+    }
+    for (const key of Object.keys(this.assignedAssetSettingsByKey)) {
+      if (!this.assignedAssetSettingsByKey[key][cardId]) {
+        continue;
+      }
+      const next = { ...this.assignedAssetSettingsByKey[key] };
+      delete next[cardId];
+      this.assignedAssetSettingsByKey[key] = next;
+    }
+    const supplyContext = this.supplyPopupRef();
+    if (supplyContext?.assetId === cardId) {
+      this.supplyPopupRef.set(null);
+      this.bringDialogRef.set(null);
+    }
+  }
+
   upsertVisibleResourceState(state: AppDTOs.ActivitySubEventResourceStateDTO): void {
     const normalized = ActivityResourceBuilder.normalizeState(state);
     if (!normalized) {

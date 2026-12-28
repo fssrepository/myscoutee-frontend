@@ -43,15 +43,17 @@ describe('Workspace adapter registrations', () => {
     ] });
     const httpLoader = vi.spyOn(ADAPTER_LOADERS, HTTP_ADAPTER.CONTACTS);
     const service = TestBed.inject(ContactsService);
-    expect(await service.loadChatAccess()).toEqual({ records, contacts: [], pendingCount: 1 });
+    expect(await service.loadChatAccess()).toEqual({ records, contacts: [], pendingCount: 1, blockedCount: 0 });
     expect(contacts.queryChatAccess).toHaveBeenCalledExactlyOnceWith('member');
     expect(contacts.flushToIndexedDb).not.toHaveBeenCalled();
 
-    users.queryUserById.mockReturnValue({ activities: { contactRequestsPending: 0 } });
+    users.queryUserById.mockReturnValue({ activities: { contactRequestsPending: 0 }, blockedUserIds: ['other'] });
     const approved = [{ ...records[0], status: 'approved', version: 4 }];
     contacts.queryChatAccess.mockReturnValue(approved);
-    expect(await service.changeChatAccess('peer', 'approve', 3)).toEqual({ records: approved, contacts: [], pendingCount: 0 });
-    expect(contacts.changeChatAccess).toHaveBeenCalledExactlyOnceWith('member', 'peer', 'approve', 3);
+    expect(await service.changeChatAccess('peer', 'approve', 3)).toEqual({
+      records: approved, contacts: [], pendingCount: 0, blockedCount: 1
+    });
+    expect(contacts.changeChatAccess).toHaveBeenCalledExactlyOnceWith('member', 'peer', 'approve', 3, undefined);
     expect(contacts.flushToIndexedDb).toHaveBeenCalledTimes(1);
     expect(delay).toHaveBeenCalledTimes(2);
     expect(httpLoader).not.toHaveBeenCalled();

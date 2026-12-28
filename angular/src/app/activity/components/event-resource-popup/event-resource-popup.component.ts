@@ -58,8 +58,6 @@ import {
 import {
   PaymentAuthorizationService
 } from '../../../shared/core/base/services/payments/payment-authorization.service';
-import {
-} from '../../../shared/core/base/services/content/share-tokens.service';
 import { WorkspaceUsersService } from '../../../shared/core/base/services/accounts/workspace-users.service';
 import {
   I18nService
@@ -129,12 +127,6 @@ import type * as AppDTOs from '../../../shared/core/contracts';
 import * as AppConstants from '../../../shared/core/common/workspace-constants';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { MemberMenuStore } from '../../../shared/ui/context/stores/app/member-menu.store';
-
-interface ResourceAssignmentRemovalRequest {
-  assetId: string;
-  assetOwnerUserId: string;
-  title: string;
-}
 
 @Component({
   selector: 'app-event-resource-popup',
@@ -244,8 +236,6 @@ export class EventResourcePopupComponent {
     return new Map(this.users.map(user => [user.id, user]));
   }
 
-  private pendingAssignSaveAbortController: AbortController | null = null;
-  private pendingAssignSaveRequestVersion = 0;
   private lastResourcePopupOutletActionRequestId = 0;
   private ownedAssetsHydrationLoadedUserId = '';
   private ownedAssetsHydrationLoadingUserId = '';
@@ -287,7 +277,10 @@ export class EventResourcePopupComponent {
       if (!deletedAssetEvent) {
         return;
       }
-      this.handleOwnedAssetDeleted(deletedAssetEvent.cardId);
+      untracked(() => {
+        this.resourcePopupStore.removeDeletedAsset(deletedAssetEvent.cardId);
+        this.syncPopupSubEventMetrics();
+      });
     });
 
     effect(() => {
@@ -296,6 +289,7 @@ export class EventResourcePopupComponent {
         return;
       }
       this.memberMenuStore.clearActivitiesNavigationRequest();
+      this.subEventResourceOpenVersion += 1;
       if (request.type === 'assetExplore') {
         this.openStandaloneAssetExploreRequest(request);
         return;
@@ -1074,7 +1068,7 @@ export class EventResourcePopupComponent {
   ): void {
     this.hydrateOwnedAssetsForResourcePopup();
     this.resourcePopupStore.openResourcePopup(context, type, options.initialScope?.visibleStates ?? []);
-    this.closeAssignPopup(false);
+    this.closeAssignPopup();
     if (options.initialScope) {
       this.applyPersistedPopupState(options.initialScope.viewerState);
     } else if (options.hydrate !== false) {
@@ -1155,11 +1149,7 @@ export class EventResourcePopupComponent {
       });
   }
 
-  private closeAssignPopup(apply = false): void {
-    if (apply) {
-      return;
-    }
-    this.abortPendingAssignSaveRequest();
+  private closeAssignPopup(): void {
     this.resourcePopupStore.pendingAssignSaveRef.set(null);
     this.resourcePopupStore.assignContextRef.set(null);
     this.resourcePopupStore.selectedAssignAssetIdsRef.set([]);
@@ -1266,15 +1256,9 @@ export class EventResourcePopupComponent {
   }
 
   closeResourcePopup(): void {
+    this.subEventResourceOpenVersion += 1;
     this.resourcePopupStore.closeResourcePopup();
-    this.abortPendingAssignSaveRequest();
-    this.resourcePopupStore.pendingAssignSaveRef.set(null);
-    this.resourcePopupStore.assignContextRef.set(null);
-    this.resourcePopupStore.selectedAssignAssetIdsRef.set([]);
-    this.assetPopupStore.basketVisibleRef.set(false);
-    this.assetStore.closeAssetPopup();
-    this.assetPopupStore.resetTicketState();
-    this.assetPopupStore.primaryVisibleRef.set(false);
+    this.closeAssignPopup();
   }
 
   popupTitle(): string {
@@ -1391,9 +1375,14 @@ export class EventResourcePopupComponent {
     const endAtIso = `${request.booking?.endAtIso ?? defaultRange.endAtIso}`.trim() || defaultRange.endAtIso;
     const quantity = Math.max(1, Math.trunc(Number(request.booking?.quantity) || 1));
     const paymentSessionId = `${request.booking?.paymentSessionId ?? ''}`.trim();
+    const version = this.subEventResourceOpenVersion;
+    const editorGeneration = this.assetStore.assetFormLoadGeneration();
     const paymentAudit = paymentSessionId
       ? await this.eventsService.loadCheckoutPaymentAudit(this.activeUser().id, sourceCard.id, paymentSessionId)
       : null;
+    if (version !== this.subEventResourceOpenVersion || editorGeneration !== this.assetStore.assetFormLoadGeneration()) {
+      return;
+    }
     const calculatedPricing = PricingBuilder.resolveAssetBorrowPricing({
       pricing: sourceCard.pricing,
       totalQuantity: this.assignedBorrowTotalQuantity(sourceCard, request),
@@ -1529,7 +1518,7 @@ export class EventResourcePopupComponent {
       routeEnabled: routeSettings?.routeEnabled ?? routes.length > 0,
       routes,
       editable: !card.sourceRequestId
-        && this.canEditAssignedAssetRuntimeRoute(subEventId, sourceCard, assetId),
+        && this.canEditAssignedAssetRuntimeAssignment(subEventId, sourceCard, assetId),
       title: this.i18n.translate('route'),
       subtitle: this.i18n.translate('asset.assignment.route.subtitle'),
       openLabel: this.i18n.translate('asset.assignment.route.open'),
@@ -1578,7 +1567,11 @@ export class EventResourcePopupComponent {
       editable
     };
     if (editable) {
+      const version = this.subEventResourceOpenVersion;
       runtimeState.onChange = nextQuantity => {
+        if (version !== this.subEventResourceOpenVersion) {
+          return;
+        }
         this.assetStore.setAssetEditorRuntimeAssignmentState({
           quantityDescription: this.assignedRuntimeQuantityDescription(
             bounds.quantityMax,
@@ -1589,6 +1582,7 @@ export class EventResourcePopupComponent {
         });
       };
       runtimeState.onSave = state => this.saveAssignedAssetRuntimeAssignment(
+        version,
         subEventId,
         type,
         assetId,
@@ -1598,21 +1592,13 @@ export class EventResourcePopupComponent {
     return runtimeState;
   }
 
-  private canEditAssignedAssetRuntimeRoute(
-    subEventId: string,
-    sourceCard: ResourceAssetDTO,
-    assetId: string
-  ): boolean {
-    return this.canEditAssignedAssetRuntimeAssignment(subEventId, sourceCard, assetId);
-  }
-
   private canEditAssignedAssetRuntimeAssignment(
     subEventId: string,
     sourceCard: ResourceAssetDTO,
     assetId: string
   ): boolean {
     const activeUserId = this.activeUser().id.trim();
-    if (!activeUserId) {
+    if (!activeUserId || this.resourcePopupStore.popupContextRef()?.viewOnly) {
       return false;
     }
     if (this.isAssetOwnedByActiveUser(sourceCard, activeUserId)) {
@@ -2141,9 +2127,9 @@ export class EventResourcePopupComponent {
   private resolveAssignedAssetJoinPricing(
     card: ResourceAssetDTO,
     subEvent: ContractTypes.SubEventDTO,
-    activeUserId = this.activeUser().id,
-    managerUserId: string | null = null
+    activeUserId: string
   ): AssignedAssetJoinPricingPreview {
+    const managerUserId = this.assignedAssetManagerUserId(subEvent.id, card.type, card.id);
     const startAtIso = `${subEvent.startAt ?? ''}`.trim();
     const endAtIso = `${subEvent.endAt ?? ''}`.trim();
     const normalized = PricingBuilder.compactPricingConfig(card.pricing, {
@@ -2332,7 +2318,7 @@ export class EventResourcePopupComponent {
           AssetCardBuilder.buildAssetFormFromCard(loadedCard)
         );
         const currentDialog = this.resourcePopupStore.assignedAssetJoinDialogRef();
-        if (currentDialog?.sourceAssetId === loadedCard.id) {
+        if (currentDialog?.sourceAssetId === loadedCard.id && !currentDialog.busy) {
           const activePolicies = AssetCardBuilder.assetPoliciesEnabled(loadedCard) ? loadedCard.policies ?? [] : [];
           const validPolicyIds = new Set(activePolicies.map(policy => `${policy.id ?? ''}`.trim()).filter(Boolean));
           const requiredPolicyIds = activePolicies
@@ -2364,17 +2350,7 @@ export class EventResourcePopupComponent {
     const startAtIso = `${context.subEvent.startAt ?? ''}`.trim();
     const endAtIso = `${context.subEvent.endAt ?? ''}`.trim();
     const timeframe = ActivityResourceBuilder.assetRequestTimeframeLabel(startAtIso, endAtIso);
-    const managerUserId = this.assignedAssetManagerUserId(
-      context.subEvent.id,
-      dialog.type,
-      dialog.sourceAssetId
-    );
-    const pricing = this.resolveAssignedAssetJoinPricing(
-      sourceCard,
-      context.subEvent,
-      this.activeUser().id,
-      managerUserId
-    );
+    const pricing = this.resolveAssignedAssetJoinPricing(sourceCard, context.subEvent, this.activeUser().id);
     const takeOver = dialog.mode === 'takeover';
     const checkoutAmount = takeOver
       ? Math.max(0, Number(dialog.takeOverAmount) || 0)
@@ -2712,16 +2688,6 @@ export class EventResourcePopupComponent {
     };
     this.resourcePopupStore.assignedAssetJoinDialogRef.set(busyDialog);
     this.assetStore.setAssetEditorCheckoutPending(true);
-    const activeContext = this.resourcePopupStore.popupContextRef();
-    if (!activeContext || activeContext.subEvent.id !== context.subEvent.id) {
-      this.restoreAssignedAssetJoinAfterFailure({
-        ...dialog,
-        acceptedPolicyIds,
-        busy: false,
-        error: 'Unable to save the join request.'
-      });
-      return;
-    }
     try {
       const change = await this.assetsService.applyMemberStatusChange({
         assetId: sourceCard.id,
@@ -2735,8 +2701,13 @@ export class EventResourcePopupComponent {
         throw new Error('The asset join request was not saved.');
       }
       this.applyAssignedAssetMemberStatusChange(sourceCard.type, change);
-      this.closeAssignedAssetJoinDialog();
+      if (this.resourcePopupStore.assignedAssetJoinDialogRef() === busyDialog) {
+        this.closeAssignedAssetJoinDialog();
+      }
     } catch {
+      if (this.resourcePopupStore.assignedAssetJoinDialogRef() !== busyDialog) {
+        return;
+      }
       const nextDialog: AssignedAssetJoinDialogState = {
         ...dialog,
         acceptedPolicyIds,
@@ -2781,7 +2752,7 @@ export class EventResourcePopupComponent {
       try {
         await this.eventsService.saveCheckoutBasket(checkoutRequest!);
         const current = this.resourcePopupStore.assignedAssetJoinDialogRef();
-        if (!current || current.mode !== 'takeover' || current.sourceAssetId !== dialog.sourceAssetId) {
+        if (current !== busyDialog) {
           return;
         }
         const paymentDialog: AssignedAssetJoinDialogState = {
@@ -2793,6 +2764,9 @@ export class EventResourcePopupComponent {
         this.resourcePopupStore.assignedAssetJoinDialogRef.set(paymentDialog);
         this.syncAssignedAssetJoinCheckoutEditor(paymentDialog);
       } catch (error) {
+        if (this.resourcePopupStore.assignedAssetJoinDialogRef() !== busyDialog) {
+          return;
+        }
         this.restoreAssignedAssetJoinAfterFailure({
           ...dialog,
           busy: false,
@@ -2859,8 +2833,10 @@ export class EventResourcePopupComponent {
           }
         });
       }
-      this.closeAssignedAssetJoinDialog();
-      await this.hydratePopupResourceState(context);
+      if (this.resourcePopupStore.assignedAssetJoinDialogRef() === busyDialog) {
+        this.closeAssignedAssetJoinDialog();
+      }
+      this.hydratePopupResourceState(context);
     } catch (error) {
       if (checkoutRequest) {
         void this.eventsService.updateCheckoutBasketState({
@@ -2872,6 +2848,9 @@ export class EventResourcePopupComponent {
           checkoutSessionId,
           checkoutRequest
         });
+      }
+      if (this.resourcePopupStore.assignedAssetJoinDialogRef() !== busyDialog) {
+        return;
       }
       this.restoreAssignedAssetJoinAfterFailure({
         ...dialog,
@@ -3103,16 +3082,17 @@ export class EventResourcePopupComponent {
   }
 
   private async saveAssignedAssetRuntimeAssignment(
+    version: number,
     subEventId: string,
     type: AppConstants.AssetType,
     assetId: string,
-    state: { quantity: number; routeEnabled: boolean; routes: readonly string[] },
-    signal?: AbortSignal
+    state: { quantity: number; routeEnabled: boolean; routes: readonly string[] }
   ): Promise<{ quantity: number; routeEnabled: boolean; routes: string[] }> {
     const context = this.resourcePopupStore.popupContextRef();
     const normalizedSubEventId = subEventId.trim();
     const normalizedAssetId = assetId.trim();
-    if (!context || context.subEvent.id !== normalizedSubEventId || !normalizedAssetId) {
+    if (version !== this.subEventResourceOpenVersion || !context || context.viewOnly
+      || context.subEvent.id !== normalizedSubEventId || !normalizedAssetId) {
       throw new Error('Unable to save route changes.');
     }
     const nextState = this.buildPopupResourceState(context);
@@ -3123,9 +3103,7 @@ export class EventResourcePopupComponent {
     const nextSettings = {
       ...(nextState.assetSettingsByType[type] ?? {})
     };
-    const source = this.resolveSubEventAssignedAssetCard(normalizedSubEventId, type, normalizedAssetId)
-      ?? this.ownedAssetCards().find(item => item.id === normalizedAssetId && item.type === type)
-      ?? null;
+    const source = this.resolveSubEventAssignedAssetCard(normalizedSubEventId, type, normalizedAssetId);
     const currentSettings = nextSettings[normalizedAssetId];
     const quantityBounds = source
       ? this.assignedRuntimeQuantityBounds(source, normalizedSubEventId, currentSettings)
@@ -3168,19 +3146,21 @@ export class EventResourcePopupComponent {
       };
     }
 
-    const savedState = await this.activityResourcesService.replaceSubEventResourceState(nextState, signal);
+    const savedState = await this.activityResourcesService.replaceSubEventResourceState(nextState);
     const resolvedState = ActivityResourceBuilder.normalizeState(savedState, nextState) ?? nextState;
-    this.applyPersistedPopupState(resolvedState);
-    this.syncSubEventManualAssetRequests(context.subEvent, true);
-    this.syncPopupSubEventMetrics({
-      persistedState: resolvedState,
-      assignmentQuantityUpdates: [{
-        assetId: normalizedAssetId,
-        type,
-        subEventId: normalizedSubEventId,
-        quantity
-      }]
-    });
+    if (version === this.subEventResourceOpenVersion) {
+      this.applyPersistedPopupState(resolvedState);
+      this.syncPopupSubEventMetrics({
+        persistAssetRequests: true,
+        persistedState: resolvedState,
+        assignmentQuantityUpdates: [{
+          assetId: normalizedAssetId,
+          type,
+          subEventId: normalizedSubEventId,
+          quantity
+        }]
+      });
+    }
     const savedSettings = resolvedState.assetSettingsByType[type]?.[normalizedAssetId] ?? null;
     return {
       quantity: this.normalizeAssignedRuntimeQuantity(savedSettings?.quantity ?? quantity, quantityMax),
@@ -3202,13 +3182,6 @@ export class EventResourcePopupComponent {
     return Math.max(1, remainingQuantity + reservedQuantity);
   }
 
-  private abortPendingAssignSaveRequest(): void {
-    this.pendingAssignSaveRequestVersion += 1;
-    const controller = this.pendingAssignSaveAbortController;
-    this.pendingAssignSaveAbortController = null;
-    controller?.abort();
-  }
-
   requestDeleteResourceCard(card: AppDTOs.SubEventResourceCardDTO, event: Event): void {
     event.stopPropagation();
     const context = this.resourcePopupStore.popupContextRef();
@@ -3227,13 +3200,15 @@ export class EventResourcePopupComponent {
     if (!sourceCard || !this.canRemoveAssignedAsset(context.subEvent.id, sourceCard, card.sourceAssetId)) {
       return;
     }
-    const pending: ResourceAssignmentRemovalRequest = {
+    const pending: AppDTOs.ActivitySubEventAssetRemovalRequestDTO = {
+      ownerId: context.ownerId,
+      subEventId: context.subEvent.id,
+      userId: this.activeUser().id,
       assetId: card.sourceAssetId,
-      assetOwnerUserId: `${sourceCard.ownerUserId ?? card.assetOwnerUserId ?? ''}`.trim(),
-      title: card.title
+      assetOwnerUserId: `${sourceCard.ownerUserId ?? card.assetOwnerUserId ?? ''}`.trim()
     };
     this.dialogStore.open({
-      title: this.i18n.translate('confirmation.remove.named.asset').replace('{name}', pending.title),
+      title: this.i18n.translate('confirmation.remove.named.asset').replace('{name}', card.title),
       message: 'event.asset.remove.confirmation.title',
       cancelLabel: 'cancel',
       confirmLabel: 'remove',
@@ -3254,20 +3229,18 @@ export class EventResourcePopupComponent {
     return activeUserId.length > 0 && managerUserId === activeUserId;
   }
 
-  private async removeResourceAssignment(pending: ResourceAssignmentRemovalRequest): Promise<void> {
+  private async removeResourceAssignment(pending: AppDTOs.ActivitySubEventAssetRemovalRequestDTO): Promise<void> {
     const context = this.resourcePopupStore.popupContextRef();
-    const ownerId = `${context?.ownerId ?? ''}`.trim();
-    const subEventId = `${context?.subEvent.id ?? ''}`.trim();
-    if (!ownerId || !subEventId || !pending.assetOwnerUserId) {
+    if (!context || context.viewOnly || !pending.ownerId || !pending.subEventId || !pending.assetOwnerUserId
+      || pending.ownerId !== context.ownerId || pending.subEventId !== context.subEvent.id
+      || pending.userId !== this.activeUser().id) {
       throw new Error('Unable to remove assignment.');
     }
-    const savedState = await this.activityResourcesService.removeSubEventResourceAssignment({
-      ownerId,
-      subEventId,
-      assetOwnerUserId: pending.assetOwnerUserId,
-      assetId: pending.assetId,
-      userId: this.activeUser().id
-    });
+    const version = this.subEventResourceOpenVersion;
+    const savedState = await this.activityResourcesService.removeSubEventResourceAssignment(pending);
+    if (version !== this.subEventResourceOpenVersion) {
+      return;
+    }
     const resolvedState = ActivityResourceBuilder.normalizeState(savedState);
     if (!resolvedState) {
       throw new Error('Unable to remove assignment.');
@@ -3302,7 +3275,6 @@ export class EventResourcePopupComponent {
     if (!context || context.viewOnly) {
       return;
     }
-    this.abortPendingAssignSaveRequest();
     this.resourcePopupStore.pendingAssignSaveRef.set(null);
     const type = this.resourcePopupStore.resourceFilterRef();
     this.resourcePopupStore.assignContextRef.set({ subEventId: context.subEvent.id, type });
@@ -3926,31 +3898,6 @@ export class EventResourcePopupComponent {
 
   private createFallbackUser(userId: string): UserDto { return ActivityUtils.createFallbackUser(userId); }
 
-  private handleOwnedAssetDeleted(cardId: string): void {
-    for (const key of Object.keys(this.resourcePopupStore.supplyContributionEntriesByAssignmentKey)) {
-      if (key.endsWith(`:${cardId}`)) {
-        delete this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[key];
-      }
-    }
-    for (const key of Object.keys(this.resourcePopupStore.assignedAssetIdsByKey)) {
-      this.resourcePopupStore.assignedAssetIdsByKey[key] = this.resourcePopupStore.assignedAssetIdsByKey[key].filter(id => id !== cardId);
-    }
-    for (const key of Object.keys(this.resourcePopupStore.assignedAssetSettingsByKey)) {
-      if (!this.resourcePopupStore.assignedAssetSettingsByKey[key][cardId]) {
-        continue;
-      }
-      const next = { ...this.resourcePopupStore.assignedAssetSettingsByKey[key] };
-      delete next[cardId];
-      this.resourcePopupStore.assignedAssetSettingsByKey[key] = next;
-    }
-    const supplyContext = this.resourcePopupStore.supplyPopupRef();
-    if (supplyContext?.assetId === cardId) {
-      this.resourcePopupStore.supplyPopupRef.set(null);
-      this.resourcePopupStore.bringDialogRef.set(null);
-    }
-    this.syncPopupSubEventMetrics();
-  }
-
   private cloneSubEvent(subEvent: ContractTypes.SubEventDTO): ContractTypes.SubEventDTO {
     return {
       ...subEvent,
@@ -4092,15 +4039,6 @@ export class EventResourcePopupComponent {
 
   private subEventDisplayName(subEvent: ContractTypes.SubEventDTO | null | undefined): string {
     return `${subEvent?.name ?? ''}`.trim();
-  }
-
-  private subEventStageLabel(subEvent: ContractTypes.SubEventDTO | null | undefined): string {
-    const name = this.subEventDisplayName(subEvent);
-    return name || 'Sub Event';
-  }
-
-  private isAbortError(error: unknown): boolean {
-    return !!error && typeof error === 'object' && 'name' in error && (error as { name?: string }).name === 'AbortError';
   }
 
   private openGoogleMapsSearch(query: string): void { return ActivityUtils.openGoogleMapsSearch(query); }
