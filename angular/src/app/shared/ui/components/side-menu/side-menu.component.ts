@@ -705,6 +705,7 @@ export class SideMenuComponent implements OnDestroy {
         id: 'report-bugs',
         label: 'report.bugs',
         icon: 'bug_report',
+        counter: this.pwaService.appVersionLabel(),
         href: 'https://github.com/fssrepository/myscoutee-frontend/issues',
         target: '_blank',
         rel: 'noopener noreferrer',

@@ -11,6 +11,7 @@ describe('App setup in Settings', () => {
       isOperatorMode: () => role === 'operator',
       isAdminMode: () => role === 'admin',
       deploymentBranding: () => ({ productName: 'MyScoutee' }),
+      pwaService: { appVersionLabel: signal('v1.6.2') },
       appSetupStore: {
         missingCount: missing, launcherIcon: () => 'install_mobile',
         launcherPalette: () => 'violet', open
@@ -28,6 +29,9 @@ describe('App setup in Settings', () => {
       closeSideMenu
     });
     menu.settingsMenuItems = computed(() => menu.buildSettingsMenuItems());
+    expect(menu.settingsMenuItems()).toContainEqual(expect.objectContaining({
+      id: 'report-bugs', counter: 'v1.6.2'
+    }));
     const header = () => menu.buildNavigatorHeaderActionMenuModel().groups[0].items;
     expect(header().map((item: { id: string }) => item.id))
       .toEqual(['notifications', 'explanations', 'settings']);

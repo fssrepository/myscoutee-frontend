@@ -164,16 +164,20 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
     const before = item('a');
     const storage = db as unknown as {
       openIndexedDb(): Promise<IDBDatabase>;
-      putIndexedDbEntry(db: IDBDatabase, key: string, value: unknown): Promise<void>;
-      deleteIndexedDbEntry(db: IDBDatabase, key: string): Promise<void>;
     };
-    vi.spyOn(storage, 'openIndexedDb').mockResolvedValue({} as IDBDatabase);
-    const put = vi.spyOn(storage, 'putIndexedDbEntry').mockResolvedValue();
-    vi.spyOn(storage, 'deleteIndexedDbEntry').mockResolvedValue();
+    const put = vi.fn();
+    vi.spyOn(storage, 'openIndexedDb').mockResolvedValue({
+      close: vi.fn(),
+      transaction: () => {
+        const tx = { objectStore: () => ({ put, delete: vi.fn() }), oncomplete: () => {} };
+        queueMicrotask(() => tx.oncomplete());
+        return tx;
+      }
+    } as unknown as IDBDatabase);
     await db.flushToIndexedDb();
     const writes = put.mock.calls.filter(([, key]) => key === USER_RATES_TABLE_NAME);
     expect(writes).toHaveLength(1);
-    expect(writes[0][2]).toMatchObject({ byId: {
+    expect(writes[0][0]).toMatchObject({ byId: {
       'game-card-pair:x:a:b': { scoreGiven: 6 },
       'game-card-pair:y:a:b': { scoreGiven: 8 },
       'pair-average:a:b': { aggregated: true, scoreReceived: 7, voteCount: 2, ratedUserIds: [] }
