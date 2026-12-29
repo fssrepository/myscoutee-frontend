@@ -1,0 +1,1 @@
+import{aI as o,df as s,aT as u,b,d0 as p,bR as f,bS as d}from"./main-38e89a30.js";function m(r,e,t){if(e?.aborted)return Promise.reject(n());let a=t?s(r,u(()=>b(t()))):r;if(!e)return o(a);let i=p(e,"abort").pipe(f(()=>{throw n()}));return o(a.pipe(d(i)))}function n(){let r=new Error("Request aborted.");return r.name="AbortError",r}export{m as d};

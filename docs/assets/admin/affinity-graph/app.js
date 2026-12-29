@@ -2726,14 +2726,7 @@ function selectedNodeFitPadding() {
 }
 
 function selectedNodeMinimumFitDistance() {
-  const width = Math.max(1, window.innerWidth || 1);
-  if (width >= 1280) {
-    return 15;
-  }
-  if (width >= 760) {
-    return 13;
-  }
-  return 10;
+  return mobilePanelQuery.matches ? 10 : 15;
 }
 
 function fitCameraToCenterRadius(center, radius, animateTarget, durationMs, options = {}) {
@@ -4271,28 +4264,11 @@ function forestBadgeScale(memberCount) {
 }
 
 function graphVisualScaleMultiplier() {
-  const width = Math.max(1, window.innerWidth || 1);
-  if (width >= 1280) {
-    return 1.08;
-  }
-  if (width >= 900) {
-    return 1.03;
-  }
-  if (width >= 700) {
-    return 0.98;
-  }
-  return 0.94;
+  return mobilePanelQuery.matches ? 0.94 : 1.08;
 }
 
 function graphMinimumFitDistance() {
-  const width = Math.max(1, window.innerWidth || 1);
-  if (width >= 1280) {
-    return 30;
-  }
-  if (width >= 760) {
-    return 28;
-  }
-  return 26;
+  return mobilePanelQuery.matches ? 26 : 30;
 }
 
 function refreshNodeBadge(node) {
