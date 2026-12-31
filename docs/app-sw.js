@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'myscoutee-runtime';
-const CACHE_VERSION = "build-3dedf7457b89-20261229151444";
-const BUILD_ID = "3dedf7457b89-20261229151444";
+const CACHE_VERSION = "build-1aa5b72e1417-20261231065640";
+const BUILD_ID = "1aa5b72e1417-20261231065640";
 const APP_CACHE = `${CACHE_PREFIX}-app-${CACHE_VERSION}`;
 const API_CACHE = `${CACHE_PREFIX}-api-${CACHE_VERSION}`;
 const MEDIA_CACHE = `${CACHE_PREFIX}-media-${CACHE_VERSION}`;
@@ -23,8 +23,8 @@ const PRECACHE_CORE_URLS = [
   './assets/idea/article-fallback.svg'
 ];
 const PRECACHE_BUILD_URLS = [
-  "./chunk-1b4a93d6.js",
-  "./main-38e89a30.js",
+  "./chunk-bf63f42b.js",
+  "./main-dcb9570d.js",
   "./styles-7YGFEMJS.css"
 ];
 const PRECACHE_URLS = [...PRECACHE_CORE_URLS, ...PRECACHE_BUILD_URLS];
@@ -121,7 +121,9 @@ self.addEventListener('fetch', event => {
 
   if (url.origin === self.location.origin) {
     if (isLandingContentRequest(url)) {
-      event.respondWith(staleWhileRevalidate(request, API_CACHE, event));
+      event.respondWith(request.headers.get('Cache-Control') === 'no-cache'
+        ? networkFirst(request, API_CACHE)
+        : staleWhileRevalidate(request, API_CACHE, event));
       return;
     }
     if (isStaticAsset(url, request)) {
@@ -151,7 +153,7 @@ self.addEventListener('push', event => {
       badge: payload.badge || branding.logoUrl,
       tag: payload.tag,
       data: {
-        url: payload.url || '/game'
+        url: payload.url
       }
     });
   })());
