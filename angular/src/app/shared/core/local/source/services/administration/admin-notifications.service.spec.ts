@@ -111,7 +111,9 @@ describe('LocalAdminNotificationsService', () => {
     expect(rules).toHaveLength(2);
     for (const rule of rules) {
       expect(rule.scheduleSlots).toMatchObject([{ frequency: 'weekly', time: '03:00', dayOfWeek: 3, timezone: 'UTC' }]);
-      expect(rule.parameters?.find(p => p.key.endsWith('.requireGenderBalance'))?.textValue).toBe('true');
+      expect(rule.parameters?.find(p => p.key.endsWith('.minRoomSize'))?.numberValue).toBe(6);
+      expect(rule.parameters?.find(p => p.key.endsWith('.maxRoomSize'))?.numberValue).toBe(6);
+      expect(rule.parameters?.find(p => p.key.endsWith('.requireGenderBalance'))).toMatchObject({ textValue: 'true', readOnly: true });
       expect(rule.parameters?.some(p => p.key.endsWith('.excludeAfterSecondMeeting'))).toBe(rule.ruleKey === 'event-met-groups');
     }
   });

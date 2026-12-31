@@ -262,9 +262,9 @@ export class AdminNotificationsSeedBuilder {
       options: [{ value: 'true', label: 'Yes', labelKey: 'yes' }, { value: 'false', label: 'No', labelKey: 'no' }]
     });
     const parameters = [
-      this.jobNumberParam('jobs.process.randomGroups.minRoomSize', 'Min room size', 'Matched rooms', 2, ''),
-      this.jobNumberParam('jobs.process.randomGroups.maxRoomSize', 'Max room size', 'Matched rooms', 4, ''),
-      flag('requireGenderBalance', 'Require gender balance', true)
+      this.jobNumberParam('jobs.process.randomGroups.minRoomSize', 'Min room size', 'Matched rooms', 6, ''),
+      this.jobNumberParam('jobs.process.randomGroups.maxRoomSize', 'Max room size', 'Matched rooms', 6, ''),
+      { ...flag('requireGenderBalance', 'Require gender balance', true), readOnly: true }
     ];
     if (kind === 'met') parameters.push(flag('excludeAfterSecondMeeting', 'Exclude after two meetings', false));
     return this.defaultNotificationRule({
