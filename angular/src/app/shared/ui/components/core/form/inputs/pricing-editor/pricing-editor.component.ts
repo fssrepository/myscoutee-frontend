@@ -1,3 +1,4 @@
+import { PanelScrollDirective } from '../../../../../panel-scroll.directive';
 import { CommonModule } from '@angular/common';
 import {
   ChangeDetectionStrategy,
@@ -126,6 +127,7 @@ interface ResolvedPricingEditorConfig {
   selector: 'app-pricing-editor-input',
   standalone: true,
   imports: [
+    PanelScrollDirective,
     CommonModule,
     FormsModule,
     MatDatepickerModule,

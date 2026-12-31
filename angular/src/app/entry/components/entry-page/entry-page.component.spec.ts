@@ -1183,7 +1183,7 @@ describe('Entry page content transitions', () => {
     };
     const loadDisplayState = vi.fn().mockResolvedValue(display);
     const component = Object.assign(Object.create(EntryPageComponent.prototype), {
-      landingContent: { mode: signal('dating'), loadDisplayState },
+      landingContent: { requestedMode: signal('dating'), loadDisplayState },
       changeDetectorRef: { markForCheck: vi.fn() },
       ngZone: { run: (task: () => void) => task() },
       landingContentRequestToken: 0, landingLoginAvailability: null,
@@ -1200,7 +1200,8 @@ describe('Entry page content transitions', () => {
   it('releases the current workspace as soon as its articles arrive without a delayed callback', async () => {
     const { component, loadDisplayState, display } = entry();
     await Promise.all([component.loadEntryContent(), component.loadEntryContent()]);
-    expect(loadDisplayState).toHaveBeenCalledExactlyOnceWith(null);
+    expect(loadDisplayState).toHaveBeenCalledOnce();
+    expect(component.landingContent.requestedMode()).toBe('dating');
     expect(component.landingIdeaCount).toBe(7);
     expect(component.landingSupportedCountries).toEqual(display.state.supportedCountries);
     expect(component.entryPrivacyLoading).toBe(false);
@@ -1211,7 +1212,8 @@ describe('Entry page content transitions', () => {
     let finish!: (value: unknown) => void;
     loadDisplayState.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     component.changeLandingMode('work');
-    expect(loadDisplayState).toHaveBeenLastCalledWith('myscoutee-work');
+    expect(loadDisplayState).toHaveBeenCalledTimes(2);
+    expect(component.landingContent.requestedMode()).toBe('work');
     expect(component.landingIdeaCards).toEqual([]);
     vi.advanceTimersByTime(50);
     expect(component.landingArticlesLoading).toBe(true);

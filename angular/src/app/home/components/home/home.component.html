@@ -3,9 +3,9 @@
 } @else if (workspace.votingHome() && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
   @defer (on immediate) { <app-community-announcements></app-community-announcements> }
 } @else if (workspace.isWork() && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
-  <app-work-home [gameItem]="workGameItem()" (gameRequested)="openGameSettings()" (filterRequested)="openFilter()"></app-work-home>
+  <app-work-home [inert]="popupVisible()" [gameItem]="workGameItem()" (gameRequested)="openGameSettings()" (filterRequested)="openFilter()"></app-work-home>
 } @else {
-<div class="game-page" data-guide-surface [ngClass]="gamePageStatusClass()">
+<div class="game-page" data-guide-surface [ngClass]="gamePageStatusClass()" [inert]="popupVisible()">
   <app-home-header
     data-guide-field="home-header"
     [items]="homeHeader()"

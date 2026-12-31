@@ -1,3 +1,4 @@
+import { LauncherMotionDirective } from './launcher-motion.directive';
 import { activitySections } from '../../converters/activity/activity-primary-menu.converter';
 import { ProfileSupportPopupComponent } from '../../../../profile/components/settings-popups/profile-support-popup.component';
 import { WorkspaceNotificationActions } from '../notification-center-popup/workspace-notification-actions';
@@ -210,6 +211,7 @@ type NavigatorHeaderActionMenuItemId =
   providers: [{ provide: NOTIFICATION_ACTIONS, useClass: WorkspaceNotificationActions }],
   standalone: true,
   imports: [
+    LauncherMotionDirective,
     FloatingLauncherComponent,
     ExplanationLauncherComponent,
     ImageGalleryPopupComponent,
@@ -835,6 +837,9 @@ export class SideMenuComponent implements OnDestroy {
     effect(onCleanup => {
       if (!this.isMenuOpen()) return;
       if (this.popupPresenceStore.visible() || this.dialogStore.dialog()) {
+        // The lazy profile placeholder is replaced by a second popup surface.
+        if (this.profileStore.profileEditorOpen() && !this.profileStore.profileEditorComponent()
+            && !this.profileStore.profileEditorLoadFailed()) return;
         this.closeSideMenu();
         return;
       }

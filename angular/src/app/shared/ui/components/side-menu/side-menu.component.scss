@@ -8,6 +8,27 @@
 
 @include navigator.panel;
 
+// Let the popup finish its entrance before revealing the page underneath.
+@media (prefers-reduced-motion: no-preference) {
+  .user-menu-panel.is-covered:not(.open) { transition: transform 0s 160ms; }
+}
+
+@include ui.mobile {
+  // A single compositor layer during entrance. Keep fixed menus viewport-relative at rest.
+  .user-menu-panel:not(.open) { transform: translate3d(100%, 0, 0); }
+  .user-selector-menu--covered { visibility: hidden; }
+  @media (prefers-reduced-motion: no-preference) {
+    // Reveal the home avatar only once the outgoing menu is covered.
+    :host:has(.user-menu-panel.is-covered:not(.open)) .user-selector-menu {
+      transition: visibility 0s 160ms;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .user-menu-panel, .user-menu-backdrop { transition: none; }
+}
+
 :host ::ng-deep .navigator-shortcuts .app-menu__tile-item.app-menu__palette--gemini {
   --app-menu-bg: linear-gradient(180deg, #ffffec, #fff79e);
   --app-menu-bg-hover: linear-gradient(180deg, #fffde0, #fff278);

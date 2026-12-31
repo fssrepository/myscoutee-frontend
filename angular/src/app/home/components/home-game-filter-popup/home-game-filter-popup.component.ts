@@ -1,10 +1,14 @@
+import { PanelScrollDirective } from '../../../shared/ui/panel-scroll.directive';
+import { GameTypeInputComponent } from '../game-type-input/game-type-input.component';
 import { ActivityInvitePopupStore } from '../../../shared/ui/context/stores/activity/activity-invite-popup.store';
 import { WorkspaceProfileStore } from '../../../shared/ui/context/stores/profile/workspace-profile.store';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   scheduleAfterPaint,
   AppMenuComponent,
+  FORM_FLOW_CONTROLS,
   FormFlowComponent,
+  type FormFlowControls,
   I18nPipe,
   PopupComponent,
   type FormFlowMenuControlConfig,
@@ -88,7 +92,14 @@ interface FilterMenu {
   selector: 'app-home-game-filter-popup',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [{
+    provide: FORM_FLOW_CONTROLS,
+    useValue: {
+      renderers: { 'game-type': { load: async () => GameTypeInputComponent } }
+    } satisfies FormFlowControls
+  }],
   imports: [
+    PanelScrollDirective,
     AppMenuComponent,
     FormFlowComponent,
     FormsModule,

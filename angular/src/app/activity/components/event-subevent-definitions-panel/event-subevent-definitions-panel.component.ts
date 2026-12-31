@@ -283,7 +283,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   }
 
   protected readonly modeMenuTrigger = computed<AppMenuTrigger>(() => {
-    return { ...EventModeMenuConverter.trigger(this.mode), layout: 'pill', disabled: !this.canConfigureDefinitions() };
+    return { ...EventModeMenuConverter.trigger(this.mode), layout: 'pill', disabled: !this.canEdit() };
   });
 
   protected readonly modeBadgeTrigger = computed<AppMenuTrigger>(() => {
@@ -314,8 +314,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       icon: timeline ? 'timeline' : 'view_carousel',
       palette: timeline ? 'teal' : 'violet',
       layout: 'pill',
-      hideLabel: true,
-      disabled: !this.enabled()
+      hideLabel: true
     };
   });
 
@@ -352,7 +351,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
 
   protected readonly addMenuItems = computed<readonly AppMenuItem<string, unknown>[]>(() => {
     const mingleConfiguration = this.mode === 'Mingle';
-    if (mingleConfiguration ? !this.enabled() : !this.canConfigureDefinitions()) {
+    if (!mingleConfiguration && !this.canEdit()) {
       return [];
     }
     return [{
@@ -460,7 +459,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
         ariaLabel: `Duration ${this.durationLabel(item.durationMinutes)}`,
         interactive: false
       },
-      menuActions: !isMingle && this.canConfigureDefinitions() ? ['edit', 'delete'] : []
+      menuActions: !isMingle && this.canEdit() ? ['edit', 'delete'] : []
     };
   }
 

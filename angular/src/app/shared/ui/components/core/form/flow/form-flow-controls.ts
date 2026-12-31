@@ -11,8 +11,8 @@ export const MYSCOUTEE_FORM_FLOW_CONTROLS: FormFlowControls = {
     'group-mode': {
       load: () => import('../../../community-groups-popup/group-mode-input.component').then(m => m.GroupModeInputComponent)
     },
-    'game-type': {
-      load: () => import('../../../../../../home/components/game-type-input/game-type-input.component').then(m => m.GameTypeInputComponent)
+    'group-members': {
+      load: () => import('../../../community-groups-popup/group-members-input.component').then(m => m.GroupMembersInputComponent)
     },
     pricing: {
       load: () => import('../inputs/pricing-editor').then(m => m.PricingEditorInputComponent),

@@ -10,6 +10,7 @@ import { GroupWorkspaceContextService } from '../../../shared/core/base/services
 import {
   AppMenuComponent,
   PopupComponent,
+  PopupPresenceStore,
   type PopupModel,
   type RatingSnapshot,
   DialogStore,
@@ -122,13 +123,7 @@ type HomeHeaderMenuContext =
   | { action: 'chat' }
   | { action: 'history' };
 
-const PUBLIC_PROFILE_DETAIL_KEYS = new Set(
-  APP_STATIC_DATA.profileDetailGroupTemplates.flatMap(group =>
-    group.rows.filter(row => row.privacy === 'Public').map(row => row.labelKey.trim().toLowerCase())
-  )
-);
-
-const OVERLAY_PAIRS = ([
+const OVERLAY_PAIRS = [
   ['Name', 'profile.name', 'City', 'profile.city'],
   ['Languages', 'profile.languages', 'Horoscope', 'profile.horoscope'],
   ['Workout', 'profile.details.workout', 'Pets', 'profile.details.pets'],
@@ -139,7 +134,16 @@ const OVERLAY_PAIRS = ([
   ['Communication style', 'profile.details.communicationstyle', 'Love style', 'profile.details.lovestyle'],
   ['Family plans', 'profile.details.familyplans', 'Children', 'profile.details.children'],
   ['Religion', 'profile.details.religion', 'Sexual orientation', 'profile.details.sexualorientation']
-] as const).filter(([, first, , second]) => PUBLIC_PROFILE_DETAIL_KEYS.has(first) && PUBLIC_PROFILE_DETAIL_KEYS.has(second));
+] as const;
+
+// Home and the static catalogue can load through each other in production.
+// Read the catalogue only when the first profile card needs its public fields.
+const publicOverlayPairs = computed(() => {
+  const keys = new Set(APP_STATIC_DATA.profileDetailGroupTemplates.flatMap(group =>
+    group.rows.filter(row => row.privacy === 'Public').map(row => row.labelKey.trim().toLowerCase())
+  ));
+  return OVERLAY_PAIRS.filter(([, first, , second]) => keys.has(first) && keys.has(second));
+});
 
 @Component({
   selector: 'app-home',
@@ -164,6 +168,7 @@ const OVERLAY_PAIRS = ([
   styleUrls: ['./home.component.scss']
 })
 export class HomeComponent implements OnDestroy {
+  protected readonly popupVisible = inject(PopupPresenceStore).visible;
   private readonly i18n = inject(I18nService);
 
   protected readonly workspace = inject(GroupWorkspaceContextService);
@@ -523,7 +528,7 @@ export class HomeComponent implements OnDestroy {
   protected get gameRatingBarConfig(): AppMenuRateConfig {
     return {
       scale: this.ratingScale,
-      actionLabel: 'go',
+      actionLabel: 'save',
       guideFields: { slider: 'rating-input', action: 'pagination-next' },
       presentation: 'fullscreen',
       blinkOnSelect: false,
@@ -750,6 +755,7 @@ export class HomeComponent implements OnDestroy {
   protected closeLocalPopup(): void {
     this.localPopup = null;
     this.gameFilterPopupContext = null;
+    this.cdr.markForCheck();
   }
 
   protected openFilter(): void {
@@ -807,7 +813,7 @@ export class HomeComponent implements OnDestroy {
       Religion: facet.religion, 'Sexual orientation': facet.sexualOrientation
     };
     const used = new Set<string>();
-    for (const [first, , second] of OVERLAY_PAIRS) {
+    for (const [first, , second] of publicOverlayPairs()) {
       if (used.has(first) || used.has(second)) continue;
       const primary = this.overlayValue(values[first]);
       const secondary = this.overlayValue(values[second]);

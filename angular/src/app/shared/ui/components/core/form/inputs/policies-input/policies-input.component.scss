@@ -8,21 +8,11 @@
 }
 
 .event-policies-panel {
+  --panel-gap: 0.7rem;
   grid-column: 1 / -1;
-  border: 1px solid rgba(121, 115, 150, 0.22);
-  border-radius: 18px;
-  background: linear-gradient(180deg, #f7f4ff 0%, #f1edff 100%);
-  box-shadow: 0 4px 12px rgba(47, 40, 93, 0.08);
   padding: 0.72rem 0.84rem;
   display: grid;
-  gap: 0.7rem;
-}
-
-.event-policies-panel.is-off {
-  border-color: rgba(128, 147, 175, 0.22);
-  background:
-    linear-gradient(180deg, rgba(247, 250, 254, 0.97) 0%, rgba(237, 243, 249, 0.94) 100%),
-    radial-gradient(circle at top right, rgba(146, 165, 194, 0.1), transparent 36%);
+  gap: var(--panel-gap);
 }
 
 :host-context(.popup-panel-event-editor-readonly) .event-policies-panel .event-slots-open-btn {

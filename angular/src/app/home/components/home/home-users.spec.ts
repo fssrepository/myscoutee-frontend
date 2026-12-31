@@ -384,6 +384,23 @@ describe('Dating Home profile and header', () => {
 });
 
 describe('Home settings and discovery', () => {
+  it('removes Game settings on the first close without another interaction', async () => {
+    const viewer = user('a');
+    viewer.gameSettings = { ...DEFAULT_GAME_SETTINGS, enabled: false, newContacts: false };
+    const { fixture, home, action } = setup(viewer);
+    action('home-game');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const popup = () => fixture.nativeElement.querySelector('.game-settings');
+    const background = fixture.nativeElement.querySelector('.game-page');
+    expect(popup()).not.toBeNull();
+    expect(background.inert).toBe(true);
+    home['gamePopup']().onClose!(new Event('close'));
+    await fixture.whenStable();
+    expect(popup()).toBeNull();
+    expect(background.inert).toBe(false);
+  });
+
   it('displays the draft, blocks duplicate saves, handles failure and reloads only when discovery changes', async () => {
     const { home, service, toggle, action, activeUserProfile } = setup(user('a'));
     const reload = vi.fn();

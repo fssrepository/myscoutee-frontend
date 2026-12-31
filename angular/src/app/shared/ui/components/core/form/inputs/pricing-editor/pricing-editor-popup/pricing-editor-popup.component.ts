@@ -8,6 +8,7 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatSelectModule } from '@angular/material/select';
 import { I18nPipe, PopupComponent, AppMenuComponent, AppMenuDispatcher, AppMenuOutletComponent, AppMenuTriggerComponent } from '@fssrepository/myscoutee-components';
+import { PanelScrollDirective } from '../../../../../../panel-scroll.directive';
 import { PricingSlotPanelComponent } from '../pricing-slot-panel';
 import { PricingEditorInputComponent } from '../pricing-editor.component';
 
@@ -15,6 +16,7 @@ import { PricingEditorInputComponent } from '../pricing-editor.component';
   selector: 'app-pricing-editor-popup',
   standalone: true,
   imports: [
+    PanelScrollDirective,
     CommonModule,
     FormsModule,
     MatDatepickerModule,

@@ -2,15 +2,16 @@
   @let eventDetailDTO = draft();
   @let structureReadOnly = eventStructureReadOnly();
 <app-popup [model]="eventEditorPopupModel()" [zIndex]="eventEditorPopupZIndex()">
-    <div class="popup-body" [attr.data-guide-field]="checkoutReviewMode() ? 'checkout-event' : null" [class.popup-panel-event-editor-readonly]="structureReadOnly">
-      @if (eventEditorBodyLoading()) {
+    <div appPanelScroll class="panel-motion popup-body" [attr.data-guide-field]="checkoutReviewMode() ? 'checkout-event' : null" [class.popup-panel-event-editor-readonly]="structureReadOnly">
+      @if (!bodyPainted()) {
       <div class="popup-loading-overlay" aria-busy="true">
         <app-indicator
           kind="load-ring"
           state="loading"
         ></app-indicator>
       </div>
-      } @else {
+      }
+      @if (!eventEditorBodyLoading()) {
       @if (eventVisibilityReady()) {
         <div class="event-visibility-field">
           <span>{{ 'visibility' | i18n }}</span>
@@ -73,7 +74,7 @@
       } @else {
       <section class="editor-list-card">
         <div class="experience-form-panel" [ngClass]="eventVisibilityClass()">
-          <div class="experience-form-grid">
+          <div class="experience-form-grid experience-form-grid--details">
             <div class="experience-description-field event-image-field">
               <app-image-gallery
                 class="event-image-carousel"
@@ -137,9 +138,11 @@
               [config]="{ label: 'event.external.link', placeholder: 'https://...' }"
               [readOnly]="structureReadOnly"
             ></app-link-input>
+          </div>
+          <div class="panel-stack">
             @if (showSubEventDefinitionsPanel()) {
               <app-event-subevent-definitions-panel
-                class="experience-description-field"
+                class="panel-stack__lead"
                 [attr.data-guide-field]="checkoutReviewMode() ? 'checkout-options' : 'event-definitions'"
                 [ngModel]="eventDetailDTO.subEventDefinitions"
                 (ngModelChange)="onSubEventDefinitionsChange($event)"
@@ -155,67 +158,85 @@
                 [minimumMinglePlannedRounds]="minimumMinglePlannedRounds()"
               ></app-event-subevent-definitions-panel>
             }
-            <section class="event-scheduling-stack">
-              <section class="event-schedule-panel" data-guide-field="event-date">
-                <div class="event-schedule-panel-head">
-                  <span class="event-schedule-panel-title">
-                    <mat-icon>calendar_month</mat-icon>
-                    <span>{{ 'date' | i18n }}</span>
-                  </span>
-                </div>
-                <app-date-input
-                  class="event-date-input"
-                  [model]="eventDateInputModel()"
-                  [ngModel]="eventDetailDTO.dateRange"
-                  (ngModelChange)="onEventDateRangeChange($event)"
-                ></app-date-input>
+            <div class="panel-stack__rest">
+            <div class="experience-form-grid panel-flow panel-flow--schedule">
+              <section class="event-scheduling-stack panel-flow__lead">
+                <section class="event-schedule-panel" data-guide-field="event-date">
+                  <div class="event-schedule-panel-head">
+                    <span class="event-schedule-panel-title">
+                      <mat-icon>calendar_month</mat-icon>
+                      <span>{{ 'date' | i18n }}</span>
+                    </span>
+                  </div>
+                  <app-date-input
+                    class="event-date-input"
+                    [model]="eventDateInputModel()"
+                    [ngModel]="eventDetailDTO.dateRange"
+                    (ngModelChange)="onEventDateRangeChange($event)"
+                  ></app-date-input>
+                </section>
+                @if (showSlotsInput()) {
+                <app-slots-input [attr.data-guide-field]="checkoutReviewMode() ? 'checkout-slot' : 'event-slot-templates'" [ngModel]="eventDetailDTO.slotTemplates" (ngModelChange)="patchDraft({ slotTemplates: $event })"
+                      [config]="slotsInputConfig"
+                      [popupZIndex]="eventEditorPopupZIndex() + 100"
+                      [readOnly]="structureReadOnly"
+                      [disabled]="structureReadOnly"
+                      (overrideSelect)="openSlotOverrideEditor($event)"></app-slots-input>
+                }
               </section>
-              @if (showSlotsInput()) {
-              <app-slots-input [attr.data-guide-field]="checkoutReviewMode() ? 'checkout-slot' : 'event-slot-templates'" [ngModel]="eventDetailDTO.slotTemplates" (ngModelChange)="patchDraft({ slotTemplates: $event })"
-                    [config]="slotsInputConfig"
-                    [popupZIndex]="eventEditorPopupZIndex() + 100"
-                    [readOnly]="structureReadOnly"
-                    [disabled]="structureReadOnly"
-                    (overrideSelect)="openSlotOverrideEditor($event)"></app-slots-input>
-              }
-            </section>
-            @if (showCheckoutBasketInput()) {
-              <app-event-basket-input
-                class="experience-description-field"
-                [config]="checkoutSelectionBasketConfig"
-                [items]="checkoutBasketInputItems()"
-                [pricingSummaryRows]="checkoutBasketPricingSummaryRows()"
-                [totalAmount]="checkoutBasketTotalAmount()"
-                [currency]="checkoutBasketCurrency()"
-                [addDisabled]="checkoutBasketAddDisabled()"
-                (addSelect)="onCheckoutBasketAdd($event)"
-                (itemMenuSelect)="onCheckoutBasketItemMenuSelect($event)"
-              ></app-event-basket-input>
-            }
-            <div
-              class="experience-description-field event-pricing-field-shell"
-              data-guide-field="event-pricing"
-              [class.event-pricing-field-shell--promo]="showCheckoutPromoCodeAction()"
-            >
-              <app-pricing-editor-input class="event-pricing-field" [ngModel]="eventDetailDTO.pricing" (ngModelChange)="patchDraft({ pricing: $event })"
-                [config]="eventPricingEditorConfig" [readOnly]="structureReadOnly" [disabled]="structureReadOnly">
-                <app-menu pricingAdditionalSettings class="event-payment-deadline-action"
-                  [items]="paymentDeadlineMenuItems()" (itemSelect)="openPaymentDeadlineSettings()"></app-menu>
-              </app-pricing-editor-input>
-              @if (showCheckoutPromoCodeAction()) {
-                <app-menu
-                  class="event-pricing-promo-action"
-                  data-guide-field="checkout-promo"
-                  kind="inline"
-                  [items]="checkoutPromoCodeMenuItems()"
-                  (itemSelect)="onCheckoutPromoCodeMenuSelect($event)"
-                ></app-menu>
-              }
+              <div class="panel-flow__tail">
+                <div class="panel-flow__offset">
+                  <div class="panel-flow__fields">
+                    @if (showCheckoutBasketInput()) {
+                      <app-event-basket-input
+                        class="experience-description-field"
+                        [config]="checkoutSelectionBasketConfig"
+                        [items]="checkoutBasketInputItems()"
+                        [pricingSummaryRows]="checkoutBasketPricingSummaryRows()"
+                        [totalAmount]="checkoutBasketTotalAmount()"
+                        [currency]="checkoutBasketCurrency()"
+                        [addDisabled]="checkoutBasketAddDisabled()"
+                        (addSelect)="onCheckoutBasketAdd($event)"
+                        (itemMenuSelect)="onCheckoutBasketItemMenuSelect($event)"
+                      ></app-event-basket-input>
+                    }
+                    <div class="panel-flow panel-flow--pricing">
+                      <div
+                        class="experience-description-field event-pricing-field-shell panel-flow__lead"
+                        data-guide-field="event-pricing"
+                        [class.event-pricing-field-shell--promo]="showCheckoutPromoCodeAction()"
+                      >
+                        <app-pricing-editor-input class="event-pricing-field" [ngModel]="eventDetailDTO.pricing" (ngModelChange)="patchDraft({ pricing: $event })"
+                          [config]="eventPricingEditorConfig" [readOnly]="structureReadOnly" [disabled]="structureReadOnly">
+                          <app-menu pricingAdditionalSettings class="event-payment-deadline-action"
+                            [items]="paymentDeadlineMenuItems()" (itemSelect)="openPaymentDeadlineSettings()"></app-menu>
+                        </app-pricing-editor-input>
+                        @if (showCheckoutPromoCodeAction()) {
+                          <app-menu
+                            class="event-pricing-promo-action"
+                            data-guide-field="checkout-promo"
+                            kind="inline"
+                            [items]="checkoutPromoCodeMenuItems()"
+                            (itemSelect)="onCheckoutPromoCodeMenuSelect($event)"
+                          ></app-menu>
+                        }
+                      </div>
+                      <div class="panel-flow__tail">
+                        <div class="panel-flow__offset">
+                          <div class="panel-flow__fields">
+                            <app-policies-input data-guide-field="event-policies" [ngModel]="eventDetailDTO.policies" (ngModelChange)="patchDraft({ policies: $event })"
+                              [enabled]="eventDetailDTO.policiesEnabled" (enabledChange)="patchDraft({ policiesEnabled: $event })"
+                              [config]="eventPoliciesInputConfig"
+                              [readOnly]="structureReadOnly"></app-policies-input>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
-            <app-policies-input data-guide-field="event-policies" [ngModel]="eventDetailDTO.policies" (ngModelChange)="patchDraft({ policies: $event })"
-              [enabled]="eventDetailDTO.policiesEnabled" (enabledChange)="patchDraft({ policiesEnabled: $event })"
-              [config]="eventPoliciesInputConfig"
-              [readOnly]="structureReadOnly"></app-policies-input>
+            </div>
           </div>
         </div>
       </section>

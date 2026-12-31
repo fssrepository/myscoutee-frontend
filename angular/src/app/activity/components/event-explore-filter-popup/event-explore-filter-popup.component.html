@@ -1,44 +1,54 @@
 <app-popup [model]="model()" [zIndex]="10020">
-  <div class="explore-filters">
+  <div appPanelScroll class="panel-motion explore-filters">
     <app-menu kind="inline" [model]="{ actionSizing: 'fill' }" [items]="toggles()" (itemSelect)="toggle($event)"></app-menu>
-    <section class="followed">
-      <label class="followed__switch">
-        <mat-icon aria-hidden="true">rss_feed</mat-icon>
-        {{ 'event.following.only' | i18n }}
-        <input type="checkbox" role="switch" [checked]="draft().followedOnly" [disabled]="saving()" (change)="toggleFollowed()">
-      </label>
-      @if (draft().followedOnly) {
-        <div class="followed__body" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
-          <div class="followed__heading">
-            {{ 'event.following.organizers' | i18n }}
-            <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="chooseOrganizers()"></app-menu>
-          </div>
-          @if (organizerItems().length) {
-            <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
-              [items]="organizerItems()" (itemSelect)="openOrganizer($event)"></app-menu>
-          } @else {
-            <button type="button" class="followed__all" [disabled]="saving() || preparing()" (click)="membersOpened.emit()">
-              @for (person of preview(); track person.id) {
-                <img [src]="person.url" alt="">
+    <div class="panel-flow">
+      <section class="followed panel-flow__lead">
+        <label class="followed__switch">
+          <mat-icon aria-hidden="true">rss_feed</mat-icon>
+          {{ 'event.following.only' | i18n }}
+          <input type="checkbox" role="switch" [checked]="draft().followedOnly" [disabled]="saving()" (change)="toggleFollowed()">
+        </label>
+        @if (draft().followedOnly) {
+          <div class="panel-slide panel-flow__sheet" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
+            <div class="followed__body">
+              <div class="followed__heading">
+                {{ 'event.following.organizers' | i18n }}
+                <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="chooseOrganizers()"></app-menu>
+              </div>
+              @if (organizerItems().length) {
+                <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
+                  [items]="organizerItems()" (itemSelect)="openOrganizer($event)"></app-menu>
+              } @else {
+                <button type="button" class="followed__all" [disabled]="saving() || preparing()" (click)="membersOpened.emit()">
+                  @for (person of preview(); track person.id) {
+                    <img [src]="person.url" alt="">
+                  }
+                  <span>{{ allLabel() }}</span>
+                </button>
               }
-              <span>{{ allLabel() }}</span>
-            </button>
-          }
-          @if (loadFailed()) { <p role="alert">{{ 'event.following.failed' | i18n }}</p> }
+              @if (loadFailed()) { <p role="alert">{{ 'event.following.failed' | i18n }}</p> }
+            </div>
+          </div>
+        }
+      </section>
+      <div class="panel-flow__tail">
+        <div class="panel-flow__offset">
+          <div class="panel-flow__fields">
+            <div class="explore-filters__field">
+              <span>{{ 'event.mode' | i18n }}</span>
+              <app-menu kind="select" [trigger]="modeTrigger()" [items]="modeItems()"
+                (itemSelect)="selectMode($event)"></app-menu>
+            </div>
+            <div class="explore-filters__field">
+              <span>{{ 'topic' | i18n }}</span>
+              <app-menu kind="select" [filterable]="true" [title]="'topic'"
+                [trigger]="{ icon: 'sell', palette: 'green', layout: 'field', ariaLabel: 'topic', disabled: saving() }"
+                [model]="topics()" (itemSelect)="selectTopic($event)"></app-menu>
+            </div>
+            @if (error) { <p role="alert">{{ 'event.filters.save.failed' | i18n }}</p> }
+          </div>
         </div>
-      }
-    </section>
-    <div class="explore-filters__field">
-      <span>{{ 'event.mode' | i18n }}</span>
-      <app-menu kind="select" [trigger]="modeTrigger()" [items]="modeItems()"
-        (itemSelect)="selectMode($event)"></app-menu>
+      </div>
     </div>
-    <div class="explore-filters__field">
-      <span>{{ 'topic' | i18n }}</span>
-      <app-menu kind="select" [filterable]="true" [title]="'topic'"
-        [trigger]="{ icon: 'sell', palette: 'green', layout: 'field', ariaLabel: 'topic', disabled: saving() }"
-        [model]="topics()" (itemSelect)="selectTopic($event)"></app-menu>
-    </div>
-    @if (error) { <p role="alert">{{ 'event.filters.save.failed' | i18n }}</p> }
   </div>
 </app-popup>

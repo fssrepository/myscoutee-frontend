@@ -113,7 +113,7 @@ describe('EntryLandingComponent article lists', () => {
   });
 
   it.each(['selector', 'firebase'] as const)('keeps the login and registration entry across product changes in %s mode', authMode => {
-    const mode = TestBed.inject(LandingContentService).mode;
+    const mode = TestBed.inject(LandingContentService).requestedMode;
     const fixture = TestBed.createComponent(EntryLandingComponent);
     fixture.componentRef.setInput('authMode', authMode);
     const auth = vi.fn();
@@ -164,6 +164,7 @@ describe('EntryLandingComponent article lists', () => {
   it('keeps both content surfaces visible with their existing error state after a failed load', async () => {
     TestBed.overrideProvider(LandingContentService, { useValue: {
       mode: signal('dating'),
+      requestGroupId: () => undefined,
       loadOnce: () => Promise.reject(new Error('Content preparation failed'))
     } });
     const fixture = TestBed.createComponent(EntryLandingComponent);
@@ -942,7 +943,7 @@ describe('EntryLandingComponent article lists', () => {
       fixture.detectChanges();
       expect(metadata).toHaveBeenCalledWith('Meeting people was once social. | MyScoutee',
         'landing.footer.description', expect.any(String), false);
-      TestBed.inject(LandingContentService).mode.set('work');
+      TestBed.inject(LandingContentService).requestedMode.set('work');
       history.replaceState(null, '', '/en/work');
       fixture.componentRef.setInput('section', 'partners');
       fixture.detectChanges();

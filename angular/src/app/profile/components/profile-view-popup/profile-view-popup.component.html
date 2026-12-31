@@ -1,19 +1,25 @@
 @if (target(); as currentTarget) {
   <ng-template #profileBody>
-      <div #profileScroll class="profile-view-body">
-        @if (user(); as profile) {
-          
+    <div class="profile-view-stage">
+        @if (!bodyPainted()) {
+          <div class="profile-view-loading-state">
+            <app-indicator kind="load-ring" state="loading"></app-indicator>
+            <strong>{{ 'loading.profile' | i18n }}</strong>
+          </div>
+        }
+      <div #profileScroll class="profile-view-body" [inert]="!bodyPainted()">
+        @if (!opening() && !loadingUser()) {
+          @if (user(); as profile) {
             <section class="profile-view-card-stage">
               <article
                 class="profile-view-card"
                 data-guide-field="profile-card"
-                [class.has-photo]="!!activePhoto()"
                 [ngClass]="avatar().classes"
-                [style.backgroundImage]="activePhoto() ? 'url(' + activePhoto() + ')' : null"
                 >
-                @if (!activePhoto()) {
-                  <span class="profile-view-card-initials">{{ avatar().initials }}</span>
+                @if (activePhoto(); as photo) {
+                  <div class="profile-view-photo" [appLazyBgImage]="photo" appLazyImagePriority="high"></div>
                 }
+                <span class="profile-view-card-initials">{{ avatar().initials }}</span>
                 @if (photos().length > 1) {
                   <div class="profile-view-card-indicators" aria-hidden="true">
                     @for (photo of photos(); track $index + ':' + photo; let index = $index) {
@@ -142,22 +148,16 @@
             }
           </section>
 
-        } @else if (loadingUser()) {
-          <div class="profile-view-loading-state">
-            <app-indicator
-              kind="load-ring"
-              state="loading"
-            ></app-indicator>
-            <strong>{{ 'loading.profile' | i18n }}</strong>
-          </div>
-        } @else {
-          <div class="profile-view-empty-state">
-            <mat-icon>person_search</mat-icon>
-            <strong>{{ 'profile.unavailable' | i18n }}</strong>
-            <span>{{ currentTarget.label || currentTarget.userId }}</span>
-          </div>
+          } @else {
+            <div class="profile-view-empty-state">
+              <mat-icon>person_search</mat-icon>
+              <strong>{{ 'profile.unavailable' | i18n }}</strong>
+              <span>{{ currentTarget.label || currentTarget.userId }}</span>
+            </div>
+          }
         }
       </div>
+    </div>
   </ng-template>
   @if (embedded()) { <ng-container [ngTemplateOutlet]="profileBody"></ng-container> }
   @else { <app-popup [model]="profileViewPopupModel()" [zIndex]="16000"><ng-container [ngTemplateOutlet]="profileBody"></ng-container></app-popup> }

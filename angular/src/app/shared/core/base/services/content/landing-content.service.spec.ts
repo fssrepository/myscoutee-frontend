@@ -46,7 +46,7 @@ function setup() {
     { provide: SessionService, useValue: {} },
     { provide: TRANSPORT_ADAPTERS, useValue: { reference: () => adapter } },
     { provide: WorkspaceDeploymentConfigurationService, useValue: { loading, initialize } },
-    { provide: GroupWorkspaceContextService, useValue: { resolveType: (type: string) => type } },
+    { provide: GroupWorkspaceContextService, useValue: { resolveType: (type: string | null) => type ?? 'dating' } },
     { provide: I18nService, useValue: { currentLanguage } },
     { provide: WorkspaceHelpCenterService, useValue: { landingGroupId } },
     { provide: PrivacyPolicyService, useValue: { applyState: privacy } },
@@ -83,12 +83,25 @@ describe('LandingContentService', () => {
     expect(adapter.loadContent.mock.calls).toEqual([[null], [null], [WORK_BASE_GROUP_ID]]);
   });
 
-  it('applies the selected workspace policies, featured cards and login state after configuration is ready', async () => {
+  it('shares the server-selected landing with the carousel before configuration arrives', async () => {
+    const { service, loading, adapter, initialize } = setup();
+    loading.set(true);
+    adapter.loadContent.mockResolvedValueOnce(content(WORK_BASE_GROUP_ID));
+    await Promise.all([service.loadOnce(), service.loadDisplayState(), service.loadOnce(service.requestGroupId())]);
+    expect(service.mode()).toBe('work');
+    expect(initialize).not.toHaveBeenCalled();
+    expect(adapter.loadContent).toHaveBeenCalledExactlyOnceWith(undefined);
+    loading.set(false);
+    await service.loadOnce(WORK_BASE_GROUP_ID);
+    expect(adapter.loadContent).toHaveBeenCalledOnce();
+  });
+
+  it('applies the selected workspace policies, featured cards and login state independently of configuration', async () => {
     const { service, loading, initialize, adapter, landingGroupId, privacy, terms, publish, cards } = setup();
     loading.set(true);
-    service.mode.set('work');
+    service.requestedMode.set('work');
     const display = await service.loadDisplayState();
-    expect(initialize).toHaveBeenCalledOnce();
+    expect(initialize).not.toHaveBeenCalled();
     expect(adapter.loadContent).toHaveBeenCalledWith(WORK_BASE_GROUP_ID);
     expect(display.state.ideasTotal).toBe(1);
     expect(display.state.loginAvailability).toEqual({ ...content().loginAvailability, locationRequired: false });
@@ -106,7 +119,7 @@ describe('LandingContentService', () => {
   it('keeps an earlier workspace response from replacing the new selection', async () => {
     const { service, privacy, publish, terms } = setup();
     const pending = service.loadDisplayState();
-    service.mode.set('work');
+    service.requestedMode.set('work');
     await pending;
     expect(service.state()).toBeNull();
     expect(privacy).not.toHaveBeenCalled();

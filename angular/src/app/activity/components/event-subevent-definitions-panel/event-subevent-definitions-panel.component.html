@@ -15,52 +15,53 @@
         (itemSelect)="toggleSubEventsEnabled($event.sourceEvent)" />
       }
     </div>
-    <div class="subevent-definition-panel__actions">
-      @if (enabled()) {
-      @if (modeControl === 'badge') {
-      <app-menu
-        data-guide-field="event-mode-locked" class="subevent-definition-panel__mode-menu subevent-definition-panel__mode-menu--badge"
-        kind="select"
-        [trigger]="modeBadgeTrigger()"
-        [items]="[]"
-      ></app-menu>
-      } @else {
-      <app-menu
-        data-guide-control="event-mode" class="subevent-definition-panel__mode-menu"
-        kind="select"
-        [trigger]="modeMenuTrigger()"
-        [items]="modeMenuItems()"
-        (itemSelect)="onModeMenuSelect($event)"
-      ></app-menu>
-      }
-      <app-menu
-        data-guide-control="event-stage-view" class="subevent-definition-panel__view-menu"
-        kind="select"
-        [trigger]="viewMenuTrigger()"
-        [items]="viewMenuItems()"
-        (itemSelect)="onViewMenuSelect($event)"
-      ></app-menu>
-      @if ((mode === 'Mingle' && enabled()) || (mode !== 'Mingle' && canConfigureDefinitions())) {
-      <app-menu
-        data-guide-field="event-stage-add" class="subevent-definition-panel__add-menu"
-        kind="inline"
-        [items]="addMenuItems()"
-        (itemSelect)="onAddMenuSelect($event)"
-      ></app-menu>
-      }
-      }
-    </div>
   </header>
 
-  @if (enabled()) {
-  <app-smart-list
-    class="subevent-definition-panel__list" animate.enter="ui-panel-open" animate.leave="ui-panel-close"
-    [config]="smartListConfig"
-    [loadPage]="loadDefinitionsPage"
-    [itemTemplate]="definitionView === 'timeline' ? definitionTimelineTemplate : definitionTemplate"
-    [query]="smartListQuery"
-    (menuItemSelect)="onDefinitionMenuSelect($event)"
-  ></app-smart-list>
+  <div class="panel-slide panel-slide--retained" [inert]="!enabled()">
+    <div class="panel-slide__body">
+      <div class="subevent-definition-panel__actions">
+        @if (modeControl === 'badge') {
+        <app-menu
+          data-guide-field="event-mode-locked" class="subevent-definition-panel__mode-menu subevent-definition-panel__mode-menu--badge"
+          kind="select"
+          [trigger]="modeBadgeTrigger()"
+          [items]="[]"
+        ></app-menu>
+        } @else {
+        <app-menu
+          data-guide-control="event-mode" class="subevent-definition-panel__mode-menu"
+          kind="select"
+          [trigger]="modeMenuTrigger()"
+          [items]="modeMenuItems()"
+          (itemSelect)="onModeMenuSelect($event)"
+        ></app-menu>
+        }
+        <app-menu
+          data-guide-control="event-stage-view" class="subevent-definition-panel__view-menu"
+          kind="select"
+          [trigger]="viewMenuTrigger()"
+          [items]="viewMenuItems()"
+          (itemSelect)="onViewMenuSelect($event)"
+        ></app-menu>
+        @if (mode === 'Mingle' || canEdit()) {
+        <app-menu
+          data-guide-field="event-stage-add" class="subevent-definition-panel__add-menu"
+          kind="inline"
+          [items]="addMenuItems()"
+          (itemSelect)="onAddMenuSelect($event)"
+        ></app-menu>
+        }
+      </div>
+      <app-smart-list
+        class="subevent-definition-panel__list"
+        [config]="smartListConfig"
+        [loadPage]="loadDefinitionsPage"
+        [itemTemplate]="definitionView === 'timeline' ? definitionTimelineTemplate : definitionTemplate"
+        [query]="smartListQuery"
+        (menuItemSelect)="onDefinitionMenuSelect($event)"
+      ></app-smart-list>
+    </div>
+  </div>
 
   <ng-template #definitionTemplate let-openMenu="openMenu" let-definition>
     @if (listCards().get(definition.id); as row) {
@@ -88,7 +89,6 @@
       ></app-text-card>
     }
   </ng-template>
-  }
 
   @if (enabled() && definitionForm) {
     <app-event-subevent-stage-form-popup

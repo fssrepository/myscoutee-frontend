@@ -5,10 +5,10 @@
     <div class="event-policies-panel-title-wrap">
       <span class="event-policies-panel-title">
         <mat-icon>policy</mat-icon>
-        <span>{{ state.title }}</span>
+        <span>{{ state.title | i18n }}</span>
       </span>
       @if (!state.locked) {
-      <p class="event-policies-panel-subtitle">{{ state.subtitle }}</p>
+      <p class="event-policies-panel-subtitle">{{ state.subtitle | i18n }}</p>
       }
     </div>
     @if (state.toggle; as toggle) {
@@ -17,60 +17,62 @@
     }
   </div>
   @if (state.enabled) {
-  <div class="event-policies-panel-body" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
-    @if (state.showPopup) {
-    <button type="button" data-guide-field="policies-read" class="event-slots-open-btn event-slots-open-btn-inline" (click)="openPoliciesPopup($event)">
-      <mat-icon>gavel</mat-icon>
-      <span>{{ state.openLabel }}</span>
-    </button>
-    }
-    <div class="event-slots-summary">
-      <section class="event-slots-summary-block">
-        <span class="event-slots-summary-label">{{ 'summary' | i18n }}</span>
-        @if (summaries().length > 0) {
-        <div class="event-slots-summary-list">
-          @for (row of summaries(); track row.key) {
-            <article
-              class="event-policy-summary-card"
-              [class.event-policy-summary-card--mandatory]="row.required"
-              [class.event-policy-summary-card--optional]="!row.required"
-              >
-              <div class="event-policy-summary-card-head">
-                <span class="event-slots-summary-title">{{ row.policy.title }}</span>
-                <div class="event-policy-summary-actions">
-                  <span
-                    data-guide-field="policy-requirement" class="event-policy-summary-badge"
-                    [class.event-policy-summary-badge--mandatory]="row.required"
-                    [class.event-policy-summary-badge--optional]="!row.required"
-                  >
-                    {{ row.label }}
-                  </span>
-                  @if (approval().enabled && !row.required) {
-                    <label
-                      data-guide-field="policy-optional-approval" class="event-policy-summary-approval"
-                      (click)="$event.stopPropagation()"
+  <div class="panel-slide" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
+    <div class="event-policies-panel-body">
+      @if (state.showPopup) {
+      <button type="button" data-guide-field="policies-read" class="event-slots-open-btn event-slots-open-btn-inline" (click)="openPoliciesPopup($event)">
+        <mat-icon>gavel</mat-icon>
+        <span>{{ state.openLabel | i18n }}</span>
+      </button>
+      }
+      <div class="event-slots-summary">
+        <section class="event-slots-summary-block">
+          <span class="event-slots-summary-label">{{ 'summary' | i18n }}</span>
+          @if (summaries().length > 0) {
+          <div class="event-slots-summary-list">
+            @for (row of summaries(); track row.key) {
+              <article
+                class="event-policy-summary-card"
+                [class.event-policy-summary-card--mandatory]="row.required"
+                [class.event-policy-summary-card--optional]="!row.required"
+                >
+                <div class="event-policy-summary-card-head">
+                  <span class="event-slots-summary-title">{{ row.policy.title }}</span>
+                  <div class="event-policy-summary-actions">
+                    <span
+                      data-guide-field="policy-requirement" class="event-policy-summary-badge"
+                      [class.event-policy-summary-badge--mandatory]="row.required"
+                      [class.event-policy-summary-badge--optional]="!row.required"
                     >
-                      <input
-                        type="checkbox"
-                        [checked]="row.accepted"
-                        [disabled]="approval().disabled"
-                        [attr.aria-label]="('accept' | i18n) + ': ' + row.policy.title"
-                        (change)="togglePolicyApproval(row.policy, $event)"
-                      />
-                    </label>
-                  }
+                      {{ row.label }}
+                    </span>
+                    @if (approval().enabled && !row.required) {
+                      <label
+                        data-guide-field="policy-optional-approval" class="event-policy-summary-approval"
+                        (click)="$event.stopPropagation()"
+                      >
+                        <input
+                          type="checkbox"
+                          [checked]="row.accepted"
+                          [disabled]="approval().disabled"
+                          [attr.aria-label]="('accept' | i18n) + ': ' + row.policy.title"
+                          (change)="togglePolicyApproval(row.policy, $event)"
+                        />
+                      </label>
+                    }
+                  </div>
+                  <p class="event-slots-summary-note">{{ row.description }}</p>
                 </div>
-                <p class="event-slots-summary-note">{{ row.description }}</p>
-              </div>
-            </article>
+              </article>
+            }
+          </div>
+          } @else {
+          <p class="event-slots-summary-note">
+            {{ state.emptyLabel | i18n }}
+          </p>
           }
-        </div>
-        } @else {
-        <p class="event-slots-summary-note">
-          {{ state.emptyLabel }}
-        </p>
-        }
-      </section>
+        </section>
+      </div>
     </div>
   </div>
   }

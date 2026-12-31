@@ -5,6 +5,21 @@
   font-family: 'Nunito Sans', 'Segoe UI', sans-serif;
 }
 
+.profile-view-stage {
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.profile-view-loading-state {
+  position: absolute;
+  inset: 0;
+}
+
+.profile-view-body[inert] { opacity: 0; }
+
 .profile-view-body {
   display: flex;
   flex-direction: column;
@@ -108,10 +123,27 @@
   overflow: hidden;
   isolation: isolate;
   background-color: #13243a;
+  box-shadow: 0 18px 42px rgba(18, 32, 54, 0.22);
+}
+
+.profile-view-photo {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
   background-position: center;
   background-size: contain;
   background-repeat: no-repeat;
-  box-shadow: 0 18px 42px rgba(18, 32, 54, 0.22);
+}
+
+.profile-view-photo.lazy-bg-loaded:not(.lazy-bg-error) {
+  opacity: 1;
+  + .profile-view-card-initials { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .profile-view-photo, .profile-view-card-initials, .profile-view-body:not([inert]) {
+    transition: opacity 180ms ease-out;
+  }
 }
 
 .profile-view-card::after {
@@ -134,10 +166,6 @@
   font-size: 3rem;
   font-weight: 950;
   letter-spacing: 0;
-}
-
-.profile-view-card.has-photo .profile-view-card-initials {
-  display: none;
 }
 
 .profile-view-card-indicators {
@@ -500,12 +528,14 @@
 
 .profile-view-loading-state,
 .profile-view-empty-state {
-  min-height: 280px;
+  min-height: 0;
   flex-direction: column;
   border: 1px dashed rgba(48, 78, 116, 0.28);
   border-radius: 14px;
   background: #f8fbff;
 }
+
+.profile-view-empty-state { min-height: 280px; }
 
 .profile-view-empty-state .mat-icon,
 .profile-view-empty-inline .mat-icon {

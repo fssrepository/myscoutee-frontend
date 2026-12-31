@@ -44,7 +44,7 @@ describe('Landing slide availability', () => {
     TestBed.configureTestingModule({
       imports: [EntryLandingComponent],
       providers: [
-        { provide: LandingContentService, useValue: { mode, loadOnce } },
+        { provide: LandingContentService, useValue: { mode, loadOnce, requestGroupId: () => baseGroupId(mode()) } },
         { provide: IdeaPostsService, useValue: {} },
         { provide: WorkspaceDeploymentConfigurationService, useValue: {
           initialize: () => Promise.resolve(), loading: signal(false), branding: signal(DEFAULT_DEPLOYMENT_BRANDING), socialLinks: signal([])

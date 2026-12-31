@@ -15,7 +15,10 @@ function editor(kind = 'work') {
   const registerContext = vi.fn(() => unregister);
   TestBed.configureTestingModule({ providers: [
     { provide: FORM_FLOW_CONTROLS, useValue: {
-      renderers: { 'group-mode': MYSCOUTEE_FORM_FLOW_CONTROLS.renderers['group-mode'] }
+      renderers: {
+        'group-mode': MYSCOUTEE_FORM_FLOW_CONTROLS.renderers['group-mode'],
+        'group-members': MYSCOUTEE_FORM_FLOW_CONTROLS.renderers['group-members']
+      }
     } },
     { provide: UI_IMAGE_UPLOAD, useValue: {} },
     { provide: UI_TRANSLATIONS, useExisting: I18nService },
@@ -26,7 +29,16 @@ function editor(kind = 'work') {
   ] });
   const fixture = TestBed.createComponent(CommunityGroupEditorComponent);
   const view = fixture.componentInstance as any;
-  const toggle = () => view.flowModel().steps[0].controls.find((c: { id: string }) => c.id === 'members-visible');
+  const toggle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return vi.waitFor(() => {
+      const input = fixture.nativeElement.querySelector('app-group-members-input [role="switch"]') as HTMLInputElement;
+      expect(input).toBeTruthy();
+      return input;
+    });
+  };
   const select = (id: string, value?: string) => view.popupModel().onMenuSelect({ control: { id }, itemSelect: { id: value } });
   const action = (id: string) => view.action({sourceEvent: {id}});
   return { fixture, view, toggle, select, action, store, registerContext, unregister };
@@ -58,15 +70,21 @@ describe('Community group editor', () => {
     expect(mode().disabled).toBe(true);
   });
 
-  it('shows Open or Blind Group in Settings and keeps it independent of group access and category', () => {
-    const { view, toggle, select, action, store } = editor();
-    expect(toggle()).toMatchObject({ config: {items: [
-      { label: 'groups.show.members', icon: 'visibility', showToggleIndicator: true, surface: 'tinted', checked: true, disabled: false }
-    ]} });
+  it('switches Open or Blind Group inline without changing access or category', async () => {
+    const { fixture, view, toggle, select, store } = editor();
+    const input = await toggle();
+    const label = input.closest('label')!;
+    expect(input.checked).toBe(true);
+    expect(label.textContent).toContain('groups.show.members');
+    expect(label.querySelector('mat-icon')?.textContent).toBe('visibility');
     select('save');
     expect(store.save).not.toHaveBeenCalled();
-    action('hideMembers');
-    expect(toggle().config.items[0]).toMatchObject({ checked: false, label: 'groups.hide.members', icon: 'visibility_off', showToggleIndicator: true, surface: 'tinted' });
+    label.click();
+    fixture.detectChanges();
+    expect(input.checked).toBe(false);
+    expect(label.textContent).toContain('groups.hide.members');
+    expect(label.querySelector('mat-icon')?.textContent).toBe('visibility_off');
+    expect(label.closest('section')!.childElementCount).toBe(1);
     expect(view.form()).toMatchObject({ visibility: 'private', category: 'friends', hideMembers: true });
     view.form.set({ ...view.form(), name: 'Friends', visibility: 'public' });
     select('save');
@@ -77,14 +95,16 @@ describe('Community group editor', () => {
     expect(store.closeEditor).toHaveBeenCalledOnce();
   });
 
-  it('preserves the group in read-only mode and hides actions while loading', () => {
-    const { fixture, view, toggle, action, select, store } = editor();
+  it('preserves the group in read-only mode and hides actions while loading', async () => {
+    const { fixture, view, toggle, select, store } = editor();
     fixture.componentRef.setInput('group', { id: 'existing', name: 'Private', imageUrl: 'existing.png', hideMembers: true });
     fixture.componentRef.setInput('readOnly', true);
     view.ngOnChanges();
     expect(view.popupModel().title).toBe('groups.edit');
-    expect(toggle().config.items[0].disabled).toBe(true);
-    action('hideMembers');
+    const input = await toggle();
+    expect(input.disabled).toBe(true);
+    expect(input.checked).toBe(false);
+    input.click();
     select('visibility', 'public');
     select('save');
     expect(view.form()).toMatchObject({ hideMembers: true, visibility: 'private', images: ['existing.png'] });

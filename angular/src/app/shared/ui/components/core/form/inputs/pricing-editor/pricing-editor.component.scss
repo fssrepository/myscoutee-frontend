@@ -33,22 +33,6 @@
 .pricing-editor--summary-popup {
   gap: 0.62rem;
   padding: 0.62rem 0.72rem;
-  border-radius: 16px;
-  border-color: rgba(109, 149, 143, 0.24);
-}
-
-.pricing-editor--summary-popup.pricing-editor--enabled {
-  background:
-    linear-gradient(180deg, rgba(241, 250, 247, 0.97) 0%, rgba(231, 243, 239, 0.94) 100%),
-    radial-gradient(circle at top right, rgba(117, 194, 169, 0.18), transparent 34%),
-    radial-gradient(circle at bottom left, rgba(125, 170, 221, 0.14), transparent 42%);
-}
-
-.pricing-editor--summary-popup:not(.pricing-editor--enabled) {
-  border-color: rgba(128, 147, 175, 0.22);
-  background:
-    linear-gradient(180deg, rgba(247, 250, 254, 0.97) 0%, rgba(237, 243, 249, 0.94) 100%),
-    radial-gradient(circle at top right, rgba(146, 165, 194, 0.1), transparent 36%);
 }
 
 .pricing-editor--embedded {
@@ -201,7 +185,10 @@
 
 .pricing-editor__summary-actions {
   display: flex;
-  justify-content: flex-start;
+  align-items: center;
+  gap: 0.5rem;
+
+  &:empty { display: none; }
 }
 
 .pricing-editor__open-btn--summary {
@@ -285,11 +272,7 @@
   box-shadow: none;
 }
 
-.pricing-editor--readonly .pricing-editor__summary-actions {
-  display: none;
-}
-
-:host-context(.popup-panel-event-editor-readonly) .pricing-editor__summary-actions {
+:host-context(.popup-panel-event-editor-readonly) .pricing-editor__open-btn--summary {
   display: none;
 }
 
@@ -721,9 +704,12 @@
 .pricing-editor__preview {
   display: grid;
   gap: 0.82rem;
-  min-width: 0; // Add this
-  transform: translateZ(0); /* Hardware accelerates the scroll layer */
-  backface-visibility: hidden;
+  min-width: 0;
+
+  &:not(.pricing-editor__preview--summary) {
+    transform: translateZ(0);
+    backface-visibility: hidden;
+  }
 }
 
 .pricing-editor__preview--summary {
@@ -848,6 +834,9 @@
 .pricing-editor__wizard-body {
   // The popup host uses display: contents, so its body owns the size query.
   container-type: inline-size;
+  @supports (container-type: inline-size scroll-state) {
+    container-type: inline-size scroll-state;
+  }
   box-sizing: border-box;
   width: 100%;
   max-width: 100%;
@@ -855,7 +844,7 @@
   min-height: 0;
   display: grid;
   align-content: start;
-  gap: 0.92rem;
+  grid-template-columns: minmax(0, 1fr);
   overflow-x: hidden;
   overflow-y: auto;
   padding: 0.12rem 0 0.8rem;
@@ -874,6 +863,7 @@
   z-index: 2;
   align-self: start;
   margin-top: -0.12rem;
+  margin-bottom: 0.92rem;
   padding-top: 0.12rem;
   padding-bottom: 0.18rem;
   will-change: transform;
@@ -939,8 +929,11 @@
   }
 
   .pricing-editor__open-btn--summary {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     justify-content: center;
+    mat-icon { flex-shrink: 0; }
+    span { overflow-wrap: anywhere; }
   }
 }
 

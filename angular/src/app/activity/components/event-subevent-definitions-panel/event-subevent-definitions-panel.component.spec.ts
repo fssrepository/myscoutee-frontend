@@ -56,15 +56,27 @@ describe('Create Event sub-events', () => {
     const toggle = host.querySelector<HTMLButtonElement>('[data-guide-field="event-stages-enabled"] button')!;
     const selector = '[data-guide-control="event-mode"]';
     expect(toggle.disabled).toBe(false);
-    expect(host.querySelector(selector)).toBeNull();
+    const body = host.querySelector<HTMLElement>('.panel-slide')!;
+    const mode = body.querySelector(selector);
+    const list = body.querySelector('app-smart-list');
+    expect(body.inert).toBe(true);
+    expect(mode).not.toBeNull();
+    expect(list).not.toBeNull();
     toggle.click();
     fixture.detectChanges();
     expect(fixture.componentInstance.enabled()).toBe(true);
+    expect(body.inert).toBe(false);
+    expect(body.querySelector(selector)).toBe(mode);
+    expect(body.querySelector('app-smart-list')).toBe(list);
     const menu: AppMenuComponent = fixture.debugElement.query(By.css(selector)).componentInstance;
     expect(menu.items.map(item => [item.id, item.label])).toEqual([
       ['Casual', 'event.mode.standard'], ['Tournament', 'event.mode.tournament'], ['Mingle', 'event.mode.mingle']
     ]);
     expect(host.querySelector(selector + ' button')).not.toBeNull();
+    toggle.click();
+    fixture.detectChanges();
+    expect(body.inert).toBe(true);
+    expect(host.querySelector('app-smart-list')).toBe(list);
   });
 
   it('keeps overlapping ranges and the longest end when a later stage is shorter', () => {
@@ -162,7 +174,7 @@ describe('Create Event sub-events', () => {
     expect(component['countLabel']()).toBe('0 items');
     component.mingleConfiguration = null;
     component.enabled.set(false);
-    expect(component['addMenuItems']()).toEqual([]);
+    expect(component['addMenuItems']()).toMatchObject([{ palette: 'rose' }]);
     component['onAddMenuSelect'](select('add'));
     expect(component['mingleConfigurationPopupOpen']()).toBe(false);
     component.enabled.set(true);

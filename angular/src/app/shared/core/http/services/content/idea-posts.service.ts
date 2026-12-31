@@ -12,10 +12,11 @@ import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core
 const ADMIN_IDEAS_ROUTE = '/admin/ideas';
 
 // The XHR transport needs an explicit revalidation header for the service worker.
-export function landingContentOptions(lang: string, groupId: string | null) {
+export function landingContentOptions(lang: string, groupId?: string | null) {
   return {
     headers: { 'Cache-Control': 'no-cache' },
-    params: { lang, ...(groupId ? { groupId } : {}) }
+    // Omit the selector for the app default. An empty value explicitly requests Dating.
+    params: { lang, ...(groupId === undefined ? {} : { groupId: groupId ?? '' }) }
   };
 }
 
@@ -27,7 +28,7 @@ export class HttpIdeaPostsService {
   private readonly routeDelay = inject(RouteDelayService);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
 
-  async loadPublishedPosts(lang?: string | null, groupId: string | null = null): Promise<IdeaPostDto[]> {
+  async loadPublishedPosts(lang?: string | null, groupId?: string | null): Promise<IdeaPostDto[]> {
     const requestLang = this.requestLang(lang);
     const response = await this.http
       .get<{ ideas?: Array<Partial<IdeaPostDto>> | null } | null>(`${this.apiBaseUrl}/landing/content`, landingContentOptions(requestLang, groupId))

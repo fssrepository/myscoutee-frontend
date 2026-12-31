@@ -131,6 +131,9 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   readonly ideaCount = input(0);
   readonly supportedCountries = input<readonly SupportedCountryDto[]>([]);
   readonly authUnavailable = input(false);
+  readonly consentPending = input(false);
+  protected readonly exploreDisabled = computed(() => this.consentPending() || this.networkUnavailable());
+  protected readonly loginDisabled = computed(() => this.exploreDisabled() || this.authUnavailable());
   @Input() authUnavailableLabel = 'entry.auth.unavailable';
   readonly networkUnavailable = input(false);
   @Input() networkUnavailableLabel = 'entry.auth.unavailable';
@@ -236,7 +239,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   protected readonly entryHowSmartListLoadPage: SmartListLoadPage<HowStepSlide> = (
     query: ListQuery
   ): Observable<PageResult<HowStepSlide>> => {
-    return from(this.landingContent.loadOnce(baseGroupId(this.landingMode()))).pipe(map(state => {
+    return from(this.landingContent.loadOnce(this.landingContent.requestGroupId())).pipe(map(state => {
       const slides = state.slides ?? [];
       const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || Number(this.entryHowSmartListConfig.pageSize) || slides.length));
       const page = Math.max(0, Math.trunc(Number(query.page) || 0));
@@ -262,7 +265,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   } | null = null;
   protected readonly selectedIdeaId = signal('');
   protected readonly appVersionLabel = inject(PwaService).appVersionLabel;
-  protected readonly howSmartListQuery = computed(() => ({ filters: { groupId: baseGroupId(this.landingMode()) } }));
+  protected readonly howSmartListQuery = computed(() => ({ filters: { groupId: this.landingContent.requestGroupId() } }));
   protected featuredIdeaQuery = { filters: { signature: '' } };
   private readonly articlesReadySignal = new BehaviorSubject<number>(0);
   private readonly selectedIdeaDetailRef = signal<IdeaArticleDetailDto | null>(null);
@@ -475,7 +478,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
         kind: 'action',
         layout: 'action',
         palette: 'brand',
-        disabled: this.networkUnavailable()
+        disabled: this.exploreDisabled()
       },
       {
         id: 'join',
@@ -484,7 +487,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
         kind: 'action',
         layout: 'action',
         palette: 'gold',
-        disabled: this.networkUnavailable() || this.authUnavailable()
+        disabled: this.loginDisabled()
       }
     ];
   });
@@ -502,7 +505,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   protected requestDemo(): void {
-    if (this.networkUnavailable()) {
+    if (this.exploreDisabled()) {
       return;
     }
     this.demoRequested.emit();
@@ -510,7 +513,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
 
   protected requestHeaderAuth(): void {
     markLandingDebug('login.click');
-    if (this.networkUnavailable() || this.authUnavailable()) {
+    if (this.loginDisabled()) {
       return;
     }
     if (this.isFirebaseAuthMode) {

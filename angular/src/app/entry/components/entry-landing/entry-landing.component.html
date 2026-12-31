@@ -21,9 +21,10 @@
         <button
           type="button"
           class="entry-auth-btn" data-guide-field="login"
-          [disabled]="networkUnavailable() || authUnavailable()"
+          [disabled]="loginDisabled()"
           [attr.aria-label]="'landing.login' | i18n"
           matRipple
+          [matRippleDisabled]="loginDisabled()"
           [matRippleColor]="'rgba(255, 255, 255, 0.24)'"
           (click)="requestHeaderAuth()"
           >

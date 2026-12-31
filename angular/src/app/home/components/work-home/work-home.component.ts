@@ -53,7 +53,7 @@ export class WorkHomeComponent implements OnDestroy {
     emptyLabel: 'campaign.empty', emptyDescription: 'campaign.empty.description',
     pagination: { mode: 'rating-stars', ratingBarValue: card => card?.eagerDetail.viewerRating ?? 0,
       ratingBarConfig: card => card ? { guideFields:{slider:'rating-input',action:'rating-save'},criteriaDefinition: ratingCriteriaFor(card.ratingDomain), ratingSnapshot: card.eagerDetail.viewerRatingSnapshot, subjectKey: `${card.viewerId}:${card.id}`, scale: [1,2,3,4,5,6,7,8,9,10],
-        label: 'campaign.interest', actionLabel: 'go', presentation: 'fullscreen', blinkOnSelect: false } : null,
+        label: 'campaign.interest', actionLabel: 'save', presentation: 'fullscreen', blinkOnSelect: false } : null,
       onRatingSelect: (card, score, _query, snapshot) => {
         if (!card) return;
         const eagerDetail = this.store.rate(card.viewerId, card.eagerDetail, score, snapshot);

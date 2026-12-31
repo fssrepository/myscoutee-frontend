@@ -122,9 +122,9 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     return !!name.trim() && Array.from(name).length <= 20;
   });
   private readonly formLayout = computed(() => {
-    const { userId, id, visibility, category, hideMembers, policy } = this.form();
+    const { userId, id, visibility, category, policy } = this.form();
     return {
-      userId, id, visibility, category, hideMembers,
+      userId, id, visibility, category,
       community: this.form().groupType === 'community',
       enabled: policy.enabled,
       hasPolicies: !!policy.policiesEnabled && !!policy.policies?.length,
@@ -132,7 +132,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     };
   }, {
     equal: (a, b) => a.userId === b.userId && a.id === b.id && a.visibility === b.visibility
-      && a.category === b.category && a.hideMembers === b.hideMembers && a.community === b.community && a.enabled === b.enabled
+      && a.category === b.category && a.community === b.community && a.enabled === b.enabled
       && a.hasPolicies === b.hasPolicies && a.required.length === b.required.length
       && a.required.every((field, index) => field === b.required[index])
   });
@@ -164,12 +164,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
         { id: 'category', bind: 'category', kind: 'menu', label: 'category', layout: 'half', config: { kind: 'select',
           trigger: { label: `groups.category.${layout.category}`, icon: GROUP_CATEGORY_ICON[layout.category], palette: GROUP_CATEGORY_PALETTE[layout.category], layout: 'pill' },
           items: GROUP_CATEGORIES.map(id => ({ id, value: id, label: `groups.category.${id}`, icon: GROUP_CATEGORY_ICON[id], kind: 'radio', showCheck: true, active: layout.category === id, checked: layout.category === id, palette: GROUP_CATEGORY_PALETTE[id], surface: 'tinted' })) } },
-        { id: 'members-visible', label: 'members', kind: 'menu', config: { kind: 'inline', layout: 'row', closeOnSelect: false, items: [
-          { id: 'hideMembers', label: layout.hideMembers ? 'groups.hide.members' : 'groups.show.members',
-            icon: layout.hideMembers ? 'visibility_off' : 'visibility', kind: 'toggle', layout: 'pill', showToggleIndicator: true,
-            palette: layout.hideMembers ? 'red' : 'green', surface: 'tinted', checked: !layout.hideMembers,
-            closeOnSelect: false, disabled: this.readOnly() }
-        ] } }
+        { id: 'members-visible', kind: 'group-members', bind: 'hideMembers' }
       ] }, { id: 'basics', title: '', presentation: 'media', wrapControlsOnMobile: true, palette: 'blue', controls: [
         { id: 'image', bind: 'images', kind: 'image-carousel', config: { slotCount: 1, presentation: 'compact', slotImageVariant: 'medium', uploadOwnerId: layout.userId, uploadEntityId: layout.id ?? 'group' } },
         { id: 'name', bind: 'name', kind: 'text', label: this.t('name'), required: true, maxLength: 20 },
@@ -210,7 +205,6 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
       this.policyDraft.set({ fields: this.form().policy.requiredFields.filter(key => this.optionalPolicyField(key)) });
       this.setExplanationContext('community.group.policy');
     }
-    if (event.sourceEvent.id === 'hideMembers' && !this.readOnly()) this.form.set({ ...this.form(), hideMembers: !this.form().hideMembers });
   }
   protected readonly policyPopupModel = computed<PopupModel>(() => {
     return { title: 'groups.visibility.rules', size: 'wide', height: 'full', mobilePresentation: 'fullscreen', backdropTone: 'dim',

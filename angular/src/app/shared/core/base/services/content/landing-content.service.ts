@@ -4,7 +4,7 @@ import { WorkspaceHelpCenterService } from '../help/workspace-help-center.servic
 import { TRANSPORT_ADAPTERS, HTTP_ADAPTER, LOCAL_ADAPTER, type AdapterInstance } from '../../product-adapters';
 import { WorkspaceDeploymentConfigurationService } from '../platform/workspace-deployment-configuration.service';
 import { baseGroupId, baseGroupType, type GroupType } from '../../../contracts/groups/group-type';
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 
 import type { HelpCenterStateDto, LandingContentStateDto } from '../../../contracts';
 import type { InfoCardData } from '@fssrepository/myscoutee-components';
@@ -31,30 +31,43 @@ export class LandingContentService extends BaseRouteModeService {
   private readonly helpCenter = inject(WorkspaceHelpCenterService);
   private readonly termsPolicy = inject(TermsPolicyService);
   private readonly i18n = inject(I18nService);
-  private readonly stateRef = signal<LandingContentStateDto | null>(null);
+  private readonly displayed = signal<{ requested: GroupType | null; state: LandingContentStateDto } | null>(null);
   private readonly states = new Map<string, LandingContentStateDto>();
   private readonly loads = new Map<string, Promise<LandingContentStateDto>>();
   private readonly deployment = inject(WorkspaceDeploymentConfigurationService);
   private readonly workspace = inject(GroupWorkspaceContextService);
-  readonly mode = signal<GroupType>('dating');
+  readonly requestedMode = signal<GroupType | null>(null);
+  readonly requestGroupId = computed(() => {
+    const requested = this.requestedMode();
+    return requested ? baseGroupId(requested) : undefined;
+  });
+  readonly mode = computed(() => {
+    const requested = this.requestedMode();
+    const displayed = this.displayed();
+    return displayed?.requested === requested
+      ? baseGroupType(displayed.state.groupId) ?? 'dating'
+      : this.workspace.resolveType(requested);
+  });
 
-  readonly state = this.stateRef.asReadonly();
+  readonly state = computed(() => this.displayed()?.state ?? null);
 
   async loadExplanationState(contextKey: string, language: string): Promise<HelpCenterStateDto> {
     return this.landingService().loadExplanationState(contextKey, language, baseGroupId(this.mode()));
   }
 
   async loadOnce(groupId?: string | null): Promise<LandingContentStateDto> {
-    if (this.deployment.loading()) await this.deployment.initialize();
-    groupId = baseGroupId(this.workspace.resolveType(groupId === undefined ? null : baseGroupType(groupId) ?? 'dating'));
-    const key = `${this.i18n.currentLanguage()}:${groupId ?? 'dating'}`;
+    const language = this.i18n.currentLanguage();
+    const requested = groupId === undefined ? null : baseGroupType(groupId) ?? 'dating';
+    const key = `${language}:${requested ?? 'default'}`;
     const cached = this.states.get(key);
     if (cached) return this.cloneState(cached);
     let pending = this.loads.get(key);
     if (!pending) {
-      pending = this.landingService().loadContent(groupId).then(state => {
+      const id = this.deployment.loading() ? groupId : baseGroupId(this.workspace.resolveType(requested));
+      pending = this.landingService().loadContent(id).then(state => {
         const cloned = this.cloneState(state);
         this.states.set(key, cloned);
+        this.states.set(`${language}:${baseGroupType(cloned.groupId) ?? 'dating'}`, cloned);
 
         return cloned;
       }).finally(() => this.loads.delete(key));
@@ -63,14 +76,15 @@ export class LandingContentService extends BaseRouteModeService {
     return this.cloneState(await pending);
   }
 
-  async loadDisplayState(groupId: string | null = baseGroupId(this.mode())): Promise<LandingContentDisplayState> {
+  async loadDisplayState(): Promise<LandingContentDisplayState> {
     const language = this.i18n.currentLanguage();
-    const state = await this.loadOnce(groupId);
-    if (language === this.i18n.currentLanguage() && (state.groupId ?? null) === baseGroupId(this.mode())) {
+    const requested = this.requestedMode();
+    const state = await this.loadOnce(this.requestGroupId());
+    if (language === this.i18n.currentLanguage() && requested === this.requestedMode()) {
       this.helpCenter.landingGroupId.set(state.groupId ?? null);
       this.privacyPolicy.applyState(state.privacy);
       this.termsPolicy.applyState(state.terms);
-      this.stateRef.set(state);
+      this.displayed.set({ requested, state });
       this.ideaPosts.applyPublishedPosts(state.ideas);
     }
     return this.cloneDisplayState(state);

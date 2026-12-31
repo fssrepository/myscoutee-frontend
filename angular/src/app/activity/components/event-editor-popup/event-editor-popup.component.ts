@@ -1,6 +1,8 @@
+import { PanelScrollDirective } from '../../../shared/ui/panel-scroll.directive';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { SLOTS_INPUT_LABELS } from '../../../shared/ui/components/core/form/flow/slots-input-labels';
 import {
+  scheduleAfterPaint,
   normalizeScheduleFrequency,
   SlotsInputComponent,
   type SlotsInputConfig,
@@ -143,6 +145,7 @@ interface SlotOverrideEditorState {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelScrollDirective,
     CommonModule,
     FormsModule,
     MatButtonModule,
@@ -200,12 +203,28 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   private unregisterEventEditorExplanationContext: (() => void) | null = null;
   private eventDetailLoadSequence = 0;
   private previewedSubEventDefinitionsEventId: string | null = null;
+  private readonly preparingBody = signal(true);
+  protected readonly bodyPainted = signal(false);
   protected readonly isLoadingEventData = signal(false);
   protected readonly eventVisibilityReady = signal(false);
   protected readonly eventPublicationReady = signal(false);
   protected readonly minimumMinglePlannedRounds = signal(1);
 
   constructor() {
+    effect(onCleanup => {
+      this.preparingBody.set(true);
+      if (this.eventEditorStore.isOpen()) {
+        onCleanup(scheduleAfterPaint(() => this.preparingBody.set(false)));
+      }
+    });
+
+    effect(onCleanup => {
+      this.bodyPainted.set(false);
+      if (this.eventEditorStore.isOpen() && !this.eventEditorBodyLoading()) {
+        onCleanup(scheduleAfterPaint(() => this.bodyPainted.set(true)));
+      }
+    });
+
     effect(() => {
       const request = this.memberMenuStore.activitiesNavigationRequest();
       if (!request || (request.type !== 'eventEditorCreate' && request.type !== 'eventEditor')) {
@@ -513,7 +532,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   protected readonly showCheckoutPaymentPanel = computed<boolean>(() => this.checkoutPaymentPhase() && this.eventEditorStore.presentation().hidePaymentPanel !== true);
 
   protected readonly eventEditorBodyLoading = computed<boolean>(() => {
-    return this.isLoadingEventData()
+    return this.preparingBody() || this.isLoadingEventData()
       || this.resolvePresentationValue(this.eventEditorStore.presentation().loading, false) === true;
   });
 

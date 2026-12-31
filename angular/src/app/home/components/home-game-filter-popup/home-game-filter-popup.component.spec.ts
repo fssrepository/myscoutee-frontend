@@ -5,7 +5,8 @@ import { HomeGameFilterPopupComponent } from './home-game-filter-popup.component
 import { createInitialGameFilter, GameFilterMenuKind } from '../../shared/home-game-filter.shared';
 import { APP_STATIC_DATA } from '../../../shared/core/common/app-static-data';
 import { ProfileFormFlowConverter } from '../../../shared/ui/converters/profile/profile-form-flow.converter';
-import type { FormFlowMenuControlConfig } from '@fssrepository/myscoutee-components';
+import { FORM_FLOW_CONTROLS, type FormFlowMenuControlConfig } from '@fssrepository/myscoutee-components';
+import { GameTypeInputComponent } from '../game-type-input/game-type-input.component';
 
 class Filter extends HomeGameFilterPopupComponent {
   model(kind: GameFilterMenuKind | 'campaignKind' | 'campaignCategory') { return this.menus[kind].model; }
@@ -117,6 +118,12 @@ describe('profile filter catalogs with an empty result set', () => {
 });
 
 describe('Home filter interaction', () => {
+  it('provides Game Type with the popup even without the application control registry', async () => {
+    const fixture = TestBed.createComponent(HomeGameFilterPopupComponent);
+    const controls = fixture.debugElement.injector.get(FORM_FLOW_CONTROLS);
+    expect(await controls.renderers['game-type'].load()).toBe(GameTypeInputComponent);
+  });
+
   it('moves the opposite thumb when a range crosses and keeps the selected game type', () => {
     const component = popup();
     const gameType = { pair: true, friends: true, people: [] };

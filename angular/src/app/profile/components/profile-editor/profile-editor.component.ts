@@ -2,6 +2,7 @@ import { ProfileEditorBodyComponent } from '@fssrepository/myscoutee-base/app/pr
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import {
+  scheduleAfterPaint,
   UiDateUtils,
   ImageCarouselComponent,
   PopupComponent,
@@ -161,7 +162,7 @@ export class ProfileEditorComponent implements OnDestroy {
   protected experienceFilter: ProfileContracts.ExperienceFilter = 'All';
 
   constructor() {
-    effect(() => {
+    effect(onCleanup => {
       const isOpen = this.profileStore.profileEditorOpen();
       this.setExplanationContext(isOpen);
       const activeProfileExt = this.userProfileStore.activeUserProfileExt();
@@ -187,8 +188,10 @@ export class ProfileEditorComponent implements OnDestroy {
         return;
       }
 
-      this.lastLoadedUserId = activeUserId;
-      untracked(() => this.loadProfileEditorState(activeUserId, activeProfileExt));
+      onCleanup(scheduleAfterPaint(() => {
+        this.lastLoadedUserId = activeUserId;
+        this.loadProfileEditorState(activeUserId, activeProfileExt);
+      }));
     });
   }
 

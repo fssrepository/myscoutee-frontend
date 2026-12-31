@@ -5,8 +5,6 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: .4rem;
-  background: #fff0f0;
-  box-shadow: 0 0 0 1.5rem #fff0f0;
 }
 
 h3 {
@@ -26,9 +24,7 @@ h3 {
   --app-menu-row-width: 100%;
   --app-menu-row-wrap: wrap;
   --app-menu-row-justify: flex-start;
-  border-color: #81cfdf;
-  background: linear-gradient(180deg, #e1f7fb, #f9feff);
-  padding: .56rem;
+  padding: var(--friends-padding, .56rem);
   font-size: .8125rem;
   color: #355a80;
 }

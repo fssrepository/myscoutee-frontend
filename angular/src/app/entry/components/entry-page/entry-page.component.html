@@ -12,6 +12,7 @@
   [ideaCount]="landingIdeaCount"
   [supportedCountries]="landingSupportedCountries"
   [authUnavailable]="entryAuthUnavailable"
+  [consentPending]="!!(entryConsentPrompt || setupConsentPrompt)"
   [authUnavailableLabel]="entryAuthUnavailableLabel"
   [networkUnavailable]="entryFrontendUnavailable"
   [networkUnavailableLabel]="entryNetworkUnavailableLabel"
@@ -26,13 +27,6 @@
   <ng-container #privacyDocumentHost></ng-container>
 }
 <ng-container #termsDocumentHost></ng-container>
-
-@if (!documentViewerComponent() && (showEntryConsentPopup || showEntryTermsPopup)) {
-  <app-popup [model]="{ title: showEntryConsentPopup ? 'privacy.document.title' : 'terms.document.title', size: 'wide', height: 'full', headerLayout: 'document', closeOnBackdrop: showEntryConsentPopup ? entryConsentViewOnly : true }"
-    (closeRequested)="showEntryConsentPopup ? closeEntryConsentPopup() : closeEntryTermsPopup()">
-    <app-indicator kind="load-ring" state="loading"></app-indicator>
-  </app-popup>
-}
 
 <ng-container #firebaseAuthPopupHost></ng-container>
 <ng-container #onboardingPopupHost></ng-container>

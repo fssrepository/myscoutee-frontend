@@ -1,0 +1,18 @@
+@use '@fssrepository/myscoutee-components/styles/contextual-colors' as colors;
+@use '../../people-filter';
+
+.followed {
+  border-color: colors.$danger-border;
+  background: colors.$danger-background;
+  color: colors.$danger-foreground;
+
+  &:has(input:checked) {
+    border-color: colors.$green-border;
+    background: colors.$green-background;
+    color: colors.$green-foreground;
+  }
+
+  .followed__switch, mat-icon { color: inherit; }
+  input { background: colors.$danger-foreground; }
+  input:checked { background: colors.$green-icon; }
+}

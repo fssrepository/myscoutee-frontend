@@ -19,6 +19,7 @@
       }
       <app-menu
         class="user-selector-menu"
+        [class.user-selector-menu--covered]="isMenuOpen()"
         [style.--app-indicator-progress-start]="initialAvatarLoadTiming().start"
         kind="inline"
         layout="row"
@@ -31,11 +32,8 @@
 
 @if (avatarVisible() && (notificationAttentionVisible() || explanationGuide.launcherVisible() || appSetupStore.launcherVisible())) {
   <div
-    class="floating-launcher-rail"
+    appLauncherMotion class="floating-launcher-rail"
     [style.z-index]="floatingLauncherZIndex()"
-    [class.is-chat-open]="activitiesStore.eventChatOpen() || activitiesStore.stackedEventChatOpen()"
-    [class.is-checkout-open]="eventEditorStore.isOpen() && eventEditorStore.presentation().mode === 'checkout-review'"
-    [class.is-popup-open]="popupPresenceStore.visible()"
   >
     <div class="floating-launcher-slot floating-launcher-slot--guide">
       @if (explanationGuide.launcherVisible() || appSetupStore.launcherVisible()) {
@@ -57,12 +55,11 @@
 
 @if (menuUser()) {
   @if (menuUiState(); as ui) {
-    @if (ui.open) {
-      <div class="user-menu-backdrop" [class.open]="ui.open" (click)="onCloseMenu()"></div>
-    }
+    <div class="user-menu-backdrop" [class.open]="ui.open" (click)="onCloseMenu()"></div>
     <aside
       class="user-menu-panel"
       [class.is-lite]="datingLite()"
+      [class.is-covered]="popupPresenceStore.visible() || profileStore.profileEditorOpen()"
       [attr.data-guide-surface]="ui.open ? navigationGuideContext() : null"
       [class.open]="ui.open"
     >

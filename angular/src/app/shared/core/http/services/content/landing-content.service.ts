@@ -26,8 +26,9 @@ export class HttpLandingContentService {
     return this.helpCenter.normalizeExternalState(response, 'explanation');
   }
 
-  async loadContent(groupId: string | null = null): Promise<LandingContentStateDto> {
+  async loadContent(groupId?: string | null): Promise<LandingContentStateDto> {
     type LandingContentResponse = {
+      groupId?: string | null;
       slides?: LandingContentStateDto['slides'];
       privacy?: Partial<HelpCenterStateDto> | null;
       terms?: Partial<HelpCenterStateDto> | null;
@@ -42,7 +43,7 @@ export class HttpLandingContentService {
       .toPromise();
     const ideas = this.ideaPosts.normalizePosts(Array.isArray(response?.ideas) ? response.ideas : []);
     return {
-      groupId,
+      groupId: response?.groupId === undefined ? groupId ?? null : response.groupId,
       slides: (response?.slides ?? []).map(slide => ({ ...slide })),
       privacy: this.helpCenter.normalizeExternalState(response?.privacy, 'privacy'),
       terms: this.helpCenter.normalizeExternalState(response?.terms, 'terms'),

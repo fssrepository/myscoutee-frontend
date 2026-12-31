@@ -5,6 +5,13 @@
 }
 
 .game-filter-body {
+  --people-filter-border: #81cfdf;
+  --people-filter-end: #f9feff;
+  --people-filter-background: linear-gradient(180deg, #e1f7fb, var(--people-filter-end) 1.8rem);
+  --friends-padding: .56rem;
+  // Grouped Form Flow padding plus the frame border.
+  --friends-inset: 13px;
+  @include ui.mobile { --friends-inset: 9px; }
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
@@ -35,8 +42,6 @@
 }
 
 .game-type-flow {
-  border: 1px solid #e9a1a5;
-  border-radius: 14px;
   overflow: clip;
   align-self: start;
 }
@@ -203,7 +208,8 @@
 }
 
 .game-filter-layout-columns {
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1fr);
+  --filter-columns: minmax(0, 1.05fr) repeat(2, minmax(0, 1fr));
+  grid-template-columns: var(--filter-columns);
   align-items: stretch;
 }
 
@@ -211,13 +217,22 @@
   align-content: stretch;
 }
 
-.game-filter-layout-col-lifestyle > .game-filter-group-lifestyle,
-.game-filter-layout-col-relationships > .game-filter-group-relationships,
-.game-filter-layout-col-basics > .game-filter-group-beliefs {
+@media (width > 760px) {
+  .game-filter-layout-columns:has(> .game-type-flow) {
+    grid-template-rows: auto 1fr;
+    .game-filter-layout-col-basics { grid-area: 2 / 1; }
+    .game-filter-layout-col-lifestyle { grid-area: 1 / 2 / -1 / 3; }
+    .game-filter-layout-col-relationships { grid-area: 1 / 3 / -1 / 4; }
+  }
+}
+
+.game-filter-layout-col-lifestyle .game-filter-group-lifestyle,
+.game-filter-layout-col-relationships .game-filter-group-relationships,
+.game-filter-layout-col-basics .game-filter-group-beliefs {
   height: 100%;
 }
 
-.game-filter-layout-col-relationships > .game-filter-group-relationships {
+.game-filter-layout-col-relationships .game-filter-group-relationships {
   display: flex;
   flex-direction: column;
 }
@@ -246,13 +261,13 @@
     align-content: start;
   }
 
-  .game-filter-layout-col-lifestyle > .game-filter-group-lifestyle,
-  .game-filter-layout-col-relationships > .game-filter-group-relationships,
-  .game-filter-layout-col-basics > .game-filter-group-beliefs {
+  .game-filter-layout-col-lifestyle .game-filter-group-lifestyle,
+  .game-filter-layout-col-relationships .game-filter-group-relationships,
+  .game-filter-layout-col-basics .game-filter-group-beliefs {
     height: auto;
   }
 
-  .game-filter-layout-col-relationships > .game-filter-group-relationships {
+  .game-filter-layout-col-relationships .game-filter-group-relationships {
     display: grid;
     flex-direction: initial;
   }

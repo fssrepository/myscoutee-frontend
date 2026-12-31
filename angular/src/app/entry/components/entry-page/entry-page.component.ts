@@ -1,5 +1,4 @@
 import { EntryConsentComponent } from '@fssrepository/myscoutee-base/app/entry/components/entry-consent.component';
-import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import { MOBILE_VIEWPORT_QUERY } from '@fssrepository/myscoutee-components/foundation';
 import { GUIDE_CONTEXT } from '@fssrepository/myscoutee-components';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
@@ -275,7 +274,10 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       const host = this.privacyDocumentHost();
       const component = this.documentViewerComponent();
       if (!host) return;
-      if (!component) { void this.ensureDocumentViewerLoaded(); return; }
+      if (!component) {
+        void this.ensureDocumentViewerLoaded();
+        return;
+      }
       const ref = untracked(() => host.createComponent(component, { bindings: [
         inputBinding('config', () => this.entryPrivacyDocumentConfig()),
         outputBinding<DocumentViewerActionEvent>('action', event => this.onEntryPrivacyDocumentAction(event))
@@ -293,12 +295,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       }));
       onCleanup(() => ref.destroy());
     });
-    this.landingContent.mode.set(this.routeMode());
-    effect(() => {
-      const current = this.landingContent.mode();
-      const resolved = this.routeMode();
-      if (current !== resolved) this.changeLandingMode(resolved);
-    });
+    this.landingContent.requestedMode.set(this.routeMode());
     this.initializeEntryFlow();
     effect(() => {
       if (!this.appSetupStore.privacyRequested()) return;
@@ -308,7 +305,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     });
   }
 
-  private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly affiliateReferral = inject(AffiliateReferralService);
 
   private async loadUsersService(): Promise<WorkspaceUsersService> {
@@ -317,9 +313,9 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     return this.usersService ??= this.injector.get(WorkspaceUsersService);
   }
 
-  private routeMode(): GroupType {
+  private routeMode(): GroupType | null {
     const { paramMap, queryParamMap } = this.route.snapshot;
-    return this.workspace.resolveType(landingMode(this.router, paramMap.get('mode'), queryParamMap));
+    return landingMode(this.router, paramMap.get('mode'), queryParamMap);
   }
 
   ngOnInit(): void {
@@ -492,7 +488,14 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     return this.documentViewerLoad ??= this.popupAdapters.load(POPUP_ADAPTER.DOCUMENT_VIEWER)
       .then(module => {
         if (!this.destroyRef.destroyed) this.documentViewerComponent.set(module.DocumentViewerComponent);
-      }).catch(error => this.popupErrors.handleError(error))
+      }).catch(error => {
+        if (!this.destroyRef.destroyed && (this.showEntryConsentPopup || this.showEntryTermsPopup)) {
+          this.showEntryConsentPopup = false;
+          this.showEntryTermsPopup = false;
+          this.changeDetectorRef.markForCheck();
+        }
+        this.popupErrors.handleError(error);
+      })
       .finally(() => { this.documentViewerLoad = null; });
   }
 
@@ -1434,9 +1437,9 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
   }
 
-  protected changeLandingMode(mode: GroupType, languageChanged = false): void {
-    if (!languageChanged && mode === this.landingContent.mode()) return;
-    this.landingContent.mode.set(mode);
+  protected changeLandingMode(mode: GroupType | null, languageChanged = false): void {
+    if (!languageChanged && mode === this.landingContent.requestedMode()) return;
+    this.landingContent.requestedMode.set(mode);
     this.landingContentRequestToken++;
     this.entryContentLoadPromise = null;
     this.landingIdeaCards = [];
@@ -1449,13 +1452,12 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       return this.entryContentLoadPromise;
     }
     const requestToken = ++this.landingContentRequestToken;
-    const groupId = baseGroupId(this.landingContent.mode());
     this.landingContentError = '';
     this.startEntryPrivacyLoadingWindow();
     this.landingArticlesLoading = true;
     this.entryContentLoadPromise = (async () => {
       try {
-        const displayState = await this.landingContent.loadDisplayState(groupId);
+        const displayState = await this.landingContent.loadDisplayState();
         this.ngZone.run(() => {
           if (requestToken !== this.landingContentRequestToken) {
             return;

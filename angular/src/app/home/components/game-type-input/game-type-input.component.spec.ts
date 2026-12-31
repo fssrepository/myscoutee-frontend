@@ -2,7 +2,6 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import type { ActivityMemberDTO } from '../../../shared/core/contracts/common/activity.interface';
-import { MYSCOUTEE_FORM_FLOW_CONTROLS } from '../../../shared/ui/components/core/form/flow/form-flow-controls';
 import { ActivityInvitePopupStore, type ActivityInvitePopupState } from '../../../shared/ui/context/stores/activity/activity-invite-popup.store';
 import { WorkspaceProfileStore } from '../../../shared/ui/context/stores/profile/workspace-profile.store';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
@@ -31,8 +30,7 @@ function setup() {
   return { control, picker, changed, touched, request, activeUserId, fixture };
 }
 
-it('registers the actual control and opens the paged Met picker only on Choose', async () => {
-  expect(await MYSCOUTEE_FORM_FLOW_CONTROLS.renderers['game-type'].load()).toBe(GameTypeInputComponent);
+it('opens the paged Met picker only on Choose', async () => {
   const { control, picker, changed, touched, request } = setup();
   expect(picker.ensureAssetMemberPickerPopupLoaded).not.toHaveBeenCalled();
   expect(control['chooseItems']()[0].disabled).toBe(false);

@@ -1,0 +1,347 @@
+@use '@fssrepository/myscoutee-components/styles' as ui;
+
+$game-background: #fff0f0;
+$game-border: #e9a1a5;
+
+.ui-popup--auto-height:has(> .ui-popup__panel > .ui-popup__body > .panel-motion) {
+  // Keep the header stationary and open downwards.
+  align-items: flex-start;
+  padding-block-start: clamp(.6rem, 50dvh - 11rem, 30dvh);
+  @include ui.mobile { padding-inline: round(nearest, .6rem, 1px); }
+  > .ui-popup__panel { max-height: 100% !important; }
+  > .ui-popup__backdrop--dim { backdrop-filter: none; }
+}
+
+.ui-popup__body:has(> .panel-motion) {
+  padding-inline: round(nearest, .4rem, 1px);
+}
+
+// Keep the contents at their natural size and slide them under the header.
+// Slots already provides its own single-child wrapper and Angular hooks.
+.panel-slide,
+.panel-slide__body {
+  display: grid;
+  gap: inherit;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+// The header and preceding fields sit above the full-size sheet.
+.panel-slide--retained {
+  grid-template-rows: minmax(0, 1fr);
+
+  // Only transform the closed sheet. At rest fixed menus need the viewport.
+  > .panel-slide__body {
+    align-self: start;
+    min-height: max-content;
+  }
+
+  &[inert] {
+    grid-template-rows: minmax(0, 0fr);
+    > .panel-slide__body { transform: translateY(-100%); }
+  }
+}
+
+// The header, movable sheet and following fields occupy three grid rows.
+.panel-stack:has(.panel-slide--retained) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto;
+  > .panel-stack__lead { display: contents; }
+  > .panel-stack__rest {
+    display: grid;
+    grid-area: 2 / 1 / 4 / 2;
+    grid-template-rows: subgrid;
+    pointer-events: none;
+    > * {
+      grid-row: 2;
+      pointer-events: auto;
+      padding-top: var(--form-row-gap);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [appPanelScroll] { --panel-slide-duration: 150ms; }
+  [appPanelScroll].panel-returning { --panel-slide-duration: 240ms; }
+  $duration: var(--panel-slide-duration, 150ms);
+  $slide: $duration ease-out;
+  .panel-slide--retained {
+    // Reserve the full sheet before opening and release it only after closing.
+    &[inert] { transition: grid-template-rows 0s $duration; }
+    > .panel-slide__body { transition: transform $slide; }
+  }
+
+  // The outer grid spans the sheet and the following fields. Cancelling the
+  // fields' own height leaves exactly the sheet's travel, without measuring it.
+  // A sticky summary is already a full-size sheet. Share its row with the
+  // following fields only during the slide so sticky positioning stays native.
+  .panel-stack:has(> .panel-stack__summary:is(.ui-panel-open, .ui-panel-close)) {
+    grid-template-rows: auto auto;
+    > .panel-stack__summary {
+      grid-area: 1 / 1;
+      animation: stack-enter $slide both;
+      &.ui-panel-close { animation-name: stack-up; }
+    }
+    > .panel-stack__rest {
+      display: grid;
+      grid-template-rows: subgrid;
+      grid-area: 1 / 1 / -1 / 2;
+      > * { grid-row: 2; }
+    }
+  }
+  .panel-stack:has(> .panel-stack__summary.ui-panel-close) > .panel-stack__rest,
+  .panel-stack:has(.panel-slide--retained[inert]) > .panel-stack__rest {
+    animation: stack-up $slide;
+    > * { animation: stack-down $slide; }
+  }
+  .panel-stack:has(> .panel-stack__summary.ui-panel-open) > .panel-stack__rest,
+  .panel-stack:has(.panel-slide--retained:not([inert])) > .panel-stack__rest {
+    animation: stack-enter $slide;
+    > * { animation: stack-return $slide; }
+  }
+  // At the scroll limit the browser keeps the last row in place when the
+  // sticky summary disappears. Only the summary itself should move there.
+  @container scroll-state(scrollable: top) and (not scroll-state(scrollable: bottom)) {
+    .panel-stack:has(> .panel-stack__summary.ui-panel-close) > .panel-stack__rest {
+      &, > * { animation: none; }
+    }
+  }
+  @keyframes stack-up { to { transform: translateY(-100%); } }
+  @keyframes stack-down { to { transform: translateY(100%); } }
+  @keyframes stack-enter { from { transform: translateY(-100%); } }
+  @keyframes stack-return { from { transform: translateY(100%); } }
+
+  [appPanelScroll] { overflow-anchor: none; }
+
+  // Angular keeps the viewport mounted for the whole slide. Its sole child
+  // is the full-size sheet, including the actions at the bottom.
+  :is(.panel-slide, .event-slots-panel-body):is(.ui-panel-open, .ui-panel-close) {
+    animation: panel-window $slide both;
+    > :only-child { animation: stack-enter $slide both; }
+    &.ui-panel-close > :only-child { animation-name: stack-up; }
+  }
+  @keyframes panel-window {
+    from, to { overflow: hidden; pointer-events: none; }
+  }
+
+  // The disabled hint replaces the sheet. It must not add another row
+  // while Angular is still keeping the closing sheet in the DOM.
+  .panel-slide.ui-panel-close ~ :is(.pricing-editor__hint, .pricing-slot-panel__empty) {
+    display: none;
+  }
+
+  // Share the sheet row through the form wrappers. Keep the bottom padding
+  // in its own row so it never contributes to the moving distance.
+  // Only the owning sheet can move its siblings, never a nested popup.
+  $window: ':is(.panel-flow__sheet, .event-slots-panel-body)';
+  // The offset's first row is the space between the sheet and the next
+  // section. Carry the bottom borders in that row, on the same moving layer.
+  @mixin bottom-edge($border, $background) {
+    content: '';
+    grid-area: 1 / 1;
+    background: $background;
+    border: 1px solid $border;
+    border-top: 0;
+    border-radius: 0 0 14px 14px;
+  }
+
+  @mixin following-fields($tail) {
+    #{$tail}, #{$tail} > .panel-flow__offset {
+      display: grid;
+      grid-template-rows: subgrid;
+      row-gap: 0;
+      grid-area: -4 / 1 / -1 / 2;
+      pointer-events: none;
+      animation: stack-enter $slide both;
+    }
+    #{$tail} > .panel-flow__offset {
+      grid-row: 2 / -1;
+      animation-name: stack-return;
+      > .panel-flow__fields {
+        grid-row: 2;
+        display: grid;
+        gap: var(--flow-gap);
+        padding-top: var(--flow-gap);
+        grid-template-columns: minmax(0, 1fr);
+        pointer-events: auto;
+      }
+    }
+    &:has(> .followed, > .game-type-flow) #{$tail} > .panel-flow__offset {
+      background: white;
+      &::after {
+        @include bottom-edge(var(--people-filter-border, #9eddee), var(--people-filter-end, #fcfeff));
+      }
+    }
+    &.panel-flow--game #{$tail} > .panel-flow__offset {
+      &::before { @include bottom-edge($game-border, $game-background); }
+      &::after {
+        align-self: start;
+        height: var(--friends-padding);
+        box-sizing: content-box;
+        margin-inline: var(--friends-inset);
+      }
+    }
+    &:has(> .panel-flow__lead #{$window}.ui-panel-close) #{$tail} {
+      animation-name: stack-up;
+      > .panel-flow__offset { animation-name: stack-down; }
+    }
+  }
+
+  .panel-flow:has(> .panel-flow__lead #{$window}:is(.ui-panel-open, .ui-panel-close)) {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(var(--head-rows, 1), auto) auto auto auto;
+    row-gap: 0;
+    align-content: start;
+
+    > .panel-flow__lead,
+    > .panel-flow__lead :has(#{$window}) {
+      display: grid;
+      grid-template-rows: subgrid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-area: 1 / 1 / -1 / 2;
+      row-gap: 0;
+      align-self: stretch;
+      min-height: 0;
+    }
+    > .panel-flow__lead { grid-row-end: -2; }
+    > .panel-flow__lead :is(.followed, app-slots-input) { grid-row: -4 / -1; }
+    > .panel-flow__lead #{$window} {
+      grid-row: -3 / -2;
+      gap: var(--panel-gap, .62rem);
+      > :only-child { padding-top: var(--panel-gap, .62rem); }
+    }
+
+    &:not(.panel-flow--game) { @include following-fields('> .panel-flow__tail'); }
+    &.panel-flow--schedule {
+      --head-rows: 2;
+      > .panel-flow__lead > app-slots-input { padding-top: var(--schedule-gap); }
+    }
+    &.panel-flow--game {
+      --head-rows: 3;
+      @include ui.mobile { @include following-fields('> .panel-flow__tail'); }
+      @media (width > 760px) {
+        // Only the first column follows Friends on a wide screen.
+        grid-template-columns: var(--filter-columns);
+        @include following-fields('.game-filter-layout-col-basics');
+      }
+      > .panel-flow__lead app-game-type-input > :not(:first-child) { margin-top: .4rem; }
+    }
+
+    // Let an auto-height frame follow the viewport. The full-size child
+    // keeps sliding, and the fields below already move with the grid row.
+    .ui-popup--auto-height > .ui-popup__panel > .ui-popup__body > .panel-motion > & {
+      > .panel-flow__lead .panel-flow__sheet:is(.ui-panel-open, .ui-panel-close) {
+        grid-template-rows: minmax(0, 1fr);
+        animation-name: panel-window, panel-expand;
+        &.ui-panel-close { animation-name: panel-window, panel-collapse; }
+        > :only-child { align-self: start; min-height: max-content; }
+      }
+      > .panel-flow__tail, > .panel-flow__tail > .panel-flow__offset { animation: none; }
+    }
+  }
+  @keyframes panel-expand { from { grid-template-rows: minmax(0, 0fr); } }
+  @keyframes panel-collapse { to { grid-template-rows: minmax(0, 0fr); } }
+}
+
+.explore-filters > .panel-flow,
+.panel-flow__tail, .panel-flow__offset, .panel-flow__fields { display: contents; }
+.experience-form-grid.panel-flow { --flow-gap: var(--form-row-gap); }
+.panel-flow--game { --flow-gap: .72rem; }
+.panel-flow--pricing {
+  container-type: inline-size;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--form-row-gap);
+
+  .event-pricing-field { container-type: normal; }
+}
+
+// The add action shares the title row even before slots are enabled.
+.event-scheduling-stack .event-slots-panel-head:has(.event-slots-panel-actions) {
+  grid-template-rows: auto minmax(32px, auto);
+  row-gap: .3rem;
+}
+.explore-filters > .panel-flow { --flow-gap: 1rem; }
+
+.game-type-flow > .form-flow.form-flow--grouped { background: transparent; }
+.game-type-flow {
+  background: $game-background;
+  border: 1px solid $game-border;
+  border-radius: 14px;
+}
+
+@mixin editor-surface($border, $from, $to) {
+  --editor-surface-start: #{$from};
+  border: 1px solid $border;
+  border-radius: 14px;
+  background: linear-gradient(180deg, $from 0%, $to 100%);
+}
+
+.panel-motion .experience-form-panel {
+  &.event-visibility-public {
+    @include editor-surface(rgba(54, 129, 72, .24), #f4faf2, #edf7eb);
+  }
+  &.event-visibility-friends {
+    @include editor-surface(rgba(46, 111, 178, .24), #f3f8ff, #ecf4ff);
+  }
+  &.event-visibility-invitation {
+    @include editor-surface(rgba(176, 86, 66, .24), #fff5f2, #ffefea);
+  }
+}
+
+.event-scheduling-stack {
+  border-radius: 20px;
+  border: 1px solid rgba(120, 148, 183, 0.24);
+  background:
+    linear-gradient(180deg, #eef5ff 0%, #e5eefb 100%),
+    radial-gradient(circle at top right, rgba(123, 172, 222, 0.12), transparent 42%),
+    radial-gradient(circle at bottom left, rgba(113, 184, 167, 0.12), transparent 46%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    0 8px 20px rgba(29, 53, 86, 0.08);
+}
+
+@mixin disabled-panel {
+  border-color: rgba(128, 147, 175, 0.22);
+  background:
+    linear-gradient(180deg, rgba(247, 250, 254, 0.97) 0%, rgba(237, 243, 249, 0.94) 100%),
+    radial-gradient(circle at top right, rgba(146, 165, 194, 0.1), transparent 36%);
+}
+
+@mixin pricing-frame {
+  border-radius: 16px;
+  border: 1px solid rgba(109, 149, 143, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 18px 42px rgba(32, 57, 92, 0.08);
+}
+
+.pricing-editor.pricing-editor--summary-popup.pricing-editor--enabled {
+  @include pricing-frame;
+  background:
+    linear-gradient(180deg, rgba(241, 250, 247, 0.97) 0%, rgba(231, 243, 239, 0.94) 100%),
+    radial-gradient(circle at top right, rgba(117, 194, 169, 0.18), transparent 34%),
+    radial-gradient(circle at bottom left, rgba(125, 170, 221, 0.14), transparent 42%);
+}
+
+.pricing-editor.pricing-editor--summary-popup:not(.pricing-editor--enabled) {
+  @include pricing-frame;
+  @include disabled-panel;
+}
+
+@mixin policy-frame {
+  border: 1px solid rgba(121, 115, 150, 0.22);
+  border-radius: 18px;
+  box-shadow: 0 4px 12px rgba(47, 40, 93, 0.08);
+}
+
+.event-policies-panel.is-on {
+  @include policy-frame;
+  background: linear-gradient(180deg, #f7f4ff 0%, #f1edff 100%);
+}
+
+.event-policies-panel.is-off {
+  @include policy-frame;
+  @include disabled-panel;
+}

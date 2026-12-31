@@ -22,66 +22,70 @@
       <span>{{ 'pricing.slot.defaults.description' | i18n }}</span>
     </div>
   } @else {
-    <div class="pricing-slot-panel__cards" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
-      @for (row of rows; track row.override.id) {
-        @let override = row.override;
-        <article class="pricing-slot-panel__card">
-          <div class="pricing-slot-panel__card-head">
-            <span class="pricing-slot-panel__card-title">{{ override.label || ('Slot ' + ($index + 1)) }}</span>
-            <button
-              type="button"
-              class="pricing-slot-panel__remove"
-              [disabled]="readOnly"
-              (click)="removeOverride($index)"
-              [attr.aria-label]="'pricing.slot.override.remove.aria' | i18n"
-              >
-              <mat-icon>close</mat-icon>
-            </button>
-          </div>
-          <div class="pricing-slot-panel__card-grid">
-            <div class="pricing-slot-panel__field">
-              <span>{{ 'pricing.slot.label' | i18n }}</span>
-              <app-menu-trigger
-                [menuId]="row.id"
-                [attr.title]="'pricing.slot.label' | i18n"
-                [trigger]="row.trigger"
-                [context]="row.context"
-              ></app-menu-trigger>
-            </div>
-            <label class="pricing-slot-panel__field">
-              <span>{{ 'pricing.slot.price.label' | i18n }}</span>
-              <div class="pricing-slot-panel__money-field">
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  [ngModel]="override.price ?? ''"
-                  (ngModelChange)="onPriceChange($index, $event)"
+    <div class="panel-slide" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
+      <div class="panel-slide__body">
+        <div class="pricing-slot-panel__cards">
+          @for (row of rows; track row.override.id) {
+            @let override = row.override;
+            <article class="pricing-slot-panel__card">
+              <div class="pricing-slot-panel__card-head">
+                <span class="pricing-slot-panel__card-title">{{ override.label || ('Slot ' + ($index + 1)) }}</span>
+                <button
+                  type="button"
+                  class="pricing-slot-panel__remove"
                   [disabled]="readOnly"
-                  placeholder="0"
-                  />
-                <span class="pricing-slot-panel__money-code">{{ currency }}</span>
+                  (click)="removeOverride($index)"
+                  [attr.aria-label]="'pricing.slot.override.remove.aria' | i18n"
+                  >
+                  <mat-icon>close</mat-icon>
+                </button>
               </div>
-            </label>
-          </div>
-          <p class="pricing-slot-panel__meta">{{ row.window }}</p>
-        </article>
-      }
-      @if (rows.length === 0) {
-        <div class="pricing-slot-panel__empty">
-          <mat-icon>event_available</mat-icon>
-          <span>{{ 'pricing.slot.override.empty.description' | i18n }}</span>
+              <div class="pricing-slot-panel__card-grid">
+                <div class="pricing-slot-panel__field">
+                  <span>{{ 'pricing.slot.label' | i18n }}</span>
+                  <app-menu-trigger
+                    [menuId]="row.id"
+                    [attr.title]="'pricing.slot.label' | i18n"
+                    [trigger]="row.trigger"
+                    [context]="row.context"
+                  ></app-menu-trigger>
+                </div>
+                <label class="pricing-slot-panel__field">
+                  <span>{{ 'pricing.slot.price.label' | i18n }}</span>
+                  <div class="pricing-slot-panel__money-field">
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      [ngModel]="override.price ?? ''"
+                      (ngModelChange)="onPriceChange($index, $event)"
+                      [disabled]="readOnly"
+                      placeholder="0"
+                      />
+                    <span class="pricing-slot-panel__money-code">{{ currency }}</span>
+                  </div>
+                </label>
+              </div>
+              <p class="pricing-slot-panel__meta">{{ row.window }}</p>
+            </article>
+          }
+          @if (rows.length === 0) {
+            <div class="pricing-slot-panel__empty">
+              <mat-icon>event_available</mat-icon>
+              <span>{{ 'pricing.slot.override.empty.description' | i18n }}</span>
+            </div>
+          }
         </div>
-      }
+        <button
+          type="button"
+          class="pricing-slot-panel__add"
+          [disabled]="readOnly || !remaining.length"
+          (click)="addOverride()"
+          >
+          <mat-icon>add</mat-icon>
+          <span>{{ remaining.length ? ('pricing.slot.override.add' | i18n) : ('pricing.slot.override.complete' | i18n) }}</span>
+        </button>
+      </div>
     </div>
-    <button
-      type="button"
-      class="pricing-slot-panel__add"
-      [disabled]="readOnly || !remaining.length"
-      (click)="addOverride()"
-      >
-      <mat-icon>add</mat-icon>
-      <span>{{ remaining.length ? ('pricing.slot.override.add' | i18n) : ('pricing.slot.override.complete' | i18n) }}</span>
-    </button>
   }
 </section>

@@ -103,7 +103,7 @@ function setup() {
   };
   const group = {
     active: signal<{ groupId: string } | null>(null), switching: signal(false), isWork: signal(false),
-    isCommunity: signal(false), interfaceModeSwitchEnabled: signal(true),
+    isCommunity: signal(false), votingHome: signal(false), interfaceModeSwitchEnabled: signal(true),
     accountId: (key: string) => account()?.id ?? key, accountUserId: () => account()?.id ?? id()
   };
   const workspaces = {
@@ -359,6 +359,25 @@ describe('Menu controls for each workspace', () => {
     expect(s.menu['modeSaveFailed']()).toBe(false);
     expect(s.users.saveInterfaceMode.mock.calls).toEqual([['advanced', false], ['lite', true]]);
     s.menu.ngOnDestroy();
+  });
+
+  it('keeps the launcher rail mounted through menu and popup dismissal', () => {
+    const s = setup();
+    s.login();
+    const visible = () => s.menu['avatarVisible']();
+    expect(visible()).toBe(true);
+    s.menu['menuOpenRef'].set(true);
+    s.menu['onCloseMenu']();
+    expect(visible()).toBe(true);
+    s.popup.visible.set(true);
+    expect(visible()).toBe(true);
+    s.popup.visible.set(false);
+    expect(visible()).toBe(true);
+    s.group.votingHome.set(true);
+    expect(visible()).toBe(true);
+    s.group.votingHome.set(false);
+    s.navigate('/entry');
+    expect(visible()).toBe(false);
   });
 
   it('opens the navigation overlay only when no popup covers it and unregisters its guide', () => {

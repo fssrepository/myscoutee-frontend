@@ -1,6 +1,9 @@
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, Component, HostListener, OnDestroy, computed, effect, inject, input, linkedSignal, resource } from '@angular/core';
+import {
+  ChangeDetectionStrategy, Component, ElementRef, HostListener, OnDestroy, afterRenderEffect,
+  computed, effect, inject, input, linkedSignal, resource, signal, viewChild
+} from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 
 import { ActivityUtils } from '../../../shared/core/base/activity-utils';
@@ -10,6 +13,8 @@ import {
   AppMenuComponent,
   I18nPipe,
   IndicatorComponent,
+  LazyBgImageDirective,
+  scheduleAfterPaint,
   PopupComponent,
   type PopupModel
 } from '@fssrepository/myscoutee-components';
@@ -36,6 +41,7 @@ interface ProfileViewRow {
     MatIconModule,
     I18nPipe,
     IndicatorComponent,
+    LazyBgImageDirective,
     PopupComponent
   ],
   templateUrl: './profile-view-popup.component.html',
@@ -52,6 +58,9 @@ export class ProfileViewPopupComponent implements OnDestroy {
   private explanationContextActive = false;
 
   readonly embedded = input(false);
+  private readonly profileScroll = viewChild<ElementRef<HTMLElement>>('profileScroll');
+  protected readonly opening = signal(true);
+  protected readonly bodyPainted = signal(false);
   readonly profileTarget = input<ProfileViewTarget | null>(null);
   protected readonly target = computed(() => this.profileTarget() ?? this.profileStore.profileViewTarget());
   private readonly targetUserId = computed(() => this.target()?.userId?.trim() || undefined);
@@ -131,6 +140,26 @@ export class ProfileViewPopupComponent implements OnDestroy {
   });
 
   constructor() {
+    // Load the data immediately, but keep the photo and details off the
+    // opening frame. Embedded cards have no popup transition to wait for.
+    afterRenderEffect(onCleanup => {
+      const body = this.profileScroll()?.nativeElement;
+      const dialog = !this.embedded() && body ? body.closest('[role="dialog"]') : null;
+      const slide = dialog?.getAnimations?.().find(animation =>
+        'transitionProperty' in animation && animation.transitionProperty === 'translate');
+      this.opening.set(!body || !!slide);
+      if (!slide) return;
+      let active = true;
+      const ready = () => { if (active) this.opening.set(false); };
+      void slide.finished.then(ready, ready);
+      onCleanup(() => { active = false; });
+    });
+    afterRenderEffect(onCleanup => {
+      this.bodyPainted.set(false);
+      if (this.target() && !this.opening() && !this.loadingUser()) {
+        onCleanup(scheduleAfterPaint(() => this.bodyPainted.set(true)));
+      }
+    });
     effect(() => {
       this.setExplanationContext(!!this.target());
     });

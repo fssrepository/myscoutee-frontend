@@ -1,39 +1,55 @@
 @use '@fssrepository/myscoutee-components/styles' as ui;
 
 :host {
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 
 .subevent-definition-panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  width: 100%;
+  --panel-gap: 10px;
+  --panel-padding: 14px;
+  --panel-radius: 14px;
+  display: contents;
+}
+
+.subevent-definition-panel__header,
+.panel-slide__body {
+  border: 1px solid #ddc9ae;
+  padding: var(--panel-padding);
+  background-color: #f9f2e7;
+}
+
+.panel-slide {
+  grid-area: 2 / 1;
   min-width: 0;
-  box-sizing: border-box;
-  padding: 14px;
-  border: 1px solid rgba(190, 149, 92, 0.48);
-  border-radius: 14px;
-  background:
-    radial-gradient(circle at 8% 10%, rgba(255, 255, 255, 0.72), transparent 32%),
-    linear-gradient(180deg, rgba(250, 244, 234, 0.98), rgba(243, 235, 221, 0.94));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.46);
+  gap: var(--panel-gap);
+}
+
+.panel-slide__body {
+  border-top: 0;
+  border-radius: 0 0 var(--panel-radius) var(--panel-radius);
+  padding-top: 0;
 }
 
 .subevent-definition-panel__header {
+  grid-area: 1 / 1;
+  z-index: 1;
+  border-radius: var(--panel-radius) var(--panel-radius) 0 0;
+  border-bottom-color: transparent;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "title toggle"
-    "title actions";
   align-items: start;
   gap: 12px;
   min-width: 0;
 }
 
+.subevent-definition-panel__header:has(+ [inert]) {
+  border-radius: var(--panel-radius);
+  border-bottom-color: #ddc9ae;
+}
+
 .subevent-definition-panel__title {
-  grid-area: title;
   min-width: 0;
   color: #664213;
 }
@@ -64,14 +80,12 @@
 }
 
 .subevent-definition-panel__toggle-wrap {
-  grid-area: toggle;
   display: inline-flex;
   justify-content: flex-end;
   min-width: 0;
 }
 
 .subevent-definition-panel__actions {
-  grid-area: actions;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
@@ -282,14 +296,7 @@
   }
 
   .subevent-definition-panel {
-    border-radius: 12px;
-    padding: 12px;
-  }
-
-  .subevent-definition-panel__header {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "title toggle"
-      "actions actions";
+    --panel-padding: 12px;
+    --panel-radius: 12px;
   }
 }

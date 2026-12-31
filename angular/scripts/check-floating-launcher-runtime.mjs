@@ -12,7 +12,7 @@ const [FloatingLauncherComponent, signal, runInInjectionContext] = await Promise
 let FloatingLauncherRegistry;
 const captured = new Error('registry captured');
 assert.throws(() => runInInjectionContext({ get(token, fallback) {
-  if (token.name.replace(/^_/, '') === 'FloatingLauncherRegistry') {
+  if (/^_?FloatingLauncherRegistry\d*$/.test(token.name)) {
     FloatingLauncherRegistry = token; throw captured;
   }
   if (token.name === 'ElementRef') return { nativeElement: {} };
@@ -32,14 +32,14 @@ function fixture({ width = 390, height = 844, top = 700, peers = [box(700)], rat
     querySelectorAll: selector => { counts.scans++; assert.ok(!selector.includes('app-floating-launcher'), 'Never scan the document for peers'); return controls; },
     elementFromPoint: () => { counts.hitTests++; return controls[0] ?? null; }
   };
-  const host = { ownerDocument: document, isConnected: true, order: 0, closest: () => rail,
+  const host = { ownerDocument: document, isConnected: true, order: 0, closest: () => rates ? rail : null,
     compareDocumentPosition: other => other.order > 0 ? 4 : 2 };
   const component = Object.create(FloatingLauncherComponent.prototype);
   const lift = signal(0), originalSet = lift.set;
   lift.set = value => { counts.writes++; originalSet(value); };
   const menu = { getBoundingClientRect: () => { counts.rectangles++; return box(top + component.position.y - lift(), 320 + component.position.x); } };
   Object.assign(component, { host: { nativeElement: host }, menu: { nativeElement: menu }, launchers: registry,
-    lift, dragging: signal(false), targeted: signal(false), ratingPanelAnchor: false, position: { x: 0, y: 0 },
+    lift, dragging: signal(false), targeted: signal(false), position: { x: 0, y: 0 },
     positionChange: { emit: position => { component.position = position; } }, dismissed: { emit: () => {} } });
   const remove = peers.map((peer, index) => registry.register({ ownerDocument: document, isConnected: true, order: index + 1 },
     () => ({ hidden: peer.hidden, getBoundingClientRect: () => { counts.rectangles++; return peer; } })));
@@ -54,7 +54,7 @@ for (const options of [{ width: 1280 }, {}, { rates: true }]) {
   assert.equal(f.counts.writes, 1, 'Repeated layout must settle without a signal feedback loop');
   if (options.width === 1280 || options.rates) assert.equal(f.counts.scans, 0);
   f.remove[0](); f.check();
-  assert.equal(f.renderedTop(), options.rates ? 650 : 700, 'Removal restores the appropriate user/panel anchor');
+  assert.equal(f.renderedTop(), 700, 'Removal restores the appropriate user/panel anchor');
 }
 console.log('PASS desktop/mobile peer clearance, settled updates and unregister cleanup');
 
@@ -74,18 +74,18 @@ console.log('PASS top edge and multiple-obstacle fallback without re-entering an
 
 for (const fullscreen of [false, true]) {
   const f = fixture({ rates: true, fullscreen, peers: [] });
-  f.check(); assert.equal(f.renderedTop(), fullscreen ? 610 : 650);
+  f.check(); assert.equal(f.renderedTop(), 700);
   const writes = f.counts.writes, before = f.counts.rectangles;
   for (let frame = 0; frame < 200; frame++) f.check();
   assert.equal(f.counts.writes, writes, 'Rates scroll must not move the stable launcher');
   assert.equal(f.counts.scans, 0, 'Rates must not enumerate Save/eye controls or launchers');
   assert.equal(f.counts.hitTests, 0, 'Rates must not hit-test scrolling card controls');
-  assert.equal(f.counts.rectangles - before, 600, 'Exactly menu, rail and panel reads per recheck, independent of card count');
+  assert.equal(f.counts.rectangles - before, 200, 'Only the drag host needs measuring in a fixed rail');
 }
-const ratesOverlap = fixture({ rates: true, peers: [box(650)] }); ratesOverlap.check();
-assert.equal(ratesOverlap.renderedTop(), 600, 'Panel anchoring must not skip peer clearance');
+const ratesOverlap = fixture({ rates: true, peers: [box(690)] }); ratesOverlap.check();
+assert.equal(ratesOverlap.renderedTop(), 640, 'Fixed placement must not skip peer clearance');
 assert.equal(ratesOverlap.counts.scans, 0);
-console.log('PASS Rates 56/96px anchors and 400 scroll rechecks: no DOM enumeration, card hit-tests or repeated writes');
+console.log('PASS fixed list and fullscreen anchors and 400 scroll rechecks: no DOM enumeration, card hit-tests or repeated writes');
 
 const guide = fixture({ frozen: true }); guide.check(); assert.equal(guide.renderedTop(), 650);
 guide.check(); assert.equal(guide.counts.writes, 1); assert.equal(guide.counts.scans, 0);

@@ -46,6 +46,10 @@ export class GameTypeInputComponent implements ControlValueAccessor {
     }))
   );
 
+  protected toggleFriends(): void {
+    this.update({ friends: !this.value().friends });
+  }
+
   protected update(patch: Partial<GameType>): void {
     const next = { ...this.value(), ...patch };
     if (!next.friends) next.people = [];

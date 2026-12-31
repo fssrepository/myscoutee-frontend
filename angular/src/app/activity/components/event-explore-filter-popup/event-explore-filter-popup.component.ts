@@ -1,3 +1,4 @@
+import { PanelScrollDirective } from '../../../shared/ui/panel-scroll.directive';
 import { type WritableSignal, DestroyRef, inject, input, computed, signal, ChangeDetectionStrategy, Component, EventEmitter, HostListener, Input, OnInit, Output } from '@angular/core';
 import type { EventExploreFilterDraft } from '../../../shared/core/contracts/common/activity.interface';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -22,7 +23,7 @@ import { EventModeMenuConverter } from '../../../shared/ui/converters/event/even
 @Component({
   selector: 'app-event-explore-filter-popup',
   standalone: true,
-  imports: [AppMenuComponent, MatIconModule, I18nPipe, PopupComponent],
+  imports: [PanelScrollDirective, AppMenuComponent, MatIconModule, I18nPipe, PopupComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './event-explore-filter-popup.component.html',
   styleUrl: './event-explore-filter-popup.component.scss'

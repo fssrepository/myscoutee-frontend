@@ -69,6 +69,15 @@ describe('HttpLandingContentService', () => {
     expect(state.supportedCountries?.[0]).not.toBe(country);
   });
 
+  it('distinguishes the default workspace from an explicit Dating request', async () => {
+    const service = TestBed.inject(HttpLandingContentService);
+    normalizePosts.mockReturnValue([]);
+    get.mockReturnValueOnce(of({ groupId: 'myscoutee-work' })).mockReturnValueOnce(of({ groupId: null }));
+    expect((await service.loadContent()).groupId).toBe('myscoutee-work');
+    expect((await service.loadContent(null)).groupId).toBeNull();
+    expect(get.mock.calls.map(call => call[1].params)).toEqual([{ lang: 'en' }, { lang: 'en', groupId: '' }]);
+  });
+
   it('uses the default API path and normalizes incomplete availability and empty content', async () => {
     const configured = environment.apiBaseUrl;
     try {

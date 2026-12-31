@@ -159,12 +159,13 @@
 }
 
 .entry-hero {
+  --hero-inset: 1.5rem;
   position: relative;
   overflow: hidden;
   border-radius: 1.4rem;
   background: var(--deployment-hero-background);
   color: var(--deployment-hero-text);
-  padding: 1.5rem;
+  padding: var(--hero-inset);
   margin-bottom: 0.9rem;
 }
 
@@ -234,6 +235,7 @@
 
 .entry-hero-cta-menu {
   margin-top: 1.25rem;
+  --app-menu-row-justify: flex-start;
 }
 
 .entry-hero-cta-menu,
@@ -247,7 +249,7 @@
 }
 
 :host ::ng-deep .entry-hero-cta-menu .app-menu__button-row {
-  justify-content: flex-start;
+  gap: calc(var(--hero-inset) + var(--hero-content-inset, 0rem));
 }
 
 :host ::ng-deep .entry-hero-cta-menu .app-menu__button-row-label {
@@ -1490,12 +1492,18 @@
   }
 
   .entry-hero {
+    --hero-inset: 0.2rem;
+    --hero-content-inset: 0.74rem;
     overflow: visible;
-    padding: 0.94rem 0.2rem;
+    padding: 0.94rem var(--hero-inset);
   }
 
   .entry-hero-content {
-    padding-inline: 0.74rem;
+    padding-inline: var(--hero-content-inset);
+  }
+
+  .entry-hero-cta-menu {
+    --app-menu-row-justify: space-evenly;
   }
 
   .entry-heritage-statement {
