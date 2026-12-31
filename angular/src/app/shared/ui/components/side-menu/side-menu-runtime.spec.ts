@@ -815,6 +815,19 @@ describe('Menu lifecycle', () => {
     s.menu.ngOnDestroy();
   });
 
+  it('forwards global popup events only while the menu is mounted', () => {
+    const s = setup();
+    const request = vi.spyOn(s.member, 'requestActivitiesNavigation');
+    const fixture = TestBed.createComponent(SideMenuComponent);
+    const open = () => window.dispatchEvent(new CustomEvent('openFeaturePopup', { detail: { type: 'eventExplore' } }));
+    open();
+    expect(request).toHaveBeenCalledWith({ type: 'eventExplore' });
+    fixture.destroy();
+    open();
+    expect(request).toHaveBeenCalledOnce();
+    s.menu.ngOnDestroy();
+  });
+
   it('loads each globally requested feature once through the navigation store', () => {
     const s = setup();
     s.login();

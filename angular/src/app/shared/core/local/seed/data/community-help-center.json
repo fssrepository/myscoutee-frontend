@@ -20644,199 +20644,13 @@
     ]
   },
   {
-    "_id": "community:explanation-community.services.home-en-v7",
-    "documentType": "explanation",
-    "baseGroupId": "myscoutee-community",
-    "contextKey": "community.services.home",
-    "lang": "en",
-    "languageLabel": "English",
-    "version": 7,
-    "active": true,
-    "presentation": "tour",
-    "title": "Service priorities",
-    "summary": "Service priorities",
-    "description": "Service priorities",
-    "headerColor": "teal",
-    "createdDate": "2026-10-05T00:00:00.000Z",
-    "createdUser": "system",
-    "updatedDate": "2026-10-07T00:00:00.000Z",
-    "updatedUser": "system",
-    "sections": [
-      {
-        "id": "guide-service-discovery",
-        "guideStepId": "service-discovery",
-        "icon": "help_outline",
-        "title": "Discover services",
-        "blurb": "",
-        "contentHtml": "<p>Browse service cards, inspect the provider and express interest. Interest before the work uses different criteria from feedback after completion.</p>"
-      },
-      {
-        "id": "guide-category",
-        "guideStepId": "category",
-        "icon": "help_outline",
-        "title": "Category filter",
-        "blurb": "",
-        "contentHtml": "<p>Choose a category directly here, or All to browse every category.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Ratings",
-        "blurb": "",
-        "contentHtml": "<p>Review given, received and mutual service-interest ratings with the available filters.</p>"
-      },
-      {
-        "id": "guide-rating-input",
-        "guideStepId": "rating-input",
-        "icon": "help_outline",
-        "title": "Interest",
-        "blurb": "",
-        "contentHtml": "<p>Set your interest from 1 to 10. The value is a preference for this card, not a booking or a contract.</p>"
-      },
-      {
-        "id": "guide-rating-details",
-        "guideStepId": "rating-details",
-        "icon": "help_outline",
-        "title": "Detailed rating",
-        "blurb": "",
-        "contentHtml": "<p>Open the separate criteria. Their meaning follows the card type: a campaign and a service offer ask different questions. Their average is the displayed score.</p>"
-      },
-      {
-        "id": "guide-rating-criteria",
-        "guideStepId": "rating-criteria",
-        "icon": "help_outline",
-        "title": "Rating criteria",
-        "blurb": "",
-        "contentHtml": "<p>Adjust each criterion independently. Whole-number criterion scores can produce a fractional average such as 8.5.</p>"
-      },
-      {
-        "id": "guide-rating-save",
-        "guideStepId": "rating-save",
-        "icon": "help_outline",
-        "title": "Submit interest",
-        "blurb": "",
-        "contentHtml": "<p>Use Go to save the selected score and proceed to the next card.</p>"
-      },
-      {
-        "id": "guide-profile",
-        "guideStepId": "profile",
-        "icon": "help_outline",
-        "title": "Open details",
-        "blurb": "",
-        "contentHtml": "<p>Use the eye icon to see the information behind this card before rating it.</p>"
-      },
-      {
-        "id": "guide-setup-launcher",
-        "guideStepId": "setup-launcher",
-        "icon": "help_outline",
-        "title": "Permissions & app icon",
-        "blurb": "",
-        "contentHtml": "<p>Location shows nearby people and events. Notifications keep you informed. Add a home-screen icon for quick access. All are optional; you can sign in or register without them.</p>"
-      }
-    ]
-  },
-  {
-    "_id": "community:explanation-community.services.home-hu-v7",
-    "documentType": "explanation",
-    "baseGroupId": "myscoutee-community",
-    "contextKey": "community.services.home",
-    "lang": "hu",
-    "languageLabel": "Magyar",
-    "version": 7,
-    "active": true,
-    "presentation": "tour",
-    "title": "Szolgáltatási prioritások",
-    "summary": "Szolgáltatási prioritások",
-    "description": "Szolgáltatási prioritások",
-    "headerColor": "teal",
-    "createdDate": "2026-10-05T00:00:00.000Z",
-    "createdUser": "system",
-    "updatedDate": "2026-10-07T00:00:00.000Z",
-    "updatedUser": "system",
-    "sections": [
-      {
-        "id": "guide-service-discovery",
-        "guideStepId": "service-discovery",
-        "icon": "help_outline",
-        "title": "Szolgáltatások felfedezése",
-        "blurb": "",
-        "contentHtml": "<p>Nézd át a szolgáltatásokat, ismerd meg a szolgáltatót és jelezd az érdeklődésed. A munka előtti érdeklődés más szempontokat használ, mint a befejezés utáni visszajelzés.</p>"
-      },
-      {
-        "id": "guide-category",
-        "guideStepId": "category",
-        "icon": "help_outline",
-        "title": "Kategóriaszűrő",
-        "blurb": "",
-        "contentHtml": "<p>Válassz itt közvetlenül kategóriát, vagy az Összes lehetőséggel nézd meg mindet.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Értékelések",
-        "blurb": "",
-        "contentHtml": "<p>Nézd meg az adott, kapott és kölcsönös szolgáltatásérdeklődési értékeléseket az elérhető szűrőkkel.</p>"
-      },
-      {
-        "id": "guide-rating-input",
-        "guideStepId": "rating-input",
-        "icon": "help_outline",
-        "title": "Érdeklődés",
-        "blurb": "",
-        "contentHtml": "<p>Állítsd be az érdeklődésedet 1 és 10 között. Ez a kártyához tartozó preferencia, nem foglalás vagy szerződés.</p>"
-      },
-      {
-        "id": "guide-rating-details",
-        "guideStepId": "rating-details",
-        "icon": "help_outline",
-        "title": "Részletes értékelés",
-        "blurb": "",
-        "contentHtml": "<p>Nyisd meg a külön szempontokat. A jelentésük a kártya típusát követi: kampánynál és szolgáltatáshirdetésnél más kérdések szerepelnek. A megjelenített pont ezek átlaga.</p>"
-      },
-      {
-        "id": "guide-rating-criteria",
-        "guideStepId": "rating-criteria",
-        "icon": "help_outline",
-        "title": "Értékelési szempontok",
-        "blurb": "",
-        "contentHtml": "<p>A szempontokat külön-külön állíthatod. Az egész pontokból tört átlag, például 8,5 is kijöhet.</p>"
-      },
-      {
-        "id": "guide-rating-save",
-        "guideStepId": "rating-save",
-        "icon": "help_outline",
-        "title": "Érdeklődés mentése",
-        "blurb": "",
-        "contentHtml": "<p>A Mehet gomb menti a kiválasztott pontot, majd a következő kártyára lép.</p>"
-      },
-      {
-        "id": "guide-profile",
-        "guideStepId": "profile",
-        "icon": "help_outline",
-        "title": "Részletek megnyitása",
-        "blurb": "",
-        "contentHtml": "<p>Értékelés előtt a szem ikonnal nyisd meg a kártyához tartozó további információt.</p>"
-      },
-      {
-        "id": "guide-setup-launcher",
-        "guideStepId": "setup-launcher",
-        "icon": "help_outline",
-        "title": "Engedélyek és appikon",
-        "blurb": "",
-        "contentHtml": "<p>A helyadat közeli embereket és eseményeket mutat. Az értesítések tájékoztatnak. A kezdőképernyős ikon gyors elérést ad. Mind opcionális; nélkülük is beléphetsz és regisztrálhatsz.</p>"
-      }
-    ]
-  },
-  {
-    "_id": "community:explanation-community.services-en-v9",
+    "_id": "community:explanation-community.services-en-v10",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "community.services",
     "lang": "en",
     "languageLabel": "English",
-    "version": 9,
+    "version": 10,
     "active": true,
     "presentation": "tour",
     "title": "Your services",
@@ -20854,7 +20668,7 @@
         "icon": "help_outline",
         "title": "Service offers",
         "blurb": "",
-        "contentHtml": "<p>Manage your service offers or select an available offer for a case. The available actions follow the current purpose and permissions.</p>"
+        "contentHtml": "<p>Use + to create a service, then publish it. In a case, filter by category and sort by distance, average score or latest review. Open the card menu to read reviews. Select a service with + and confirm with the checkmark. Choose the worker separately.</p>"
       },
       {
         "id": "guide-card-actions",
@@ -20995,13 +20809,13 @@
     ]
   },
   {
-    "_id": "community:explanation-community.services-hu-v9",
+    "_id": "community:explanation-community.services-hu-v10",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "community.services",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 9,
+    "version": 10,
     "active": true,
     "presentation": "tour",
     "title": "Szolgáltatásaid",
@@ -21019,7 +20833,7 @@
         "icon": "help_outline",
         "title": "Szolgáltatáshirdetések",
         "blurb": "",
-        "contentHtml": "<p>Kezeld a saját hirdetéseidet, vagy válassz elérhető szolgáltatást egy ügyhöz. A műveletek az aktuális célt és jogosultságot követik.</p>"
+        "contentHtml": "<p>A + gombbal hozhatsz létre szolgáltatást, majd közzéteheted. Ügyben kategóriára szűrhetsz, és távolság, átlagpontszám vagy a legutóbbi értékelés szerint rendezhetsz. Az értékeléseket a kártya menüjében találod. A + gombbal jelöld ki a szolgáltatást, majd a pipával erősítsd meg. A munkát végző személyt külön választhatod ki.</p>"
       },
       {
         "id": "guide-card-actions",
@@ -34877,13 +34691,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-community.services-de-v9",
+    "_id": "community:explanation-community.services-de-v10",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "community.services",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 9,
+    "version": 10,
     "active": true,
     "presentation": "tour",
     "sections": [
@@ -34893,7 +34707,7 @@
         "icon": "help_outline",
         "title": "Serviceangebote",
         "blurb": "",
-        "contentHtml": "<p>Verwalten Sie Ihre Serviceangebote oder wählen Sie ein verfügbares Angebot für einen Fall aus. Die verfügbaren Aktionen richten sich nach dem aktuellen Zweck und den aktuellen Berechtigungen.</p>"
+        "contentHtml": "<p>Erstelle mit + eine Leistung und veröffentliche sie. In einem Fall kannst du nach Kategorie filtern und nach Entfernung, Durchschnittsnote oder letzter Bewertung sortieren. Im Kartenmenü findest du die Bewertungen. Wähle die Leistung mit + aus und bestätige mit dem Häkchen. Die ausführende Person wählst du separat.</p>"
       },
       {
         "id": "guide-card-actions",
@@ -35042,13 +34856,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "community:explanation-community.services-es-v9",
+    "_id": "community:explanation-community.services-es-v10",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-community",
     "contextKey": "community.services",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 9,
+    "version": 10,
     "active": true,
     "presentation": "tour",
     "sections": [
@@ -35058,7 +34872,7 @@
         "icon": "help_outline",
         "title": "Ofertas de servicios",
         "blurb": "",
-        "contentHtml": "<p>Administre sus ofertas de servicios o seleccione una oferta disponible para un caso. Las acciones disponibles siguen el propósito y los permisos actuales.</p>"
+        "contentHtml": "<p>Crea un servicio con + y publícalo. En un caso, filtra por categoría y ordena por distancia, nota media o última valoración. Consulta las valoraciones en el menú de la tarjeta. Elige el servicio con + y confirma con la marca de verificación. Elige por separado a quien realizará el trabajo.</p>"
       },
       {
         "id": "guide-card-actions",
@@ -35202,192 +35016,6 @@
     "title": "Sus servicios",
     "summary": "Sus servicios",
     "description": "Sus servicios"
-  },
-  {
-    "isSystem": false,
-    "createdDate": "2026-10-07T00:00:00.000Z",
-    "createdUser": "system",
-    "_id": "community:explanation-community.services.home-de-v7",
-    "documentType": "explanation",
-    "baseGroupId": "myscoutee-community",
-    "contextKey": "community.services.home",
-    "lang": "de",
-    "languageLabel": "Deutsch",
-    "version": 7,
-    "active": true,
-    "presentation": "tour",
-    "sections": [
-      {
-        "id": "guide-service-discovery",
-        "guideStepId": "service-discovery",
-        "icon": "help_outline",
-        "title": "Dienste entdecken",
-        "blurb": "",
-        "contentHtml": "<p>Servicekarten durchstöbern, Anbieter begutachten und Interesse bekunden. Das Interesse vor der Arbeit verwendet andere Kriterien als das Feedback nach der Fertigstellung.</p>"
-      },
-      {
-        "id": "guide-category",
-        "guideStepId": "category",
-        "icon": "help_outline",
-        "title": "Kategoriefilter",
-        "blurb": "",
-        "contentHtml": "<p>Wählen Sie hier direkt eine Kategorie oder „Alle“, um alle Kategorien zu durchsuchen.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Bewertungen",
-        "blurb": "",
-        "contentHtml": "<p>Bewerten Sie abgegebene, erhaltene und gegenseitige Service-Interessen-Bewertungen mit den verfügbaren Filtern.</p>"
-      },
-      {
-        "id": "guide-rating-input",
-        "guideStepId": "rating-input",
-        "icon": "help_outline",
-        "title": "Interesse",
-        "blurb": "",
-        "contentHtml": "<p>Legen Sie Ihren Zinssatz zwischen 1 und 10 fest. Der Wert ist eine Präferenz für diese Karte, keine Buchung oder ein Vertrag.</p>"
-      },
-      {
-        "id": "guide-rating-details",
-        "guideStepId": "rating-details",
-        "icon": "help_outline",
-        "title": "Detaillierte Bewertung",
-        "blurb": "",
-        "contentHtml": "<p>Öffnen Sie die separaten Kriterien. Ihre Bedeutung richtet sich nach dem Kartentyp: Eine Kampagne und ein Serviceangebot stellen unterschiedliche Fragen. Ihr Durchschnitt ist die angezeigte Punktzahl.</p>"
-      },
-      {
-        "id": "guide-rating-criteria",
-        "guideStepId": "rating-criteria",
-        "icon": "help_outline",
-        "title": "Bewertungskriterien",
-        "blurb": "",
-        "contentHtml": "<p>Passen Sie jedes Kriterium unabhängig an. Ganzzahlige Kriterienbewertungen können einen Bruchdurchschnitt wie etwa 8,5 ergeben.</p>"
-      },
-      {
-        "id": "guide-rating-save",
-        "guideStepId": "rating-save",
-        "icon": "help_outline",
-        "title": "Interesse einreichen",
-        "blurb": "",
-        "contentHtml": "<p>Verwenden Sie „Los“, um den ausgewählten Punktestand zu speichern und mit der nächsten Karte fortzufahren.</p>"
-      },
-      {
-        "id": "guide-profile",
-        "guideStepId": "profile",
-        "icon": "help_outline",
-        "title": "Details öffnen",
-        "blurb": "",
-        "contentHtml": "<p>Verwenden Sie das Augensymbol, um die Informationen hinter dieser Karte anzuzeigen, bevor Sie sie bewerten.</p>"
-      },
-      {
-        "id": "guide-setup-launcher",
-        "guideStepId": "setup-launcher",
-        "icon": "help_outline",
-        "title": "Rechte & App-Symbol",
-        "blurb": "",
-        "contentHtml": "<p>Der Standort zeigt Menschen und Events in der Nähe. Mitteilungen halten dich auf dem Laufenden. Ein Startsymbol bietet schnellen Zugriff. Alles ist optional, auch vor der Anmeldung.</p>"
-      }
-    ],
-    "updatedDate": "2026-10-07T00:00:00.000Z",
-    "updatedUser": "system",
-    "title": "Dienstprioritäten",
-    "summary": "Dienstprioritäten",
-    "description": "Dienstprioritäten"
-  },
-  {
-    "isSystem": false,
-    "createdDate": "2026-10-07T00:00:00.000Z",
-    "createdUser": "system",
-    "_id": "community:explanation-community.services.home-es-v7",
-    "documentType": "explanation",
-    "baseGroupId": "myscoutee-community",
-    "contextKey": "community.services.home",
-    "lang": "es",
-    "languageLabel": "Español",
-    "version": 7,
-    "active": true,
-    "presentation": "tour",
-    "sections": [
-      {
-        "id": "guide-service-discovery",
-        "guideStepId": "service-discovery",
-        "icon": "help_outline",
-        "title": "Descubrir servicios",
-        "blurb": "",
-        "contentHtml": "<p>busque tarjetas de servicio, inspeccione el proveedor y exprese interés. El interés antes del trabajo utiliza criterios diferentes a los de la retroalimentación después de su finalización.</p>"
-      },
-      {
-        "id": "guide-category",
-        "guideStepId": "category",
-        "icon": "help_outline",
-        "title": "filtro de categoría",
-        "blurb": "",
-        "contentHtml": "<p>Elija una categoría directamente aquí o Todo para explorar cada categoría.</p>"
-      },
-      {
-        "id": "guide-rates",
-        "guideStepId": "rates",
-        "icon": "help_outline",
-        "title": "Calificaciones",
-        "blurb": "",
-        "contentHtml": "<p>Revisar calificaciones otorgadas, recibidas y de interés de servicio mutuo con los filtros disponibles.</p>"
-      },
-      {
-        "id": "guide-rating-input",
-        "guideStepId": "rating-input",
-        "icon": "help_outline",
-        "title": "Interés",
-        "blurb": "",
-        "contentHtml": "<p>Establece tu interés del 1 al 10. El valor es una preferencia para esta tarjeta, no una reserva ni un contrato.</p>"
-      },
-      {
-        "id": "guide-rating-details",
-        "guideStepId": "rating-details",
-        "icon": "help_outline",
-        "title": "Calificación detallada",
-        "blurb": "",
-        "contentHtml": "<p>Abra los criterios separados. Su significado depende del tipo de tarjeta: una campaña y una oferta de servicio plantean preguntas diferentes. Su promedio es la puntuación mostrada.</p>"
-      },
-      {
-        "id": "guide-rating-criteria",
-        "guideStepId": "rating-criteria",
-        "icon": "help_outline",
-        "title": "Criterios de calificación",
-        "blurb": "",
-        "contentHtml": "<p>Ajusta cada criterio de forma independiente. Las puntuaciones de criterios de números enteros pueden producir un promedio fraccionario como 8,5.</p>"
-      },
-      {
-        "id": "guide-rating-save",
-        "guideStepId": "rating-save",
-        "icon": "help_outline",
-        "title": "Enviar interés",
-        "blurb": "",
-        "contentHtml": "<p>Utilice Ir para guardar la puntuación seleccionada y pasar a la siguiente tarjeta.</p>"
-      },
-      {
-        "id": "guide-profile",
-        "guideStepId": "profile",
-        "icon": "help_outline",
-        "title": "Abrir detalles",
-        "blurb": "",
-        "contentHtml": "<p>use el ícono del ojo para ver la información detrás de esta tarjeta antes de calificarla.</p>"
-      },
-      {
-        "id": "guide-setup-launcher",
-        "guideStepId": "setup-launcher",
-        "icon": "help_outline",
-        "title": "Permisos e icono",
-        "blurb": "",
-        "contentHtml": "<p>La ubicación muestra personas y eventos cercanos. Los avisos te informan. El icono de inicio da acceso rápido. Todo es opcional; puedes entrar o registrarte sin ello.</p>"
-      }
-    ],
-    "updatedDate": "2026-10-07T00:00:00.000Z",
-    "updatedUser": "system",
-    "title": "Prioridades de servicio",
-    "summary": "Prioridades de servicio",
-    "description": "Prioridades de servicio"
   },
   {
     "isSystem": false,

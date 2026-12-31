@@ -64,6 +64,15 @@ describe('App', () => {
     expect(compiled.querySelector('app-entry-page')).not.toBeNull();
     expect(compiled.querySelector('.entry-brand')?.getAttribute('aria-label'))
       .toBe(DEFAULT_DEPLOYMENT_BRANDING.productName);
+    const escape = vi.spyOn(page, 'onGlobalEscape');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(escape).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event('offline'));
+    expect(page.entryNetworkUnavailable).toBe(true);
+    const reload = vi.spyOn(page, 'loadEntryContent').mockResolvedValue(undefined);
+    window.dispatchEvent(new Event('online'));
+    expect(page.entryNetworkUnavailable).toBe(false);
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it('loads setup only when requested, shows its loading surface and retains the mounted instance', async () => {

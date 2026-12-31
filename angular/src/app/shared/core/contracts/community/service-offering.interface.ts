@@ -16,14 +16,21 @@ export interface ServiceOffering extends ServiceOfferingFields {
   id: string; baseGroupId: string; ownerAccountId: string; status: ServiceStatus;
   createdAtIso: string; updatedAtIso: string; version: number;
 }
+export type ServiceSort = 'distance' | 'recent' | 'relevant';
+export interface ServiceReview {
+  providerName: string; average: number; criteria: Record<string,number>; submittedAtIso: string;
+}
+export interface ServiceSummary extends Pick<ServiceReview, 'average' | 'criteria'> { count: number; latestAtIso: string; }
+export type ServiceReviewsPage = Pick<PageResult<ServiceReview>, 'items' | 'nextCursor'>;
 export interface ServiceOfferingItem {
   service: ServiceOffering; ownerUserId: string; ownerName: string; ownerAvatarUrl: string | null;
-  distanceKm: number | null; viewerRating: number; canManage: boolean;
+  distanceKm: number | null; feedback?: ServiceSummary; canManage: boolean;
 }
 export interface SaveServiceOffering extends ServiceOfferingFields { userId: string; id?: string; version?: number; }
 export interface ServiceOfferingFilters { serviceIds?: string[]; scope?: 'own' | 'discover' | 'all'; status?: ServiceStatus; category?: ServiceCategory | null; search?: string; maxDistanceKm?: number | null; }
 export interface IServiceOfferingsService {
   page(userId: string, query: ListQuery<ServiceOfferingFilters>, signal?: AbortSignal): Promise<PageResult<ServiceOfferingItem>>;
+  reviews(userId:string,id:string,query:ListQuery,signal?:AbortSignal):Promise<ServiceReviewsPage>;
   detail(userId: string, id: string, signal?: AbortSignal): Promise<ServiceOfferingItem>;
   save(request: SaveServiceOffering): Promise<ServiceOfferingItem>;
   action(userId: string, id: string, action: ServiceAction, version: number): Promise<ServiceOfferingItem>;

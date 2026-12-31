@@ -8,7 +8,7 @@ import {
   type AppMenuItem,
   type AppMenuItemSelectEvent
 } from '@fssrepository/myscoutee-components';
-import { ChangeDetectionStrategy, Component, OnDestroy, ViewChild, inject, computed, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnDestroy, ViewChild, inject, computed, input, output } from '@angular/core';
 import { defer, map } from 'rxjs';
 import { HomeHeaderComponent } from '@fssrepository/myscoutee-base/app/home/components/home-header/home-header.component';
 import { WorkHomeStore } from '../../../shared/ui/context/stores/services/work-home.store';
@@ -64,17 +64,22 @@ export class WorkHomeComponent implements OnDestroy {
     defer(() => this.store.page(query, context?.signal)).pipe(map(({ viewerId, ...page }) => ({ ...page, items: page.items.map(c => ({
       ...CampaignConverter.imageCard(c, key => this.i18n.translate(key)), viewerId
     })) })));
+  readonly gameItem = input<AppMenuItem>();
+  readonly gameRequested = output<void>();
   readonly filterRequested = output<void>();
   protected readonly headerItems = computed<AppMenuItem[]>(() => {
     const { kind, category } = this.store.query().filters;
     const count = Number(kind !== 'both') + Number(!!category);
+    const game = this.gameItem();
     return [
+      ...(game ? [game] : []),
       { ...homeFilterItem(count), guideId: 'work-kind' },
       this.activities.homeRatingsItem(),
       this.activities.homeChatItem()
     ];
   });
   protected headerAction(event: AppMenuItemSelectEvent): void {
+    if (event.id === 'home-game') this.gameRequested.emit();
     if (event.id === 'home-filter') this.filterRequested.emit();
     if (event.id === 'home-chat') this.activities.openActivities('chats');
     if (event.id === 'rates') {

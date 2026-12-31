@@ -130,39 +130,7 @@
                           </div>
 
                           @if (organizerFeedbackActiveCarouselSection(); as section) {
-                            <div class="feedback-organizer-carousel-card" [ngClass]="section.toneClass">
-                              <div class="feedback-organizer-carousel-card-head">
-                                <div class="feedback-organizer-carousel-card-title">
-                                  <span class="feedback-organizer-carousel-card-icon"><mat-icon>{{ section.icon }}</mat-icon></span>
-                                  <div>
-                                    <strong>{{ section.topLabel | i18n }}</strong>
-                                    <p>{{ section.subtitle }}</p>
-                                  </div>
-                                </div>
-                              </div>
-                              <div class="feedback-organizer-carousel-card-bar">
-                                <span [style.width.%]="section.progressPercent"></span>
-                              </div>
-                              <div class="feedback-organizer-carousel-card-meta">
-                                <span>
-                                  {{ section.topCount }} of {{ section.responseCount }}
-                                  {{ section.responseCount === 1 ? ('feedback.response.count.singular' | i18n) : ('feedback.response.count.plural' | i18n) }}
-                                </span>
-                                <span>
-                                  {{ section.optionCount }}
-                                  {{ section.optionCount === 1 ? ('feedback.option.count.singular' | i18n) : ('feedback.option.count.plural' | i18n) }}
-                                </span>
-                              </div>
-                              <div class="feedback-organizer-carousel-card-highlights">
-                                @for (stat of section.items; track stat.key) {
-                                  <span class="feedback-organizer-carousel-chip">
-                                    <mat-icon>{{ stat.icon }}</mat-icon>
-                                    <span>{{ stat.label | i18n }}</span>
-                                    <strong>{{ stat.count }}</strong>
-                                  </span>
-                                }
-                              </div>
-                            </div>
+                            <app-feedback-summary [section]="section"></app-feedback-summary>
                           }
                         </div>
                       </section>

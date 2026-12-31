@@ -42,8 +42,7 @@ describe('Admin feedback queue', () => {
     expect(api.loadFeedbackDashboard).toHaveBeenCalledExactlyOnceWith('mod', 'unresolved');
     const item = page.items[0];
     const config = view.feedbackSmartListConfig;
-    expect(config.showGroupMarker({ groupIndex: 0 })).toBe(false);
-    expect(config.showGroupMarker({ groupIndex: 1 })).toBe(true);
+    expect(config).toMatchObject({snapMode:'mandatory',initialScrollAnchor:'first-item',showStickyHeader:true});
     expect(config.trackBy(0, item)).toBe('f');
     expect(config.groupBy(item)).toBe(ActivityUtils.activityGroupLabel({ dateIso: entry.createdDate }, 'day', APP_STATIC_DATA.activityGroupLabels));
     expect(config.groupBy({ display: () => ({}) })).toBe('');

@@ -196,6 +196,10 @@ export class LocalCommunityGroupsService extends LocalRouteDelayService implemen
       moderationPending: existing?.moderationPending, moderationQueueRevision: existing?.moderationQueueRevision,
       lifecycleStatus: existing?.lifecycleStatus, ownerReleasedAtIso: existing?.ownerReleasedAtIso, takeoverCandidates: existing?.takeoverCandidates
     };
+    // A group retains the Home selected at creation, including legacy Voting groups.
+    const matching = existing ? existing.policy.memberMatching : request.policy.memberMatching ?? true;
+    if (matching === true && group.groupType === 'community' && !isBaseGroupId(group.id)) group.policy.memberMatching = true;
+    else delete group.policy.memberMatching;
     const creator = existing ? null : this.newMember(group, request.userId, 'Admin', 'accepted', null, request.userId);
     // Resolve every profile before persisting a group or changing its policy.
     const profiles = group.policy.workspace

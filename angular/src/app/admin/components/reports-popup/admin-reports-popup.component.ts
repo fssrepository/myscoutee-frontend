@@ -1,3 +1,4 @@
+import { GROUPED_LIST_SCROLL } from '../../../shared/ui/smart-list-row';
 import { transportCount } from '@fssrepository/myscoutee-base/app/shared/core/common/chat-counters';
 import type { Signal } from '@angular/core';
 import { reviewStatusControl, type AdminReviewStatusMenuContext } from '../review-status';
@@ -211,11 +212,8 @@ export class AdminReportsPopupComponent {
     defaultView: 'day',
     emptyLabel: 'admin.reports.empty.title',
     emptyDescription: 'admin.reports.empty.description',
-    showStickyHeader: true,
-    showFirstGroupMarker: false,
-    showGroupMarker: ({ groupIndex }) => groupIndex > 0,
+    ...GROUPED_LIST_SCROLL,
     groupBy: item => item.display().groupLabel ?? '',
-    scrollPaddingTop: '2.6rem',
     headerProgress: {
       enabled: true,
       state: () => this.runtimeStore.isDataSourceAvailable() ? 'active' : 'inactive'
@@ -238,14 +236,11 @@ export class AdminReportsPopupComponent {
     defaultView: 'day',
     emptyLabel: 'admin.blocked.users.empty.title',
     emptyDescription: 'admin.blocked.users.empty.description',
-    showStickyHeader: true,
-    showFirstGroupMarker: false,
-    showGroupMarker: ({ groupIndex }) => groupIndex > 0,
+    ...GROUPED_LIST_SCROLL,
     groupBy: item => ActivityUtils.activityGroupLabel(item, 'day', APP_STATIC_DATA.activityGroupLabels),
     listLayout: 'card-grid',
     desktopColumns: 4,
     mobileColumns: 2,
-    scrollPaddingTop: '2.6rem',
     headerProgress: {
       enabled: true,
       state: () => this.runtimeStore.isDataSourceAvailable() ? 'active' : 'inactive'

@@ -40,6 +40,17 @@ describe('Community announcement entry', () => {
     TestBed.tick();
   });
   afterEach(() => TestBed.resetTestingModule());
+  it('uses the base Voting home and switches to people only for opted-in subgroups', () => {
+    const active = workspace.active()!;
+    workspace.active.set({...active, groupId: 'myscoutee-community'});
+    expect(store.groupId()).toBe('myscoutee-community');
+    expect(workspace.votingHome()).toBe(true);
+    workspace.active.set({...active, policy: {...active.policy, memberMatching: true}});
+    expect(store.groupId()).toBe('');
+    expect(workspace.votingHome()).toBe(false);
+    workspace.active.set(null);
+    expect(workspace.votingHome()).toBe(false);
+  });
   it('opens synchronously with the load request, without injecting a transport service or awaiting local delay', () => {
     expect(store.feedback(item)).toBeUndefined();
     expect(open).toHaveBeenCalledOnce();

@@ -4,7 +4,6 @@ import { getGameUserFacet, matchesGameFilter } from '../../../shared/core/common
 import { UserProfileState } from '../../../shared/core/common/user-profile-state';
 import { ActivityUtils } from '../../../shared/core/base/activity-utils';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
-import { CommunityServicesHomeComponent } from '../community-services-home/community-services-home.component';
 import { CommunityAnnouncementsComponent } from '../../../shared/ui/components/community-announcements/community-announcements.component';
 import { WorkHomeComponent } from '../work-home/work-home.component';
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
@@ -155,7 +154,6 @@ const OVERLAY_PAIRS = ([
     PopupComponent,
     WorkHomeComponent,
     CommunityAnnouncementsComponent,
-    CommunityServicesHomeComponent,
     SmartListComponent,
     SingleCardComponent,
     PairCardComponent,
@@ -383,7 +381,7 @@ export class HomeComponent implements OnDestroy {
     const status = this.resolvedActiveProfileStatus();
     return status === 'inactive'
       || status === 'deleted'
-      || (!this.workspace.isCommunity() && status === 'friends only');
+      || (status === 'friends only' && !this.workspace.votingHome());
   }
 
   protected get gameVisibilityPausedTitle(): string {
@@ -600,6 +598,10 @@ export class HomeComponent implements OnDestroy {
     }
   }
 
+  protected readonly workGameItem = computed(() => gameMenuItem(
+    this.avatarLoadedUser?.gameSettings, this.isGameVisibilityPaused || !this.homeHeaderControlsReady
+  ));
+
   protected readonly homeHeader = computed(() => {
     this.i18n.revision();
     return this.homeHeaderMenuItems();
@@ -609,14 +611,7 @@ export class HomeComponent implements OnDestroy {
     const chat = { ...this.activitiesStore.homeChatItem(), disabled: !this.homeHeaderControlsReady, context: { action: 'chat' } } as const;
     if (this.isBlockedUser) return [{ ...chat, label: 'app.support', ariaLabel: 'app.support' }];
     const items: AppMenuItem<string, HomeHeaderMenuContext>[] = [];
-    const game = this.avatarLoadedUser?.gameSettings ?? DEFAULT_GAME_SETTINGS;
-    const count = Number(game.newContacts) + Number(game.met) + Number(game.met && game.excludeAfterSecondMeeting);
-    items.push({
-      id: 'home-game', label: 'game.settings.button', icon: 'settings', kind: 'action',
-      layout: 'pill', counterTone: 'alert', palette: 'violet', ariaLabel: 'game.settings.title',
-      disabled: this.isGameVisibilityPaused || !this.homeHeaderControlsReady,
-      counter: count ? { value: count, max: 99 } : null, context: { action: 'game' }
-    });
+    items.push(gameMenuItem(this.avatarLoadedUser?.gameSettings, this.isGameVisibilityPaused || !this.homeHeaderControlsReady));
     if (!this.isGameVisibilityPaused && this.homeSmartListQueryReady()) {
       items.push({
         ...homeFilterItem(this.filterBadgeCount, !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser),
@@ -631,6 +626,13 @@ export class HomeComponent implements OnDestroy {
     return items;
   }
 
+  protected openGameSettings(): void {
+    if (!this.homeHeaderControlsReady || this.isGameVisibilityPaused) return;
+    this.gameDraft.set({ ...(this.avatarLoadedUser?.gameSettings ?? DEFAULT_GAME_SETTINGS) });
+    this.gameSaveError.set(false);
+    this.localPopup = 'game';
+  }
+
   protected onHomeHeaderMenuSelect(event: AppMenuItemSelectEvent<string, HomeHeaderMenuContext>): void {
     const context = event.context;
     if (!context) {
@@ -638,10 +640,7 @@ export class HomeComponent implements OnDestroy {
     }
     switch (context.action) {
       case 'game':
-        if (!this.homeHeaderControlsReady || this.isGameVisibilityPaused) return;
-        this.gameDraft.set({ ...(this.avatarLoadedUser?.gameSettings ?? DEFAULT_GAME_SETTINGS) });
-        this.gameSaveError.set(false);
-        this.localPopup = 'game';
+        this.openGameSettings();
         return;
       case 'filter':
         this.openFilter();
@@ -895,7 +894,7 @@ export class HomeComponent implements OnDestroy {
   }
 
   private async reloadServiceCardStack(): Promise<void> {
-    if (this.workspace.isWork() || this.workspace.isCommunity()) return;
+    if (this.workspace.isWork() || this.workspace.votingHome()) return;
     if (!this.isAvatarProfileSettled || !this.memberActionsAvailable || this.isGameVisibilityPaused || this.homeCardsPaused) return;
     if (this.initialServiceCardStackLoadPromise) return this.initialServiceCardStackLoadPromise;
     const load = this.gameService.loadInitialUserGameCardsStackPage(
@@ -1509,4 +1508,15 @@ export class HomeComponent implements OnDestroy {
       }
     };
   }
+}
+
+function gameMenuItem(settings: UserDto['gameSettings'], disabled: boolean): AppMenuItem<string, HomeHeaderMenuContext> {
+    const game = settings ?? DEFAULT_GAME_SETTINGS;
+    const count = Number(game.newContacts) + Number(game.met) + Number(game.met && game.excludeAfterSecondMeeting);
+    return {
+      id: 'home-game', label: 'game.settings.button', icon: 'settings', kind: 'action',
+      layout: 'pill', counterTone: 'alert', palette: 'violet', ariaLabel: 'game.settings.title',
+      disabled,
+      counter: count ? { value: count, max: 99 } : null, context: { action: 'game' }
+    };
 }

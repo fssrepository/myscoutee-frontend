@@ -232,7 +232,9 @@ describe('Work campaign dialogs', () => {
     expect(editor['popupModel']().title).toBe('campaign.create');
     expect(editor['form']()).toMatchObject({ userId: 'me', title: '', kind: 'work', category: 'other' });
     expect(items(editor['popupModel']())[0].disabled).toBe(true);
-    editor['form'].update(f => ({ ...f, title: 'New' }));
+    const flow = fixture.debugElement.query(By.css('app-form-flow'));
+    flow.triggerEventHandler('ngModelChange', { ...editor['form'](), title: 'New' });
+    expect(editor['form']().title).toBe('New');
     const file = new File(['a'], 'ad.pdf', { type: 'application/pdf' });
     fixture.debugElement
       .query(By.css('input[type=file]'))
@@ -268,8 +270,8 @@ describe('Work campaign dialogs', () => {
     await editor['documents'].upload({ target: { files: [file] } } as unknown as Event);
     expect(uploadDocument).toHaveBeenCalledWith('me', ad.id, file);
     expect(ad.attachments).toEqual([]);
-    const input = fixture.nativeElement.querySelector('input[type=file]');
-    editor['formAction']({ sourceEvent: { id: 'remove' }, context: 0 } as never, input);
+    fixture.debugElement.query(By.css('app-form-flow'))
+      .triggerEventHandler('action', { sourceEvent: { id: 'remove' }, context: 0 });
     expect(editor['form']().attachments).toEqual([]);
     store.busy.set(true);
     expect(items(editor['popupModel']())[0]).toMatchObject({

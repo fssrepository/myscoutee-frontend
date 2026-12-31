@@ -238,9 +238,8 @@ describe('Moderation popup lifecycle', () => {
     const { c, state } = setup();
     const config = c['config'];
     const query = { page: 0, pageSize: 20 };
-    const marker = { groupIndex: 1, totalGroups: 2, group: { label: 'Today', items: [photo], startIndex: 1 }, scrollable: true, query };
     expect(config.groupBy!(photo, query)).toBe('2026-09-22');
-    expect(config.showGroupMarker!(marker)).toBe(true);
+    expect(config).toMatchObject({snapMode:'mandatory',initialScrollAnchor:'first-item',showStickyHeader:true});
     expect(config.trackBy!(0, photo)).toBe(photo.id);
     const menuItems = config.menuItems!;
     const context = { item: photo, items: [photo], query, request: null, itemId: photo.id, menu: { id: 'moderation' } as Parameters<typeof menuItems>[0]['menu'] };

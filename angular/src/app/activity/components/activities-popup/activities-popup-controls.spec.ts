@@ -141,9 +141,12 @@ afterEach(() => {
 
 describe('activities popup lifecycle', () => {
   it('loads deferred contact drawers without opening either one on the initial chat list', async () => {
-    const { open, fixture, api, store } = await activities(true);
+    const { open, fixture, api, store, view } = await activities(true);
     api.loadActivityChats.mockResolvedValue({ items: [], total: 0 });
     open('chats');
+    const resize = vi.spyOn(view, 'onViewportResize');
+    window.dispatchEvent(new Event('resize'));
+    expect(resize).toHaveBeenCalledOnce();
     const drawers = await fixture.getDeferBlocks();
     expect(drawers).toHaveLength(2);
     for (const drawer of drawers) await drawer.render(DeferBlockState.Complete);

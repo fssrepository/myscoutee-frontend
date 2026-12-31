@@ -1,11 +1,10 @@
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../popup-adapter-loaders';
-import { type RatingSnapshot, DialogStore, type AppMenuItem, type ListQuery } from '@fssrepository/myscoutee-components';
+import { DialogStore, type AppMenuItem, type ListQuery } from '@fssrepository/myscoutee-components';
 import { CaseAppointmentsService } from '../../../../core/base/services/community/case-appointments.service';
 import { Injectable, Type, computed, effect, inject, signal } from '@angular/core';
 import { ServiceOfferingsService } from '../../../../core/base/services/community/service-offerings.service';
 import { GroupWorkspaceContextService } from '../../../../core/base/services/groups/group-workspace-context.service';
 import { GroupWorkspaceStore } from '../community/group-workspace.store';
-import { GameService } from '../../../../core/base/services/accounts/game.service';
 import { ActivityMembersService } from '../../../../core/base/services/events/activity-members.service';
 import { ActivityInvitePopupStore } from '../activity/activity-invite-popup.store';
 import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
@@ -32,7 +31,6 @@ export class ServiceOfferingsStore {
   private readonly workspaces=inject(GroupWorkspaceStore);
   private readonly profile=inject(WorkspaceUserProfileStore);
   private readonly profiles=inject(WorkspaceProfileStore);
-  private readonly game=inject(GameService);
   private readonly members=inject(ActivityMembersService);
   private readonly picker=inject(ActivityInvitePopupStore);
   private readonly dialogs=inject(DialogStore);
@@ -43,18 +41,22 @@ export class ServiceOfferingsStore {
       :this.workspaces.workspaceIndex().get(COMMUNITY_BASE_GROUP_ID)?.profileId)??'';
   });
   readonly session = signal<ServiceSession | null>(null);
+  readonly reviewing=signal<ServiceOfferingItem|null>(null);
+  async reviews(item:ServiceOfferingItem, query:ListQuery, signal?:AbortSignal) {
+    const page = await this.service.reviews(this.profileId(), item.service.id, query, signal);
+    return {...page,total:item.feedback!.count};
+  }
   readonly selected=signal<ServiceOfferingItem|null>(null);
   readonly component=signal<Type<unknown>|null>(null);
   readonly editor=signal<{value:ServiceOfferingItem|null;readOnly:boolean}|null>(null);
   readonly changed=signal<ServiceOfferingItem|null>(null);
   readonly busy=signal(false);
   readonly error=signal('');
-  private readonly scores = signal(new Map<string, number>(), { equal: () => false });
   private readonly staffMembers = signal<ReadonlyMap<string, ActivityMemberDTO>>(new Map());
   private staffMembersRequest:Promise<ActivityMemberDTO[]>|null=null;
   private generation=0;
   private account=this.accountId();
-  constructor(){effect(()=>{if(!this.workspace.isCommunity()&&(this.session()||this.editor()))this.close();const account=this.accountId();if(account!==this.account){this.account=account;this.close();this.scores.set(new Map());this.changed.set(null);}});}
+  constructor(){effect(()=>{if(!this.workspace.isCommunity()&&(this.session()||this.editor()))this.close();const account=this.accountId();if(account!==this.account){this.account=account;this.close();this.changed.set(null);}});}
   async open(pick: ServiceSession['pick'] = null, providers?: ServiceSession['providers']): Promise<ServiceSession | null> {
     if (!this.workspace.isCommunity()) return null;
     this.close();
@@ -70,8 +72,8 @@ export class ServiceOfferingsStore {
   async openProviders(title: string, ids: string[]): Promise<void> {
     await this.open(null, { title, ids: [...new Set(ids)] });
   }
-  close():void{this.generation++;this.session.set(null);this.selected.set(null);this.editor.set(null);this.clearStaffMembers();this.busy.set(false);this.error.set('');}
-  closeEditor():void{this.generation++;this.editor.set(null);this.clearStaffMembers();this.busy.set(false);this.error.set('');}
+  close():void{this.generation++;this.session.set(null);this.reviewing.set(null);this.selected.set(null);this.editor.set(null);this.clearStaffMembers();this.busy.set(false);this.error.set('');}
+  closeEditor():void{this.generation++;this.reviewing.set(null);this.editor.set(null);this.clearStaffMembers();this.busy.set(false);this.error.set('');}
   select(item:ServiceOfferingItem):void{const pick=this.session()?.pick;if(pick){this.close();pick(item);}}
   toggleSelection(item:ServiceOfferingItem):void{if(this.session()?.pick)this.selected.update(current=>current?.service.id===item.service.id?null:item);}
   confirmSelection():void{const item=this.selected();if(item)this.select(item);}
@@ -85,11 +87,6 @@ export class ServiceOfferingsStore {
     if (id !== this.profileId() || (!discovery && session !== this.session())) throw new DOMException('Workspace changed', 'AbortError');
     return page;
   }
-  score(item:ServiceOfferingItem):number{return this.scores().get(item.ownerUserId)??item.viewerRating;}
-  rate(item:ServiceOfferingItem,rating:number,snapshot?:RatingSnapshot):void{if(item.canManage)return;
-    this.game.recordUserGameCardRating(this.profileId(),item.ownerUserId,rating,'single',undefined,undefined,undefined,snapshot);
-    this.scores.update(scores => scores.set(item.ownerUserId, rating));
-  }
   async openReference(id:string):Promise<void>{
     const session = await this.open();
     if (!session || session !== this.session()) return;
@@ -97,12 +94,12 @@ export class ServiceOfferingsStore {
   }
   edit(value:ServiceOfferingItem|null=null,readOnly=false):void{this.closeEditor();const editor={value,readOnly};this.editor.set(editor);
     void this.loadStaffMembers().catch(()=>{if(this.editor()===editor)this.error.set('service.failed');});}
-  async save(value:SaveServiceOffering):Promise<void>{await this.mutate(async()=>{const result=await this.service.save({...value,userId:this.profileId()});return()=>{this.changed.set(result);this.editor.set(null);};});}
+  async save(value:SaveServiceOffering):Promise<void>{await this.mutate(async()=>{const previous=this.editor()?.value;const result=await this.service.save({...value,userId:this.profileId()});return()=>{this.changed.set(previous?.feedback ? {...result,feedback:previous.feedback}:result);this.editor.set(null);};});}
   async action(item:ServiceOfferingItem,action:ServiceAction,menuItem:AppMenuItem):Promise<void>{
     const actor = this.profileId(), id = item.service.id, version = item.service.version;
     this.confirmMutation(menuItem, item.service.title, `service.confirm.${action}`, async () => {
       const result = await this.service.action(actor, id, action, version);
-      return () => this.changed.set(result);
+      return () => this.changed.set(item.feedback ? {...result,feedback:item.feedback}:result);
     });
   }
   selectedStaff(ids: readonly string[]): ActivityMemberDTO[] {

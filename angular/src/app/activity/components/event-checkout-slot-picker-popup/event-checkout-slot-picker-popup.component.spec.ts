@@ -452,7 +452,7 @@ describe('Checkout slot picker', () => {
     const slots = view['slotListConfig'] as any;
     expect(slots.trackBy(0, { slot })).toBe(slot.id);
     expect(slots.groupBy({ slot })).toBe('Feb 29, 2028');
-    expect(slots.showGroupMarker({ groupIndex: 1 })).toBe(true);
+    expect(slots).toMatchObject({snapMode:'mandatory',initialScrollAnchor:'first-item',showStickyHeader:true});
     expect(slots.emptyLabel()).toContain('date');
     view['basketMode'] = true;
     expect(slots.emptyLabel()).toContain('basket');

@@ -16,6 +16,6 @@ export function isBaseGroupId(id: string | null | undefined): boolean {
   return !!id && BASE_GROUP_IDS.includes(id);
 }
 
-export function groupPriorityEnabled(group: {id:string;groupType?:GroupType} | null | undefined): boolean {
-  return group?.groupType !== 'community' || group.id === COMMUNITY_BASE_GROUP_ID;
+export function groupPriorityEnabled(group: { id: string; groupType?: GroupType; policy?: { memberMatching?: boolean } } | null | undefined): boolean {
+  return group?.groupType !== 'community' || (group.id !== COMMUNITY_BASE_GROUP_ID && group.policy?.memberMatching === true);
 }

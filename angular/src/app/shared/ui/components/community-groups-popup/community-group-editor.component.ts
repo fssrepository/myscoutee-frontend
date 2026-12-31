@@ -108,10 +108,13 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     this.form.set(this.initialForm(this.group()));
   }
   private initialForm(g: CommunityGroup | null): GroupForm {
+    const kind = g ? groupType(g.groupType) : this.workspace.groupType();
+    const policy = structuredClone(g?.policy ?? { workspace: true, enabled: false, requiredFields: [] });
+    if (kind === 'community') policy.memberMatching ??= !g;
     return { userId: this.store.openUserId() ?? '', id: g?.id, version: g?.version,
-      groupType: g ? groupType(g.groupType) : this.workspace.groupType(), name: g?.name ?? '', description: g?.description ?? '', imageUrl: g?.imageUrl ?? null,
+      groupType: kind, name: g?.name ?? '', description: g?.description ?? '', imageUrl: g?.imageUrl ?? null,
       images: g?.imageUrl ? [g.imageUrl] : [], category: g?.category ?? 'friends', visibility: g?.visibility ?? 'private',
-      hideMembers: g?.hideMembers ?? false, policy: structuredClone(g?.policy ?? { workspace: true, enabled: false, requiredFields: [] }) };
+      hideMembers: g?.hideMembers ?? false, policy };
   }
   private t(key: string): string { return this.i18n.translate(key); }
   private readonly validName = computed(() => {
@@ -122,13 +125,14 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     const { userId, id, visibility, category, hideMembers, policy } = this.form();
     return {
       userId, id, visibility, category, hideMembers,
+      community: this.form().groupType === 'community',
       enabled: policy.enabled,
       hasPolicies: !!policy.policiesEnabled && !!policy.policies?.length,
       required: policy.requiredFields
     };
   }, {
     equal: (a, b) => a.userId === b.userId && a.id === b.id && a.visibility === b.visibility
-      && a.category === b.category && a.hideMembers === b.hideMembers && a.enabled === b.enabled
+      && a.category === b.category && a.hideMembers === b.hideMembers && a.community === b.community && a.enabled === b.enabled
       && a.hasPolicies === b.hasPolicies && a.required.length === b.required.length
       && a.required.every((field, index) => field === b.required[index])
   });
@@ -149,6 +153,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     const required = layout.required;
     const model: FormFlowModel = { title: 'groups.title', layout: 'grouped', header: false, save: null, summary: { enabled: false }, allowMenuOverflow: true,
       steps: [{ id: 'settings', title: 'groups.settings', icon: 'tune', wrapControlsOnMobile: true, controls: [
+        ...(layout.community ? [{ id: 'home-mode', bind: 'policy.memberMatching', kind: 'group-mode', disabled: !!layout.id }] : []),
         { id: 'visibility', bind: 'visibility', guideFieldId: 'visibility:trigger', kind: 'menu', label: 'visibility', layout: 'half',
           config: { kind: 'select',
             trigger: { label: `groups.visibility.${layout.visibility}`, ...GROUP_VISIBILITY_STYLE[layout.visibility], layout: 'pill' },
@@ -198,7 +203,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
       .map(step => ({ ...step, controls: step.controls
       .filter(() => step.id !== 'policy' || layout.enabled)
       .filter(control => control.id !== 'rules-table' || layout.enabled && required.some(key => this.optionalPolicyField(key)))
-      .map(control => ({ ...control, disabled: this.readOnly() && control.id !== 'rules-open' })) })) };
+      .map(control => ({ ...control, disabled: control.disabled || (this.readOnly() && control.id !== 'rules-open') })) })) };
   });
   protected action(event: FormFlowActionEvent): void {
     if (event.sourceEvent.id === 'rules-open') {

@@ -200,7 +200,7 @@ describe('Admin report list and details', () => {
     expect(api.loadBlockedUsers).toHaveBeenCalledExactlyOnceWith('mod');
     for (const [config, item] of [[view.reportsSmartListConfig, page.items[0]], [view.blockedUsersSmartListConfig, cards.items[0]]]) {
       expect(config.trackBy(0, item)).toBe(item.id);
-      expect(config.showGroupMarker({ groupIndex: 0 })).toBe(false);
+      expect(config).toMatchObject({snapMode:'mandatory',initialScrollAnchor:'first-item',showStickyHeader:true});
       expect(config.groupBy(item)).toBeDefined();
       view.runtimeStore.isDataSourceAvailable.set(true);
       expect(config.headerProgress.state()).toBe('active');

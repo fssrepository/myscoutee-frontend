@@ -360,8 +360,8 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
     const stored = db.read()[USER_RATES_TABLE_NAME].byId[vote.id];
     expect(stored).toMatchObject({ displayId: vote.id, createdAtIso: vote.happenedAtIso, updatedAtIso: vote.happenedAtIso });
     expect(repository.upsertGameCardRatings([{ ...vote, scoreGiven: undefined, rate: NaN }])).toEqual([]);
-    for (const [groupType, domain] of [['work', 'work'], ['community', 'service-interest']]) {
-      const group = db['restoreStoredState']({ communityGroups: { ids: ['g'], byId: { g: { id: 'g', groupType } } } });
+    for (const [groupType, domain, memberMatching] of [['work', 'work', false], ['community', 'service-interest', false], ['community', 'dating', true]]) {
+      const group = db['restoreStoredState']({ communityGroups: { ids: ['g'], byId: { g: { id: 'g', groupType, policy: { memberMatching } } } } });
       db.write(state => ({ ...state, communityGroups: group.communityGroups, users: { ...state.users, byId: {
         ...state.users.byId, a: { ...state.users.byId['a'], workspaceGroupId: 'g' }
       } } }));

@@ -1,22 +1,26 @@
 import { signal } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { FormFlowComponent, UI_IMAGE_UPLOAD, UI_TRANSLATIONS } from '@fssrepository/myscoutee-components';
+import { FORM_FLOW_CONTROLS, FormFlowComponent, UI_IMAGE_UPLOAD, UI_TRANSLATIONS } from '@fssrepository/myscoutee-components';
 import { TestBed } from '@angular/core/testing';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { GroupWorkspaceContextService } from '../../../core/base/services/groups/group-workspace-context.service';
 import { CommunityGroupsStore } from '../../context/stores/community/community-groups.store';
+import { MYSCOUTEE_FORM_FLOW_CONTROLS } from '../core/form/flow/form-flow-controls';
 import { CommunityGroupEditorComponent } from './community-group-editor.component';
 
-function editor() {
+function editor(kind = 'work') {
   const store = { openUserId: signal<string | null>('alex'), error: signal(''), busy: signal(false), save: vi.fn(), closeEditor: vi.fn() };
   const unregister = vi.fn();
   const registerContext = vi.fn(() => unregister);
   TestBed.configureTestingModule({ providers: [
+    { provide: FORM_FLOW_CONTROLS, useValue: {
+      renderers: { 'group-mode': MYSCOUTEE_FORM_FLOW_CONTROLS.renderers['group-mode'] }
+    } },
     { provide: UI_IMAGE_UPLOAD, useValue: {} },
     { provide: UI_TRANSLATIONS, useExisting: I18nService },
     { provide: CommunityGroupsStore, useValue: store },
-    { provide: GroupWorkspaceContextService, useValue: { groupType: () => 'work' } },
+    { provide: GroupWorkspaceContextService, useValue: { groupType: () => kind } },
     { provide: ExplanationGuideService, useValue: { registerContext } },
     { provide: I18nService, useValue: { translate: (key: string) => key, translateParams: (key: string) => key, currentLanguage: () => 'en', revision: signal(1) } }
   ] });
@@ -30,6 +34,29 @@ function editor() {
 
 describe('Community group editor', () => {
   afterEach(() => TestBed.resetTestingModule());
+
+  it('binds the mode switch to the new Community subgroup without changing the product', async () => {
+    const {fixture,view,store,select}=editor('community');
+    const mode=()=>view.flowModel().steps[0].controls[0];
+    expect(view.form().policy.memberMatching).toBe(true);
+    view.form.set({...view.form(),name:'Local'});
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const slider = () => fixture.nativeElement.querySelector('app-group-mode-input input') as HTMLInputElement;
+    await vi.waitFor(() => expect(slider()?.getAttribute('aria-valuetext')).toBe('groups.home.matching'));
+    expect(slider().value).toBe('0');
+    select('save');
+    expect(store.save).toHaveBeenCalledWith(expect.objectContaining({groupType:'community',policy:expect.objectContaining({memberMatching:true})}));
+    slider().value = '1';
+    slider().dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(slider().getAttribute('aria-valuetext')).toBe('groups.home.voting');
+    select('save');
+    expect(store.save).toHaveBeenLastCalledWith(expect.objectContaining({policy:expect.objectContaining({memberMatching:false})}));
+    view.form.set({...view.form(),id:'group'});
+    expect(mode().disabled).toBe(true);
+  });
 
   it('shows Open or Blind Group in Settings and keeps it independent of group access and category', () => {
     const { view, toggle, select, action, store } = editor();

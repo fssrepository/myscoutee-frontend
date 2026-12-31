@@ -1,3 +1,4 @@
+import { GROUPED_LIST_SCROLL } from '../../smart-list-row';
 import {
   UiDateUtils,
   PopupComponent,
@@ -38,7 +39,7 @@ export class PhotoFeedEventPickerComponent {
   protected readonly config: SmartListConfig<PhotoFeedEventOption> = {
     pageSize: 10, listLayout: 'card-grid', desktopColumns: 3,
     trackBy: (_index, option) => option.event.id,
-    snapMode: 'mandatory', initialScrollAnchor: 'first-item', scrollPaddingTop: '2.6rem',
+    ...GROUPED_LIST_SCROLL,
     groupBy: option => {
       const date = new Date(option.startAtIso ?? '');
       return Number.isNaN(date.getTime()) ? 'Date unavailable' : UiDateUtils.smartListDayLabel(date);

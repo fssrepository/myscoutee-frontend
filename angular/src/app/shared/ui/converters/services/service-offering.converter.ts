@@ -19,7 +19,7 @@ export type ServiceImageCard = SingleCardData & { id:string; eagerDetail:Service
 export class ServiceOfferingConverter {
   static imageCard(item:ServiceOfferingItem,t:(key:string)=>string,presentation:SingleCardData['presentation']='list'):ServiceImageCard {
     const service=item.service,category=SERVICE_CATEGORY_STYLE[service.category];
-    return {id:service.id,rowId:service.id,eagerDetail:item,ratingDomain:'service-interest',presentation,descriptionLines:2,state:'active',
+    return {id:service.id,rowId:service.id,eagerDetail:item,presentation,descriptionLines:2,state:'active',
       slides:(service.imageUrls.length?service.imageUrls:['']).map(imageUrl=>({imageUrl,primaryLine:service.title,secondaryLine:service.description})),
       profileView:{userId:item.ownerUserId,label:item.ownerName},
       contextBadge:{label:t(`service.category.${service.category}`),icon:category.icon,accentHue:category.hue,ariaLabel:t(`service.category.${service.category}`)}};
@@ -28,10 +28,11 @@ export class ServiceOfferingConverter {
     id:s.id,title:item.ownerName,mediaTitle:s.title,menuTitle:s.title,description:s.description,descriptionLines:2,imageUrl:s.imageUrls[0]??null,imageUrls:s.imageUrls,mediaMode:s.imageUrls.length?'image':'title',mediaFit:'contain',
     mediaEnd:selecting?{variant:'toggle',icon:'add',selectedIcon:'check',selected,ariaLabel:selected?'remove':'service.select',interactive:true,tone:selected?'selected':'default'}:null,
     dateIso:s.updatedAtIso,eagerDetail:item,hasMenuOptions:true,leadingIcon:{icon:'home_repair_service',palette:'teal'},
-    metaRows:[],mediaStart:{variant:'badge',label:t(`service.category.${s.category}`),icon:SERVICE_CATEGORY_STYLE[s.category].icon,tone:'stage',interactive:false},
+    metaRows:[item.feedback?.count ? `★ ${item.feedback.average.toFixed(1)}/10 · ${t('feedback.evaluation.count')} (${item.feedback.count})` : t('service.feedback.none')],mediaStart:{variant:'badge',label:t(`service.category.${s.category}`),icon:SERVICE_CATEGORY_STYLE[s.category].icon,tone:'stage',interactive:false},
     mediaTone:'neutral',mediaIcon:SERVICE_CATEGORY_STYLE[s.category].icon,surfaceTone:'subevent-light',accentHue:SERVICE_CATEGORY_STYLE[s.category].hue};}
   static menu(item:ServiceOfferingItem):AppMenuItem[]{const actions:[string,string][]=[['view','article'],['author','person']];
+    if(item.feedback?.count)actions.push(['feedback','star']);
     if(item.canManage){if(item.service.status!=='trash')actions.push(['edit','edit']);if(item.service.status==='draft')actions.push(['publish','publish']);if(item.service.status==='published')actions.push(['unpublish','unpublished']);if(item.service.status==='trash')actions.push(['restore','restore']);else actions.push(['trash','delete']);}
-    const palettes:Record<string,AppMenuPalette>={view:'blue',author:'violet',edit:'blue',publish:'green',unpublish:'gold',restore:'green',trash:'danger'};
+    const palettes:Record<string,AppMenuPalette>={feedback:'gold',view:'blue',author:'violet',edit:'blue',publish:'green',unpublish:'gold',restore:'green',trash:'danger'};
     return actions.map(([id,icon])=>({id,icon,label:`service.action.${id}`,palette:palettes[id],surface:'tinted',context:item}));}
 }

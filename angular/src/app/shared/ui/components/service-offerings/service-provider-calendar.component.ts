@@ -1,3 +1,4 @@
+import { GROUPED_LIST_SCROLL } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -30,7 +31,7 @@ export class ServiceProviderCalendarComponent {
  protected readonly query=computed(()=>({view:this.view()}));
  protected readonly config:SmartListConfig<SingleRowData<CaseAppointmentCalendarEntry>>={pageSize:200,defaultView:'week',
   trackBy:(_,r)=>r.id,cacheable:{identity:r=>r.id},calendar:{resolveDateRange:r=>({start:new Date(r.eagerDetail!.task?.startAtIso ?? r.eagerDetail!.appointment!.startAtIso),end:new Date(r.eagerDetail!.task?.endAtIso ?? r.eagerDetail!.task?.startAtIso ?? r.eagerDetail!.appointment!.endAtIso)}),badgeLabel:r=>r.title,badgeColors:{palette:CommunityCaseConverter.calendarColors,resolveKey:r=>CommunityCaseConverter.calendarColorKey(r.eagerDetail!.caseStatus,r.eagerDetail!.caseType)},badgeToneClass:r=>`calendar-badge-tone-${AppUtils.hashText(r.id)%8+1}`},
-  groupBy:r=>UiDateUtils.smartListDayLabel(new Date(r.eagerDetail!.task?.startAtIso ?? r.eagerDetail!.appointment!.startAtIso)),showFirstGroupMarker:false,
+  groupBy:r=>UiDateUtils.smartListDayLabel(new Date(r.eagerDetail!.task?.startAtIso ?? r.eagerDetail!.appointment!.startAtIso)),...GROUPED_LIST_SCROLL,
   sortable:{sortKey:r=>[r.eagerDetail!.task?.startAtIso ?? r.eagerDetail!.appointment!.startAtIso,r.id]},
   menuItems:c=>c.item?.eagerDetail?[{id:'case',label:'case.view',icon:'article',palette:'blue',surface:'tinted',context:c.item.eagerDetail},...(c.item.eagerDetail.appointment?[{id:'cancel',label:'case.appointments.cancel',icon:'event_busy',palette:'danger' as const,surface:'tinted' as const,context:c.item.eagerDetail}]:[])]:[]};
  protected readonly load:SmartListLoadPage<SingleRowData<CaseAppointmentCalendarEntry>>=q=>{const today=new Date().toISOString().slice(0,10),from=q.rangeStart??q.anchorDate??today,to=q.rangeEnd??from;

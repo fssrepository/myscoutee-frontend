@@ -980,7 +980,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
 
   private priorityEnabled(): boolean {
     const active = this.workspace.active();
-    return groupPriorityEnabled(active ? { id: active.groupId, groupType: active.groupType } : null);
+    return groupPriorityEnabled(active ? { id: active.groupId, groupType: active.groupType, policy: active.policy } : null);
   }
 
   private readonly intel = computed(() => {

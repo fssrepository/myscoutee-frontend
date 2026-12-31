@@ -1,4 +1,4 @@
-import { patchVisibleRowById } from '../../smart-list-row';
+import { GROUPED_LIST_SCROLL, patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -68,7 +68,7 @@ export class CommunityAnnouncementsComponent {
     pageSize:20, trackBy: (_,row) => row.id, cacheable: { identity: row => row.id }, headerProgress: { enabled:true, placement:'inline' },
     sortable: { sortKey: row => [-Date.parse(row.eagerDetail?.publishedAtIso ?? row.eagerDetail?.createdAtIso ?? ''), row.id] },
     groupBy: row => UiDateUtils.smartListDayLabel(new Date(row.eagerDetail!.publishedAtIso ?? row.eagerDetail!.createdAtIso)),
-    showFirstGroupMarker: false,
+    ...GROUPED_LIST_SCROLL,
     emptyLabel: 'announcement.empty', menuItems: context => context.item?.eagerDetail ? this.menu(context.item.eagerDetail) : []
   };
   protected readonly loadPage: SmartListLoadPage<SingleRowData<CommunityAnnouncement>, AnnouncementFilters> = (q,c) =>

@@ -1,3 +1,4 @@
+import { GROUPED_LIST_SCROLL } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { computed, signal, untracked, Component, OnDestroy, ViewChild, effect, inject, ChangeDetectionStrategy } from '@angular/core';
 import { defer, map } from 'rxjs';
@@ -65,7 +66,7 @@ export class PhotoFeedPopupComponent implements OnDestroy {
     pageSize: 10, listLayout: 'card-grid', desktopColumns: 3,
     trackBy: (_index, card) => card.id, cacheable: true, sortable: true,
     groupBy: card => card.groupLabel ?? '',
-    snapMode: 'mandatory', initialScrollAnchor: 'first-item', scrollPaddingTop: '2.6rem',
+    ...GROUPED_LIST_SCROLL,
     pollIntervalMs: 0,
     headerProgress: { enabled: true },
     emptyLabel: () => this.i18n.translate('feed.empty')

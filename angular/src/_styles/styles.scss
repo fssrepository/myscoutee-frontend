@@ -586,3 +586,17 @@ app-side-menu .navigator-menu-header-card.has-interface-mode .header-card__text 
   .header-card__meta { max-width: 100%; }
   h3 { font-size: 1.22rem; }
 }
+
+// Space the four Community controls by their visible widths inside FormFlow.
+.group-editor-flow .form-flow__controls:has(> [data-control-id="home-mode"]) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+
+  > [data-control-id="home-mode"] { flex-basis: max(244px, 33%); }
+  > [data-control-id="members-visible"] { flex-basis: 21%; min-width: max-content; }
+
+  @include ui.mobile {
+    > [data-control-id="home-mode"], > [data-control-id="members-visible"] { flex-basis: 100%; }
+  }
+}

@@ -177,6 +177,19 @@ describe('Photo feed receipts and paging', () => {
     expect(outbox.enqueue('alice', 'remote')).toBe(false);
   });
 
+  it('keeps the feed readable and retries acknowledgement after a local storage failure', async () => {
+    const { store, service, local, outbox } = setup('alice', ['queued']);
+    service.page.mockResolvedValue({ items: [post] });
+    local.updateIndexedDbTableEntry.mockRejectedValueOnce(new Error('storage'));
+    expect((await store.page(query)).items).toEqual([post]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await outbox.withPending('alice', 50, async ids => ids)).toEqual(['queued']);
+    await store.page(query);
+    expect(service.page.mock.calls[1][3]).toEqual(['queued']);
+    await outbox.persist('alice');
+    expect(await outbox.withPending('alice', 50, async ids => ids)).toEqual([]);
+  });
+
   it('retries a rejected page and keeps IDs queued while the acknowledgement is being saved', async () => {
     const { store, service, local, outbox } = setup('alice', ['old']);
     service.page.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ items: [post] });

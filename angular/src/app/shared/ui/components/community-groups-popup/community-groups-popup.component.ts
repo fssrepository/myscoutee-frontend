@@ -1,4 +1,4 @@
-import { patchVisibleRowById } from '../../smart-list-row';
+import { GROUPED_LIST_SCROLL, patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -67,8 +67,7 @@ export class CommunityGroupsPopupComponent implements OnInit {
   protected readonly config: SmartListConfig<InfoCardData<CommunityGroupSummary>, GroupFilters> = {
     pageSize: 10, initialPageSize: 20, listLayout: 'card-grid',
     containerClass: { 'experience-card-list': true, 'assets-card-list': true },
-    snapMode: 'mandatory', scrollPaddingTop: '2.6rem',
-    showStickyHeader: true, showFirstGroupMarker: false,
+    ...GROUPED_LIST_SCROLL,
     trackBy: (_index, card) => card.id, groupBy: card => card.groupLabel ?? '',
     cacheable: true, pollIntervalMs: 30000,
     headerProgress: { enabled: true, placement: 'inline' },

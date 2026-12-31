@@ -17,6 +17,7 @@ export function groupSort(bucket: GroupBucket, sort?: string | null): GroupSort 
   return sort === 'distance' || sort === 'updated' ? sort : bucket === 'explore' ? 'distance' : 'updated';
 }
 export interface GroupPolicy {
+  memberMatching?: boolean;
   workspace: boolean; enabled: boolean; requiredFields: string[];
   policiesEnabled?: boolean;
   policies?: import('../events/event.interface').EventPolicyDTO[];

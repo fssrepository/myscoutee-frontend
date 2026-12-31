@@ -186,7 +186,7 @@ describe('Dating interface mode', () => {
       homeHeaderControlsReady: { value: true }
     });
     Object.assign(home, {
-      workspace: { isCommunity: () => false }, resolvedActiveProfileStatus: () => visibility,
+      workspace: { votingHome: () => false }, resolvedActiveProfileStatus: () => visibility,
       gameDraft: signal({}),
       savingGame: signal(false), gameSaveError: signal(false), activeUserId: () => member.id,
       usersService: { saveGameSettings: vi.fn() }, reloadHomeSmartListAfterProfileSave: vi.fn(),

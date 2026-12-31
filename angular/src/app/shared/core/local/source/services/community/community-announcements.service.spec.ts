@@ -27,6 +27,26 @@ describe('Community announcements, member voting and notifications', () => {
     alex=id('Alex Turner');maya=id('Maya Stone');provider=id('Farkas Anna');service=TestBed.inject(LocalCommunityAnnouncementsService);
   });
   afterEach(()=>{TestBed.resetTestingModule();vi.useRealTimers();});
+  it('keeps base announcements, voting roles and matching subgroups separate', async () => {
+    const base = COMMUNITY_BASE_GROUP_ID;
+    const groups = TestBed.inject(LocalCommunityGroupsService);
+    const query = {page:0,pageSize:20,filters:{communityId:base,status:'published' as const}};
+    expect((await service.page(maya, query)).items).toEqual([]);
+    const input = {...await service.detail(alex,vote),id:undefined,communityId:base,userId:alex};
+    await expect(service.save({...input,userId:maya})).rejects.toThrow('Forbidden');
+    const created = await service.save(input);
+    await service.action(created.id,{userId:alex,action:'publish',version:created.version});
+    expect((await service.page(maya, query)).items.map(item => item.id)).toEqual([created.id]);
+    await groups.action(alex,base,maya,'grant-vote');
+    expect((await service.action(created.id,{userId:maya,action:'vote',choice:'yes',version:created.version})).castVotes).toBe(1);
+    const groupData = await groups.detail(alex,group);
+    const voting = await groups.save({...groupData,id:undefined,userId:alex,policy:{...groupData.policy,memberMatching:false}});
+    expect((await service.page(alex,{...query,filters:{...query.filters,communityId:voting.id}})).total).toBe(0);
+    const saved = await groups.save({...groupData,id:undefined,userId:alex,policy:{...groupData.policy,memberMatching:undefined}});
+    const updated = await groups.save({...saved,userId:alex,policy:{...saved.policy,memberMatching:false}});
+    expect((await groups.resolveWorkspace(alex,updated.id)).workspace?.policy.memberMatching).toBe(true);
+    await expect(service.page(alex,{...query,filters:{...query.filters,communityId:saved.id}})).rejects.toThrow('Group not found');
+  });
   it('keeps private drafts and voting rights admin-only and denies external providers',async()=>{
     const query={page:0,pageSize:20,filters:{communityId:group,status:'draft' as const}};
     expect((await service.page(alex,query)).items).toHaveLength(1);

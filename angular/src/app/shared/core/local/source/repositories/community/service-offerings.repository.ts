@@ -16,18 +16,6 @@ export class LocalServiceOfferingsRepository {
     return records;
   }
   find(id: string) { return this.db.read().serviceOfferings.byId[id] ?? null; }
-  ratingsByProvider(profileId: string): Map<string, number> {
-    const rates = this.db.read().userRates;
-    const result = new Map<string, number>();
-    for (const id of rates.idsByRelevantUserId[profileId] ?? []) {
-      const rate = rates.byId[id];
-      if (rate.fromUserId === profileId && !rate.campaignId && !result.has(rate.toUserId)) {
-        // The user index is ordered newest first.
-        result.set(rate.toUserId, rate.scoreGiven ?? rate.rate);
-      }
-    }
-    return result;
-  }
   save(s: ServiceOffering, expected?: number): ServiceOffering {
     this.db.write(state => {
       const t = state.serviceOfferings;

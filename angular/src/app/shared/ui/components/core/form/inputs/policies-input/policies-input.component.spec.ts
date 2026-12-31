@@ -64,7 +64,7 @@ describe('Policies input', () => {
     };
     const escape = () => {
       const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
-      input['handleEscape'](event);
+      document.dispatchEvent(event);
       fixture.detectChanges();
       return event.defaultPrevented;
     };

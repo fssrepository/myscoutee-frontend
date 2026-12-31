@@ -1,4 +1,4 @@
-import { patchVisibleRowByKey, type KeyedSmartList } from '../../../shared/ui/smart-list-row';
+import { GROUPED_LIST_SCROLL, patchVisibleRowByKey, type KeyedSmartList } from '../../../shared/ui/smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   I18nPipe,
@@ -182,7 +182,7 @@ export class EventCheckoutSlotPickerPopupComponent {
       return this.activeSlotMenu.items;
     },
     groupBy: row => this.formatDateGroup(row.slot.startAtIso),
-    showGroupMarker: ({ groupIndex }) => groupIndex > 0,
+    ...GROUPED_LIST_SCROLL,
     containerClass: {
       'event-checkout-slot-picker-list': true
     }

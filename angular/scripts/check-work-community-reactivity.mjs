@@ -28,7 +28,7 @@ const pending=new Set(),destroy=[];
 let runs=0;
 const scheduler={add:n=>pending.add(n),schedule:n=>pending.add(n),remove:n=>pending.delete(n)};
 function flush(){let count=0;while(pending.size){if(++count>50)throw Error('Reactive cycle: >50 effect executions');const n=pending.values().next().value;pending.delete(n);n.run();}runs+=count;return count;}
-const store={board:signal(null),quotations:signal(null),quotationFocus:signal(null),session:signal({userId:'work-member',tasks:false,list:true}),changed:signal(null),taskChanged:signal(null),busy:signal(false),error:signal(''),editor:signal(null),groups:signal([]),managedGroups:signal([]),groupId:signal('homes'),userId:signal('member'),canManage:signal(true),unitRows:signal([]),profileId:signal('work-member'),accountId:signal('account'),calendarCancelled:signal(null),staffMembers:signal([])};
+const store={board:signal(null),quotations:signal(null),quotationFocus:signal(null),session:signal({userId:'work-member',tasks:false,list:true}),changed:signal(null),taskChanged:signal(null),busy:signal(false),error:signal(''),editor:signal(null),groups:signal([]),managedGroups:signal([]),groupId:signal('homes'),userId:signal('member'),canManage:signal(true),unitRows:signal([]),profileId:signal('work-member'),accountId:signal('account'),calendarCancelled:signal(null),selectedStaff:()=>[],staffMembers:signal(new Map())};
 Object.assign(store,{historyTarget:signal(null),selectedId:signal(null),selected:signal(null),taskCounters:signal({total:0,active:0,paused:0,trash:0}),counters:signal({total:0}),menuCounters:signal({}),activeGroup:signal(null),audienceMembers:signal([]),audienceLoading:signal(false)});
 const otherStores = new Map(['CommunityCasesStore','ServiceOfferingsStore','CommunityAnnouncementsStore'].map(name => [name, {...store, changed: signal(null)}]));
 const i18n={currentLanguage:signal('en'),translate:k=>k};
@@ -53,7 +53,7 @@ const injector={get(token,fallback){
 }};
 guide=runInInjectionContext(injector,()=>new ExplanationGuideService({loadState:async()=>null,isExplainableContext:()=>true}));
 let registrations=0; const register=guide.registerContext.bind(guide); guide.registerContext=(...args)=>{registrations++; return register(...args);};
-const home=guide.registerContext('community.services.home');
+const home=guide.registerContext('community.home');
 flush();
 const instances=[];
 for(const C of [CampaignsPopupComponent,CommunityCasesPopupComponent,ServiceOfferingsPopupComponent,CommunityAnnouncementsComponent]){
@@ -146,12 +146,15 @@ for(const status of ['completed','cancelled','trash']){
  for(const id of ['start','complete','cancel','invite-provider'])assert.ok(!actions.includes(id),status+' excludes '+id);
 }
 assert.deepEqual(ids({...exampleCase,status:'trash'}),['view','chat','members','offers','reopen']);
-const card=casesPopup.card({...exampleCase,status:'completed'});
+const CommunityCaseConverter=await compiledSymbol('CommunityCaseConverter');
+const card=CommunityCaseConverter.card({...exampleCase,status:'completed'});
 assert.equal(card.mediaStart.label,'case.type.chimney-sweep');assert.equal(card.mediaStart.tone,'stage');assert.equal(card.mediaTitle,'Inspection');assert.equal(card.title,'Home');assert.deepEqual(card.metaRows,[]);
 assert.equal(card.mediaEnd.tone,'stage-finalized');assert.equal(card.mediaEnd.label,'case.status.completed');assert.equal(card.mediaEnd.interactive,false);
-assert.equal(casesPopup.card(exampleCase).accentHue,card.accentHue,'type color survives status changes');
-assert.notEqual(casesPopup.card({...exampleCase,caseType:'fault'}).accentHue,card.accentHue);
-assert.ok(casesPopup.config.groupBy(card));assert.equal(casesPopup.config.showFirstGroupMarker,false);
+assert.equal(CommunityCaseConverter.card(exampleCase).accentHue,card.accentHue,'type color survives status changes');
+assert.notEqual(CommunityCaseConverter.card({...exampleCase,caseType:'fault'}).accentHue,card.accentHue);
+assert.ok(casesPopup.config.groupBy(card));assert.notEqual(casesPopup.config.showFirstGroupMarker,false);
+assert.equal(casesPopup.config.showStickyHeader,true);
+assert.equal(casesPopup.config.initialScrollAnchor,'first-item');
 assert.ok(casesPopup.config.sortable.sortKey(card)[0]<casesPopup.config.sortable.sortKey({...card,dateIso:'2026-10-04T09:00:00Z'})[0]);
 caseStore.counters.set({total:31,'open:chimney-sweep':17,'in-progress:fault':8,'completed:fault':6});
 let toolbar=casesPopup.model().toolbarControls;
@@ -215,14 +218,14 @@ console.log('PASS campaign/service single-selection basket, plus/check toggles, 
 let staffLoads=0,staffPicker;
 services.members={queryMembersByOwner:async()=>{staffLoads++;return [{userId:'anna',name:'Anna',status:'accepted'},{userId:'evan',name:'Evan',status:'accepted'}];}};
 services.picker={ensureAssetMemberPickerPopupLoaded:async()=>{},openActivityInvitePopup:context=>staffPicker=context};
-services.edit(null);await services.loadStaffMembers();assert.equal(services.staffMembers().length,2);
+services.edit(null);await services.loadStaffMembers();assert.equal(services.staffMembers().size,2);
 let appliedStaff;await services.chooseStaff(['anna'],ids=>appliedStaff=ids);
 assert.equal(staffLoads,1,'The block and picker share one member load during the editor session');
 assert.deepEqual(staffPicker.initialSelection.map(m=>m.userId),['anna']);staffPicker.onApply([]);assert.deepEqual(appliedStaff,[]);
-services.closeEditor();assert.equal(services.staffMembers().length,0);
+services.closeEditor();assert.equal(services.staffMembers().size,0);
 let resolveStaff;services.members={queryMembersByOwner:()=>new Promise(resolve=>resolveStaff=resolve)};
 services.edit(null);services.closeEditor();resolveStaff([{userId:'old',status:'accepted'}]);await Promise.resolve();await Promise.resolve();
-assert.equal(services.staffMembers().length,0,'Late staff results cannot repopulate a closed editor');
+assert.equal(services.staffMembers().size,0,'Late staff results cannot repopulate a closed editor');
 console.log('PASS service staff hydration, one shared block/picker load, persisted preselection, unassignment and close-race isolation');
 
 
@@ -310,15 +313,17 @@ for(const db of ['demo_db','e2e_db']){
  const seedRepo=Object.create(LocalCommunityCasesRepository.prototype);seedRepo.cases=()=>readSeed('serviceCases').map(c=>({...c,id:id(c._id)}));
  const table=rows=>({ids:rows.map(r=>r.id),byId:Object.fromEntries(rows.map(r=>[r.id,r]))});
  let seeded={users:table(seedUsers),communityGroups:table(seedGroups),activityMembers:table(seedMembers.map(m=>({...m,id:id(m._id)}))),serviceCases:{ids:[],byId:{}}};
+ seeded.activityMembers.idsByOwnerKey={};
+ for(const m of seedMembers)(seeded.activityMembers.idsByOwnerKey[`${m.ownerType}:${m.ownerId}`]??=[]).push(id(m._id));
  // Match the seed owner's write-time counter initialization. Profile reads must not rescan these records.
  for(const record of seedRepo.cases())seeded=LocalCommunityCasesRepository.withCounterWrite(seeded,record);
  const users=Object.create(WorkspaceLocalUsersService.prototype);Object.assign(users,{usersRepository:{queryUserById:uid=>seeded.users.byId[uid]},communityGroups:{find:gid=>seedGroups.find(g=>g.id===gid)},communityCases:seedRepo});
  const alex=seedUsers.find(u=>u.name==='Alex Turner'&&u.workspaceGroupId===communityId);
- assert.ok(alex);assert.equal(users.buildInitialMenuCounterOverrides(alex).menuCounters.communityCases,2,db+' seeded profile has case badges before opening Cases');
+ assert.ok(alex);assert.equal(users.buildInitialMenuCounterOverrides(alex,seeded.users.byId[alex.accountUserId]).menuCounters.communityCases,2,db+' seeded profile has case badges before opening Cases');
  seedRepo.cases=()=>{throw Error('Profile load must not recount cases');};
- assert.equal(users.buildInitialMenuCounterOverrides(alex).menuCounters.communityCases,2,'Profile reads reuse write-time account counters');
+ assert.equal(users.buildInitialMenuCounterOverrides(alex,seeded.users.byId[alex.accountUserId]).menuCounters.communityCases,2,'Profile reads reuse write-time account counters');
  const account=seeded.users.byId[alex.accountUserId];account.menuCounters.communityCases=0;
- assert.equal(users.buildInitialMenuCounterOverrides(alex).menuCounters.communityCases,0,'A persisted account zero is authoritative');
+ assert.equal(users.buildInitialMenuCounterOverrides(alex,seeded.users.byId[alex.accountUserId]).menuCounters.communityCases,0,'A persisted account zero is authoritative');
 }
 console.log('PASS HTTP reload preserves case counts and canonical demo/e2e seed projections show badges before opening Cases');
 let audienceLoads=0,memberPicker;
@@ -342,6 +347,7 @@ const EventMembersPopupComponent=await compiledSymbol('EventMembersPopupComponen
 for(const localMode of [false,true]){
  const membersPopup=Object.create(EventMembersPopupComponent.prototype),snapshot=[{userId:'resident',status:'accepted',role:'Member'}];
  Object.assign(membersPopup,{
+   userProfileStore:{activeUserId:()=> 'work-member'},
    navigationParentZIndex:signal(null),communityOwnerUserId:signal(''),communityUnderReview:signal(false),
    followedOrganizers:signal(false),memberAssetOwnerUserId:signal(''),canTakeOverAssetResponsibility:signal(false),
    ownerRecord:signal(null),title:signal(''),subtitle:signal(''),pendingOnly:signal(false),mingleLive:signal(false),
@@ -404,19 +410,20 @@ console.log('PASS public local landing reads its small catalog without demo boot
 const HomeComponent=await compiledSymbol('HomeComponent');
 const WorkHomeComponent=HomeComponent.ɵcmp.dependencies.find(c=>c.name.replace(/^_/, '')==='WorkHomeComponent');
 assert.ok(WorkHomeComponent,'Home owns its compiled WorkHome component');
-const CommunityServicesHomeComponent=await compiledSymbol('CommunityServicesHomeComponent');
 const SmartListComponent=await compiledSymbol('SmartListComponent');
-for(const Home of [WorkHomeComponent,CommunityServicesHomeComponent]){
- const home=runInInjectionContext(domainInjector,()=>new Home());
- assert.equal(home.config.pageSize,10);assert.equal(home.config.mobilePageSizeCap,null);assert.equal(home.config.showBackgroundLoadingProgress,true);
- assert.ok(home.config.emptyLabel);assert.ok(home.config.emptyDescription);
- const list=Object.create(SmartListComponent.prototype);Object.assign(list,{config:home.config,cursorItem:()=>null,currentQuery:()=>({}),retainsFullscreenView:()=>false});
- assert.equal(list.shouldRenderPaginationRatingBar(),false,'empty '+Home.name+' uses shared empty state without a rating dock');
- if(Home===WorkHomeComponent){
+{
+  const home=runInInjectionContext(domainInjector,()=>new WorkHomeComponent());
+  assert.equal(home.config.pageSize,10);assert.equal(home.config.mobilePageSizeCap,null);assert.equal(home.config.showBackgroundLoadingProgress,true);
+  assert.ok(home.config.emptyLabel);assert.ok(home.config.emptyDescription);
+  const list=Object.create(SmartListComponent.prototype);Object.assign(list,{config:home.config,cursorItem:()=>null,currentQuery:()=>({}),retainsFullscreenView:()=>false});
+  assert.equal(list.shouldRenderPaginationRatingBar(),false,'empty Work Home uses shared empty state without a rating dock');
+  home.gameItem=signal({id:'home-game'});
   home.i18n=i18n;
   home.store={query:signal({filters:{kind:'both',category:null}}),page:async()=>({items:[{id:'ad',title:'Ad',description:'Details',kind:'work',category:'creative',imageUrls:[],ownerUserId:'organizer'}]})};
   home.profile={activeUserProfile:()=>null};
-  assert.deepEqual(home.headerItems().map(item=>item.id),['home-filter','rates','home-chat']);
+  assert.deepEqual(home.headerItems().map(item=>item.id),['home-game','home-filter','rates','home-chat']);
+  let gameRequests=0;home.gameRequested.subscribe(()=>gameRequests++);
+  home.headerAction({id:'home-game'});assert.equal(gameRequests,1);
   let requests=0;home.filterRequested.subscribe(()=>requests++);
   home.headerAction({id:'home-filter'});assert.equal(requests,1);
   assert.equal(home.config.menuItems,undefined);
@@ -426,20 +433,10 @@ for(const Home of [WorkHomeComponent,CommunityServicesHomeComponent]){
   assert.equal(page.items[0].descriptionLines,2);
   let opened;home.campaigns={edit:(...args)=>opened=args};home.openDetails(page.items[0].eagerDetail);
   assert.deepEqual(opened,[page.items[0].eagerDetail,true],'Eye opens campaign details read-only');
- }
- if(Home===CommunityServicesHomeComponent){
-  assert.deepEqual(home.items().map(item=>item.id),['category','rates','home-chat']);
-  assert.equal(home.config.menuItems,undefined,'Service photo card has no three-dot menu');
-  let openedProfile;home.profiles={openProfileView:options=>openedProfile=options};
-  home.openProfile('provider');assert.deepEqual(openedProfile,{userId:'provider'});
-
- }
- home.ngOnDestroy?.();
+  home.ngOnDestroy?.();
 }
 flush();
-console.log('PASS Work/Community Home use shared pagination/loading configuration and suppress rating controls for empty data');
-console.log('PASS Community Services Home exposes category/Ratings/Chats and uses the existing profile eye action without a three-dot menu');
-
+console.log('PASS Work Home uses shared pagination/loading configuration and suppresses rating controls for empty data');
 const homeHeaderReady=Object.getOwnPropertyDescriptor(HomeComponent.prototype,'homeHeaderControlsReady').get;
 const readyState={isAccountReactivationPending:false,memberActionsAvailable:true,isAvatarProfileSettled:true};
 assert.equal(homeHeaderReady.call(readyState),true);
@@ -469,15 +466,15 @@ const GroupWorkspaceStore=await compiledSymbol('GroupWorkspaceStore');
 const UiPollCoordinator=await compiledSymbol('UiPollCoordinator');
 const PopupPresenceStore=await compiledSymbol('PopupPresenceStore');
 const popupVisible=signal(true);
-const context={enabledTypes:signal(['dating','work','community']),accountUserId:signal(''),active:signal(null),switching:signal(false),revision:signal(0)};
+const context=new (await compiledSymbol('GroupWorkspaceContextService'))();
 const adminProfile={id:'admin-demo-noel',admin:true,activities:{}};
-const workspaceRows=['myscoutee-work','myscoutee-community'].map(groupId=>({groupId,profileId:`group:${groupId}:${adminProfile.id}`,
+const workspaceRows=['myscoutee-work','myscoutee-community'].map(groupId=>({groupId,groupType:groupId.slice('myscoutee-'.length),profileId:`group:${groupId}:${adminProfile.id}`,
   name:groupId,role:'Admin',membershipStatus:'accepted',activity:0,policy:{workspace:true}}));
 let workspaceReads=0, coordinator;
 const workspaceProviders={
  FeedbackStore:{userId:signal(''),counters:signal({attention:0})},
  GroupWorkspaceContextService:context,
- CommunityGroupsService:{async workspaces(){workspaceReads++;return workspaceRows;}},
+ CommunityGroupsService:{async workspaces(){workspaceReads++;return {workspaces:workspaceRows};}},
  WorkspaceUsersService:{},AdminWorkspaceStore:{reviewCountsForScope:()=>null},AdminWorkspaceDataService:{},AdminMenuStore:{},
  WorkspaceUserProfileStore:{activeUserId:signal(adminProfile.id),activeUserProfile:signal(adminProfile),getUserProfile:()=>adminProfile,getUserImpressionChangeFlags:()=>({})},
  ActivityStore:{getUserCounterOverrides:()=>({})},
@@ -501,8 +498,14 @@ flush();
 // implementation silently skipped this request while the login popup was open.
 await new Promise(resolve=>setTimeout(resolve,0));flush();
 assert.equal(workspaceReads,1,'initial workspace read must run despite an open login popup');
-assert.deepEqual(workspaces.menuItems('main').map(item=>item.id),['main',...workspaceRows.map(row=>row.groupId)]);
+assert.deepEqual(workspaces.menuItems('main').map(item=>item.id),['main']);
 assert.equal(workspaces.menuItems('main')[0].label,'group.type.dating');
+for(const row of workspaceRows){
+ context.active.set(row);
+ assert.deepEqual(workspaces.menuItems(row.groupId).map(item=>item.id),[row.groupId]);
+ assert.equal(context.votingHome(),row.groupType==='community');
+}
+assert.equal(workspaceReads,1);
 let backgroundReads=0;await coordinator.run('background',()=>{backgroundReads++;});
 assert.equal(backgroundReads,0,'ordinary background polls remain paused while a popup is open');
 console.log('PASS admin base-group selector loads immediately during login; background polling stays paused');
@@ -523,7 +526,7 @@ for(const local of [true,false]){
  pickerContext.set({ownerId:'case',ownerType:'community',purpose:local?undefined:'payment',initialSelection:[a,b],...(local?{initialCandidates:[a,b,c]}:{}),onApply:selection=>applied.push(selection)});flush();
  await picker.loadInviteCandidatesPage({page:0,pageSize:1,filters:{ownerId:'case',sort:'recent'}});
  assert.deepEqual(picker.selectedInviteChips().map(m=>m.userId),[a.userId,b.userId]);assert.equal(picker.canConfirmSelection(),false);
- picker.toggleInviteCandidate(a.userId);picker.toggleInviteCandidate(b.userId);
+ picker.toggleInviteCandidate(a);picker.toggleInviteCandidate(b);
  assert.equal(picker.canConfirmSelection(),true,'Clearing all persisted assignments enables the header tick');
  await picker.confirmSelection();assert.deepEqual(applied.at(-1),[],'Header tick persists unassignment');flush();
 }
@@ -533,10 +536,10 @@ await picker.loadInviteCandidatesPage({page:0,pageSize:1,filters:{ownerId:'case'
 const allAction=()=>picker.invitePopupModel().headerControls[0].items.find(i=>i.id==='invite-all');
 assert.equal(allAction().label,'all');assert.equal(allAction().layout,'pill');assert.equal(allAction().kind,'toggle');assert.equal(allAction().showToggleIndicator,true);assert.equal(allAction().checked,false);
 picker.onInviteMenuSelect({context:{menu:'select-all'}});assert.equal(allAction().checked,true);assert.deepEqual(picker.selectedInviteChips().map(m=>m.userId),[a.userId,b.userId,c.userId],'Header All includes off-page candidates');
-picker.toggleInviteCandidate(b.userId);assert.equal(allAction().checked,false,'Individual deselection is reflected by the All switch');
+picker.toggleInviteCandidate(b);assert.equal(allAction().checked,false,'Individual deselection is reflected by the All switch');
 picker.onInviteMenuSelect({context:{menu:'select-all'}});await picker.confirmSelection();flush();assert.equal(applied.at(-1).length,3);
 pickerContext.set({ownerId:'case',ownerType:'community',allowSelectAll:true,initialCandidates:[a,b,c],initialSelection:[a,b,c],onApply:selection=>applied.push(selection)});flush();
-picker.onInviteMenuSelect({context:{menu:'select-all'}});assert.equal(picker.selectedInviteCount(),0);await picker.confirmSelection();flush();assert.deepEqual(applied.at(-1),[]);
+picker.onInviteMenuSelect({context:{menu:'select-all'}});assert.equal(picker.selectedInviteChips().length,0);await picker.confirmSelection();flush();assert.deepEqual(applied.at(-1),[]);
 pickerContext.set({ownerId:'case',ownerType:'community',initialCandidates:[a,b,c],initialSelection:[]});flush();assert.equal(allAction(),undefined,'Other callers retain the existing picker header');
 console.log('PASS labeled All switch in the existing member picker header, off-page selection, individual changes, confirmation and clear');
 const Quotations=CommunityCasesPopupComponent.ɵcmp.dependencies.find(C=>C.name?.replace(/^_/,'')==='CommunityCaseQuotationsComponent');
@@ -560,9 +563,9 @@ console.log('PASS standard quotation form blocks, read-only member view, manager
 casesPopup.query.set({view:'list',filters:{status:'active'}});
 let patchedCase;casesPopup.list={patchVisibleItemByKey(id,patch){assert.equal(id,exampleCase.id);patchedCase=patch({id});return true;}};
 caseStore.changed.set({previous:exampleCase,current:{...exampleCase,boardTasks:[{id:'one'},{id:'two'}]}});flush();assert.equal(patchedCase.menuBadgeCount,2,'Live signal update patches existing case card');
-assert.equal(casesPopup.card({...exampleCase,boardTasks:[{id:'one'},{id:'two'}]}).menuBadgeCount,2);
+assert.equal(CommunityCaseConverter.card({...exampleCase,boardTasks:[{id:'one'},{id:'two'}]}).menuBadgeCount,2);
 assert.equal(casesPopup.menu({...exampleCase,boardTasks:[{id:'one'},{id:'two'}]}).find(m=>m.id==='view').counter.value,2);
-assert.equal(casesPopup.card({...exampleCase,boardTasks:[],unread:true}).menuBadgeCount,0,'Unread state never replaces task count');
+assert.equal(CommunityCaseConverter.card({...exampleCase,boardTasks:[],unread:true}).menuBadgeCount,0,'Unread state never replaces task count');
 console.log('PASS task-only case counters through the existing signal-driven SmartList patch');
 
 const Board=CommunityCasesPopupComponent.ɵcmp.dependencies.find(C=>C.name?.replace(/^_/,'')==='CommunityCaseBoardComponent');

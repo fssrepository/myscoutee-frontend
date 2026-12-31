@@ -15,6 +15,11 @@ describe('Manual calendar snapshot', () => {
     expect(renderCalendarExport('viewer', [], now)).toBe('');
     expect(renderCalendarExport('viewer', [event({ status: 'DR' })], now)).toBe('');
   });
+  it('orders distinct events by their UTC start even when offsets differ', () => {
+    const earlier = event({ id: 'early', startAtIso: '2026-09-24T11:00:00+04:00', endAtIso: '2026-09-24T12:00:00+04:00' });
+    const text = renderCalendarExport('viewer', [event(), earlier], now);
+    expect(text.match(/DTSTART:[^\r]+/g)).toEqual(['DTSTART:20260924T070000Z', 'DTSTART:20260924T080000Z']);
+  });
   it('deduplicates and preserves UID on changed times; exports UTC and an event-start reminder', () => {
     const initial = renderCalendarExport('viewer', [event(), event()], now);
     expect(initial.match(/BEGIN:VEVENT/g)).toHaveLength(1);

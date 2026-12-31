@@ -286,9 +286,9 @@ describe('Member picker', () => {
     });
 
   it('closes the configured parent on Escape and otherwise leaves the stack alone', async () => {
-    const { open, view, store, closeOwner, buttons, page } = setup();
-    const escape = new KeyboardEvent('keydown', { cancelable: true });
-    view.onEscapePressed(escape);
+    const { open, view, store, closeOwner, buttons, page } = setup(true);
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    window.dispatchEvent(escape);
     expect(escape.defaultPrevented).toBe(false);
     open({ closeOwnerPopupOnClose: true, initialCandidates: [], allowSelectAll: true });
     const asset = TestBed.inject(AssetPopupStore);
@@ -300,7 +300,7 @@ describe('Member picker', () => {
     handled.preventDefault();
     view.onEscapePressed(handled);
     expect(closeOwner).not.toHaveBeenCalled();
-    view.onEscapePressed(escape);
+    window.dispatchEvent(escape);
     expect(escape.defaultPrevented).toBe(true);
     expect(closeOwner).toHaveBeenCalledOnce();
     expect(store.activityInvitePopup()).toBeNull();

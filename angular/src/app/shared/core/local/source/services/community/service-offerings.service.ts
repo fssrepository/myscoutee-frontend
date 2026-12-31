@@ -1,3 +1,5 @@
+import { LocalFeedbackEvaluationsRepository } from '../../repositories/feedback/feedback-evaluations.repository';
+import { SERVICE_RATING_CRITERIA } from '../../../../contracts/affinity/rating-snapshot';
 import { Injectable, inject } from '@angular/core';
 import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/platform/route-delay.service';
 import { LocalServiceOfferingsRepository } from '../../repositories/community/service-offerings.repository';
@@ -13,7 +15,7 @@ import {
   SERVICE_FREQUENCIES,
   type IServiceOfferingsService,
   type ServiceOffering,
-  type ServiceOfferingItem,
+  type ServiceOfferingItem, type ServiceSummary,
   type SaveServiceOffering,
   type ServiceAction,
   type ServiceOfferingFilters
@@ -21,6 +23,7 @@ import {
 import type { ListQuery } from '@fssrepository/myscoutee-components';
 @Injectable({ providedIn: 'root' })
 export class LocalServiceOfferingsService extends LocalRouteDelayService implements IServiceOfferingsService {
+  private readonly feedback = inject(LocalFeedbackEvaluationsRepository);
   private readonly services = inject(LocalServiceOfferingsRepository);
   private readonly access = inject(LocalCommunityAccessService);
   private readonly users = inject(WorkspaceUsersRepository);
@@ -43,7 +46,7 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
   private dto(
     actor: string,
     service: ServiceOffering,
-    ratings: Map<string, number>,
+    summaries: Map<string, ServiceSummary>,
     viewer = this.users.queryUserById(this.access.profileId(actor)),
     owner = this.users.queryUserById(this.access.profileId(service.ownerAccountId)),
     distanceKm?: number | null
@@ -61,9 +64,54 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
       ownerName: owner.name,
       ownerAvatarUrl: owner.images?.[0] ?? null,
       distanceKm: distanceKm === undefined ? LocalCampaignMapper.distance(owner, viewer) : distanceKm,
-      viewerRating: ratings.get(owner.id) ?? 0,
+      feedback: summaries.get(service.id),
       canManage: service.ownerAccountId === actor
     };
+  }
+
+  private summaries(viewer: string, ids: string[]) {
+    const result = new Map<string, ServiceSummary>();
+    if (!ids.length) return result;
+    for (const row of this.feedback.submittedForServices(viewer, new Set(ids))) {
+      const id = row.serviceId!;
+      let stats = result.get(id);
+      if (!stats) {
+        stats = { count: 0, average: 0, criteria: {}, latestAtIso: '' };
+        result.set(id, stats);
+      }
+      stats.count++;
+      stats.average += row.average!;
+      if (row.submittedAtIso! > stats.latestAtIso) stats.latestAtIso = row.submittedAtIso!;
+      for (const c of SERVICE_RATING_CRITERIA.criteria) stats.criteria[c.id] = (stats.criteria[c.id] ?? 0) + row.criteria[c.id];
+    }
+    for (const stats of result.values()) {
+      stats.average /= stats.count;
+      for (const c of SERVICE_RATING_CRITERIA.criteria) stats.criteria[c.id] /= stats.count;
+    }
+    return result;
+  }
+
+  reviews(userId: string, id: string, query: ListQuery, signal?: AbortSignal) {
+    return this.withRouteDelay('/service-offerings', async () => {
+      const actor = await this.actor(userId, signal);
+      const service = this.visible(actor, id);
+      const owner = this.users.queryUserById(this.access.profileId(service.ownerAccountId));
+      if (!owner || (actor !== service.ownerAccountId && !UserProfileState.isActivityRateVisibleProfile(owner))) throw new Error('Service unavailable');
+      const {page, start, end} = this.window(query);
+      const rows = this.feedback.submittedForServices(this.access.profileId(actor), new Set([id]))
+        .sort((a,b) => b.submittedAtIso!.localeCompare(a.submittedAtIso!) || a.id.localeCompare(b.id));
+      const items = rows.slice(start, end).map(row => ({
+        providerName: this.users.queryUserById(this.access.profileId(row.providerAccountId))?.name ?? '',
+        average: row.average!, criteria: {...row.criteria}, submittedAtIso: row.submittedAtIso!
+      }));
+      return {items, nextCursor: end < rows.length ? String(page + 1) : null};
+    }, signal);
+  }
+
+  private window(query: ListQuery) {
+    const page = Number(query.cursor ?? 0), size = Math.max(1, Math.min(50, query.pageSize));
+    if (!Number.isSafeInteger(page) || page < 0 || page > 1000000) throw new Error('Invalid cursor');
+    return { page, start: page * size, end: (page + 1) * size };
   }
 
   detail(userId: string, id: string, signal?: AbortSignal) {
@@ -74,7 +122,7 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
         return this.dto(
           actor,
           this.visible(actor, id),
-          this.services.ratingsByProvider(this.access.profileId(actor))
+          this.summaries(this.access.profileId(actor), [id])
         );
       },
       signal
@@ -100,9 +148,8 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
         }
         if (f.serviceIds && (!Array.isArray(f.serviceIds) || f.serviceIds.length > 100))
           throw new Error('Invalid service selection');
-        const page = Number(query.cursor ?? 0),
-          size = Math.max(1, Math.min(50, query.pageSize));
-        if (!Number.isSafeInteger(page) || page < 0 || page > 1000000) throw new Error('Invalid cursor');
+        const {page, start, end} = this.window(query);
+        if (query.sort && !['distance','relevant','recent'].includes(query.sort)) throw new Error('Invalid filters');
         const needle = f.search?.trim().toLowerCase() ?? '';
         const viewer = this.users.queryUserById(this.access.profileId(actor))!;
         const rows: { service: ServiceOffering; owner: WorkspaceUserRecord; distanceKm: number | null }[] =
@@ -135,19 +182,20 @@ export class LocalServiceOfferingsService extends LocalRouteDelayService impleme
             continue;
           rows.push({ service, owner, distanceKm });
         }
-        rows.sort(
-          (a, b) =>
-            (own
-              ? b.service.updatedAtIso.localeCompare(a.service.updatedAtIso)
-              : (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity)) ||
-            a.service.id.localeCompare(b.service.id)
-        );
-        const start = page * size,
-          end = start + size;
-        const ratings = this.services.ratingsByProvider(viewer.id);
-        const items = rows
-          .slice(start, end)
-          .map(row => this.dto(actor, row.service, ratings, viewer, row.owner, row.distanceKm));
+        const order = own ? 'updated' : query.sort;
+        const feedbackOrder = order === 'relevant' || order === 'recent';
+        const stats = feedbackOrder ? this.summaries(viewer.id, rows.map(r => r.service.id)) : null;
+        rows.sort((a,b) => {
+          const left = stats?.get(a.service.id), right = stats?.get(b.service.id);
+          const delta = order === 'updated' ? b.service.updatedAtIso.localeCompare(a.service.updatedAtIso)
+            : order === 'relevant' ? (right?.average ?? 0) - (left?.average ?? 0)
+            : order === 'recent' ? (right?.latestAtIso ?? '').localeCompare(left?.latestAtIso ?? '')
+            : (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity);
+          return delta || a.service.id.localeCompare(b.service.id);
+        });
+        const window = rows.slice(start,end);
+        const summaries = stats ?? this.summaries(viewer.id, window.map(r => r.service.id));
+        const items = window.map(row => this.dto(actor, row.service, summaries, viewer, row.owner, row.distanceKm));
         return { items, total: rows.length, nextCursor: end < rows.length ? `${page + 1}` : null };
       },
       signal

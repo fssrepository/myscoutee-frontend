@@ -1,5 +1,14 @@
 import type { SmartListComponent } from '@fssrepository/myscoutee-components';
 
+// Keep the first marker in the scrollable content. SmartList aligns it under
+// the sticky header and omits it automatically when the list cannot scroll.
+export const GROUPED_LIST_SCROLL = {
+  showStickyHeader: true,
+  snapMode: 'mandatory',
+  scrollPaddingTop: '2.6rem',
+  initialScrollAnchor: 'first-item'
+} as const;
+
 // Older snapshots only support predicates. Keep the compatibility path in one place.
 export type KeyedSmartList<T, F extends object> = SmartListComponent<T, F> & {
   visibleItemByKey?: (key: string) => T | undefined;

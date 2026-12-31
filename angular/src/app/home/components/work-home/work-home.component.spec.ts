@@ -39,6 +39,13 @@ describe('Work Home filters', () => {
     home.headerAction(items[1]);
     expect(activityCampaign()).toBeNull();
     expect(open).toHaveBeenCalledWith('rates', undefined, 'individual-given');
+    const game = vi.fn();
+    home.gameRequested.subscribe(game);
+    home.gameItem = signal({ id: 'home-game' });
+    query.set({filters:{kind:'both', category:null}});
+    home.headerAction(home.headerItems()[0]);
+    expect(game).toHaveBeenCalledOnce();
+    home.gameItem = signal(undefined);
     home.headerAction(items[2]);
     expect(open).toHaveBeenCalledWith('chats');
     query.set({ filters: { kind: 'work', category: 'technology' } });

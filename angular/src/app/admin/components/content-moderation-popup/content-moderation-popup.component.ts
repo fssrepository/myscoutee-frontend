@@ -1,4 +1,4 @@
-import { patchVisibleRowById } from '../../../shared/ui/smart-list-row';
+import { GROUPED_LIST_SCROLL, patchVisibleRowById } from '../../../shared/ui/smart-list-row';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { GroupWorkspaceContextService } from "../../../shared/core/base/services/groups/group-workspace-context.service";
 import { ChangeDetectionStrategy, Component, DestroyRef, ViewChild, computed, effect, inject, input, signal } from '@angular/core';
@@ -88,8 +88,7 @@ export class ContentModerationPopupComponent {
   protected readonly config: SmartListConfig<ContentModerationItem> = {
     pageSize: 20, initialPageSize: 20, emptyLabel: 'moderation.empty',
     pollIntervalMs: 10000,
-    groupBy: item => item.submittedAtIso.slice(0, 10), showStickyHeader: true,
-    showFirstGroupMarker: false, showGroupMarker: ({ groupIndex }) => groupIndex > 0,
+    groupBy: item => item.submittedAtIso.slice(0, 10), ...GROUPED_LIST_SCROLL,
     trackBy: (_index, item) => item.id,
     menuItems: context => context.item && this.snapshot()?.settings.enabled ? MODERATION_STATUSES.filter(status => status !== context.item!.status && moderationDecisionAllowed(context.item!, status)).map(status => ({ id: status, label: this.decisionLabel(context.item!, status),
       ...STATUS_STYLE[status], surface: 'tinted', context: context.item })) : []

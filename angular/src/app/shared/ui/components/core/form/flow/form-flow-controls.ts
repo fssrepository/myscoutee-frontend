@@ -8,6 +8,9 @@ function inputs(context: FormFlowControlContext) {
 export const MYSCOUTEE_FORM_FLOW_CONTROLS: FormFlowControls = {
   providers: [FormFlowPopupStore],
   renderers: {
+    'group-mode': {
+      load: () => import('../../../community-groups-popup/group-mode-input.component').then(m => m.GroupModeInputComponent)
+    },
     'game-type': {
       load: () => import('../../../../../../home/components/game-type-input/game-type-input.component').then(m => m.GameTypeInputComponent)
     },

@@ -21,9 +21,17 @@ export class LocalCommunityAnnouncementsService extends LocalRouteDelayService i
      await this.repository.ready(); signal?.throwIfAborted();
     return this.access.actor(profile);
   }
+  private requireAudience(group: string, actor: string, admin = false): void {
+    if (group === COMMUNITY_BASE_GROUP_ID) {
+      if (admin && !this.access.admin(group, actor)) throw new Error('Forbidden');
+      return;
+    }
+    const community = admin ? this.access.requireAdmin(group, actor) : this.access.requireMember(group, actor);
+    if (community.policy.memberMatching) throw new Error('Group not found');
+  }
   private visible(actor: string, id: string) {
     const a = this.repository.find(id); if (!a) throw new Error('Announcement not found');
-    this.access.requireMember(a.communityId, actor);
+    this.requireAudience(a.communityId, actor);
     if (a.status !== 'published' && !this.access.admin(a.communityId, actor)) throw new Error('Announcement not found');
     return a;
   }
@@ -44,7 +52,7 @@ export class LocalCommunityAnnouncementsService extends LocalRouteDelayService i
       this.waitForRouteDelay('/community-announcements', signal),
       (async () => {
         const actor = await this.actor(userId, signal), group = query.filters?.communityId ?? '', status = query.filters?.status ?? 'published';
-            this.access.requireMember(group, actor);
+            this.requireAudience(group, actor);
             if (!['published', 'draft', 'trash'].includes(status) || status !== 'published' && !this.access.admin(group, actor)) throw new Error('Forbidden');
             const rows = this.repository.records().filter(a => a.communityId === group && a.status === status && (query.filters?.voting == null || a.voting === query.filters.voting))
               .sort((a,b) => (b.publishedAtIso ?? '').localeCompare(a.publishedAtIso ?? '') || b.createdAtIso.localeCompare(a.createdAtIso) || a.id.localeCompare(b.id));
@@ -65,7 +73,7 @@ export class LocalCommunityAnnouncementsService extends LocalRouteDelayService i
     const [, response] = await Promise.all([
       this.waitForRouteDelay('/community-announcements'),
       (async () => {
-        const actor = await this.actor(r.userId); this.access.requireAdmin(r.communityId, actor);
+        const actor = await this.actor(r.userId); this.requireAudience(r.communityId, actor, true);
             if (!r.title?.trim() || r.title.trim().length > 160 || r.body == null || r.body.length > 12000 || r.attachments.length > 10
               || r.attachments.some(f => !f.name || f.name.length > 250 || !f.url || !f.mimeType || f.sizeBytes <= 0 || f.sizeBytes > 10485760
                 || !f.url.startsWith(`data:${f.mimeType};base64,`) && !f.url.startsWith('/assets/'))) throw new Error('Invalid announcement');
@@ -98,7 +106,7 @@ export class LocalCommunityAnnouncementsService extends LocalRouteDelayService i
                 || a.ballots.some(b => b.voterAccountId === actor)) throw new Error('announcement.changed');
               a.ballots.push({ voterAccountId: actor, choice: r.choice, castAtIso: now });
             } else {
-              this.access.requireAdmin(a.communityId, actor);
+              this.requireAudience(a.communityId, actor, true);
               if (r.action === 'close') {
                 if (!a.voting || a.status !== 'published') throw new Error('Invalid vote'); a.closedAtIso ??= now;
               } else {

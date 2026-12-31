@@ -129,17 +129,20 @@ describe('Workspace HTTP routes', () => {
     const offers = TestBed.inject(ServiceOfferingsService);
     const pending = offers.page('me', {
       ...page,
-      cursor: 'next',
+      cursor: 'next', sort:'recent',
       filters: { scope: 'discover', category: null, serviceIds: ['one', 'two'] }
     });
     get('/service-offerings', {
       userId: 'me',
       pageSize: '15',
       cursor: 'next',
-      scope: 'discover',
+      scope: 'discover', sort:'recent',
       serviceIds: 'one,two'
     });
     await pending;
+    const reviews = offers.reviews('me','a/b',page,new AbortController().signal);
+    get('/service-offerings/a%2Fb',{userId:'me',feedback:'true',pageSize:'15',cursor:''},{items:[],nextCursor:null});
+    expect((await reviews).items).toEqual([]);
     const item = offers.detail('me', 'a/b', new AbortController().signal);
     get('/service-offerings/a%2Fb', { userId: 'me' }, { id: 'a/b' });
     await item;

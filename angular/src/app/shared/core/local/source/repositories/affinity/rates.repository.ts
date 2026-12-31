@@ -173,8 +173,9 @@ export class LocalRatesRepository {
     const summaries = campaignId ? [] : ratesTable.campaignProjection?.[normalizedUserId] ?? [];
     const people = new Set(summaries.map(row => row.fromUserId === normalizedUserId ? row.toUserId : row.fromUserId));
     const workspaceId = usersById[normalizedUserId]?.workspaceGroupId;
-    const groupType = workspaceId ? state.communityGroups.byId[workspaceId]?.groupType : 'dating';
-    const defaultDomain = groupType === 'work' ? 'work' : groupType === 'community' ? 'service-interest' : null;
+    const group = workspaceId ? state.communityGroups.byId[workspaceId] : null;
+    const defaultDomain = group?.groupType === 'work' ? 'work'
+      : group?.groupType === 'community' && !group.policy?.memberMatching ? 'service-interest' : null;
     const items: ActivityRateDTO[] = [];
     const counters: ActivityRateCounters = { regular: {}, social: {} };
     const byId = new Map<string, ActivityRateDTO>();

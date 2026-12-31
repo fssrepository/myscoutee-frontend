@@ -1,4 +1,4 @@
-import { patchVisibleRowById } from '../../smart-list-row';
+import { GROUPED_LIST_SCROLL, patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -54,7 +54,7 @@ export class CampaignsPopupComponent {
     trackBy: (_index, card) => card.id, cacheable: { identity: card => card.id },
     headerProgress: { enabled: true, placement: 'inline' },
     sortable: { sortKey: card => [-Date.parse(card.dateIso ?? ''), card.id] },
-    groupBy: card => UiDateUtils.smartListDayLabel(new Date(card.dateIso!)), showFirstGroupMarker: false
+    groupBy: card => UiDateUtils.smartListDayLabel(new Date(card.dateIso!)), ...GROUPED_LIST_SCROLL
   };
   protected readonly loadPage: SmartListLoadPage<ImageCardData<Campaign>, CampaignFilters> = (query, context) =>
     defer(() => this.store.page(query, context?.signal)).pipe(map(page => ({ ...page,

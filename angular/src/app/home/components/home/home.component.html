@@ -1,11 +1,9 @@
 @if (isAccountReactivationPending) {
   <div class="game-page game-page-reactivation-pending" aria-hidden="true"></div>
-} @else if (workspace.isCommunity() && workspace.active()?.groupId !== 'myscoutee-community' && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
+} @else if (workspace.votingHome() && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
   @defer (on immediate) { <app-community-announcements></app-community-announcements> }
- } @else if (workspace.isCommunity() && workspace.active()?.groupId === 'myscoutee-community' && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
-  @defer (on immediate) { <app-community-services-home></app-community-services-home> }
 } @else if (workspace.isWork() && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
-  <app-work-home (filterRequested)="openFilter()"></app-work-home>
+  <app-work-home [gameItem]="workGameItem()" (gameRequested)="openGameSettings()" (filterRequested)="openFilter()"></app-work-home>
 } @else {
 <div class="game-page" data-guide-surface [ngClass]="gamePageStatusClass()">
   <app-home-header

@@ -1,7 +1,7 @@
 import { ServiceProviderCalendarComponent } from './service-provider-calendar.component';
 import { CommunityCasesStore } from '../../context/stores/community/community-cases.store';
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import { getDebugNode, signal } from '@angular/core';
 import {
   DialogStore,
   FormFlowComponent,
@@ -12,7 +12,6 @@ import {
 import { CaseAppointmentsService } from '../../../core/base/services/community/case-appointments.service';
 import { ServiceOfferingsService } from '../../../core/base/services/community/service-offerings.service';
 import { GroupWorkspaceContextService } from '../../../core/base/services/groups/group-workspace-context.service';
-import { GameService } from '../../../core/base/services/accounts/game.service';
 import { ActivityMembersService } from '../../../core/base/services/events/activity-members.service';
 import { COMMUNITY_BASE_GROUP_ID } from '../../../core/contracts/groups/group-type';
 import type { GroupWorkspace } from '../../../core/contracts/groups/community-group.interface';
@@ -36,7 +35,7 @@ const item: ServiceOfferingItem = {
   ownerUserId: 'owner',
   ownerName: 'Alice',
   ownerAvatarUrl: null,
-  viewerRating: 5,
+
   canManage: true,
   distanceKm: 2,
   service: {
@@ -63,6 +62,8 @@ const item: ServiceOfferingItem = {
     pricing: null
   }
 };
+const review={providerName:'Alex',submittedAtIso:'2026-03-03',average:8,criteria:{quality:10,reliability:8,communication:8,value:6}};
+const rated={...item,feedback:{...review,count:15,latestAtIso:review.submittedAtIso}};
 const staff = [
   { userId: 'a', name: 'Alex Turner', status: 'accepted' },
   { userId: 'pending', status: 'pending' },
@@ -76,6 +77,7 @@ function setup() {
   const community = signal(true);
   const account = signal('account');
   const service = {
+    reviews:vi.fn().mockResolvedValue({items:[review],nextCursor:null}),
     page: vi.fn().mockResolvedValue({ items: [item], total: 1 }),
     detail: vi.fn().mockResolvedValue(item),
     action: vi.fn().mockResolvedValue(item),
@@ -87,7 +89,6 @@ function setup() {
   const openProfileView = vi.fn();
   const picker = { ensureAssetMemberPickerPopupLoaded: vi.fn(), openActivityInvitePopup: vi.fn() };
   const dialog = vi.fn();
-  const rate = vi.fn();
   const stats = vi.fn().mockResolvedValue(null);
   const unregister = vi.fn();
   const registerContext = vi.fn(() => unregister);
@@ -109,7 +110,6 @@ function setup() {
       { provide: FeedbackService, useValue: { stats } },
       { provide: ExplanationGuideService, useValue: { registerContext, popupOpen: signal(false) } },
       { provide: DialogStore, useValue: { open: dialog } },
-      { provide: GameService, useValue: { recordUserGameCardRating: rate } }
     ]
   });
   const store = TestBed.inject(ServiceOfferingsStore);
@@ -127,7 +127,6 @@ function setup() {
     openProfileView,
     picker,
     dialog,
-    rate,
     stats,
     unregister,
     registerContext,
@@ -242,29 +241,36 @@ describe('Service session ownership', () => {
   });
 
   it('loads one reference, handles details errors and clears workspace state on an account change', async () => {
-    const { store, account, community, service, active, rate } = setup();
+    const { store, account, community, service, active } = setup();
     await store.openReference('repair');
     expect(store.editor()).toEqual({ value: item, readOnly: true });
     service.detail.mockRejectedValueOnce(new Error('gone'));
     await store.openReference('missing');
     expect(store.error()).toBe('service.failed');
-    expect(store.score(item)).toBe(5);
-    store.rate(item, 8);
-    expect(rate).not.toHaveBeenCalled();
-    store.rate({ ...item, canManage: false }, 8);
-    expect(store.score(item)).toBe(8);
     store.changed.set(item);
     account.set('other');
     TestBed.tick();
     expect(store.session()).toBeNull();
     expect(store.changed()).toBeNull();
-    expect(store.score(item)).toBe(5);
     await store.open();
     community.set(false);
     TestBed.tick();
     expect(store.session()).toBeNull();
     active.set(null);
     expect(store.profileId()).toBe('');
+  });
+
+  it('retains the batched breakdown when saving or publishing without refreshing the list', async () => {
+    const {store,service,confirm}=setup();
+    await store.open();
+    store.edit(rated);
+    await store.save({...item.service,userId:'profile'});
+    expect(store.changed()?.feedback).toBe(rated.feedback);
+    await store.action(rated,'publish',{id:'publish',label:'Publish'});
+    await confirm();
+    expect(store.changed()?.feedback).toBe(rated.feedback);
+    expect(service.page).not.toHaveBeenCalled();
+    expect(service.reviews).not.toHaveBeenCalled();
   });
 
   it('confirms mutations only while the same Community session owns the dialog', async () => {
@@ -416,10 +422,12 @@ describe('Service list and picker', () => {
     const { popup, store, fixture, list, menu, render, pick } = await renderPopup('pick');
     const card = popup.card(item);
     expect(popup.query().filters.scope).toBe('all');
+    expect(popup.config).toMatchObject({snapMode:'mandatory',initialScrollAnchor:'first-item',showStickyHeader:true});
+    expect(popup.config.showFirstGroupMarker).toBeUndefined();
     expect(popup.config.sortable.sortKey(card, 0, popup.query())).toEqual([2, 'repair']);
     expect(popup.config.sortable.sortKey({ id: 'none' }, 0, {})).toEqual([Infinity, 'none']);
     expect(popup.config.groupBy(card, {})).toBe('');
-    expect(popup.model().headerControls[0].items[0].disabled).toBe(true);
+    expect(popup.model().headerControls[1].items[0].disabled).toBe(true);
     menu('selection', 'confirm');
     expect(pick).not.toHaveBeenCalled();
     const patch = vi.spyOn(list, 'patchVisibleItemByKey');
@@ -427,7 +435,7 @@ describe('Service list and picker', () => {
     await render();
     expect(patch).toHaveBeenCalledWith('repair', expect.any(Function));
     expect(list.visibleItemByKey('repair').mediaEnd.selected).toBe(true);
-    expect(popup.model().headerControls[0].items[0].items[0].label).toBe('Repair');
+    expect(popup.model().headerControls[1].items[0].items[0].label).toBe('Repair');
     menu('selection', 'selected-service', 'open');
     expect(store.selected()).toBe(item);
     menu('selection', 'selected-service', 'remove');
@@ -478,14 +486,6 @@ describe('Service list and picker', () => {
     await expect(pending).resolves.toMatchObject({ items: [item] });
     expect(service.page).toHaveBeenCalledWith('profile', query, undefined);
   });
-  it('keeps a local rating when a late case response contains the old value', async () => {
-    const { store } = setup();
-    await store.openProviders('Case', ['repair']);
-    const pending = store.page({ page: 0, pageSize: 10 });
-    store.rate({ ...item, canManage: false }, 9);
-    await pending;
-    expect(store.score(item)).toBe(9);
-  });
   it('renders a new service, chooses staff and saves the form once', async () => {
     const { popup, store, fixture, render, picker, service, members } = await renderPopup();
     popup.model().onAction();
@@ -523,15 +523,15 @@ describe('Service list and picker', () => {
   });
   it('renders statistics, opens member profiles and keeps view mode read only', async () => {
     const { popup, store, fixture, render, stats, openProfileView, picker } = await renderPopup();
-    stats.mockResolvedValueOnce({ count: 15 });
+
     popup.action({
       id: 'view',
-      context: { ...item, service: { ...item.service, sourceLink: 'https://example.org' } }
+      context: { ...rated, service: { ...item.service, sourceLink: 'https://example.org' } }
     });
     await render();
     await render();
     const editor = fixture.debugElement.query(By.directive(ServiceOfferingEditorComponent)).componentInstance;
-    expect(stats).toHaveBeenCalledWith('profile', 'account');
+    expect(stats).not.toHaveBeenCalled();
     expect(editor.popup().headerControls).toEqual([]);
     expect(editor.flow().steps[2].controls[0].config.rows[0].value).toBe('15');
     expect(editor.flow().steps[1].controls[0]).toMatchObject({
@@ -546,29 +546,50 @@ describe('Service list and picker', () => {
     editor.popup().onClose();
     expect(store.editor()).toBeNull();
   });
-  it('ignores statistics after a change of editor but reports current failures', async () => {
-    const { popup, store, fixture, render, stats, service } = await renderPopup();
-    let finish!: (value: unknown) => void, fail!: () => void;
-    stats
-      .mockImplementationOnce(() => new Promise(r => (finish = r)))
-      .mockImplementationOnce(() => new Promise((_, r) => (fail = () => r(Error('old')))))
-      .mockRejectedValueOnce(Error('current'));
-    popup.action({ id: 'edit', context: item });
+  it('loads only one page when opening the review breakdown and reuses the saved evaluation', async () => {
+    const {popup,store,fixture,render,service,menu}=await renderPopup('pick');
+    const card=popup.card(rated);
+    expect(service.page).toHaveBeenCalledTimes(1);
+    expect(card.metaRows[0]).toContain('8.0');
+    expect(popup.config.menuItems({item:card}).map((x:any)=>x.id)).toContain('feedback');
+    expect(popup.model().headerControls.map((c:any)=>c.id)).toEqual(['sort','selection']);
+    store.toggleSelection(rated);
+    await render();
+    expect(service.page).toHaveBeenCalledTimes(1);
+    for(const sort of ['relevant','recent','distance']){
+      menu('sort',sort);
+      const q=popup.query();
+      expect(q.sort).toBe(sort);
+      expect(popup.config.groupBy(card,q)).toBeTruthy();
+      expect(popup.config.groupBy(popup.card({...item,distanceKm:null}),q)).toBeTruthy();
+      expect(popup.config.sortable.sortKey(card,0,q)[0]).toBe(sort==='recent'?-Date.parse(review.submittedAtIso):sort==='relevant'?-8:2);
+      expect(popup.config.sortable.sortKey(popup.card(item),0,q)[1]).toBe('repair');
+    }
+    expect(store.selected()).toBe(rated);
+    expect(service.reviews).not.toHaveBeenCalled();
+    popup.action({id:'feedback',context:rated});
+    await render();
+    const node=fixture.debugElement.query(By.css('app-service-reviews'));
+    const reviews=node.componentInstance;
+    expect(reviews.summary().items.map((c:any)=>c.count)).toEqual([10,8,8,6]);
+    await vi.waitFor(()=>{fixture.detectChanges();expect(node.nativeElement.querySelector('button.service-review')).toBeTruthy();});
+    expect(service.reviews).toHaveBeenCalledTimes(1);
+    node.nativeElement.querySelector('button.service-review').click();
+    await render();
+    expect(reviews.flow().steps[0].controls.every((c:any)=>c.disabled)).toBe(true);
+    reviews.detail().onClose();
+    expect(reviews.flow()).toBeNull();
+    reviews.popup().onClose();
+    expect(store.reviewing()).toBeNull();
+    expect(store.selected()).toBe(rated);
+  });
+  it('keeps stale save errors out of the next editor', async () => {
+    const { popup, store, fixture, render, service } = await renderPopup();
+    popup.action({ id: 'edit', context: rated });
     await render();
     const editor = fixture.debugElement.query(By.directive(ServiceOfferingEditorComponent)).componentInstance;
-    store.edit(item);
-    await render();
-    finish({ count: 100 });
-    store.edit();
-    await render();
-    fail();
-    await render();
-    expect(editor.stats()).toBeNull();
-    expect(store.error()).toBe('');
-    store.edit(item);
-    await render();
-    await render();
-    expect(store.error()).toBe('feedback.evaluation.failed');
+    editor.staffAction({control:{id:'reviews'},sourceEvent:{id:'reviews'}});
+    expect(store.reviewing()).toBe(rated);
     service.save.mockRejectedValueOnce(Error('old'));
     const save = store.save(editor.form());
     store.closeEditor();
@@ -608,7 +629,8 @@ describe('Service list and picker', () => {
     await render();
     const node = fixture.debugElement.query(By.directive(ServiceProviderCalendarComponent));
     const calendar = node.componentInstance;
-    const list = node.query(By.directive(SmartListComponent)).componentInstance;
+    const listNode = node.query(By.directive(SmartListComponent));
+    const list = listNode.componentInstance;
     const config = calendar.config;
     const page = (query: object) =>
       new Promise<any>((resolve, reject) =>
@@ -643,7 +665,14 @@ describe('Service list and picker', () => {
     expect(config.menuItems({ item: work }).map((i: { id: string }) => i.id)).toEqual(['case']);
     const [, cancel] = config.menuItems({ item: book });
     const cancelAppointment = vi.spyOn(store, 'cancelAppointment').mockResolvedValue(undefined);
-    calendar.action({ id: 'cancel', item: cancel, context: booking });
+    const openMenu = vi.fn();
+    const row = list.itemTemplate.createEmbeddedView({ $implicit: book, openMenu });
+    row.detectChanges();
+    const request = { row: book, sourceEvent: new MouseEvent('click') };
+    getDebugNode(row.rootNodes[0])!.componentInstance.menuRequest.emit(request);
+    expect(openMenu).toHaveBeenCalledWith(request);
+    row.destroy();
+    listNode.triggerEventHandler('menuItemSelect', { id: 'cancel', item: cancel, context: booking });
     expect(cancelAppointment).toHaveBeenCalledWith(booking, cancel);
     const remove = vi.spyOn(list, 'removeVisibleItemByIdentity');
     store.calendarCancelled.set('booking');
@@ -659,7 +688,7 @@ describe('Service list and picker', () => {
     calendar.select({ currentViewMode: 'day', item: book });
     expect(cases.openReference).not.toHaveBeenCalled();
     calendar.select({ currentViewMode: 'month', item: work });
-    calendar.select({ currentViewMode: 'week', item: book });
+    listNode.triggerEventHandler('itemSelect', { currentViewMode: 'week', item: book });
     calendar.action({ id: 'case', context: task });
     expect(cases.openReference).toHaveBeenCalledTimes(3);
     expect(cases.openReference).toHaveBeenCalledWith('case');

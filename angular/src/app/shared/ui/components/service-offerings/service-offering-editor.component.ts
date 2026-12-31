@@ -1,7 +1,5 @@
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import { FeedbackService } from '../../../core/base/services/feedback/feedback.service';
-import type { FeedbackStats } from '../../../core/contracts/feedback/feedback.interface';
 import {
   PopupComponent,
   type PopupModel,
@@ -25,15 +23,12 @@ export class ServiceOfferingEditorComponent implements OnChanges, OnDestroy {
   readonly editor = input.required<{value:ServiceOfferingItem|null;readOnly:boolean}>();
  protected readonly store=inject(ServiceOfferingsStore);
  private readonly i18n=inject(I18nService);
- private readonly feedback=inject(FeedbackService);
- protected readonly stats=signal<FeedbackStats|null>(null);
- private statsGeneration=0;
+ protected readonly stats=computed(()=>this.editor().value?.feedback);
  private readonly guide=inject(ExplanationGuideService);
  private unregister:(()=>void)|null=null;
- ngOnDestroy():void{this.statsGeneration++;this.unregister?.();}
+ ngOnDestroy():void{this.unregister?.();}
  protected readonly form = signal<SaveServiceOffering>(null!);
- private loadStats():void{const owner=this.editor().value?.service.ownerAccountId,generation=++this.statsGeneration;this.stats.set(null);if(owner)void this.feedback.stats(this.store.profileId(),owner).then(stats=>{if(generation===this.statsGeneration)this.stats.set(stats);}).catch(()=>{if(generation===this.statsGeneration)this.store.error.set('feedback.evaluation.failed');});}
- ngOnChanges():void{this.loadStats();this.unregister??=this.guide.registerContext('community.service.editor');const s=this.editor().value?.service;this.form.set({userId:this.store.profileId(),id:s?.id,version:s?.version,title:s?.title??'',description:s?.description??'',sourceLink:s?.sourceLink??'',category:s?.category??'maintenance',imageUrls:[...(s?.imageUrls??[])],languages:[...(s?.languages??[])],maxDistanceKm:null,
+ ngOnChanges():void{this.unregister??=this.guide.registerContext('community.service.editor');const s=this.editor().value?.service;this.form.set({userId:this.store.profileId(),id:s?.id,version:s?.version,title:s?.title??'',description:s?.description??'',sourceLink:s?.sourceLink??'',category:s?.category??'maintenance',imageUrls:[...(s?.imageUrls??[])],languages:[...(s?.languages??[])],maxDistanceKm:null,
    staffAccountIds:[...(s?.staffAccountIds??[this.store.accountId()])],slotsEnabled:false,startAtIso:null,endAtIso:null,frequency:'One-time',durationMinutes:60,slotTemplates:[],pricing:null});}
  protected readonly popup = computed<PopupModel>(() => ({errorMessage:this.store.error(),title:this.editor().readOnly?'service.view':'service.edit',size:'wide',height:'full',onClose:()=>this.store.closeEditor(),
    headerControls:this.editor().readOnly?[]:[{id:'save',icon:'done',ariaLabel:'save',palette:'success',disabled:this.store.busy()||!this.form().title.trim()||!this.form().staffAccountIds.length}],onAction:()=>void this.store.save(this.form())}));
@@ -47,6 +42,7 @@ export class ServiceOfferingEditorComponent implements OnChanges, OnDestroy {
    }]};
  });
  protected staffAction(event:FormFlowActionEvent):void{
+   if(event.control.id==='reviews'){this.store.reviewing.set(this.editor().value);return;}
    if(event.control.id==='staff-list'){this.store.openMemberProfile(event.sourceEvent.id);return;}
    if(event.control.id==='choose-staff')this.chooseStaff();
  }
@@ -57,8 +53,10 @@ export class ServiceOfferingEditorComponent implements OnChanges, OnDestroy {
    {id:'sourceLink',guideFieldId:'sourceLink',bind:'sourceLink',kind:'link',label:t('service.external.link'),placeholder:'https://...',layout:'wide'},
    {id:'category',guideFieldId:'category',bind:'category',kind:'menu',config:{kind:'select',trigger:{label:`service.category.${this.form().category}`,...SERVICE_CATEGORY_STYLE[this.form().category],layout:'pill'},items:SERVICE_CATEGORIES.map(id=>({id,value:id,label:`service.category.${id}`,...SERVICE_CATEGORY_STYLE[id],surface:'tinted',kind:'radio',active:id===this.form().category,checked:id===this.form().category}))}},
 
- ]},...(this.stats()?[{id:'statistics',title:t('feedback.evaluation.statistics'),icon:'star',palette:'gold',controls:[
+ ]},...(this.stats()?.count?[{id:'statistics',title:t('feedback.evaluation.statistics'),icon:'star',palette:'gold',controls:[
    {id:'statistics-values',kind:'table' as const,layout:'wide' as const,config:{rows:[
-     {label:t('feedback.evaluation.count'),value:String(this.stats()!.count)}]}}
- ]}]:[])]};return {...model,steps:model.steps.map(step=>({...step,controls:step.controls.map(c=>({...c,disabled:this.editor().readOnly&&c.id!=='staff-list'}))}))};});
+     {label:t('feedback.evaluation.count'),value:String(this.stats()!.count)},
+     {label:t('feedback.evaluation.average'),value:this.stats()!.average.toFixed(1)+'/10'}]}},
+   {id:'reviews',kind:'menu' as const,config:{kind:'inline' as const,items:[{id:'reviews',icon:'star',label:'service.action.feedback',palette:'gold' as const,kind:'action' as const}]}}
+ ]}]:[])]};return {...model,steps:model.steps.map(step=>({...step,controls:step.controls.map(c=>({...c,disabled:this.editor().readOnly&&c.id!=='staff-list'&&c.id!=='reviews'}))}))};});
 }

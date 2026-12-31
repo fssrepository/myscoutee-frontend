@@ -89,7 +89,6 @@ export const EXPLAINABLE_SURFACES: ExplainableSurface[] = [
   INTEGRATION_SURFACES.help,
   INTEGRATION_SURFACES.access,
   { key: 'contacts', label: 'Contacts', icon: 'contacts', owner: 'popup', order: 45, enabled: true },
-  { key: 'community.services.home', label: 'Service priorities', icon: 'home_repair_service', owner: 'route', order: 71, enabled: true },
   { key: 'community.services', label: 'Your services', icon: 'home_repair_service', owner: 'popup', order: 72, enabled: true },
   { key: 'community.service.editor', label: 'Service details and availability', icon: 'home_repair_service', owner: 'popup', order: 73, enabled: true },
   { key: 'community.service.calendar', label: 'Your appointment calendar', icon: 'home_repair_service', owner: 'popup', order: 74, enabled: true },

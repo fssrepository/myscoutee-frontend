@@ -11,6 +11,7 @@ export class ServiceOfferingsService extends BaseRouteModeService implements ISe
   private readonly http=this.transportAdapters.reference(HTTP_ADAPTER.SERVICE_OFFERINGS);
   private get adapter():IServiceOfferingsService{return this.resolveRouteService('/service-offerings',this.local,this.http);}
   page(userId:string,query:ListQuery<ServiceOfferingFilters>,signal?:AbortSignal){return this.adapter.page(userId,query,signal);}
+  reviews(userId:string,id:string,query:ListQuery,signal?:AbortSignal){return this.adapter.reviews(userId,id,query,signal);}
   detail(userId:string,id:string,signal?:AbortSignal){return this.adapter.detail(userId,id,signal);}
   save(r:SaveServiceOffering){return this.adapter.save(r);}
   action(userId:string,id:string,action:ServiceAction,version:number){return this.adapter.action(userId,id,action,version);}

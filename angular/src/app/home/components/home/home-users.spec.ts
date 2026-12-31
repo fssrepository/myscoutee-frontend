@@ -45,7 +45,7 @@ function setup(viewer: UserDto | null = null, users: UserDto[] = []) {
   const stack = { socialCards: [] as UserGameSocialCard[], cardUserIds: [] as string[], nextCursor: null as string | null, filterCount: null as number | null };
   TestBed.configureTestingModule({
     providers: [
-      { provide: GroupWorkspaceContextService, useValue: { isCommunity: community, isWork: work } },
+      { provide: GroupWorkspaceContextService, useValue: { isCommunity: community, votingHome: community, isWork: work } },
       { provide: I18nService, useValue: { revision: signal(1), translate: (key: string) => key } },
       { provide: AppRuntimeStore, useValue: { isDataSourceAvailable: available, isOnline: available } },
       { provide: WorkspaceUsersService, useValue: service },
@@ -688,6 +688,7 @@ describe('Dating Home list requests', () => {
     await home['reloadServiceCardStack']();
     service.profileExtLoadState.set({ status: 'success' });
     work.set(true);
+    expect(home['workGameItem']().id).toBe('home-game');
     await home['reloadServiceCardStack']();
     work.set(false);
     community.set(true);

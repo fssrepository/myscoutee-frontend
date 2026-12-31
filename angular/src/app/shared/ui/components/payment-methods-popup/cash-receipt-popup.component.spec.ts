@@ -1,4 +1,5 @@
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
+import { By } from '@angular/platform-browser';
 import { TestBed } from '@angular/core/testing';
 
 import { CashReceiptPopupComponent } from './cash-receipt-popup.component';
@@ -180,7 +181,7 @@ describe('Manual receipt payer and currency', () => {
     expect(component.loading()).toBe(false);
   });
 
-  it('renders the cash form without a selected member and defaults a missing method to cash', () => {
+  it('renders the cash form without a selected member and defaults a missing method to cash', async () => {
     component.form.set({ ...component.form(), method: undefined });
     const controls = component.formModel().steps[0].controls;
     expect(controls[0].config.trigger.icon).toBe('payments');
@@ -188,7 +189,15 @@ describe('Manual receipt payer and currency', () => {
     const fixture = TestBed.createComponent(CashReceiptPopupComponent);
     fixture.componentRef.setInput('userId', 'alex');
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('app-form-flow')).toBeTruthy();
+    const flow = fixture.debugElement.query(By.css('app-form-flow'));
+    const receipt = fixture.componentInstance;
+    flow.triggerEventHandler('ngModelChange', { ...receipt['form'](), amount: 25 });
+    flow.triggerEventHandler('action', { control: { id: 'payer' } });
+    await fixture.whenStable();
+    expect(picker.openActivityInvitePopup).toHaveBeenCalledOnce();
+    picker.openActivityInvitePopup.mock.calls[0][0].onApply([maya]);
+    expect(receipt['form']().amount).toBe(25);
+    expect(receipt['receiptRequest']()).toMatchObject({ amount: 25, payerUserId: maya.userId });
     fixture.destroy();
   });
 });

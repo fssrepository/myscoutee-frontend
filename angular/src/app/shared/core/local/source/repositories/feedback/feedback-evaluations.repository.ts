@@ -1,3 +1,4 @@
+import { personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { Injectable, inject } from '@angular/core';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
@@ -9,6 +10,18 @@ export class LocalFeedbackEvaluationsRepository {
   private readonly db = inject(WorkspaceLocalMemoryDb);
   forCase(caseId: string): Readonly<FeedbackEvaluationBatch['feedback']> {
     return this.db.read()[FEEDBACK_EVALUATIONS_TABLE_NAME].byId[caseId]?.feedback ?? [];
+  }
+
+  submittedForServices(viewerId: string, ids: Set<string>) {
+    const state = this.db.read(), table = state[FEEDBACK_EVALUATIONS_TABLE_NAME];
+    const viewer = state.users.byId[viewerId];
+    const hidden = (accountId: string) => {
+      const peer = state.users.byId[`group:${COMMUNITY_BASE_GROUP_ID}:${accountId}`];
+      return peer && personalBlockBetween(viewer, peer);
+    };
+    return table.ids.flatMap(id => table.byId[id].feedback.filter(row =>
+      row.status === 'feedbacked' && row.baseGroupId === COMMUNITY_BASE_GROUP_ID &&
+      row.serviceId && ids.has(row.serviceId) && !hidden(row.providerAccountId) && !hidden(row.viewerAccountId)));
   }
 
   rows(accountId: string) {

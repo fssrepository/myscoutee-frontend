@@ -6,9 +6,10 @@ import { SeedCommunityGroupsRepository } from '../../../seed/repositories/groups
 import { SeedServiceOfferingsRepository } from '../../../seed/repositories/community/service-offerings-seed.repository';
 import { LocalServiceOfferingsService } from './service-offerings.service';
 import { LocalServiceOfferingsRepository } from '../../repositories/community/service-offerings.repository';
-import { BaseUserRatesMapper } from '../../../../base/mappers/affinity/rate.mapper';
+import { LocalFeedbackService } from '../feedback/feedback.service';
+import { LocalFeedbackEvaluationsRepository } from '../../repositories/feedback/feedback-evaluations.repository';
 import { COMMUNITY_BASE_GROUP_ID } from '../../../../contracts/groups/group-type';
-describe('Community service ownership, discovery and provider priorities',()=>{
+describe('Community service ownership, discovery and submitted feedback',()=>{
  let db:WorkspaceLocalMemoryDb,service:LocalServiceOfferingsService,alex:string,anna:string;
  beforeEach(async()=>{
   TestBed.configureTestingModule({providers:[{provide:RouteDelayService,useValue:{waitForRouteDelay:async()=>undefined}}]});
@@ -58,14 +59,6 @@ describe('Community service ownership, discovery and provider priorities',()=>{
   }
   await expect(service.save({...original.service,userId:anna})).rejects.toThrow('service.changed');
  });
- it('uses the existing person rating for every service offered by that provider',async()=>{
-  const from=`group:${COMMUNITY_BASE_GROUP_ID}:${alex}`,to=`group:${COMMUNITY_BASE_GROUP_ID}:${anna}`;
-  const rate=BaseUserRatesMapper.toRecord({kind:'game-card',raterUserId:from,ratedUserId:to,rating:7})!;
-  db.write(s=>({...s,userRates:{...s.userRates,ids:[...s.userRates.ids,rate.id],byId:{...s.userRates.byId,[rate.id]:rate}}}));
-  expect(TestBed.inject(LocalServiceOfferingsRepository).ratingsByProvider(from).get(to)).toBe(7);
-  expect((await service.detail(alex,'service-anna-meters')).viewerRating).toBe(7);
- });
-
   it('rejects invalid filters, cursors and stale service writes before listing results', async () => {
     const page = { page: 0, pageSize: 5 };
     for (const filters of [
@@ -233,6 +226,7 @@ describe('Community service ownership, discovery and provider priorities',()=>{
         byId: { ...s.users.byId, [id]: { ...s.users.byId[id], profileStatus: 'blocked' as const } }
       }
     }));
+    await expect(service.reviews(alex,original.id,{page:0,pageSize:5})).rejects.toThrow('Service unavailable');
     await expect(service.detail(alex, original.id)).rejects.toThrow('Service unavailable');
     expect(
       (
@@ -245,29 +239,49 @@ describe('Community service ownership, discovery and provider priorities',()=>{
     ).toBe(0);
   });
 
-  it('uses the newest personal score and ignores reverse and campaign ratings', () => {
-    const repo = TestBed.inject(LocalServiceOfferingsRepository);
-    const vote = BaseUserRatesMapper.toRecord({
-      kind: 'game-card',
-      raterUserId: alex,
-      ratedUserId: anna,
-      rating: 8
-    })!;
-    const old = { ...vote, id: 'old', scoreGiven: 2, happenedAtIso: '2025-01-02T00:00:00Z' };
-    const rows = [
-      old,
-      { ...vote, id: 'new', scoreGiven: undefined, rate: 8, happenedAtIso: '2026-02-02T00:00:00Z' },
-      { ...vote, id: 'reverse', fromUserId: anna, toUserId: alex },
-      { ...vote, id: 'campaign', campaignId: 'work', toUserId: 'another' }
-    ];
-    db.write(s => ({
-      ...s,
-      userRates: {
-        ...s.userRates,
-        ids: rows.map(row => row.id),
-        byId: Object.fromEntries(rows.map(row => [row.id, row]))
-      }
-    }));
-    expect(repo.ratingsByProvider(alex)).toEqual(new Map([[anna, 8]]));
+  it('groups submitted reviews by service across staff and reviewers before pagination', async () => {
+    const first = (await service.detail(alex,'service-anna-meters')).service;
+    const other = { ...first, id:'other-service', version:1 };
+    TestBed.inject(LocalServiceOfferingsRepository).save(other);
+    const feedback = TestBed.inject(LocalFeedbackEvaluationsRepository);
+    const review = (id:string, serviceId:string, score:number, providerAccountId=anna) => ({
+      id, serviceId, baseGroupId:COMMUNITY_BASE_GROUP_ID, caseId:id, caseTitle:'private', providerAccountId,
+      viewerAccountId:id, average:score, status:'feedbacked' as const, submittedAtIso:'2026-01-0'+id, createdAtIso:'',
+      criteria:{quality:score, reliability:score, communication:score, value:score}, comment:'private'
+    });
+    feedback.save('cases',[review('1',first.id,8),review('3',first.id,6,alex),review('2',other.id,10),
+      {...review('4',first.id,2),status:'removed'}, {...review('5',other.id,2),status:'pending'},
+      {...review('6',other.id,2),baseGroupId:'different'},review('7','other',2)]);
+    const read=vi.spyOn(feedback,'submittedForServices');
+    const page=(sort:string,cursor='')=>service.page(alex,{page:0,pageSize:1,cursor,sort,filters:{scope:'all'}});
+    expect((await page('recent')).items[0].feedback).toMatchObject({count:2,average:7,criteria:{quality:7}});
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await page('relevant')).items[0].service.id).toBe(other.id);
+    expect((await page('relevant','1')).items[0].service.id).toBe(first.id);
+    expect((await page('recent','2')).items[0].feedback).toBeUndefined();
+    await expect(page('wrong')).rejects.toThrow();
+    const view=await service.reviews(alex,first.id,{page:0,pageSize:1});
+    expect(view.nextCursor).toBe('1');
+    expect(view.items[0]).toMatchObject({providerName:'Alex Turner',average:6});
+    expect(view.items[0]).not.toHaveProperty('caseId');
+    expect((await service.reviews(alex,first.id,{page:1,pageSize:1,cursor:'1'})).nextCursor).toBeNull();
+    expect((await service.detail(alex,other.id)).feedback?.count).toBe(1);
+    feedback.save('cases',[review('3',other.id,8,'gone'),review('1',other.id,10),{...review('2',other.id,6),submittedAtIso:'2026-01-03'}]);
+    const updated=await service.reviews(anna,other.id,{page:0,pageSize:3});
+    expect(updated.items.map(r=>r.providerName)).toEqual(['Farkas Anna','','Farkas Anna']);
+    expect((await service.detail(anna,other.id)).feedback).toMatchObject({count:3,average:8,latestAtIso:'2026-01-03'});
+    expect((await service.detail(alex,first.id)).feedback).toBeUndefined();
+    const pending = { ...review('8',first.id,8),viewerAccountId:alex,status:'pending' as const };
+    feedback.save('8',[pending]);
+    const rates = structuredClone(db.read().userRates);
+    await TestBed.inject(LocalFeedbackService).action(pending,{userId:alex,action:'submit',criteria:pending.criteria});
+    expect(db.read().userRates).toEqual(rates);
+    expect((await service.detail(anna,first.id)).feedback).toMatchObject({count:1,average:8});
+    expect((await service.detail(anna,other.id)).feedback?.count).toBe(3);
+    const profile = `group:${COMMUNITY_BASE_GROUP_ID}:${alex}`;
+    const owner = `group:${COMMUNITY_BASE_GROUP_ID}:${anna}`;
+    db.write(s=>({...s,users:{...s.users,byId:{...s.users.byId,[profile]:{...s.users.byId[profile],blockedUserIds:[owner]}}}}));
+    expect((await service.detail(anna,first.id)).feedback).toBeUndefined();
+    expect((await service.reviews(anna,first.id,{page:0,pageSize:5})).items).toEqual([]);
   });
 });

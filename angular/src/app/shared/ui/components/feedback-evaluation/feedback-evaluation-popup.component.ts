@@ -5,14 +5,12 @@ import {
   PopupComponent,
   type PopupModel,
   FormFlowComponent,
-  type FormFlowModel,
-  type AppMenuItem,
-  type AppMenuPalette
+  type FormFlowModel
 } from '@fssrepository/myscoutee-components';
 
 import { FeedbackStore } from '../../context/stores/feedback/feedback.store';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
-import { SERVICE_RATING_CRITERIA } from '../../../core/contracts/affinity/rating-snapshot';
+import { evaluationFlow } from './evaluation-flow';
 
 /** Evaluation answers opened from the common Feedback list. */
 @Component({
@@ -40,44 +38,8 @@ export class FeedbackEvaluationPopupComponent implements OnDestroy {
     const t = (key: string) => this.i18n.translate(key);
     if (!item) return { title: t('feedback.list.title'), steps: [] };
     const readOnly = this.store.readOnly();
-    const title = item.serviceTitle || item.feedback.caseTitle;
-    return {
-      title: t('feedback.list.title'), layout: 'carousel',
-      save: readOnly ? null : { label: 'submit.feedback', icon: 'send' },
-      summary: readOnly ? { enabled: false } : { title: 'feedback.evaluation.overview.title', subtitle: 'feedback.evaluation.overview.description', icon: 'fact_check' },
-      steps: [{
-        id: 'service-rating', title: item.providerName,
-        subtitle: item.feedback.caseTitle, icon: 'home_repair_service', palette: 'gold',
-        header: {
-          title,
-          subtitle: item.providerName,
-          imageCard: {
-            id: item.feedback.id,
-            title,
-            subtitle: item.providerName,
-            detail: item.feedback.caseTitle,
-            imageUrl: item.serviceImageUrl || '', layout: 'overlay',
-            placeholderIcon: 'home_repair_service', placeholderLabel: 'feedback.evaluation.title'
-          }
-        },
-        controls: [
-          ...SERVICE_RATING_CRITERIA.criteria.map(c => ({ id: c.id, guideFieldId: `feedback-evaluation-${c.id}`,
-            bind: ['criteria', c.id], kind: 'menu' as const, layout: 'wide' as const,
-            label: t(c.label), required: true, disabled: readOnly,
-            config: {kind: 'inline' as const, layout: 'tabs' as const, panelMode: 'anchored' as const, closeOnSelect: false,
-              model: {layout: 'tabs' as const, groups: [{id: `${c.id}-options`, items: this.options(c.id, readOnly)}]}}
-          }))
-        ]
-      }]
-    };
+    return evaluationFlow({...item, id:item.feedback.id, caseTitle:item.feedback.caseTitle}, readOnly, t);
   });
-  private options(criterion: string, readOnly: boolean): AppMenuItem[] {
-    const palettes: AppMenuPalette[] = ['red', 'orange', 'slate', 'blue', 'green'];
-    return [2, 4, 6, 8, 10].map((score, index) => ({
-      id: `${criterion}-${score}`, kind: 'radio', value: score, surface: 'tinted', closeOnSelect: false,
-      label: `feedback.evaluation.${criterion}.${score}`, palette: palettes[index], disabled: readOnly
-    }));
-  }
   ngOnDestroy(): void { this.unregisterGuide(); }
   protected async submit(): Promise<void> {
     const item = this.store.selected();

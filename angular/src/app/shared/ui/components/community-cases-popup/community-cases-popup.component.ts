@@ -1,4 +1,4 @@
-import { patchVisibleRowById } from '../../smart-list-row';
+import { GROUPED_LIST_SCROLL, patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -76,7 +76,7 @@ export class CommunityCasesPopupComponent {
     },
     pageSize: 20, listLayout: 'card-grid', trackBy: (_, c) => c.id, cacheable: true,
     headerProgress: { enabled: true, placement: 'inline' }, sortable: { sortKey: c => [-Date.parse(c.dateIso ?? ''), c.id] },
-    groupBy: card => UiDateUtils.smartListDayLabel(new Date(card.dateIso!)), showFirstGroupMarker: false,
+    groupBy: card => UiDateUtils.smartListDayLabel(new Date(card.dateIso!)), ...GROUPED_LIST_SCROLL,
     menuItems: context => context.item?.eagerDetail ? this.menu(context.item.eagerDetail) : []
   };
   protected readonly taskLoadError = computed(() => this.store.error() === 'case.tasks.load.failed' ? this.store.error() : null);
@@ -84,7 +84,7 @@ export class CommunityCasesPopupComponent {
   protected readonly taskConfig: SmartListConfig<SingleRowData<CommunityScheduledTask>, ScheduledTaskFilters> = {
     pageSize: 20, trackBy: (_, row) => row.id, cacheable: true,
     headerProgress: { enabled: true, placement: 'inline' }, sortable: { sortKey: row => [row.eagerDetail?.nextDueAtIso ?? '', row.id] },
-    groupBy: row => UiDateUtils.smartListDayLabel(new Date(row.eagerDetail!.nextDueAtIso)), showFirstGroupMarker: false,
+    groupBy: row => UiDateUtils.smartListDayLabel(new Date(row.eagerDetail!.nextDueAtIso)), ...GROUPED_LIST_SCROLL,
     menuItems: context => context.item?.eagerDetail ? this.taskMenu(context.item.eagerDetail) : []
   };
   protected readonly loadPage: SmartListLoadPage<CommunityCaseCalendarCard, CaseFilters> = (query, context) =>

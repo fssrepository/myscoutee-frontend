@@ -1,3 +1,4 @@
+import { FeedbackSummaryComponent } from './feedback-summary.component';
 import { patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -83,7 +84,7 @@ interface FeedbackDialogContent extends Omit<DialogConfig, 'onConfirm' | 'onCanc
 @Component({
   selector: 'app-feedback-popup',
   standalone: true,
-  imports: [
+  imports: [FeedbackSummaryComponent,
     CommonModule,
     FormsModule,
     LazyBgImageDirective,

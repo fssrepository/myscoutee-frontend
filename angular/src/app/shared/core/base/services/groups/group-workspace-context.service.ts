@@ -1,6 +1,6 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { emptyWorkspaceSnapshot, type GroupCounters, type GroupWorkspace } from '../../../contracts/groups/community-group.interface';
-import { GROUP_TYPES, groupType, type GroupType } from '../../../contracts/groups/group-type';
+import { GROUP_TYPES, groupPriorityEnabled, groupType, type GroupType } from '../../../contracts/groups/group-type';
 
 /** Account authentication stays unchanged when the active profile changes. */
 @Injectable({ providedIn: 'root' })
@@ -20,6 +20,10 @@ export class GroupWorkspaceContextService {
   readonly groupType = computed(() => groupType(this.active()?.groupType));
   readonly isWork = computed(() => this.groupType() === 'work');
   readonly isCommunity = computed(() => this.groupType() === 'community');
+  readonly votingHome = computed(() => {
+    const group = this.active();
+    return !!group && !groupPriorityEnabled({ id: group.groupId, groupType: group.groupType, policy: group.policy });
+  });
   readonly switching = signal(false);
   readonly revision = signal(0);
   accountId(profileId: string): string {

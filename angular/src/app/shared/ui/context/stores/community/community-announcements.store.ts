@@ -6,7 +6,6 @@ import { GroupWorkspaceContextService } from '../../../../core/base/services/gro
 import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
 import { DialogStore, type AppMenuPalette, type ListQuery } from '@fssrepository/myscoutee-components';
 
-import { COMMUNITY_BASE_GROUP_ID } from '../../../../core/contracts/groups/group-type';
 import type { CommunityAnnouncement, AnnouncementAction, AnnouncementFilters, SaveAnnouncement, VoteChoice } from '../../../../core/contracts/community/community-announcement.interface';
 
 export type AnnouncementEditor = { value: CommunityAnnouncement | null; readOnly: boolean; view?: 'details' | 'voting' };
@@ -22,10 +21,7 @@ export class CommunityAnnouncementsStore {
   private readonly profile = inject(WorkspaceUserProfileStore);
   private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly dialogs = inject(DialogStore);
-  readonly groupId = computed(() => {
-    const group = this.workspace.active();
-    return group?.groupType === 'community' && group.groupId !== COMMUNITY_BASE_GROUP_ID ? group.groupId : '';
-  });
+  readonly groupId = computed(() => this.workspace.votingHome() ? this.workspace.active()!.groupId : '');
   readonly userId = computed(() => this.profile.activeUserId());
   readonly canManage = computed(() => !!this.groupId() && this.workspace.active()?.role === 'Admin');
   readonly editor = signal<AnnouncementEditor | null>(null);

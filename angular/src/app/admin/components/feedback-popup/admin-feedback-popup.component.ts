@@ -1,3 +1,4 @@
+import { GROUPED_LIST_SCROLL } from '../../../shared/ui/smart-list-row';
 import type { Signal } from '@angular/core';
 import { reviewStatusControl, type AdminReviewStatusMenuContext } from '../review-status';
 import { CommonModule } from '@angular/common';
@@ -88,11 +89,8 @@ export class AdminFeedbackPopupComponent {
     defaultView: 'day',
     emptyLabel: 'admin.feedback.empty.title',
     emptyDescription: 'admin.feedback.empty.description',
-    showStickyHeader: true,
-    showFirstGroupMarker: false,
-    showGroupMarker: ({ groupIndex }) => groupIndex > 0,
+    ...GROUPED_LIST_SCROLL,
     groupBy: item => item.display().groupLabel ?? '',
-    scrollPaddingTop: '2.6rem',
     headerProgress: {
       enabled: true
     },

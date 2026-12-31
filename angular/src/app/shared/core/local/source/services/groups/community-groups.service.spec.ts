@@ -859,7 +859,8 @@ describe('Community membership writes and recipient attention', () => {
     groups.save({ ...record, name: 'Updated' });
     expect(groups.records().map(group => group.name)).toEqual(['Group', 'Updated']);
     expect(groupPriorityEnabled(record)).toBe(false);
-    expect(groupPriorityEnabled({ ...record, id: COMMUNITY_BASE_GROUP_ID })).toBe(true);
+    expect(groupPriorityEnabled({ ...record, id: COMMUNITY_BASE_GROUP_ID })).toBe(false);
+    expect(groupPriorityEnabled({ ...record, policy: { memberMatching: true } })).toBe(true);
     expect(groupPriorityEnabled(null)).toBe(true);
   });
 });
