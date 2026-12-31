@@ -5,17 +5,9 @@
       <p>{{ description }}</p>
     </div>
     @if (!readOnly) {
-    <button
-      type="button"
-      class="pricing-slot-panel__toggle"
-      [class.is-on]="enabled"
-      [class.is-off]="!enabled"
-      [disabled]="readOnly"
-      (click)="toggleEnabled()"
-      >
-      <mat-icon>{{ enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-      <span>{{ (enabled ? 'on' : 'off') | i18n }}</span>
-    </button>
+    <app-menu class="pricing-slot-panel__toggle" kind="inline" [disabled]="readOnly"
+      [items]="[{ id: 'slot-pricing', kind: 'toggle', toggleStyle: 'on-off', palette: 'teal', checked: enabled, ariaLabel: title }]"
+      (itemSelect)="toggleEnabled()" />
     }
   </div>
 
@@ -30,7 +22,7 @@
       <span>{{ 'pricing.slot.defaults.description' | i18n }}</span>
     </div>
   } @else {
-    <div class="pricing-slot-panel__cards">
+    <div class="pricing-slot-panel__cards" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
       @for (row of rows; track row.override.id) {
         @let override = row.override;
         <article class="pricing-slot-panel__card">

@@ -75,6 +75,22 @@ describe('WorkspaceChatRowConverter group context', () => {
     expect(row.detail).toContain('Kickoff');
     expect(row.metaRows).toEqual(['Perfect, locking this in.']);
   });
+
+  it('keeps the Qualifiers schedule on its own line even for a long event name', () => {
+    const chat = groupChat();
+    const context = chat.navigationContext!;
+    context.eventTitle = 'Long tournament name '.repeat(8).trim();
+    const stage = context.subEvent!;
+    stage.name = 'Qualifiers';
+    stage.startAt = '2026-03-27T13:30:00Z';
+    stage.endAt = '2026-03-27T14:15:00Z';
+    const detail = () => WorkspaceChatRowConverter.convert(chat, { activeUser: { id: 'viewer' } as UserDto }).detail;
+    expect(detail()?.split('\n')).toEqual([context.eventTitle + ' · Qualifiers', expect.stringMatching(/27/)]);
+    stage.startAt = stage.endAt = '';
+    expect(detail()).toBe(context.eventTitle + ' · Qualifiers');
+    context.eventTitle = '';
+    expect(detail()).toBe('Qualifiers');
+  });
 });
 
 describe('WorkspaceChatRowConverter identity', () => {

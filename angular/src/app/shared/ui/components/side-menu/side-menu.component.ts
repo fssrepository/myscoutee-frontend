@@ -301,6 +301,7 @@ export class SideMenuComponent implements OnDestroy {
   protected readonly datingLite = this.userProfileStore.datingLite;
   protected readonly advancedBadgeCount = this.userProfileStore.advancedBadgeCount;
   protected readonly impressionButton = computed(() => {
+    if (this.datingLite()) return null;
     const user = this.menuUser();
     if (!user || this.isAdminMode() || this.isOperatorMode()) return null;
     this.i18n.revision();

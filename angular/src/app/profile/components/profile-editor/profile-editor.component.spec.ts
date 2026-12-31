@@ -112,8 +112,9 @@ describe('profile editor prepared state', () => {
     useEditorTemplate();
     datingLite.set(lite);
     const { f, editor, store } = fixture(false);
-    const shortcuts = () => f.debugElement.query(By.css('[data-guide-field="profile-shortcuts"]'))?.componentInstance;
     const popup = () => f.nativeElement.querySelector('app-popup').model;
+    const shortcuts = () => popup().headerControls.find((control: { guideFieldId: string }) => control.guideFieldId === 'profile-shortcuts');
+    expect(f.nativeElement.querySelector('[appProfileEditorBody] [data-guide-field="profile-shortcuts"]')).toBeNull();
     const type = () => popup().headerControls.find((control: { id: string }) => control.id === 'profile-type');
     const visibility = () => f.debugElement.query(By.css('[data-guide-field="profile-visibility"]'));
     if (lite) expect(shortcuts()).toBeUndefined();
@@ -215,13 +216,15 @@ describe('profile editor prepared state', () => {
 
   it('routes calendar and integration actions, and shows progress while exporting', async () => {
     const { editor } = fixture();
-    const download = vi.spyOn(editor.calendarExport, 'download').mockResolvedValue(undefined);
-    editor.onProfileApiIntegrationAction({ id: 'unknown' });
-    editor.onProfileApiIntegrationAction({ id: 'profile-calendar-export' });
+    const download = vi.fn().mockResolvedValue(undefined);
+    editor.calendarExport = { download, downloading: signal(false) };
+    const popup = editor.profileEditorPopupModel();
+    popup.onMenuSelect({ itemSelect: { id: 'unknown' } });
+    popup.onMenuSelect({ itemSelect: { id: 'profile-calendar-export' } });
     expect(download).toHaveBeenCalledOnce();
-    editor.onProfileApiIntegrationAction({ id: 'profile-api-integration', sourceEvent: new Event('click') });
+    popup.onMenuSelect({ itemSelect: { id: 'profile-api-integration', sourceEvent: new Event('click') } });
     expect(editor.apiOpen).toBe(true);
-    editor.calendarExport = { downloading: signal(true) };
+    editor.calendarExport.downloading.set(true);
     expect(editor.profileApiIntegrationActions()[0].progress.state).toBe('loading');
     editor.profileEditorPopupModel().onClose();
     expect(editor.isOpen()).toBe(false);
@@ -251,7 +254,7 @@ describe('profile editor prepared state', () => {
     const state = signal({ status: 'loading' });
     editor.profileSaveLoadState = state;
     const model = editor.profileEditorPopupModel();
-    const button = model.headerControls[0].items[0];
+    const button = model.headerControls.find((control: { id: string }) => control.id === 'profile-actions').items[0];
     const event = { context: button.context, sourceEvent: new Event('click') };
     expect(button.disabled()).toBe(true);
     expect(button.progress.state()).toBe('loading');

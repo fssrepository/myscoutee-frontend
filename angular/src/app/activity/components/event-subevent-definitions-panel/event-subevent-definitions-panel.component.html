@@ -2,19 +2,17 @@
 <section class="subevent-definition-panel">
   <header class="subevent-definition-panel__header">
     <div class="subevent-definition-panel__title">
-      <mat-icon>{{ mode === 'Mingle' ? 'table_restaurant' : 'inventory_2' }}</mat-icon>
-      <div>
-        <h3>{{ 'event.editor.subevents.title' | i18n }}</h3>
-        <p>{{ panelSubtitle() | i18n }}</p>
-      </div>
+      <h3>
+        <mat-icon>{{ mode === 'Mingle' ? 'table_restaurant' : 'inventory_2' }}</mat-icon>
+        {{ 'event.editor.subevents.title' | i18n }}
+      </h3>
+      <p>{{ panelSubtitle() | i18n }}</p>
     </div>
     <div class="subevent-definition-panel__toggle-wrap">
       @if (showEnableToggle && canEdit()) {
-      <button type="button" data-guide-field="event-stages-enabled" class="subevent-definition-panel__toggle" [class.is-on]="enabled()"
-        [disabled]="!canEdit()" (click)="toggleSubEventsEnabled($event)" [attr.aria-label]="'event.editor.subevents.toggle.aria' | i18n">
-        <mat-icon>{{ enabled() ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-        <span>{{ (enabled() ? 'on' : 'off') | i18n }}</span>
-      </button>
+      <app-menu class="subevent-definition-panel__toggle" kind="inline" data-guide-field="event-stages-enabled" [disabled]="!canEdit()"
+        [items]="[{ id: 'stages', kind: 'toggle', toggleStyle: 'on-off', palette: 'orange', checked: enabled(), ariaLabel: 'event.editor.subevents.toggle.aria' }]"
+        (itemSelect)="toggleSubEventsEnabled($event.sourceEvent)" />
       }
     </div>
     <div class="subevent-definition-panel__actions">
@@ -56,7 +54,7 @@
 
   @if (enabled()) {
   <app-smart-list
-    class="subevent-definition-panel__list"
+    class="subevent-definition-panel__list" animate.enter="ui-panel-open" animate.leave="ui-panel-close"
     [config]="smartListConfig"
     [loadPage]="loadDefinitionsPage"
     [itemTemplate]="definitionView === 'timeline' ? definitionTimelineTemplate : definitionTemplate"

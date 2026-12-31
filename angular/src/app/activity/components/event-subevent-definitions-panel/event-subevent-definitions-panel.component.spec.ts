@@ -53,7 +53,7 @@ describe('Create Event sub-events', () => {
     const fixture = TestBed.createComponent(EventSubeventDefinitionsPanelComponent);
     fixture.detectChanges();
     const host: HTMLElement = fixture.nativeElement;
-    const toggle = host.querySelector<HTMLButtonElement>('[data-guide-field="event-stages-enabled"]')!;
+    const toggle = host.querySelector<HTMLButtonElement>('[data-guide-field="event-stages-enabled"] button')!;
     const selector = '[data-guide-control="event-mode"]';
     expect(toggle.disabled).toBe(false);
     expect(host.querySelector(selector)).toBeNull();

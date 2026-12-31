@@ -351,11 +351,11 @@ describe('Event member popup mode isolation', () => {
   });
 
   it.each([
-    ['asset', true, { status: 'pending', requestKind: 'join' }, 'confirmation.cancel.join.request', 'Cancel request'],
+    ['asset', true, { status: 'pending', requestKind: 'join' }, 'confirmation.cancel.join.request', 'request.cancel'],
     ['subEvent', true, {}, 'Leave sub event?', 'leave.resource'],
     ['community', true, { status: 'pending', requestKind: 'waitlist-invite' }, 'confirmation.reject.invitation', 'reject'],
     ['event', false, { status: 'pending', requestKind: 'approval' }, 'confirmation.reject.request', 'reject'],
-    ['event', false, { role: 'Admin' }, 'confirmation.remove.admin', 'Remove admin'],
+    ['event', false, { role: 'Admin' }, 'confirmation.remove.admin', 'member.admin.remove'],
     ['asset', false, {}, 'confirmation.remove.member', 'remove'],
     ['event', false, { status: 'pending', requestKind: 'payment' }, 'confirmation.remove.member', 'delete'],
     ['event', false, { status: 'pending', requestKind: 'invite', invitedByActiveUser: true }, 'confirmation.delete.invitation', 'delete']

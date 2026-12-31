@@ -38,6 +38,10 @@
       background: white;
       box-shadow: 0 1px 3px #18335440;
     }
+    @media (prefers-reduced-motion: no-preference) {
+      transition: background-color 180ms ease-out;
+      &::before { transition: transform 180ms ease-out; }
+    }
     &:checked { background: #089bb0; }
     &:checked::before { transform: translateX(14px); }
   }
@@ -51,4 +55,10 @@
   color: #1c3e69;
   font-size: .8125rem;
   --app-menu-row-width: auto;
+}
+
+.followed__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: inherit;
 }

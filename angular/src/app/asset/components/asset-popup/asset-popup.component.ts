@@ -351,7 +351,21 @@ export class AssetPopupComponent {
       }];
     }
     if (!this.assetStore.ticketPopup()) {
-      return [];
+      const pendingCount = this.assetPendingRequestCount();
+      return [{
+        id: 'asset-pending-only',
+        kind: 'menu',
+        menuKind: 'inline',
+        closeOnSelect: false,
+        items: [{
+          id: 'asset-pending-only', kind: 'toggle', layout: 'default',
+          icon: 'pending_actions', label: 'pending.only',
+          ariaLabel: this.assetPendingOnly() ? 'asset.filter.all.aria' : 'asset.filter.pending.aria',
+          palette: 'rose', checked: this.assetPendingOnly(),
+          showToggleIndicator: true, closeOnSelect: false,
+          counter: pendingCount > 0 ? pendingCount : null, counterTone: 'alert'
+        }]
+      }];
     }
     return [{
       kind: 'menu',
@@ -372,26 +386,11 @@ export class AssetPopupComponent {
     if (this.isBasketMode() || this.assetStore.ticketPopup()) {
       return [];
     }
-    const pendingCount = this.assetPendingRequestCount();
     return [activityPrimaryMenu('assets', false, this.userProfileStore.activityMenuCounts()), {
       kind: 'menu',
       id: 'asset-filter',
       trigger: this.assetFilterMenuTrigger(),
       items: this.assetFilterMenuItems()
-    }, {
-      id: 'asset-pending-only',
-      kind: 'menu',
-      menuKind: 'inline',
-      align: 'end',
-      closeOnSelect: false,
-      items: [{
-        id: 'asset-pending-only', kind: 'toggle', layout: 'pill', compactOnMobile: true,
-        icon: 'pending_actions', label: 'pending.only',
-        ariaLabel: this.assetPendingOnly() ? 'asset.filter.all.aria' : 'asset.filter.pending.aria',
-        palette: 'rose', checked: this.assetPendingOnly(),
-        showToggleIndicator: true, closeOnSelect: false,
-        counter: pendingCount > 0 ? pendingCount : null, counterTone: 'alert'
-      }]
     }, {
       id: 'asset-add',
       align: 'end',

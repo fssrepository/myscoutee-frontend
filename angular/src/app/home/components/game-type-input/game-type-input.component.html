@@ -14,16 +14,18 @@
     <input type="checkbox" role="switch" [checked]="game.friends" [disabled]="disabled()" (change)="update({ friends: !game.friends })">
   </label>
   @if (game.friends) {
-    <div class="followed__heading">
-      {{ 'game.type.met' | i18n }}
-      <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="choose()"></app-menu>
+    <div class="followed__body" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
+      <div class="followed__heading">
+        {{ 'game.type.met' | i18n }}
+        <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="choose()"></app-menu>
+      </div>
+      @if (people().length) {
+        <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
+          [items]="people()" (itemSelect)="profiles.openProfileView({userId: $event.id})"></app-menu>
+      } @else {
+        <span>{{ 'game.type.all' | i18n }}</span>
+      }
+      @if (failed()) { <p role="alert">{{ 'game.type.failed' | i18n }}</p> }
     </div>
-    @if (people().length) {
-      <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
-        [items]="people()" (itemSelect)="profiles.openProfileView({userId: $event.id})"></app-menu>
-    } @else {
-      <span>{{ 'game.type.all' | i18n }}</span>
-    }
-    @if (failed()) { <p role="alert">{{ 'game.type.failed' | i18n }}</p> }
   }
 </section>

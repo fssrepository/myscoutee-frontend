@@ -307,6 +307,8 @@ describe('Menu controls for each workspace', () => {
     expect(s.menu['mingleTableLabel']()).toBe('mingle.tables');
     s.mingle.state.set({ tableNumber: 4 });
     expect(s.menu['navigatorTableMenuModel']()?.groups?.[0].items?.[0].label).toBe('mingle.table.number4');
+    expect(s.menu['impressionButton']()).toBeNull();
+    s.profile.datingLite.set(false);
     expect(s.menu['impressionButton']()?.label).toContain('starter');
     s.profile.getUserImpressions.mockReturnValue({ score: 55 });
     s.active.set(user());

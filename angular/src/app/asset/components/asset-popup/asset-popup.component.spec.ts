@@ -502,7 +502,7 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
     expect(view.assetFilterMenuItems()[2].counter).toBeNull();
   });
 
-  it('switches category and Pending from the toolbar, opens Add and routes primary navigation only once', () => {
+  it('switches category from the toolbar and Pending from the header, opens Add and routes primary navigation only once', () => {
     const { component, store } = lifecycle();
     const view = component as any;
     const navigate = vi.spyOn(view.memberMenuStore, 'openNavigatorActivitiesRequest').mockImplementation(() => undefined);
@@ -511,12 +511,13 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
     expect(model).toMatchObject({ title: 'activities', subtitle: 'assets · transport' });
     expect(view.assetPopupZIndex()).toBe(12000);
     const select = (itemSelect: any) => model.onMenuSelect({ itemSelect });
-    const [, filter, pending, add] = model.toolbarControls;
+    const [, filter, add] = model.toolbarControls;
+    const [pending] = model.headerControls;
     expect(filter.trigger.counter).toBeNull();
     select(filter.items[1]);
     expect(view.assetSmartListQuery.filters.type).toBe('Accommodation');
     select(pending.items[0]);
-    expect(view.assetPopupModel().toolbarControls[2].items[0]).toMatchObject({
+    expect(view.assetPopupModel().headerControls[0].items[0]).toMatchObject({
       ariaLabel: 'asset.filter.all.aria', checked: true, counter: null
     });
     model.onAction({ action: add });
@@ -1196,7 +1197,7 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
     expect(config.cacheable.identity(row, 0, {})).toBe('events:event-1');
   });
 
-  it('shows a category-wide compact mobile Pending toggle before Add and filters assets with pending requests', async () => {
+  it('shows the compact Pending toggle in the header and filters assets with pending requests', async () => {
     activeUserProfile.set({
       id: 'owner-1',
       activities: {
@@ -1229,7 +1230,7 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
     const controls = (component as any).assetPopupToolbarControls();
 
     expect(controls.map((control: { id: string }) => control.id)).toEqual([
-      'primary', 'asset-filter', 'asset-pending-only', 'asset-add'
+      'primary', 'asset-filter', 'asset-add'
     ]);
     expect(controls[0].trigger).toMatchObject({ label: 'assets', palette: 'teal', counter: { value: 6 } });
     expect(controls[0].items.at(-2)).toMatchObject({ label: 'events', palette: 'orange' });
@@ -1239,9 +1240,9 @@ describe('AssetPopupComponent ticket cache reactivity', () => {
       { label: 'accommodation', counter: 2, palette: 'green' },
       { label: 'supplies', counter: 3, counterTone: 'alert', icon: 'shopping_basket', palette: 'purple' }
     ]);
-    expect((component as any).assetPopupHeaderControls()).toEqual([]);
-    expect(controls[2]).toMatchObject({ id: 'asset-pending-only', kind: 'menu', menuKind: 'inline', items: [
-      { kind: 'toggle', compactOnMobile: true, palette: 'rose', counter: 2, checked: false, showToggleIndicator: true }
+    const [pending] = (component as any).assetPopupHeaderControls();
+    expect(pending).toMatchObject({ id: 'asset-pending-only', kind: 'menu', menuKind: 'inline', items: [
+      { kind: 'toggle', layout: 'default', label: 'pending.only', palette: 'rose', counter: 2, checked: false, showToggleIndicator: true }
     ] });
     for (const type of types) {
       expect((component as any).assetPendingRequestCount(type)).toBe(2);

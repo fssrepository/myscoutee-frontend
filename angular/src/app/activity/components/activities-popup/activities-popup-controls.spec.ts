@@ -2052,6 +2052,31 @@ describe('SmartList rating integration', () => {
     expect(view.activitiesInitialLoadPending).toBe(false);
   });
 
+  it('keeps the original profile and photos when rating a card after a different page loaded', async () => {
+    const { open, view } = await activities();
+    open('rates');
+    const converter = view.activitiesSmartListConfig.converter;
+    const query = view.activitiesSmartListQuery();
+    const bob = { ...alice, id: vote.userId, name: 'Bob', images: ['bob.jpg'] };
+    const [original] = converter.convertList([vote], { ...query, context: { rateUsers: [bob] } });
+    const later = { ...query, context: { rateUsers: [alice] } };
+    converter.convertList([{ ...vote, id: 'later', userId: 'alice' }], later);
+    let visible = original;
+    view.activitiesSmartList = {
+      clearHostedLoading: vi.fn(),
+      visibleItemByKey: (key: string) => key === 'rates:one' ? visible : undefined,
+      patchConvertedVisibleItem: (item: unknown) => { visible = converter.convert(item, later); }
+    };
+    view.syncVisibleRateItem({ ...vote, scoreGiven: 8 });
+    expect(visible.scoreGiven).toBe(8);
+    expect(visible.title).toBe('Bob');
+    expect(visible.singleImageUrls).toEqual(original.singleImageUrls);
+    expect(visible.singleImageUrls[0]).toBe('bob.jpg');
+    expect(visible.availableUsers).toBe(original.availableUsers);
+    const [refreshed] = converter.convertList([vote], { ...query, context: { rateUsers: [{ ...bob, images: ['new.jpg'] }] } });
+    expect(refreshed.singleImageUrls[0]).toBe('new.jpg');
+  });
+
   it('routes a rating selection to the current row through the card menu', async () => {
     const { open, view, rates, campaigns } = await activities();
     open('rates');
@@ -2190,6 +2215,22 @@ describe('SmartList rating integration', () => {
     fixture.componentRef.setInput('row', null);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('single-row')).toBeNull();
+  });
+
+  it('delegates menu placement for read, unread and pending channels to SingleRow', () => {
+    const fixture = TestBed.createComponent(ActivitiesChatTemplateComponent);
+    const row = { id: 'qualifiers', title: 'Alex Turner', subtitle: 'A very long channel title '.repeat(8), menuActions: ['inviteMembers'] };
+    for (const [extra, hasBadge] of [
+      [{ unread: 2 }, true], [{ unread: 0 }, false],
+      [{ badges: [{ position: 'top-right', label: 'Pending' }] }, true], [{}, false]
+    ] as const) {
+      fixture.componentRef.setInput('row', { ...row, ...extra });
+      fixture.detectChanges();
+      const card = fixture.nativeElement.querySelector('.ui-single-row');
+      expect(card.classList.contains('ui-single-row--with-top-right')).toBe(hasBadge);
+      expect(card.classList.contains('ui-single-row--with-menu-actions')).toBe(true);
+      expect(card.querySelector('.ui-single-row__menu-trigger')).toBeTruthy();
+    }
   });
 
   it('opens the selected chat with a copy of the header and ignores invalid sources', async () => {

@@ -200,7 +200,7 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
       openLabel: this.openPoliciesLabel(),
       emptyLabel: this.emptyPoliciesLabel(),
       toggle: toggleable && !locked ? [{
-        id: 'enabled', kind: 'toggle' as const, toggleStyle: 'on-off' as const, checked: enabled, ariaLabel: title
+        id: 'enabled', kind: 'toggle' as const, toggleStyle: 'on-off' as const, palette: 'violet' as const, checked: enabled, ariaLabel: title
       }] : null
     };
   });

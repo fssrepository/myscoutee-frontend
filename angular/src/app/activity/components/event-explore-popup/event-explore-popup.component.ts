@@ -822,7 +822,7 @@ export class EventExplorePopupComponent implements OnDestroy {
       title: this.i18n.translate(record.ticketing ? 'confirmation.continue.booking' : 'confirmation.request.to.join'),
       message: record.title,
       cancelLabel: 'cancel',
-      confirmLabel: record.ticketing ? this.i18n.translate('continue') : 'Send request',
+      confirmLabel: record.ticketing ? this.i18n.translate('continue') : this.i18n.translate('request.send'),
       busyConfirmLabel: this.eventExploreJoinBusyLabel(record),
       confirmTone: 'accent',
       failureMessage: this.eventExploreJoinFailureMessage(record),

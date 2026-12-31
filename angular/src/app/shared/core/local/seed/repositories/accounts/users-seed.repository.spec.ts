@@ -130,6 +130,16 @@ describe('Seed account projections', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it('sets the opposite gender for every seeded demo profile', () => {
+    const profiles = repo.seedDefaults();
+    expect(profiles.length).toBeGreaterThan(0);
+    repo.seedDefaultUserFilterPreferencesForUsers(profiles.map(profile => profile.id));
+    const filters = db.read().userFilterPreferences.byId;
+    for (const profile of profiles) {
+      expect(filters[profile.id].genders, profile.id).toEqual([profile.gender === 'man' ? 'woman' : 'man']);
+    }
+  });
+
   it('normalizes keys and skips missing or empty accounts without writing seed data', () => {
     const [guest] = SeedUserBuilder.buildExpandedDemoUsers(1);
     expect(repo.upsertUser({ ...guest, id: ' user ' }).id).toBe('user');

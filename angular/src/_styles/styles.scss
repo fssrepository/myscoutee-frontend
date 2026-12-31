@@ -587,16 +587,47 @@ app-side-menu .navigator-menu-header-card.has-interface-mode .header-card__text 
   h3 { font-size: 1.22rem; }
 }
 
-// Space the four Community controls by their visible widths inside FormFlow.
-.group-editor-flow .form-flow__controls:has(> [data-control-id="home-mode"]) {
+// Keep the event schedule visible below the group channel's parent title.
+app-activities-chat-template {
+  .activities-card-chat-group-sub-event .ui-single-row__detail {
+    display: block;
+    white-space: pre-line;
+    line-clamp: none;
+    -webkit-line-clamp: unset;
+  }
+}
+
+// Use the Event editor's label and picker row inside Group settings too.
+app-event-editor-popup .event-visibility-field,
+.group-editor-flow [data-step-id="settings"] :is([data-control-id="visibility"], [data-control-id="category"]) {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  padding: 0.5rem 0.74rem;
+  border: 1px solid rgba(43, 71, 107, 0.2);
+  border-radius: 14px;
+  background: #f8fbff;
+  color: rgba(26, 44, 69, 0.88);
+  font-weight: 600;
+}
 
-  > [data-control-id="home-mode"] { flex-basis: max(244px, 33%); }
-  > [data-control-id="members-visible"] { flex-basis: 21%; min-width: max-content; }
+.group-editor-flow [data-step-id="settings"] {
+  --form-flow-control-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
 
-  @include ui.mobile {
-    > [data-control-id="home-mode"], > [data-control-id="members-visible"] { flex-basis: 100%; }
+  .form-flow__controls { align-items: center; }
+  :is([data-control-id="visibility"], [data-control-id="category"]) {
+    > .form-flow__label { margin: 0; color: inherit; font: inherit; }
+    > app-menu { margin-inline-start: auto; }
+  }
+}
+
+@include ui.mobile {
+  // Keep both scrolling policy switches clear of the fixed launcher buttons.
+  .group-editor-flow [data-step-id="policy"] .form-flow__group-header,
+  .group-editor-flow .event-policies-panel-head:has(> app-menu) {
+    padding-inline-end: 3rem;
+    overflow-wrap: anywhere;
   }
 }

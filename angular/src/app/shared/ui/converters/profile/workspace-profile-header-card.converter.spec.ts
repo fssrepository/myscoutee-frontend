@@ -12,6 +12,11 @@ describe('Workspace profile header', () => {
     });
   });
 
+  it('keeps all digits and the percent sign together', () => {
+    expect(WorkspaceProfileHeaderCardConverter.convert(profile, { completionPercent: 100 }))
+      .toMatchObject({ badgeLabel: '100%', badgeStyle: { whiteSpace: 'nowrap' } });
+  });
+
   it('keeps the admin badge and leaves age out of the admin title', () => {
     expect(WorkspaceProfileHeaderCardConverter.convert(profile, { admin: true }))
       .toMatchObject({ title: 'Alex', badgeLabel: 'ADMIN' });

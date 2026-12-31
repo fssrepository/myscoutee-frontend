@@ -17,7 +17,7 @@
     }
   </div>
   @if (state.enabled) {
-  <div class="event-policies-panel-body">
+  <div class="event-policies-panel-body" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
     @if (state.showPopup) {
     <button type="button" data-guide-field="policies-read" class="event-slots-open-btn event-slots-open-btn-inline" (click)="openPoliciesPopup($event)">
       <mat-icon>gavel</mat-icon>

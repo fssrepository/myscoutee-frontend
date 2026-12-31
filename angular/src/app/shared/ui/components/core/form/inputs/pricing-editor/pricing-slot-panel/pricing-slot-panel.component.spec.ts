@@ -58,7 +58,7 @@ describe('Pricing slot menu and drafts', () => {
 
   it('shows time windows and ignores stale selections after another row is removed', () => {
     const {fixture, panel, changed, updated} = create();
-    fixture.nativeElement.querySelector('.pricing-slot-panel__toggle').click();
+    fixture.nativeElement.querySelector('.pricing-slot-panel__toggle button').click();
     fixture.detectChanges();
     expect(changed).toHaveBeenCalledWith(true);
     expect(fixture.nativeElement.querySelectorAll('article')).toHaveLength(1);

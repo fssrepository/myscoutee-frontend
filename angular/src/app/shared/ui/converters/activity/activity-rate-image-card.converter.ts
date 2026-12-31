@@ -21,18 +21,21 @@ export interface ActivityRateImageCardConverterOptions {
 interface RateCardContext {
   usersById: ReadonlyMap<string, UserDto>;
   availableUsers: readonly ImageCardPerson[];
-  order?: ActivityRateOrder;
 }
+
+type RateCard = ImageCardData & { readonly rateProfiles: RateCardContext };
 
 export class ActivityRateImageCardConverter {
   static convert(
     dto: ActivityRateDTO,
-    options: ActivityRateImageCardConverterOptions
-  ): ImageCardData {
-    return this.card(dto, this.context(options));
+    options: ActivityRateImageCardConverterOptions,
+    previous?: RateCard
+  ): RateCard {
+    // A score update can target an earlier page than the last SmartList conversion.
+    return this.card(dto, previous?.rateProfiles ?? this.context(options), options.order);
   }
 
-  private static card(dto: ActivityRateDTO, options: RateCardContext): ImageCardData {
+  private static card(dto: ActivityRateDTO, options: RateCardContext, order?: ActivityRateOrder): RateCard {
     const direction = dto.direction;
     const pairCard = dto.mode === 'pair' && direction !== 'received';
     const primaryUser = this.resolveRatedUserById(dto.userId, options);
@@ -49,7 +52,7 @@ export class ActivityRateImageCardConverter {
       dateIso: dto.happenedAt ?? '',
       distanceMetersExact,
       sortScore,
-      localSortKey: activityRateSortKey(dto, options.order ?? {
+      localSortKey: activityRateSortKey(dto, order ?? {
         sort: 'happenedAt',
         secondaryFilter: 'recent'
       }),
@@ -64,6 +67,7 @@ export class ActivityRateImageCardConverter {
       primaryUser: primaryUser ? this.toImageCardPerson(primaryUser) : null,
       pairUsers: pairCard ? this.buildPairUsers(dto, options) : [],
       availableUsers: options.availableUsers,
+      rateProfiles: options,
       singleImageUrls: this.buildSingleImageUrls(dto, primaryUser),
       pairSlots: pairCard ? this.buildPairSlots(dto, options) : [],
       contextBadge: this.buildContextBadge(dto, options),
@@ -84,10 +88,10 @@ export class ActivityRateImageCardConverter {
   static convertList(
     dtos: readonly ActivityRateDTO[],
     options: ActivityRateImageCardConverterOptions
-  ): ImageCardData[] {
+  ): RateCard[] {
     if (!dtos.length) return [];
     const context = this.context(options);
-    return dtos.map(dto => this.card(dto, context));
+    return dtos.map(dto => this.card(dto, context, options.order));
   }
 
   private static context(options: ActivityRateImageCardConverterOptions): RateCardContext {
@@ -96,7 +100,7 @@ export class ActivityRateImageCardConverter {
       const id = user.id.trim();
       if (id && !usersById.has(id)) usersById.set(id, user);
     });
-    return { usersById, availableUsers: Array.from(usersById.values(), user => this.toImageCardPerson(user)), order: options.order };
+    return { usersById, availableUsers: Array.from(usersById.values(), user => this.toImageCardPerson(user)) };
   }
 
   private static resolveRatedUserById(

@@ -168,7 +168,7 @@ import { EventSubeventsPopupStore } from '../../../shared/ui/context/stores/even
 
 type ActivitiesSmartListFilters = ActivitiesFeedFilters & { viewerId?: string };
 type ActivityEventListType = ActivityContracts.ActivityEventRepositoryItemType;
-type ActivityRateListItem = ImageCardData;
+type ActivityRateListItem = ReturnType<typeof ActivityRateImageCardConverter.convert>;
 type ActivityChatListItem = ActivityChatSingleRowData;
 type ActivityListItem = ActivityEventListItem | ActivityRateListItem | ActivityChatListItem;
 type ActivitiesSmartListConverterQuery = ListQuery<ActivitiesSmartListFilters> & {
@@ -2069,10 +2069,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
     const primaryFilter = query.filters?.primaryFilter ?? this.activitiesPrimaryFilter();
     const eventScope = query.filters?.eventScopeFilter ?? this.activitiesEventScope();
     if (primaryFilter === 'rates') {
-      return ActivityRateImageCardConverter.convert(source as ActivityRateDTO, {
+      const rate = source as ActivityRateDTO;
+      const previous = this.activitiesSmartList?.visibleItemByKey?.(`rates:${rate.id}`);
+      return ActivityRateImageCardConverter.convert(rate, {
         ratedUsers: (query as ActivitiesSmartListConverterQuery).context?.rateUsers ?? [],
         order: resolveActivityRateOrder(query)
-      });
+      }, previous && 'rateProfiles' in previous ? previous : undefined);
     }
     if (primaryFilter === 'events' || primaryFilter === 'hosting' || primaryFilter === 'invitations') {
       return ActivityEventInfoCardConverter.convert(

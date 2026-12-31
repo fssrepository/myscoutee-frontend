@@ -5,7 +5,7 @@ import { MatIconModule } from '@angular/material/icon';
 
 import { PricingBuilder } from '../../../../../../../core/base/builders';
 import type * as ContractTypes from '../../../../../../../core/contracts';
-import { I18nPipe, AppMenuTriggerComponent, type AppMenuItem, type AppMenuTrigger } from '@fssrepository/myscoutee-components';
+import { I18nPipe, AppMenuComponent, AppMenuTriggerComponent, type AppMenuItem, type AppMenuTrigger } from '@fssrepository/myscoutee-components';
 
 interface PricingSlotMenuContext {
   select: () => void;
@@ -17,6 +17,7 @@ interface PricingSlotMenuContext {
   imports: [
     CommonModule,
     FormsModule,
+    AppMenuComponent,
     AppMenuTriggerComponent,
     MatIconModule,
     I18nPipe,

@@ -8,22 +8,24 @@
         <input type="checkbox" role="switch" [checked]="draft().followedOnly" [disabled]="saving()" (change)="toggleFollowed()">
       </label>
       @if (draft().followedOnly) {
-        <div class="followed__heading">
-          {{ 'event.following.organizers' | i18n }}
-          <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="chooseOrganizers()"></app-menu>
+        <div class="followed__body" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
+          <div class="followed__heading">
+            {{ 'event.following.organizers' | i18n }}
+            <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="chooseOrganizers()"></app-menu>
+          </div>
+          @if (organizerItems().length) {
+            <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
+              [items]="organizerItems()" (itemSelect)="openOrganizer($event)"></app-menu>
+          } @else {
+            <button type="button" class="followed__all" [disabled]="saving() || preparing()" (click)="membersOpened.emit()">
+              @for (person of preview(); track person.id) {
+                <img [src]="person.url" alt="">
+              }
+              <span>{{ allLabel() }}</span>
+            </button>
+          }
+          @if (loadFailed()) { <p role="alert">{{ 'event.following.failed' | i18n }}</p> }
         </div>
-        @if (organizerItems().length) {
-          <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
-            [items]="organizerItems()" (itemSelect)="openOrganizer($event)"></app-menu>
-        } @else {
-          <button type="button" class="followed__all" [disabled]="saving() || preparing()" (click)="membersOpened.emit()">
-            @for (person of preview(); track person.id) {
-              <img [src]="person.url" alt="">
-            }
-            <span>{{ allLabel() }}</span>
-          </button>
-        }
-        @if (loadFailed()) { <p role="alert">{{ 'event.following.failed' | i18n }}</p> }
       }
     </section>
     <div class="explore-filters__field">

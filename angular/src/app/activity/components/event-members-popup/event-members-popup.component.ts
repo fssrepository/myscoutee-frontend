@@ -1356,9 +1356,9 @@ export class EventMembersPopupComponent implements OnDestroy {
     if (this.isSelfManagedAssetJoinRequestCancellation(entry)) {
       return {
         title: this.i18n.translate('confirmation.cancel.join.request'),
-        message: 'Your pending request to join this asset will be cancelled.',
-        confirmLabel: 'Cancel request', busyConfirmLabel: 'Cancelling...',
-        failureMessage: 'Unable to cancel the join request.'
+        message: this.i18n.translate('asset.join.cancel.message'),
+        confirmLabel: this.i18n.translate('request.cancel'), busyConfirmLabel: 'Cancelling...',
+        failureMessage: this.i18n.translate('request.join.cancel.error')
       };
     }
     const scope = this.ownerScopeLabel();
@@ -1375,7 +1375,7 @@ export class EventMembersPopupComponent implements OnDestroy {
         title: this.i18n.translate(invitation ? 'confirmation.reject.invitation' : 'confirmation.reject.request'),
         message: invitation ? `Reject your invitation to this ${scope}?` : `Reject ${entry.name}'s request to join this ${scope}?`,
         confirmLabel: this.i18n.translate('reject'), busyConfirmLabel: this.i18n.translate('request.reject.busy'),
-        failureMessage: invitation ? 'Unable to reject invitation.' : 'Unable to reject request.'
+        failureMessage: this.i18n.translate(invitation ? 'invitation.reject.error' : 'request.reject.error')
       };
     }
     const accepted = entry.status === 'accepted';
@@ -1383,8 +1383,8 @@ export class EventMembersPopupComponent implements OnDestroy {
       return {
         title: this.i18n.translate('confirmation.remove.admin'),
         message: `Remove ${entry.name} as an admin and from this ${scope}?`,
-        confirmLabel: 'Remove admin', busyConfirmLabel: 'Removing admin...',
-        failureMessage: 'Unable to remove admin.'
+        confirmLabel: this.i18n.translate('member.admin.remove'), busyConfirmLabel: 'Removing admin...',
+        failureMessage: this.i18n.translate('member.admin.remove.error')
       };
     }
     const removeMember = accepted || entry.requestKind === 'payment';
@@ -1393,7 +1393,7 @@ export class EventMembersPopupComponent implements OnDestroy {
       message: removeMember ? `Remove ${entry.name} from this ${scope}?` : `Delete ${entry.name}'s invitation to this ${scope}?`,
       confirmLabel: this.i18n.translate(accepted ? 'remove' : 'delete'),
       busyConfirmLabel: this.i18n.translate(accepted ? 'removing' : 'delete.busy'),
-      failureMessage: removeMember ? 'Unable to remove member.' : 'Unable to delete invitation.'
+      failureMessage: this.i18n.translate(removeMember ? 'member.remove.error' : 'invitation.delete.error')
     };
   }
 

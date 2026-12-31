@@ -58,17 +58,9 @@
     </div>
     @if (!locked) {
     <div class="pricing-editor__head-actions">
-      <button
-        type="button"
-        class="pricing-editor__toggle pricing-editor__toggle--header"
-        [class.is-on]="workingPricing.enabled"
-        [disabled]="locked"
-        [attr.aria-pressed]="workingPricing.enabled"
-        (click)="togglePricingEnabled()"
-        >
-        <mat-icon>{{ workingPricing.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-        <span>{{ (workingPricing.enabled ? 'on' : 'off') | i18n }}</span>
-      </button>
+      <app-menu class="pricing-editor__toggle" kind="inline" [disabled]="locked"
+        [items]="[{ id: 'pricing-enabled', kind: 'toggle', toggleStyle: 'on-off', palette: 'teal', checked: workingPricing.enabled, ariaLabel: 'pricing' }]"
+        (itemSelect)="togglePricingEnabled()" />
     </div>
     }
   </header>
@@ -76,7 +68,7 @@
 
   @if (resolvedConfig.presentation === 'popup-summary' && contentVisible) {
     @if (!locked) {
-      <div class="pricing-editor__summary-actions">
+      <div class="pricing-editor__summary-actions" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
         <button type="button" class="pricing-editor__open-btn pricing-editor__open-btn--summary" (click)="openWizard()">
           <mat-icon>tune</mat-icon>
           <span>{{ 'pricing.setup.open' | i18n }}</span>
@@ -84,12 +76,12 @@
       </div>
     }
     @if (resolvedConfig.showPreview) {
-      <div class="pricing-editor__preview pricing-editor__preview--summary">
+      <div class="pricing-editor__preview pricing-editor__preview--summary" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
         <ng-container [ngTemplateOutlet]="pricingPreviewCards"></ng-container>
       </div>
     }
   } @else if (contentVisible) {
-    <div class="pricing-editor__layout">
+    <div class="pricing-editor__layout" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
       <div class="pricing-editor__main">
         <ng-container [ngTemplateOutlet]="pricingEditorSurfaces"></ng-container>
       </div>
@@ -253,20 +245,13 @@
       <div class="pricing-editor__section-head">
         <span>{{ 'pricing.quantity.rules' | i18n }}</span>
         @if (!locked) {
-        <button
-          type="button"
-          class="pricing-editor__toggle"
-          [class.is-on]="workingPricing.quantityRulesEnabled"
-          [disabled]="locked"
-          (click)="toggleQuantityRulesEnabled()"
-          >
-          <mat-icon>{{ workingPricing.quantityRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-          <span>{{ (workingPricing.quantityRulesEnabled ? 'on' : 'off') | i18n }}</span>
-        </button>
+        <app-menu class="pricing-editor__toggle" kind="inline" [disabled]="locked"
+          [items]="[{ id: 'pricing-quantityRulesEnabled', kind: 'toggle', toggleStyle: 'on-off', palette: 'teal', checked: workingPricing.quantityRulesEnabled, ariaLabel: 'pricing.quantity.rules' }]"
+          (itemSelect)="toggleQuantityRulesEnabled()" />
         }
       </div>
       @if (workingPricing.quantityRulesEnabled) {
-        <div class="pricing-editor__rules">
+        <div class="pricing-editor__rules" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
           @for (rule of workingPricing.quantityRules; track rule.id || ('rule-' + $index)) {
             <article class="pricing-editor__rule-card">
               <div class="pricing-editor__rule-grid">
@@ -317,20 +302,13 @@
       <div class="pricing-editor__section-head">
         <span>{{ 'pricing.demand.rules' | i18n }}</span>
         @if (!locked) {
-        <button
-          type="button"
-          class="pricing-editor__toggle"
-          [class.is-on]="workingPricing.demandRulesEnabled"
-          [disabled]="locked"
-          (click)="toggleDemandRulesEnabled()"
-          >
-          <mat-icon>{{ workingPricing.demandRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-          <span>{{ (workingPricing.demandRulesEnabled ? 'on' : 'off') | i18n }}</span>
-        </button>
+        <app-menu class="pricing-editor__toggle" kind="inline" [disabled]="locked"
+          [items]="[{ id: 'pricing-demandRulesEnabled', kind: 'toggle', toggleStyle: 'on-off', palette: 'teal', checked: workingPricing.demandRulesEnabled, ariaLabel: 'pricing.demand.rules' }]"
+          (itemSelect)="toggleDemandRulesEnabled()" />
         }
       </div>
       @if (workingPricing.demandRulesEnabled) {
-        <div class="pricing-editor__rules">
+        <div class="pricing-editor__rules" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
           @for (rule of workingPricing.demandRules; track rule.id || ('rule-' + $index)) {
             <article class="pricing-editor__rule-card">
               <div
@@ -408,20 +386,13 @@
       <div class="pricing-editor__section-head">
         <span>{{ 'pricing.time.rules' | i18n }}</span>
         @if (!locked) {
-        <button
-          type="button"
-          class="pricing-editor__toggle"
-          [class.is-on]="workingPricing.timeRulesEnabled"
-          [disabled]="locked"
-          (click)="toggleTimeRulesEnabled()"
-          >
-          <mat-icon>{{ workingPricing.timeRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-          <span>{{ (workingPricing.timeRulesEnabled ? 'on' : 'off') | i18n }}</span>
-        </button>
+        <app-menu class="pricing-editor__toggle" kind="inline" [disabled]="locked"
+          [items]="[{ id: 'pricing-timeRulesEnabled', kind: 'toggle', toggleStyle: 'on-off', palette: 'teal', checked: workingPricing.timeRulesEnabled, ariaLabel: 'pricing.time.rules' }]"
+          (itemSelect)="toggleTimeRulesEnabled()" />
         }
       </div>
       @if (workingPricing.timeRulesEnabled) {
-        <div class="pricing-editor__rules">
+        <div class="pricing-editor__rules" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
           @for (rule of workingPricing.timeRules; track rule.id || ('rule-' + $index)) {
             <article class="pricing-editor__rule-card">
               <div
@@ -526,20 +497,13 @@
       <div class="pricing-editor__section-head">
         <span>{{ 'pricing.cancellation.title' | i18n }}</span>
         @if (!locked) {
-        <button
-          type="button"
-          class="pricing-editor__toggle"
-          [class.is-on]="workingPricing.cancellationPolicy.enabled"
-          [disabled]="locked"
-          (click)="toggleCancellationPolicyEnabled()"
-          >
-          <mat-icon>{{ workingPricing.cancellationPolicy.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-          <span>{{ (workingPricing.cancellationPolicy.enabled ? 'on' : 'off') | i18n }}</span>
-        </button>
+        <app-menu class="pricing-editor__toggle" kind="inline" [disabled]="locked"
+          [items]="[{ id: 'pricing-cancellationPolicy', kind: 'toggle', toggleStyle: 'on-off', palette: 'teal', checked: workingPricing.cancellationPolicy.enabled, ariaLabel: 'pricing.cancellation.title' }]"
+          (itemSelect)="toggleCancellationPolicyEnabled()" />
         }
       </div>
       @if (workingPricing.cancellationPolicy.enabled) {
-        <div class="pricing-editor__rules">
+        <div class="pricing-editor__rules" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
           @for (rule of workingPricing.cancellationPolicy.rules; track rule.id || ('rule-' + $index)) {
             <article class="pricing-editor__rule-card">
               <div class="pricing-editor__grid pricing-editor__grid--compact">
@@ -649,20 +613,13 @@
       <div class="pricing-editor__section-head">
         <span>{{ 'pricing.audience.title' | i18n }}</span>
         @if (!locked) {
-        <button
-          type="button"
-          class="pricing-editor__toggle"
-          [class.is-on]="workingPricing.audience.enabled"
-          [disabled]="locked"
-          (click)="toggleAudienceEnabled()"
-          >
-          <mat-icon>{{ workingPricing.audience.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
-          <span>{{ (workingPricing.audience.enabled ? 'on' : 'off') | i18n }}</span>
-        </button>
+        <app-menu class="pricing-editor__toggle" kind="inline" [disabled]="locked"
+          [items]="[{ id: 'pricing-audience', kind: 'toggle', toggleStyle: 'on-off', palette: 'teal', checked: workingPricing.audience.enabled, ariaLabel: 'pricing.audience.title' }]"
+          (itemSelect)="toggleAudienceEnabled()" />
         }
       </div>
       @if (workingPricing.audience.enabled) {
-        <div class="pricing-editor__grid pricing-editor__grid--compact">
+        <div class="pricing-editor__grid pricing-editor__grid--compact" animate.enter="ui-panel-open" animate.leave="ui-panel-close">
           <label class="pricing-editor__field pricing-editor__field--money">
             <span>{{ 'pricing.member.price' | i18n }}</span>
             <div class="pricing-editor__money-field">

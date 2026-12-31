@@ -132,18 +132,11 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
       navigation.subEvent?.endAt,
       ''
     );
-    const parts = [
-      `${navigation.eventTitle ?? ''}`.trim(),
-      `${navigation.subEvent?.name ?? ''}`.trim(),
-      timeframe
-    ].filter(Boolean);
-    const seen = new Set<string>();
-    return parts.filter(part => {
-      const key = part.toLocaleLowerCase('en-US');
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    }).join(' · ');
+    const event = navigation.eventTitle?.trim() ?? '';
+    const stage = navigation.subEvent?.name?.trim() ?? '';
+    const parent = event && stage && event.toLocaleLowerCase('en-US') !== stage.toLocaleLowerCase('en-US')
+      ? `${event} · ${stage}` : event || stage;
+    return parent && timeframe ? `${parent}\n${timeframe}` : parent || timeframe;
   }
 
   private static readonly supportCases = {

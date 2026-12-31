@@ -894,17 +894,17 @@ export class ActivitiesEventsController {
       title: i18n.translate('confirmation.reject.invitation'),
       confirmLabel: i18n.translate('reject.invitation'),
       busyConfirmLabel: i18n.translate('request.reject.busy'),
-      failureMessage: 'Unable to reject invitation.'
+      failureMessage: i18n.translate('invitation.reject.error')
     } : intent === 'leaveEvent' ? {
       title: i18n.translate('confirmation.leave.event'),
       confirmLabel: i18n.translate('leave.resource'),
       busyConfirmLabel: 'Leaving...',
       failureMessage: i18n.translate('event.leave.error')
     } : {
-      title: 'Delete event?',
+      title: i18n.translate('confirmation.delete.event'),
       confirmLabel: i18n.translate('delete'),
       busyConfirmLabel: i18n.translate('delete.busy'),
-      failureMessage: 'Unable to delete event.'
+      failureMessage: i18n.translate('event.delete.error')
     };
     this.dialogStore.open({
       ...labels,

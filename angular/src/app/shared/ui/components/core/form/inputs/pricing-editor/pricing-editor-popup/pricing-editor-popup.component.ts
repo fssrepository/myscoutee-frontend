@@ -7,7 +7,7 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatSelectModule } from '@angular/material/select';
-import { I18nPipe, PopupComponent, AppMenuDispatcher, AppMenuOutletComponent, AppMenuTriggerComponent } from '@fssrepository/myscoutee-components';
+import { I18nPipe, PopupComponent, AppMenuComponent, AppMenuDispatcher, AppMenuOutletComponent, AppMenuTriggerComponent } from '@fssrepository/myscoutee-components';
 import { PricingSlotPanelComponent } from '../pricing-slot-panel';
 import { PricingEditorInputComponent } from '../pricing-editor.component';
 
@@ -23,6 +23,7 @@ import { PricingEditorInputComponent } from '../pricing-editor.component';
     MatInputModule,
     MatNativeDateModule,
     MatSelectModule,
+    AppMenuComponent,
     AppMenuOutletComponent,
     AppMenuTriggerComponent,
     PopupComponent,

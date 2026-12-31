@@ -152,7 +152,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     const layout = this.formLayout();
     const required = layout.required;
     const model: FormFlowModel = { title: 'groups.title', layout: 'grouped', header: false, save: null, summary: { enabled: false }, allowMenuOverflow: true,
-      steps: [{ id: 'settings', title: 'groups.settings', icon: 'tune', wrapControlsOnMobile: true, controls: [
+      steps: [{ id: 'settings', title: 'groups.settings', icon: 'tune', controls: [
         ...(layout.community ? [{ id: 'home-mode', bind: 'policy.memberMatching', kind: 'group-mode', disabled: !!layout.id }] : []),
         { id: 'visibility', bind: 'visibility', guideFieldId: 'visibility:trigger', kind: 'menu', label: 'visibility', layout: 'half',
           config: { kind: 'select',

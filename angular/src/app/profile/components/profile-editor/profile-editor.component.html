@@ -10,8 +10,7 @@
           [profileStatus]="activeUserUsesCompactProfile() ? null : user.profileStatus" [visibilityDisabled]="isProfileSaving()"
           (visibilityChange)="updateProfile({ profileStatus: $event })"
           [class.profile-editor-wrap-admin]="activeUserUsesCompactProfile()"
-          [actions]="datingLite() ? [] : profileApiIntegrationActions()"
-          (edit)="openImageEditor()" (actionSelected)="onProfileApiIntegrationAction($event)">
+          [actions]="[]" (edit)="openImageEditor()">
           <app-form-flow
             class="profile-editor-flow"
             data-guide-field="profile-form"

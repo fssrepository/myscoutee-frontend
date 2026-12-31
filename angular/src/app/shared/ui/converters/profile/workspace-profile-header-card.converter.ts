@@ -13,7 +13,7 @@ export class WorkspaceProfileHeaderCardConverter extends ProfileHeaderCardConver
       ...card,
       title: `${card.title}, ${options.age ?? user.age}`,
       badgeLabel: `${completion}%`,
-      badgeStyle: this.completionBadgeStyle(completion)
+      badgeStyle: { ...this.completionBadgeStyle(completion), whiteSpace: 'nowrap' }
     };
   }
 }

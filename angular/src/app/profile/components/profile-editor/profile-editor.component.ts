@@ -132,7 +132,7 @@ export class ProfileEditorComponent implements OnDestroy {
     return status === 'error' || status === 'timeout';
   });
   protected readonly showProfileSaveRing = computed(() => this.isProfileSaving() || this.hasProfileSaveError());
-  protected readonly profileApiIntegrationActions = computed<readonly AppMenuItem[]>(() => [...(!this.activeUserIsAdmin() && !this.activeUserIsOperator() ? [{
+  protected readonly profileApiIntegrationActions = computed<readonly AppMenuItem<ProfileEditorMenuId, ProfileEditorMenuContext>[]>(() => [...(!this.activeUserIsAdmin() && !this.activeUserIsOperator() ? [{
     id: 'profile-calendar-export',
     kind: 'action' as const,
     icon: 'calendar_month',
@@ -305,6 +305,16 @@ export class ProfileEditorComponent implements OnDestroy {
 
   protected profileEditorHeaderControls(): readonly PopupControl<ProfileEditorMenuContext>[] {
     const controls: PopupControl<ProfileEditorMenuContext>[] = [];
+    if (!this.datingLite()) {
+      controls.push({
+        id: 'profile-shortcuts',
+        guideFieldId: 'profile-shortcuts',
+        kind: 'menu',
+        menuKind: 'inline',
+        items: this.profileApiIntegrationActions(),
+        panelAlign: 'end'
+      });
+    }
     controls.push({
       id: 'profile-actions',
       kind: 'menu',
@@ -389,6 +399,7 @@ export class ProfileEditorComponent implements OnDestroy {
   ): void {
     const context = event.context;
     if (!context) {
+      this.onProfileApiIntegrationAction(event);
       return;
     }
 
