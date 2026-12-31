@@ -15,8 +15,7 @@ import {
   FormFlowComponent,
   type FormFlowActionEvent,
   type FormFlowDraft,
-  type FormFlowModel,
-  DialogStore
+  type FormFlowModel
 } from '@fssrepository/myscoutee-components';
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import {
@@ -106,7 +105,6 @@ export class ProfileEditorComponent implements OnDestroy {
   @ViewChild(ProfileExperienceManagerComponent) private experienceManager?: ProfileExperienceManagerComponent;
   protected apiOpen = false;
 
-  private readonly dialogStore = inject(DialogStore);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly menuDispatcher = inject(AppMenuDispatcher);
@@ -198,17 +196,6 @@ export class ProfileEditorComponent implements OnDestroy {
     this.clearExplanationContext();
   }
 
-  @HostListener('document:click', ['$event'])
-  protected onDocumentClick(event: MouseEvent): void {
-    if (!this.isOpen()) {
-      return;
-    }
-    const target = event.target;
-    if (!(target instanceof Element)) {
-      return;
-    }
-  }
-
   @HostListener('window:keydown.escape', ['$event'])
   protected onWindowEscape(event: Event): void {
     if (!this.isOpen()) {
@@ -270,7 +257,6 @@ export class ProfileEditorComponent implements OnDestroy {
     }
     if (context?.menu === 'privacy') {
       this.setProfileDetailPrivacy(context.key, context.value);
-      this.refreshProfileEditorFlowModel();
       return;
     }
     if (context?.menu === 'experiencePrivacy') {
@@ -354,13 +340,9 @@ export class ProfileEditorComponent implements OnDestroy {
     if (this.panel() !== 'profile' || this.isProfileSaving()) {
       return;
     }
-    if (!await this.commitProfileForm(false)) return;
+    if (!await this.commitProfileForm()) return;
     this.profileStore.closeProfileEditor();
     this.resetTransientUiState();
-  }
-
-  protected onBackdropClose(): void {
-    void this.handleCloseAction();
   }
 
   protected openImageEditor(): void {
@@ -505,6 +487,8 @@ export class ProfileEditorComponent implements OnDestroy {
 
   private refreshProfileEditorFlowModel(): void {
     this.draftChanged = true;
+    const values = this.profileEditorPrivacyValues();
+    const policy = this.groupWorkspace.active()?.policy;
     this.profileEditorFlowModel = ProfileFormFlowConverter.convert(
       this.profileEditorDraft(this.profileEditorData()),
       {
@@ -515,11 +499,11 @@ export class ProfileEditorComponent implements OnDestroy {
         profileSize: this.activeUserUsesCompactProfile() ? 'small' : 'big',
         imageEditor: 'external',
         privacy: {
-          lockedFields: this.groupWorkspace.active()?.policy.enabled ? this.groupWorkspace.active()?.policy.requiredFields : [],
-          values: this.profileEditorPrivacyValues(),
+          lockedFields: policy?.enabled ? policy.requiredFields : [],
+          values,
           experience: {
-            workspace: this.profileDetailRowByKey('profile.experience.workplace')?.privacy ?? 'Public',
-            school: this.profileDetailRowByKey('profile.experience.school')?.privacy ?? 'Public'
+            workspace: values['profile.experience.workplace'] ?? 'Public',
+            school: values['profile.experience.school'] ?? 'Public'
           }
         },
         showHeader: false,
@@ -550,7 +534,7 @@ export class ProfileEditorComponent implements OnDestroy {
       ...this.profileEditorData(),
       profile: {
         ...this.profileEditorData().profile,
-        profileDetails: [...(this.profileEditorData().profile.profileDetails ?? [])]
+        profileDetails: [...this.profileEditorData().profile.profileDetails!]
       }
     });
     this.refreshProfileEditorFlowModel();
@@ -565,19 +549,13 @@ export class ProfileEditorComponent implements OnDestroy {
     this.refreshProfileEditorFlowModel();
   }
 
-  private async commitProfileForm(showAlert: boolean): Promise<boolean> {
+  private async commitProfileForm(): Promise<boolean> {
     if (!this.profileEditorData().profile.id) {
       return false;
     }
     const saved = await this.usersService.saveUserProfileExt(this.profileEditorData());
     if (!saved || saved.id !== this.userProfileStore.activeUserId()) return false;
     this.loadProfileEditorState(saved.id, this.userProfileStore.activeUserProfileExt());
-    if (showAlert) {
-      this.dialogStore.openInfo('Profile saved', {
-        title: 'profile.save.success.title',
-        confirmTone: 'neutral'
-      });
-    }
     return true;
   }
 

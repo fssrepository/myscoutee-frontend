@@ -52,10 +52,10 @@ export class LocalCommunityAnnouncementsService extends LocalRouteDelayService i
             if (!Number.isSafeInteger(page) || page < 0 || page > 1000000) throw new Error('Invalid cursor');
             const start = page * size, end = start + size;
             const voters = this.eligibleVoters(group);
-            const counts = this.users.queryUserById(`group:${group}:${actor}`)?.menuCounters ?? {}, voting = query.filters?.voting;
+            const counts = this.counters(group, actor), voting = query.filters?.voting;
             const total = (voting === false ? 0 : counts[`announcement_${status}_votes`] ?? 0)
               + (voting === true ? 0 : counts[`announcement_${status}_notices`] ?? 0);
-            return { items: rows.slice(start, end).map(a => this.dto(actor, a, voters)), total, nextCursor: end < total ? `${page+1}` : null };
+            return { items: rows.slice(start, end).map(a => this.dto(actor, a, voters, counts)), total, nextCursor: end < total ? `${page+1}` : null };
       })()
     ]);
     signal?.throwIfAborted();
@@ -145,17 +145,28 @@ export class LocalCommunityAnnouncementsService extends LocalRouteDelayService i
   private eligibleVoters(group: string): Set<string> {
     return new Set(this.access.roster(group).filter(m => m.votingEligible).map(m => m.userId));
   }
-  private dto(actor: string, a: CommunityAnnouncementRecord, voters = this.eligibleVoters(a.communityId)): CommunityAnnouncement {
-    const results = { yes: 0, no: 0, abstain: 0 }; a.ballots.forEach(b => results[b.choice]++);
-    const counts = this.users.queryUserById(`group:${a.communityId}:${actor}`)?.menuCounters ?? {};
+  private counters(group: string, actor: string) {
+    return this.users.queryUserById(`group:${group}:${actor}`)?.menuCounters ?? {};
+  }
+  private dto(actor: string, a: CommunityAnnouncementRecord, voters = this.eligibleVoters(a.communityId),
+              counts = this.counters(a.communityId, actor)): CommunityAnnouncement {
+    const results = { yes: 0, no: 0, abstain: 0 };
+    let myBallot: CommunityAnnouncement['myBallot'] = null;
+    let eligibleMembers = voters.size;
+    // Ballots are final and unique per account, including after voting rights are revoked.
+    for (const ballot of a.ballots) {
+      results[ballot.choice]++;
+      if (ballot.voterAccountId === actor) myBallot = ballot.choice;
+      if (!voters.has(ballot.voterAccountId)) eligibleMembers++;
+    }
     const menuCounters = Object.fromEntries(['published', 'draft', 'trash'].flatMap(status => ['votes', 'notices'].map(kind => {
       const key = `announcement_${status}_${kind}`; return [key, counts[key] ?? 0];
     })));
     return { id: a.id, communityId: a.communityId, authorAccountId: a.authorAccountId, title: a.title, body: a.body, attachments: structuredClone(a.attachments), status: a.status,
       voting: a.voting, deadlineIso: a.deadlineIso, closed: !!a.closedAtIso || a.voting && !!a.deadlineIso && Date.parse(a.deadlineIso) <= Date.now(),
       votesCount: counts['votes'] ?? 0, menuCounters,
-      canVote: voters.has(actor), myBallot: a.ballots.find(b => b.voterAccountId === actor)?.choice ?? null, results,
-      eligibleMembers: new Set([...voters, ...a.ballots.map(b => b.voterAccountId)]).size, castVotes: a.ballots.length,
+      canVote: voters.has(actor), myBallot, results,
+      eligibleMembers, castVotes: a.ballots.length,
       canManage: this.access.admin(a.communityId, actor), publishedAtIso: a.publishedAtIso, createdAtIso: a.createdAtIso, updatedAtIso: a.updatedAtIso, version: a.version };
   }
 }

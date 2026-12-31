@@ -15,6 +15,7 @@ import {
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 import type { ActivityMemberOwnerType } from '../../../common/workspace-constants';
 import type {
+  ActivityMemberCounts,
   ActivityMemberOwnerRef,
   ActivityMemberSyncKnownItemDTO,
   ActivityMembersQueryOptions,
@@ -110,9 +111,13 @@ export class ActivityMembersService extends BaseRouteModeService {
       signal?.throwIfAborted();
       const rows = await this.queryMembersByOwner(owner, options); signal?.throwIfAborted();
       const revisions = new Map(knownItems.map(item => [item.id, item.revision]));
-      const ids = new Set(rows.map(item => item.id));
-      return { upserts: rows.filter(row => row.revision !== revisions.get(row.id)),
-        removedIds: knownItems.filter(item => !ids.has(item.id)).map(item => item.id), total: rows.length };
+      const upserts: ActivityContracts.ActivityMemberDTO[] = [];
+      for (const row of rows) {
+        const known = revisions.get(row.id);
+        if (known === undefined || known !== row.revision) upserts.push(row);
+        revisions.delete(row.id);
+      }
+      return { upserts, removedIds: [...revisions.keys()], total: rows.length };
     }
     const result = await this.activityMembersService.syncMembersByOwner(
       owner,
@@ -131,42 +136,13 @@ export class ActivityMembersService extends BaseRouteModeService {
     return this.routeDelay.resolveIntervalMs(ActivityMembersService.MEMBERS_ROUTE, 30_000);
   }
 
+  peekCountsByOwner(owner: ActivityMemberOwnerRef): ActivityMemberCounts | null {
+    if (owner.ownerType === 'case' || this.localCommunity(owner)) return this.peekSummaryByOwner(owner);
+    return this.activityMembersService.peekCountsByOwner(owner);
+  }
+
   peekSummaryByOwner(owner: ActivityMemberOwnerRef): ActivityMembersSummaryDto | null {
     if (owner.ownerType === 'case') return null;
-    if (this.localCommunity(owner)) return this.localGroups.summary(this.groupActor(), owner.ownerId);
-    return this.activityMembersService.peekSummaryByOwner(owner);
-  }
-
-  peekSummaryByOwnerId(ownerId: string): ActivityMembersSummaryDto | null {
-    const owner = this.peekOwnerRefById(ownerId);
-    if (!owner) {
-      return null;
-    }
-    return this.peekSummaryByOwner(owner);
-  }
-
-  async querySummariesByOwners(owners: readonly ActivityMemberOwnerRef[]): Promise<ActivityMembersSummaryDto[]> {
-    const caseSummaries: ActivityMembersSummaryDto[] = await Promise.all(owners.filter(o => o.ownerType === 'case').map(async owner => {
-      const members = await this.queryMembersByOwner(owner), accepted = members.filter(m => m.status === 'accepted').map(m => m.userId), pending = members.filter(m => m.status === 'pending').map(m => m.userId);
-      return { ...owner, acceptedMembers: accepted.length, pendingMembers: pending.length, capacityTotal: members.length, acceptedMemberUserIds: accepted, pendingMemberUserIds: pending };
-    }));
-    const local = owners.filter(owner => this.localCommunity(owner));
-    const others = owners.filter(owner => owner.ownerType !== 'case' && !this.localCommunity(owner));
-    return [...caseSummaries, ...local.map(owner => this.localGroups.summary(this.groupActor(), owner.ownerId)),
-      ...(others.length ? await this.activityMembersService.querySummariesByOwners(others) : [])];
-  }
-
-  async querySummaryByOwnerId(ownerId: string): Promise<ActivityMembersSummaryDto | null> {
-    const normalizedOwnerId = ownerId.trim();
-    if (!normalizedOwnerId) {
-      return null;
-    }
-    const cachedSummary = this.peekSummaryByOwnerId(normalizedOwnerId);
-    if (cachedSummary) {
-      return cachedSummary;
-    }
-    const owner = this.peekOwnerRefById(normalizedOwnerId) ?? this.ownerRef('event', normalizedOwnerId);
-    await this.activityMembersService.queryMembersByOwner(owner);
     if (this.localCommunity(owner)) return this.localGroups.summary(this.groupActor(), owner.ownerId);
     return this.activityMembersService.peekSummaryByOwner(owner);
   }
@@ -258,14 +234,11 @@ export class ActivityMembersService extends BaseRouteModeService {
     const result = this.localCommunity(normalizedOwner)
       ? await this.localGroups.action(actorUserId, normalizedOwner.ownerId, targetUserId, action)
       : await this.activityMembersService.applyMemberAction(
-      normalizedOwner,
-      actorUserId,
-      targetUserId,
-      action,
-      reason,
-      options
-    );
-    if (result.group) this.groupChanges.publish(actorUserId, result.group);
+          normalizedOwner, actorUserId, targetUserId, action, reason, options
+        );
+    if (result.group) {
+      this.groupChanges.publish(actorUserId, result.group);
+    }
     const members = this.presentMembers(result.members);
     if (result.counterOverrides) {
       this.activityStore.applyCanonicalCounterOverrides(counterSyncToken, result.counterOverrides);
@@ -282,7 +255,7 @@ export class ActivityMembersService extends BaseRouteModeService {
     if (options?.assetRequestId) {
       return;
     }
-    const summary = this.activityMembersService.peekSummaryByOwner(owner);
+    const summary = this.activityMembersService.peekCountsByOwner(owner);
     if (!summary) {
       return;
     }
@@ -302,10 +275,12 @@ export class ActivityMembersService extends BaseRouteModeService {
     capacityTotal: number,
     options?: ActivityMembersQueryOptions
   ): void {
+    const eventId = options?.eventId?.trim();
+    const subEventId = options?.subEventId?.trim();
     this.activityStore.emitActivityMembersSync({
       id,
-      ...(`${options?.eventId ?? ''}`.trim() ? { eventId: `${options?.eventId ?? ''}`.trim() } : {}),
-      ...(`${options?.subEventId ?? ''}`.trim() ? { subEventId: `${options?.subEventId ?? ''}`.trim() } : {}),
+      ...(eventId ? { eventId } : {}),
+      ...(subEventId ? { subEventId } : {}),
       acceptedMembers,
       pendingMembers,
       capacityTotal
@@ -318,7 +293,7 @@ export class ActivityMembersService extends BaseRouteModeService {
       return null;
     }
     for (const ownerType of ActivityMembersService.OWNER_TYPES) {
-      const summary = this.activityMembersService.peekSummaryByOwner(this.ownerRef(ownerType, normalizedOwnerId));
+      const summary = this.activityMembersService.peekCountsByOwner(this.ownerRef(ownerType, normalizedOwnerId));
       if (summary) {
         return this.ownerRef(summary.ownerType, summary.ownerId);
       }

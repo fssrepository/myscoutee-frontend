@@ -1,3 +1,4 @@
+import { patchVisibleRowByKey } from '../../../shared/ui/smart-list-row';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { ActivityUtils } from '../../../shared/core/base/activity-utils';
@@ -47,6 +48,7 @@ import { from, map } from 'rxjs';
 import { APP_STATIC_DATA } from '../../../shared/core/common/app-static-data';
 import { AssetCardBuilder } from '../../../shared/core/base/builders';
 import {
+  ActivityResourceBuilder,
   AssetsService,
   I18nService
 } from '../../../shared/core';
@@ -65,6 +67,8 @@ import {
 import {
   AssetStore
 } from '../../../shared/ui/context/stores/asset/asset.store';
+import { ActivityStore } from '../../../shared/ui/context/stores/activity/activity.store';
+import { cloneAssetCounters } from '../../../shared/ui/context/stores/app/workspace-profile.utils';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import {
   SubEventResourcePopupStore,
@@ -135,6 +139,7 @@ export class AssetAvailabilityPopupComponent {
   private readonly assetsService = inject(AssetsService);
   private readonly i18n = inject(I18nService);
   private readonly assetStore = inject(AssetStore);
+  private readonly activityStore = inject(ActivityStore);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly dialogStore = inject(DialogStore);
   protected readonly resourcePopupStore = inject(SubEventResourcePopupStore);
@@ -253,32 +258,24 @@ export class AssetAvailabilityPopupComponent {
       onCleanup(untracked(() => guide.registerContext('assets.availability')));
     });
     effect(() => {
-      const request = this.resourcePopupStore.subEventResourcePopupRequest();
-      if (!request || !this.isAnyAvailabilityPopupOpen()) {
-        return;
-      }
-      void this.resourcePopupStore.ensureEventResourcePopupLoaded();
-    });
-
-    effect(() => {
       if (!this.shouldHostResourcePopup()) {
         return;
       }
-      void this.resourcePopupStore.ensureEventResourcePopupLoaded();
+      void untracked(() => this.resourcePopupStore.ensureEventResourcePopupLoaded());
     });
 
     effect(() => {
       if (!this.shouldHostResourcePopup() || !this.resourcePopupStore.assetExplorePopupRef()) {
         return;
       }
-      void this.resourcePopupStore.ensureEventResourceAssetExploreLoaded();
+      void untracked(() => this.resourcePopupStore.ensureEventResourceAssetExploreLoaded());
     });
 
     effect(() => {
       if (!this.shouldHostSupplyContributionsPopup()) {
         return;
       }
-      void this.resourcePopupStore.ensureEventSupplyContributionsPopupLoaded();
+      void untracked(() => this.resourcePopupStore.ensureEventSupplyContributionsPopupLoaded());
     });
 
     effect(() => {
@@ -317,7 +314,7 @@ export class AssetAvailabilityPopupComponent {
     snapMode: 'mandatory',
     showStickyHeader: true,
     groupBy: (item, query) => this.groupLabelForItem(item, query.view as AppDTOs.AssetAvailabilityView),
-    trackBy: (index, item) => this.availabilityItemKey(item, index)
+    trackBy: (_index, item) => this.availabilityItemKey(item)
   };
 
   protected readonly dayListSmartListConfig: SmartListConfig<AppDTOs.AssetOccupancyRowDTO, AssetAvailabilityListFilters> = {
@@ -335,7 +332,7 @@ export class AssetAvailabilityPopupComponent {
     showStickyHeader: false,
     showGroupMarker: () => false,
     groupBy: item => this.groupLabelForDate(item.dateIso, 'day'),
-    trackBy: (_index, item) => item.id
+    trackBy: (_index, item) => this.availabilityItemKey(item)
   };
 
   protected readonly isAvailabilityOpen = computed<boolean>(() => this.availabilityPopupStore.availabilityPopup() !== null);
@@ -456,7 +453,7 @@ export class AssetAvailabilityPopupComponent {
     };
   };
 
-  private applyResourceAssignmentQuantityUpdate(update: SubEventResourceMetricsUpdate): void {
+  private applyResourceAssignmentQuantityUpdate(update: Pick<SubEventResourceMetricsUpdate, 'assignmentQuantityUpdates'>): void {
     const updates = update.assignmentQuantityUpdates ?? [];
     if (updates.length === 0) {
       return;
@@ -483,18 +480,7 @@ export class AssetAvailabilityPopupComponent {
           remaining: Math.max(0, capacity - occupied)
         };
       };
-      const predicate = (row: AppDTOs.AssetOccupancyRowDTO): boolean =>
-        `${row.assetId ?? ''}`.trim() === assetId
-        && `${row.subEventId ?? ''}`.trim() === subEventId
-        && row.requestKind === 'manual';
-      patched = this.availabilitySmartList?.patchVisibleItem(
-        (row): row is AppDTOs.AssetOccupancyRowDTO => this.isAvailabilityRow(row) && predicate(row),
-        row => this.isAvailabilityRow(row) ? patchRow(row) : row
-      ) === true || patched;
-      patched = this.dayListSmartList?.patchVisibleItem(
-        row => predicate(row),
-        row => patchRow(row)
-      ) === true || patched;
+      patched = this.patchOccupancyRows(this.assignmentKey(assetId, subEventId), patchRow) || patched;
     }
     if (this.isCalendarAvailabilityView(this.availabilityView())) {
       this.availabilityRevision.update(revision => revision + 1);
@@ -527,6 +513,7 @@ export class AssetAvailabilityPopupComponent {
     const asset = this.availabilityHeader()?.title
       || this.dayListHeader()?.title
       || this.i18n.translate('asset', 'Asset');
+    const popup = this.availabilityPopupStore.availabilityPopup();
     this.dialogStore.open({
       title: this.i18n.translate(
         accepting
@@ -547,6 +534,7 @@ export class AssetAvailabilityPopupComponent {
       confirmTone: accepting || promoting ? 'accent' : revoking ? 'warning' : 'danger',
       failureMessage: this.i18n.translate('asset.requests.confirm.failure'),
       onConfirm: async () => {
+        if (popup !== this.availabilityPopupStore.availabilityPopup()) return;
         try {
           await this.executeRowAction(row, action);
         } catch {
@@ -560,18 +548,19 @@ export class AssetAvailabilityPopupComponent {
     row: AppDTOs.AssetOccupancyRowDTO,
     action: Extract<AppConstants.AssetRequestAction, 'accept' | 'remove' | 'makeManager' | 'revokeManager'>
   ): Promise<void> {
+    const popup = this.availabilityPopupStore.availabilityPopup();
     const busyKey = `${row.assetId}:${row.id}:${action}`;
+    if (this.rowBusyKey().startsWith(`${row.assetId}:`)) return;
     this.rowBusyKey.set(busyKey);
     this.cdr.markForCheck();
     try {
-      if (action === 'makeManager') {
-        await this.promoteAssetRequestToManager(row);
-      } else if (action === 'revokeManager') {
-        await this.revokeAssetRequestManager(row);
-      } else {
-        await this.applyAssetRequestAction(row, action);
-      }
-      this.patchRequestCounterDelta(row, action);
+      const resolvedPending = action === 'makeManager'
+        ? await this.promoteAssetRequestToManager(row)
+        : action === 'revokeManager'
+          ? await this.revokeAssetRequestManager(row)
+          : await this.applyAssetRequestAction(row, action);
+      if (popup !== this.availabilityPopupStore.availabilityPopup()) return;
+      if (resolvedPending) this.patchRequestCounterDelta(action === 'remove' ? 'remove' : 'accept');
       if (action === 'makeManager' || action === 'revokeManager') {
         this.patchVisibleManagerState(row, action === 'makeManager');
       } else {
@@ -1034,7 +1023,7 @@ export class AssetAvailabilityPopupComponent {
       parentTitle: eventTitle,
       subEventId,
       popupHeader: {
-        title: this.joinDistinctResourcePopupHeaderLabels([eventTitle, subEventTitle]) || eventTitle,
+        title: ActivityUtils.joinDistinctResourcePopupHeaderLabels([eventTitle, subEventTitle]),
         subtitle: timeframe || null
       },
       subEventHeader: {
@@ -1044,10 +1033,7 @@ export class AssetAvailabilityPopupComponent {
         endAt: endAt || null
       }
     });
-    void this.resourcePopupStore.ensureEventResourcePopupLoaded();
   }
-
-  private joinDistinctResourcePopupHeaderLabels(parts: readonly string[]): string { return ActivityUtils.joinDistinctResourcePopupHeaderLabels(parts); }
 
   private availabilityResourceType(row: AppDTOs.AssetOccupancyRowDTO): AppConstants.AssetType | null {
     const headerType = `${this.availabilityHeader()?.type ?? this.dayListHeader()?.type ?? ''}`.trim();
@@ -1065,38 +1051,29 @@ export class AssetAvailabilityPopupComponent {
   private async applyAssetRequestAction(
     row: AppDTOs.AssetOccupancyRowDTO,
     action: Extract<AppConstants.AssetRequestAction, 'accept' | 'remove'>
-  ): Promise<void> {
+  ): Promise<boolean> {
     const assetDetail = await this.assetsService.loadOwnedAssetDetailById(row.ownerUserId, row.assetId);
-    if (!assetDetail) {
+    if (assetDetail?.id !== row.assetId) {
       throw new Error('The asset could not be loaded.');
     }
     let nextQuantity = AssetCardBuilder.storedQuantityValue(assetDetail);
-    let targetFound = false;
-    const nextRequests = assetDetail.requests
-      .map(request => AssetCardBuilder.cloneRequest(request))
-      .filter(request => {
-        if (request.id !== row.id) {
-          return true;
-        }
-        targetFound = true;
-        if (action === 'remove') {
-          if (request.requestKind !== 'manual' && request.booking?.inventoryApplied === true) {
-            const capacityTotal = Math.max(0, Math.trunc(Number(assetDetail.capacityTotal) || 0));
-            const restoredQuantity = nextQuantity + this.assetRequestQuantity(request);
-            nextQuantity = capacityTotal > 0
-              ? Math.min(capacityTotal, restoredQuantity)
-              : restoredQuantity;
-          }
-          return false;
-        }
-        request.status = 'accepted';
-        request.note = request.requestKind === 'manual'
+    const index = assetDetail.requests.findIndex(request => request.id === row.id);
+    if (index < 0) throw new Error('The asset request could not be found.');
+    const request = assetDetail.requests[index];
+    const nextRequests = assetDetail.requests.slice();
+    if (action === 'remove') {
+      if (request.requestKind !== 'manual' && request.booking?.inventoryApplied === true) {
+        const capacityTotal = Math.max(0, Math.trunc(Number(assetDetail.capacityTotal) || 0));
+        const restoredQuantity = nextQuantity + ActivityResourceBuilder.assetRequestQuantity(request);
+        nextQuantity = capacityTotal > 0 ? Math.min(capacityTotal, restoredQuantity) : restoredQuantity;
+      }
+      nextRequests.splice(index, 1);
+    } else {
+      nextRequests[index] = {
+        ...request, status: 'accepted', note: request.requestKind === 'manual'
           ? 'Reserved and assigned by the owner.'
-          : 'Borrow request approved by the owner.';
-        return true;
-      });
-    if (!targetFound) {
-      throw new Error('The asset request could not be found.');
+          : 'Borrow request approved by the owner.'
+      };
     }
     const savedCard = await this.assetsService.saveOwnedAsset(row.ownerUserId, {
       ...assetDetail,
@@ -1104,22 +1081,47 @@ export class AssetAvailabilityPopupComponent {
       requests: nextRequests
     });
     const savedRequest = savedCard.requests.find(request => request.id === row.id) ?? null;
-    if ((action === 'accept' && savedRequest?.status !== 'accepted')
+    if (savedCard.id !== row.assetId || (action === 'accept' && savedRequest?.status !== 'accepted')
       || (action === 'remove' && savedRequest !== null)) {
       throw new Error('The asset request update was not persisted.');
     }
-    this.replaceAssetCardIfVisible(savedCard, row.ownerUserId);
+    return this.applyRequestResult(row, savedCard, request.status === 'pending' && request.requestKind !== 'manual',
+      request.booking?.eventId, request.booking?.subEventId);
   }
 
-  private async promoteAssetRequestToManager(row: AppDTOs.AssetOccupancyRowDTO): Promise<void> {
-    const assetDetail = await this.assetsService.loadOwnedAssetDetailById(row.ownerUserId, row.assetId);
-    const targetUserId = `${row.userId
-      || this.assetRequestById(row)?.userId
-      || assetDetail?.requests.find(request => request.id === row.id)?.userId
-      || ''}`.trim();
-    if (!targetUserId || !assetDetail) {
-      throw new Error('The asset request could not be found.');
+  private applyRequestResult(
+    row: AppDTOs.AssetOccupancyRowDTO,
+    savedCard: AppDTOs.AssetDTO,
+    resolvedPending: boolean,
+    eventId?: string | null,
+    stageId?: string | null
+  ): boolean {
+    const visible = this.replaceAssetCardIfVisible(savedCard, row.ownerUserId);
+    if (!resolvedPending) return false;
+    if (visible) {
+      const ownerId = eventId?.trim();
+      const subEventId = stageId?.trim();
+      if (ownerId && subEventId) {
+        this.activityStore.emitActivityResourceMemberDeltaSync({
+          ownerId, subEventId, assetId: savedCard.id, resourceType: savedCard.type, pendingMemberDelta: -1
+        });
+      }
+      const key = savedCard.type === AppConstants.ASSET_TYPE_TRANSPORT ? 'carsPending'
+        : savedCard.type === AppConstants.ASSET_TYPE_ACCOMMODATION ? 'accommodationPending' : 'suppliesPending';
+      const profile = this.userProfileStore.getUserProfile(row.ownerUserId);
+      this.activityStore.patchUserCounterDeltas(row.ownerUserId, { asset: { [key]: -1 } },
+        { asset: cloneAssetCounters(profile?.activities?.asset) });
     }
+    return true;
+  }
+
+  private async promoteAssetRequestToManager(row: AppDTOs.AssetOccupancyRowDTO): Promise<boolean> {
+    let targetUserId = row.userId?.trim() || this.assetRequestById(row)?.userId?.trim();
+    if (!targetUserId) {
+      const detail = await this.assetsService.loadOwnedAssetDetailById(row.ownerUserId, row.assetId);
+      targetUserId = detail?.requests.find(request => request.id === row.id)?.userId?.trim();
+    }
+    if (!targetUserId) throw new Error('The asset request could not be found.');
     const actorUserId = this.userProfileStore.getActiveUserId().trim();
     if (!actorUserId) {
       throw new Error('The active user could not be resolved.');
@@ -1128,17 +1130,19 @@ export class AssetAvailabilityPopupComponent {
     if (!savedCard) {
       throw new Error('Unable to promote this person to asset manager.');
     }
-    this.replaceAssetCardIfVisible(savedCard, row.ownerUserId);
+    const resolved = row.status === 'pending' && row.requestKind !== 'manual'
+      && savedCard.requests.some(request => request.id === row.id && request.status === 'accepted');
+    return this.applyRequestResult(row, savedCard, resolved, row.eventId, row.subEventId);
   }
 
-  private async revokeAssetRequestManager(row: AppDTOs.AssetOccupancyRowDTO): Promise<void> {
+  private async revokeAssetRequestManager(row: AppDTOs.AssetOccupancyRowDTO): Promise<boolean> {
     const actorUserId = this.userProfileStore.getActiveUserId().trim();
     const targetUserId = `${row.userId ?? ''}`.trim();
     const savedCard = await this.assetsService.revokeAssetManager(actorUserId, row.assetId, targetUserId);
     if (!savedCard) {
       throw new Error('Unable to revoke this asset manager.');
     }
-    this.replaceAssetCardIfVisible(savedCard, row.ownerUserId);
+    return this.applyRequestResult(row, savedCard, false);
   }
 
   private patchVisibleManagerState(row: AppDTOs.AssetOccupancyRowDTO, isManager: boolean): void {
@@ -1150,27 +1154,11 @@ export class AssetAvailabilityPopupComponent {
           ? (isManager ? 'revokeManager' : 'makeManager')
           : action)
     });
-    this.availabilitySmartList?.patchVisibleItem(
-      item => this.isAvailabilityRow(item) && item.id === row.id && item.assetId === row.assetId,
-      item => this.isAvailabilityRow(item) ? patch(item) : item
-    );
-    this.dayListSmartList?.patchVisibleItem(
-      item => item.id === row.id && item.assetId === row.assetId,
-      patch
-    );
+    this.patchOccupancyRows(this.availabilityItemKey(row), patch);
     this.cdr.markForCheck();
   }
 
-  private patchRequestCounterDelta(
-    row: AppDTOs.AssetOccupancyRowDTO,
-    action: Extract<AppConstants.AssetRequestAction, 'accept' | 'remove' | 'makeManager' | 'revokeManager'>
-  ): void {
-    if (action === 'revokeManager') {
-      return;
-    }
-    if (row.status !== 'pending' || row.requestKind === 'manual') {
-      return;
-    }
+  private patchRequestCounterDelta(action: 'accept' | 'remove'): void {
     if (action === 'remove') {
       this.availabilityPopupStore.patchRequestMetrics({ allItems: -1, pendingItems: -1 });
       return;
@@ -1190,15 +1178,11 @@ export class AssetAvailabilityPopupComponent {
     return null;
   }
 
-  private replaceAssetCardIfVisible(card: AppDTOs.AssetDTO, ownerUserId: string): void {
-    if (this.assetStore.isActiveOwnerUser(ownerUserId)) {
-      this.assetStore.replaceAssetCard(card, { reloadList: false, mutation: true });
-      this.assetStore.touchUiState();
-    }
-  }
-
-  private assetRequestQuantity(request: AppDTOs.AssetMemberRequestDTO): number {
-    return Math.max(1, Math.trunc(Number(request.booking?.quantity) || 0));
+  private replaceAssetCardIfVisible(card: AppDTOs.AssetDTO, ownerUserId: string): boolean {
+    if (!this.assetStore.isActiveOwnerUser(ownerUserId)) return false;
+    this.assetStore.replaceAssetCard(card, { reloadList: false, mutation: true });
+    this.assetStore.touchUiState();
+    return true;
   }
 
   private reloadLists(): void {
@@ -1283,8 +1267,27 @@ export class AssetAvailabilityPopupComponent {
     ].join(':');
   }
 
-  private availabilityItemKey(item: AssetAvailabilityListItem, index: number): string {
-    return `${item.assetId}:${item.dateIso}:${item.id}:${index}`;
+  private assignmentKey(assetId: string, subEventId: string): string {
+    return `assignment:${assetId.length}:${assetId}:${subEventId}`;
+  }
+
+  private availabilityItemKey(item: AssetAvailabilityListItem): string {
+    if (!this.isAvailabilityRow(item)) return `stat:${item.assetId}:${item.dateIso}:${item.id}`;
+    const assetId = item.assetId.trim();
+    const subEventId = item.subEventId?.trim();
+    return item.requestKind === 'manual' && subEventId
+      ? this.assignmentKey(assetId, subEventId)
+      : `request:${assetId.length}:${assetId}:${item.id}`;
+  }
+
+  private patchOccupancyRows(
+    key: string, patch: (row: AppDTOs.AssetOccupancyRowDTO) => AppDTOs.AssetOccupancyRowDTO
+  ): boolean {
+    const matches = (item: AssetAvailabilityListItem) => this.availabilityItemKey(item) === key;
+    const main = patchVisibleRowByKey(this.availabilitySmartList, key, matches,
+      item => this.isAvailabilityRow(item) ? patch(item) : item);
+    const day = patchVisibleRowByKey(this.dayListSmartList, key, matches, patch);
+    return main || day;
   }
 
   private availabilitySubtitle(): string | null {

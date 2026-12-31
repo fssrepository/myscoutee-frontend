@@ -22,10 +22,6 @@ export class ContactsService extends ContactChatAccessTransport {
     );
   }
 
-  loadContacts(userId: string): Promise<ContactContracts.StoredContact[]> {
-    return this.contactsService.loadContacts(userId);
-  }
-
   loadContactProfile(userId: string): Promise<ProfileViewData> {
     return this.contactsService.loadContactProfile(userId);
   }

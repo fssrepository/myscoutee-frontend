@@ -1,6 +1,7 @@
 import { TRANSPORT_ADAPTERS, HTTP_ADAPTER, LOCAL_ADAPTER } from '../../product-adapters';
 import type { RatingSnapshot } from '@fssrepository/myscoutee-components';
 import {
+  DestroyRef,
   Injectable,
   inject
 } from '@angular/core';
@@ -33,14 +34,11 @@ import { USER_GAME_CARDS_LOAD_CONTEXT_KEY } from '../../../common/workspace-cons
 
 export { USER_GAME_CARDS_LOAD_CONTEXT_KEY } from '../../../common/workspace-constants';
 
-interface UserGameCardsStackState {
-  filterCount: number | null;
-  cardUserIds: string[];
-  socialCards: UserGameSocialCard[];
-  seenCardUserIds: string[];
-  seenSocialCardIds: string[];
-  nextCursor: string | null;
-  requestInFlight: boolean;
+interface UserGameCardsStackState extends UserGameCardsStackSnapshot {
+  seenCardUserIds: Set<string>;
+  seenSocialCardIds: Set<string>;
+  loadedUserIds: Set<string>;
+  socialByKey: Map<string, UserGameSocialCard>;
 }
 
 @Injectable({
@@ -55,9 +53,8 @@ export class GameService extends BaseRouteModeService {
   private readonly httpGameService = this.transportAdapters.reference(HTTP_ADAPTER.GAME);
   private readonly rateOutboxService = inject(RateOutboxService);
   private readonly runtimeStore = inject(AppRuntimeStore);
-  private readonly userGameCardsStackStateByUserId: Record<string, UserGameCardsStackState> = {};
+  private readonly userGameCardsStackStateByUserId = new Map<string, UserGameCardsStackState>();
   private userRatesOutboxSyncInFlight = false;
-  private userRatesOutboxSyncTimer: ReturnType<typeof setInterval> | null = null;
   private userRatesOutboxSyncKickTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
@@ -67,6 +64,11 @@ export class GameService extends BaseRouteModeService {
 
   private get gameDataService(): UserGameDataService {
     return this.resolveRouteService('/game-cards/query', this.localGameService, this.httpGameService);
+  }
+
+  getGameCardUserById(userId: string): UserDto | null {
+    const id = userId.trim();
+    return id ? this.gameDataService.queryGameCardUserById(id) : null;
   }
 
   getGameCardsUsersSnapshot(): UserDto[] {
@@ -136,7 +138,7 @@ export class GameService extends BaseRouteModeService {
     ratingSnapshot?: RatingSnapshot,
     campaignId?: string | null
   ): void {
-    this.rateOutboxService.enqueueGameCardRatingOutbox({
+    const queued = this.rateOutboxService.enqueueGameCardRatingOutbox({
       kind: 'game-card',
       raterUserId,
       ratedUserId,
@@ -148,6 +150,7 @@ export class GameService extends BaseRouteModeService {
       ratingSnapshot,
       campaignId
     });
+    if (!queued) return;
     if (!campaignId) this.decrementUserGameCardsStackFilterCount(raterUserId);
     this.scheduleUserRatesOutboxFlushFromNow();
   }
@@ -165,7 +168,7 @@ export class GameService extends BaseRouteModeService {
     if (!normalizedFirstId || !normalizedSecondId) {
       return;
     }
-    this.rateOutboxService.enqueueGameCardPairRatingOutbox({
+    const queued = this.rateOutboxService.enqueueGameCardPairRatingOutbox({
       kind: 'game-card-pair',
       raterUserId,
       firstRatedUserId: normalizedFirstId,
@@ -174,6 +177,7 @@ export class GameService extends BaseRouteModeService {
       socialContext,
       ratingSnapshot
     });
+    if (!queued) return;
     this.decrementUserGameCardsStackFilterCount(raterUserId);
     this.scheduleUserRatesOutboxFlushFromNow();
   }
@@ -200,6 +204,7 @@ export class GameService extends BaseRouteModeService {
         {
           userId: normalizedUserId,
           mode: request.mode ?? 'single',
+          friendUserIds: this.normalizeIds(request.friendUserIds),
           leftQuery: request.leftQuery ?? null,
           rightQuery: request.rightQuery ?? null,
           filterPreferences: request.filterPreferences ?? null,
@@ -258,8 +263,7 @@ export class GameService extends BaseRouteModeService {
     cursor: UserGameCardsQueryRequest['cursor'],
     pageSize: UserGameCardsQueryRequest['pageSize'],
     mode: UserGameCardsQueryRequest['mode'] = 'single',
-    leftQuery: UserGameCardsQueryRequest['leftQuery'] = null,
-    rightQuery: UserGameCardsQueryRequest['rightQuery'] = null,
+    friendUserIds: string[] = [],
     requestTimeoutMs?: number,
     excludedCardUserIds: UserGameCardsQueryRequest['excludedCardUserIds'] = [],
     excludedSocialCardIds: UserGameCardsQueryRequest['excludedSocialCardIds'] = []
@@ -268,13 +272,12 @@ export class GameService extends BaseRouteModeService {
       {
         userId,
         mode,
-        leftQuery,
-        rightQuery,
+        friendUserIds,
         filterPreferences: filterPreferences ?? null,
         cursor: cursor ?? null,
         pageSize,
-        excludedCardUserIds: excludedCardUserIds ?? [],
-        excludedSocialCardIds: excludedSocialCardIds ?? []
+        excludedCardUserIds,
+        excludedSocialCardIds
       },
       requestTimeoutMs
     );
@@ -320,15 +323,7 @@ export class GameService extends BaseRouteModeService {
     if (!normalizedUserId) {
       return;
     }
-    this.userGameCardsStackStateByUserId[normalizedUserId] = {
-      filterCount: null,
-      cardUserIds: [],
-      socialCards: [],
-      seenCardUserIds: [],
-      seenSocialCardIds: [],
-      nextCursor: null,
-      requestInFlight: false
-    };
+    this.userGameCardsStackStateByUserId.delete(normalizedUserId);
   }
 
   isUserGameCardsStackRequestInFlight(userId: string): boolean {
@@ -348,23 +343,11 @@ export class GameService extends BaseRouteModeService {
     if (!normalizedUserId) {
       return;
     }
-    const state = this.userGameCardsStackStateByUserId[normalizedUserId];
+    const state = this.userGameCardsStackStateByUserId.get(normalizedUserId);
     if (!state || state.filterCount === null) {
       return;
     }
     state.filterCount = Math.max(0, state.filterCount - 1);
-  }
-
-  private mergeUserGameCardsStackFilterCount(
-    currentFilterCount: number | null,
-    nextFilterCount: number,
-    reset: boolean
-  ): number {
-    const normalizedNextCount = Math.max(0, Math.trunc(Number(nextFilterCount) || 0));
-    if (reset || currentFilterCount === null) {
-      return normalizedNextCount;
-    }
-    return Math.min(currentFilterCount, normalizedNextCount);
   }
 
   async loadInitialUserGameCardsStackPage(
@@ -372,11 +355,10 @@ export class GameService extends BaseRouteModeService {
     filterPreferences: UserGameCardsQueryRequest['filterPreferences'],
     pageSize: UserGameCardsQueryRequest['pageSize'],
     mode: UserGameCardsQueryRequest['mode'] = 'single',
-    leftQuery: UserGameCardsQueryRequest['leftQuery'] = null,
-    rightQuery: UserGameCardsQueryRequest['rightQuery'] = null,
+    friendUserIds: string[] = [],
     requestTimeoutMs?: number
   ): Promise<UserGameCardsStackSnapshot> {
-    return this.loadUserGameCardsStackPage(userId, filterPreferences, pageSize, true, mode, leftQuery, rightQuery, requestTimeoutMs);
+    return this.loadUserGameCardsStackPage(userId, filterPreferences, pageSize, true, mode, friendUserIds, requestTimeoutMs);
   }
 
   async loadNextUserGameCardsStackPage(
@@ -384,8 +366,7 @@ export class GameService extends BaseRouteModeService {
     filterPreferences: UserGameCardsQueryRequest['filterPreferences'],
     pageSize: UserGameCardsQueryRequest['pageSize'],
     mode: UserGameCardsQueryRequest['mode'] = 'single',
-    leftQuery: UserGameCardsQueryRequest['leftQuery'] = null,
-    rightQuery: UserGameCardsQueryRequest['rightQuery'] = null,
+    friendUserIds: string[] = [],
     requestTimeoutMs?: number,
     forceRequest = false
   ): Promise<UserGameCardsStackSnapshot> {
@@ -395,8 +376,7 @@ export class GameService extends BaseRouteModeService {
       pageSize,
       false,
       mode,
-      leftQuery,
-      rightQuery,
+      friendUserIds,
       requestTimeoutMs,
       forceRequest
     );
@@ -408,8 +388,7 @@ export class GameService extends BaseRouteModeService {
     pageSize: UserGameCardsQueryRequest['pageSize'],
     reset: boolean,
     mode: UserGameCardsQueryRequest['mode'],
-    leftQuery: UserGameCardsQueryRequest['leftQuery'],
-    rightQuery: UserGameCardsQueryRequest['rightQuery'],
+    friendUserIds: string[],
     requestTimeoutMs?: number,
     forceRequest = false
   ): Promise<UserGameCardsStackSnapshot> {
@@ -421,108 +400,65 @@ export class GameService extends BaseRouteModeService {
     if (state.requestInFlight) {
       return this.getUserGameCardsStackSnapshot(normalizedUserId);
     }
-    const fallbackIds = [...state.cardUserIds];
-    const fallbackSocialCards = state.socialCards.map(card => ({ ...card }));
-    const fallbackCursor = state.nextCursor;
-    const excludedUserIds = new Set(this.queryExcludedGameCardUserIds(normalizedUserId, mode ?? 'single'));
-    const excludedPairKeys = new Set(this.queryExcludedGameCardPairKeys(normalizedUserId));
-    if (
-      !reset
-      && state.nextCursor === null
+    const excludedUserIds = new Set(this.queryExcludedGameCardUserIds(normalizedUserId, mode));
+    const excludedPairKeys = new Set(mode === 'single' || mode === 'friends-in-common'
+      ? [] : this.queryExcludedGameCardPairKeys(normalizedUserId));
+    if (!reset && !forceRequest && state.nextCursor === null
       && (state.cardUserIds.length > 0 || state.socialCards.length > 0)
-      && !this.hasUnloadedRemainingGameCards(state, mode, excludedUserIds, excludedPairKeys)
-      && !forceRequest
-    ) {
+      && state.filterCount !== null && state.filterCount <= this.remainingCount(state, mode, excludedUserIds, excludedPairKeys)) {
       return this.getUserGameCardsStackSnapshot(normalizedUserId);
     }
     state.requestInFlight = true;
-    const existingIds = reset
-      ? []
-      : fallbackIds.filter(id => this.shouldKeepExistingGameCardUserId(id, normalizedUserId));
-    const existingSocialCards = reset
-      ? []
-      : fallbackSocialCards
-        .filter(card => card.id.trim().length > 0 && card.userId.trim().length > 0)
-        .map(card => ({ ...card }));
-    const existingCursor = reset
-      ? null
-      : this.adjustDemoStackCursorForRatedLoadedCards(
-        fallbackCursor,
-        fallbackIds,
-        fallbackSocialCards,
-        mode,
-        excludedUserIds,
-        excludedPairKeys
-      );
-    const seenCardUserIds = reset
-      ? []
-      : this.normalizeIds(state.seenCardUserIds);
-    const seenSocialCardIds = reset
-      ? []
-      : this.normalizeIds(state.seenSocialCardIds);
     try {
+      // Both adapters receive the complete seen IDs. Local pagination starts
+      // at the first unseen result, so it never needs a second cursor adjustment.
       const cards = await this.loadUserGameCardsPage(
         normalizedUserId,
         filterPreferences,
-        existingCursor,
+        reset ? null : state.nextCursor,
         pageSize,
         mode,
-        leftQuery,
-        rightQuery,
+        friendUserIds,
         requestTimeoutMs,
-        seenCardUserIds,
-        seenSocialCardIds
+        reset ? [] : [...state.seenCardUserIds],
+        reset ? [] : [...state.seenSocialCardIds]
       );
-      if (cards) {
-        state.filterCount = this.mergeUserGameCardsStackFilterCount(state.filterCount, cards.filterCount, reset);
-        const next = [...existingIds];
-        const seen = new Set(next);
-        for (const id of cards.cardUserIds) {
-          const normalizedId = id.trim();
-          if (!this.shouldKeepGameCardUserId(normalizedId, normalizedUserId, excludedUserIds) || seen.has(normalizedId)) {
-            continue;
-          }
-          seen.add(normalizedId);
-          next.push(normalizedId);
+      if (this.userGameCardsStackStateByUserId.get(normalizedUserId) === state) {
+        if (reset) {
+          state.seenCardUserIds.clear();
+          state.seenSocialCardIds.clear();
+          state.loadedUserIds.clear();
+          state.socialByKey.clear();
+          state.filterCount = null;
+          state.nextCursor = null;
         }
-        state.cardUserIds = next;
-        state.seenCardUserIds = this.normalizeIds([
-          ...seenCardUserIds,
-          ...cards.cardUserIds
-        ]);
-        const socialCardsById = new Map(existingSocialCards.map(card => [card.id, { ...card }] as const));
-        for (const card of cards.socialCards ?? []) {
-          if (!card.id.trim() || !card.userId.trim()) {
-            continue;
-          }
-          if (!this.shouldKeepGameSocialCard(card, mode, excludedUserIds, excludedPairKeys)) {
-            continue;
-          }
-          socialCardsById.set(card.id.trim(), { ...card });
+        if (cards) {
+          cards.cardUserIds.forEach(id => {
+            state.seenCardUserIds.add(id);
+            if (id !== normalizedUserId && !excludedUserIds.has(id)) state.loadedUserIds.add(id);
+          });
+          cards.socialCards?.forEach(card => {
+            state.seenSocialCardIds.add(card.id);
+            if (!this.shouldKeepGameSocialCard(card, mode, excludedUserIds, excludedPairKeys)) return;
+            if (mode === 'friends-in-common') {
+              const previous = state.socialByKey.get(card.userId);
+              if (previous && previous.id !== card.id && (previous.bridgeCount ?? 0) >= (card.bridgeCount ?? 0)) return;
+              state.socialByKey.set(card.userId, card);
+            } else {
+              state.socialByKey.set(card.id, card);
+            }
+          });
+          state.nextCursor = cards.nextCursor;
         }
-        state.socialCards = this.normalizeGameSocialCardsForMode([...socialCardsById.values()], mode);
-        state.seenSocialCardIds = this.normalizeIds([
-          ...seenSocialCardIds,
-          ...(cards.socialCards ?? []).map(card => card.id)
-        ]);
-        state.nextCursor = cards.nextCursor;
-        const loadedRemainingCount = mode === 'single'
-          ? state.cardUserIds.filter(id =>
-            this.shouldKeepGameCardUserId(id, normalizedUserId, excludedUserIds)
-          ).length
-          : state.socialCards.filter(card =>
-            this.shouldKeepGameSocialCard(card, mode, excludedUserIds, excludedPairKeys)
-          ).length;
-        state.filterCount = state.nextCursor === null
-          ? loadedRemainingCount
-          : Math.max(state.filterCount, loadedRemainingCount);
-      } else if (reset) {
-        state.filterCount = null;
-        state.cardUserIds = [];
-        state.socialCards = [];
-        state.seenCardUserIds = [];
-        state.seenSocialCardIds = [];
-        state.nextCursor = null;
+        if (reset || cards) {
+          state.cardUserIds = [...state.loadedUserIds];
+          state.socialCards = [...state.socialByKey.values()];
+        }
+        if (cards) {
+          const remaining = this.remainingCount(state, mode, excludedUserIds, excludedPairKeys);
+          const total = Math.min(state.filterCount ?? cards.filterCount, cards.filterCount);
+          state.filterCount = state.nextCursor === null ? remaining : Math.max(remaining, total);
+        }
       }
     } finally {
       state.requestInFlight = false;
@@ -530,67 +466,22 @@ export class GameService extends BaseRouteModeService {
     return this.getUserGameCardsStackSnapshot(normalizedUserId);
   }
 
-  private hasUnloadedRemainingGameCards(
+  private remainingCount(
     state: UserGameCardsStackState,
     mode: UserGameCardsQueryRequest['mode'],
     excludedUserIds: ReadonlySet<string>,
     excludedPairKeys: ReadonlySet<string>
-  ): boolean {
-    if (state.filterCount === null) {
-      return false;
+  ): number {
+    if (mode === 'single') {
+      let count = state.loadedUserIds.size;
+      excludedUserIds.forEach(id => {
+        if (state.loadedUserIds.has(id)) count--;
+      });
+      return count;
     }
-    const loadedRemainingCount = mode === 'single'
-      ? state.cardUserIds.filter(id => !excludedUserIds.has(id.trim())).length
-      : state.socialCards.filter(card => this.shouldKeepGameSocialCard(card, mode, excludedUserIds, excludedPairKeys)).length;
-    return state.filterCount > loadedRemainingCount;
-  }
-
-  private adjustDemoStackCursorForRatedLoadedCards(
-    cursor: string | null,
-    loadedCardUserIds: readonly string[],
-    loadedSocialCards: readonly UserGameSocialCard[],
-    mode: UserGameCardsQueryRequest['mode'],
-    excludedUserIds: ReadonlySet<string>,
-    excludedPairKeys: ReadonlySet<string>
-  ): string | null {
-    if (!cursor || !this.isLocalRouteEnabled('/game-cards/query')) {
-      return cursor;
-    }
-    const parsedCursor = Number.parseInt(cursor, 10);
-    if (!Number.isFinite(parsedCursor) || parsedCursor <= 0) {
-      return cursor;
-    }
-    const loadedBeforeCursor = Math.max(0, parsedCursor);
-    const ratedLoadedBeforeCursor = mode === 'single'
-      ? loadedCardUserIds
-        .slice(0, loadedBeforeCursor)
-        .filter(id => excludedUserIds.has(id.trim())).length
-      : loadedSocialCards
-        .slice(0, loadedBeforeCursor)
-        .filter(card => !this.shouldKeepGameSocialCard(card, mode, excludedUserIds, excludedPairKeys)).length;
-    if (ratedLoadedBeforeCursor <= 0) {
-      return cursor;
-    }
-    return String(Math.max(0, parsedCursor - ratedLoadedBeforeCursor));
-  }
-
-  private shouldKeepGameCardUserId(
-    userId: string,
-    activeUserId: string,
-    excludedUserIds: ReadonlySet<string>
-  ): boolean {
-    const normalizedUserId = userId.trim();
-    return normalizedUserId.length > 0
-      && normalizedUserId !== activeUserId
-      && !excludedUserIds.has(normalizedUserId);
-  }
-
-  private shouldKeepExistingGameCardUserId(
-    userId: string,
-    activeUserId: string
-  ): boolean {
-    const normalizedUserId = userId.trim();
-    return normalizedUserId.length > 0 && normalizedUserId !== activeUserId;
+    if (!excludedUserIds.size && !excludedPairKeys.size) return state.socialCards.length;
+    return state.socialCards.reduce((total, card) =>
+      total + Number(this.shouldKeepGameSocialCard(card, mode, excludedUserIds, excludedPairKeys)), 0);
   }
 
   private shouldKeepGameSocialCard(
@@ -600,7 +491,7 @@ export class GameService extends BaseRouteModeService {
     excludedPairKeys: ReadonlySet<string>
   ): boolean {
     const userId = card.userId.trim();
-    if (!userId || excludedUserIds.has(userId)) {
+    if (excludedUserIds.has(userId)) {
       return false;
     }
     if (mode === 'single' || mode === 'friends-in-common') {
@@ -608,27 +499,6 @@ export class GameService extends BaseRouteModeService {
     }
     const pairKey = this.socialPairKey(card);
     return !pairKey || !excludedPairKeys.has(pairKey);
-  }
-
-  private normalizeGameSocialCardsForMode(
-    cards: readonly UserGameSocialCard[],
-    mode: UserGameCardsQueryRequest['mode']
-  ): UserGameSocialCard[] {
-    if (mode !== 'friends-in-common') {
-      return cards.map(card => ({ ...card }));
-    }
-    const byCandidateUserId = new Map<string, UserGameSocialCard>();
-    for (const card of cards) {
-      const candidateUserId = card.userId.trim();
-      if (!candidateUserId) {
-        continue;
-      }
-      const existing = byCandidateUserId.get(candidateUserId);
-      if (!existing || (card.bridgeCount ?? 0) > (existing.bridgeCount ?? 0)) {
-        byCandidateUserId.set(candidateUserId, { ...card });
-      }
-    }
-    return [...byCandidateUserId.values()];
   }
 
   private socialPairKey(card: UserGameSocialCard): string | null {
@@ -643,22 +513,20 @@ export class GameService extends BaseRouteModeService {
   }
 
   private ensureUserGameCardsStackState(userId: string): UserGameCardsStackState {
-    const existing = this.userGameCardsStackStateByUserId[userId];
-    if (existing) {
-      existing.seenCardUserIds = this.normalizeIds(existing.seenCardUserIds);
-      existing.seenSocialCardIds = this.normalizeIds(existing.seenSocialCardIds);
-      return existing;
-    }
+    const existing = this.userGameCardsStackStateByUserId.get(userId);
+    if (existing) return existing;
     const next: UserGameCardsStackState = {
       filterCount: null,
       cardUserIds: [],
       socialCards: [],
-      seenCardUserIds: [],
-      seenSocialCardIds: [],
+      seenCardUserIds: new Set(),
+      seenSocialCardIds: new Set(),
+      loadedUserIds: new Set(),
+      socialByKey: new Map(),
       nextCursor: null,
       requestInFlight: false
     };
-    this.userGameCardsStackStateByUserId[userId] = next;
+    this.userGameCardsStackStateByUserId.set(userId, next);
     return next;
   }
 
@@ -671,15 +539,14 @@ export class GameService extends BaseRouteModeService {
   }
 
   private startUserRatesOutboxSyncLoop(): void {
-    if (this.userRatesOutboxSyncTimer) {
-      return;
-    }
-    this.userRatesOutboxSyncTimer = setInterval(() => {
-      void this.flushUserRatesOutboxBatch();
-    }, GameService.USER_RATES_OUTBOX_SYNC_INTERVAL_MS);
-    setTimeout(() => {
-      void this.flushUserRatesOutboxBatch();
-    }, 0);
+    const flush = () => { void this.flushUserRatesOutboxBatch(); };
+    const interval = setInterval(flush, GameService.USER_RATES_OUTBOX_SYNC_INTERVAL_MS);
+    const initial = setTimeout(flush, 0);
+    inject(DestroyRef).onDestroy(() => {
+      clearTimeout(initial);
+      clearInterval(interval);
+      if (this.userRatesOutboxSyncKickTimer) clearTimeout(this.userRatesOutboxSyncKickTimer);
+    });
   }
 
   private scheduleUserRatesOutboxFlushFromNow(): void {

@@ -20,6 +20,7 @@ import {
   type SmartListItemTemplateContext,
   type SmartListLoadPage,
   type SmartListStateChange,
+  type DialogConfig,
   DialogStore
 } from '@fssrepository/myscoutee-components';
 import { CommunityGroupChangesStore } from '../../../shared/ui/context/stores/community/community-group-changes.store';
@@ -77,7 +78,7 @@ import {
   ActivityStore,
   type ActivityCounters
 } from '../../../shared/ui/context/stores/activity/activity.store';
-import { MemberMenuStore } from '../../../shared/ui/context/stores/app/member-menu.store';
+import { MemberMenuStore, type ActivityMembersChangedHandler } from '../../../shared/ui/context/stores/app/member-menu.store';
 import { ActivityInvitePopupStore } from '../../../shared/ui/context/stores/activity/activity-invite-popup.store';
 import { canManageScopedAssetMembers } from './scoped-asset-member-management.policy';
 
@@ -113,7 +114,7 @@ type PersistedMemberAction =
   | 'grant-vote'
   | 'revoke-vote'
   | 'promote-admin'
-  | 'revoke-admin' | 'take-over' | 'step-down-admin'
+  | 'revoke-admin' | 'step-down-admin'
   | 'set-organizer-only'
   | 'set-participant';
 
@@ -121,6 +122,17 @@ type MemberMenuContext = {
   menu: 'member-action';
   member: ActivityContracts.ActivityMemberDTO;
   action: MemberMenuAction;
+};
+
+type MemberSummary = {
+  viewerId: string;
+  viewerEntries: ActivityContracts.ActivityMemberDTO[];
+  activeMember?: ActivityContracts.ActivityMemberDTO;
+  isAdmin: boolean;
+  totals: { acceptedMembers: number; pendingMembers: number };
+  participantCount: number;
+  otherManagers: number;
+  successorAdmin: ActivityContracts.ActivityMemberDTO | null;
 };
 
 type MembersSummaryState = {
@@ -134,12 +146,22 @@ interface MemberInvolvementPopupState {
   rows: Array<ActivityContracts.ActivityMemberInvolvementDTO & { icon: string; toneClass: string }>;
 }
 
+interface MemberPollIndex {
+  positions: ReadonlyMap<string, number>;
+  knownItems: Array<{ id: string; revision: string }>;
+}
+
+interface MemberPollPatch {
+  changes: { member: ActivityContracts.ActivityMemberDTO; index: number }[];
+  poll: MemberPollIndex;
+}
+
 interface ActivityMembersListPollState {
   owner: ActivityMemberOwnerRef | null;
   ownerId: string;
   eventId: string;
   subEventId: string;
-  knownItems: Array<{ id: string; revision: string }>;
+  knownItems: MemberPollIndex['knownItems'];
 }
 
 @Component({
@@ -158,23 +180,6 @@ interface ActivityMembersListPollState {
   changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class EventMembersPopupComponent implements OnDestroy {
-
-  private async changeAssetManager(entry: ActivityContracts.ActivityMemberDTO, promote: boolean): Promise<void> {
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    const actorUserId = this.activeUserId();
-    if (!owner || owner.ownerType !== 'asset' || !actorUserId) {
-      return;
-    }
-    const previousMembers = this.currentOwnerMembers();
-    await this.waitForMemberActionRender();
-    const savedAsset = await (promote ? this.assetsService.makeAssetManager(actorUserId, owner.ownerId, entry.userId) : this.assetsService.revokeAssetManager(actorUserId, owner.ownerId, entry.userId));
-    if (!savedAsset)
-      throw new Error(promote ? 'Unable to promote member.' : 'Unable to revoke Asset Manager.');
-    const persistedMembers = await this.activityMembersService.queryMembersByOwner(owner, { eventId: this.memberEventId, subEventId: this.memberSubEventId, assetRequestId: this.memberAssetRequestId });
-    const role: ActivityContracts.ActivityMemberDTO['role'] = promote ? 'Manager' : 'Member';
-    const nextMembers = persistedMembers.some(member => member.userId === entry.userId && member.role === role) ? persistedMembers : previousMembers.map(member => member.userId === entry.userId ? { ...member, role, status: 'accepted' as const, ...(promote ? { pendingSource: null, requestKind: null } : {}), managerGrantedByUserId: promote ? actorUserId : null, actionAtIso: UiDateUtils.toIsoDateTime(new Date()) } : member);
-    this.applyCommittedMembers(nextMembers, previousMembers);
-  }
 
   private readonly followingStore = inject(FollowingStore);
   private readonly followedOrganizers = signal(false);
@@ -234,7 +239,7 @@ export class EventMembersPopupComponent implements OnDestroy {
   private scopedBorrowAsset = false;
   private readonly canTakeOverAssetResponsibility = signal(false);
   private readonly canManageMembers = signal(false);
-  private selectedMembersVisible: ReadonlyArray<ActivityContracts.ActivityMemberDTO> = [];
+  private selectedMemberCount = 0;
   private membersListReady = false;
   private pendingSummaryState: MembersSummaryState = {
     acceptedCount: 0,
@@ -242,10 +247,7 @@ export class EventMembersPopupComponent implements OnDestroy {
     capacityTotal: 0
   };
   private isLocalMembersSource = false;
-  private membersChangeHandler: ((
-    members: readonly ActivityContracts.ActivityMemberDTO[],
-    statusChange?: AssetMemberStatusChangeDTO
-  ) => void) | null = null;
+  private membersChangeHandler: ActivityMembersChangedHandler | null = null;
   private contactInviteHandler: (() => void) | null = null;
   private readonly navigationParentZIndex = signal<number | null>(null);
   private takeOverAssetHandler: (() => void) | null = null;
@@ -386,7 +388,8 @@ export class EventMembersPopupComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
-    this.setMingleLive(false);
+    if (this.isOpen) this.closeMembersPopup();
+    else this.setMingleLive(false);
     this.membersListPollScheduler.destroy();
   }
 
@@ -488,7 +491,7 @@ export class EventMembersPopupComponent implements OnDestroy {
   protected onMembersSmartListStateChange(
     change: SmartListStateChange<ActivityContracts.ActivityMemberDTO, MembersSmartListFilters>
   ): void {
-    this.selectedMembersVisible = [...change.items];
+    this.selectedMemberCount = change.items.length;
     if (!change.initialLoading) {
       const becameReady = !this.membersListReady;
       this.membersListReady = true;
@@ -517,9 +520,7 @@ export class EventMembersPopupComponent implements OnDestroy {
       clearTimeout(this.openMembersHydrationTimer);
       this.openMembersHydrationTimer = null;
     }
-    if (this.ownerId) {
-      this.invalidateMembersCacheForOwner(this.ownerId);
-    }
+    this.clearMembersCache();
     this.membersListPollScheduler.stop({ abort: true });
     this.isOpen = false;
     this.unregisterExplanationContext?.();
@@ -552,7 +553,7 @@ export class EventMembersPopupComponent implements OnDestroy {
     this.viewOnlyMode = false;
     this.subtitle.set(this.i18n.translate('event'));
     this.resetSummaryState();
-    this.selectedMembersVisible = [];
+    this.selectedMemberCount = 0;
     this.membersListReady = false;
     this.membersSmartListQuery = {};
     this.cdr.markForCheck();
@@ -560,16 +561,19 @@ export class EventMembersPopupComponent implements OnDestroy {
 
   protected handleInvite(event: Event): void {
     event.stopPropagation();
-    if (!this.canShowInviteButton() || !this.ownerId) {
+    if (!this.canShowInviteButton()) {
       return;
     }
     if (this.contactInviteHandler) { this.contactInviteHandler(); return; }
+    const owner = this.ownerRef;
+    const actor = this.activeUserId();
+    if (!owner) return;
     this.activityInviteStore.openActivityInvitePopup({
       ownerId: this.ownerId,
-      ownerType: this.ownerRef?.ownerType ?? 'event',
+      ownerType: owner.ownerType,
       parentOwner: this.parentOwnerRef,
       title: this.subtitle(),
-      onApply: selectedCandidates => this.applyInvites(selectedCandidates),
+      onApply: selectedCandidates => this.applyInvites(owner, actor, selectedCandidates),
       closeOwnerPopupOnClose: false
     });
   }
@@ -577,41 +581,6 @@ export class EventMembersPopupComponent implements OnDestroy {
   protected isSuspendedForAssetInvite(): boolean {
     const invitePopup = this.activityInviteStore.activityInvitePopup();
     return !!invitePopup && invitePopup.ownerId === this.ownerId;
-  }
-
-  protected canShowActionMenu(entry: ActivityContracts.ActivityMemberDTO): boolean {
-    if (this.followedOrganizers()) return true;
-    if (this.isAcceptedScopedAssetBorrower(entry)) {
-      return this.canLeaveScopedAssetBorrower(entry)
-        || this.canTakeOverAsset(entry)
-        || this.canToggleOrganizerParticipation(entry)
-        || this.canDeleteMember(entry)
-        || this.canShowMemberInvolvement(entry)
-        || this.canReportMember(entry);
-    }
-    return this.canShowMemberInvolvement(entry)
-      || this.canToggleOrganizerParticipation(entry)
-      || this.canApproveMember(entry)
-      || this.canDeleteMember(entry)
-      || this.canLeaveEvent(entry)
-      || this.canDisqualifyMember(entry)
-      || this.canReinstateMember(entry)
-      || this.canManageVoting(entry)
-      || this.canPromoteAdmin(entry)
-      || this.canRevokeAssetManager(entry)
-      || this.canLeaveAssetOwner(entry)
-      || this.canTakeOverAsset(entry)
-      || this.canStepDownAdmin(entry)
-      || this.canReportMember(entry);
-  }
-
-  private isAcceptedScopedAssetBorrower(entry: ActivityContracts.ActivityMemberDTO): boolean {
-    return this.scopedBorrowAsset
-      && this.ownerRef?.ownerType === 'asset'
-      && this.memberEventId.length > 0
-      && this.memberSubEventId.length > 0
-      && entry.status === 'accepted'
-      && entry.userId !== this.memberAssetOwnerUserId();
   }
 
   protected isActionMenuOpen(entry: ActivityContracts.ActivityMemberDTO): boolean {
@@ -628,9 +597,6 @@ export class EventMembersPopupComponent implements OnDestroy {
     }
     if (this.canApproveMember(entry)) {
       return 'warning';
-    }
-    if (this.canReinstateMember(entry)) {
-      return 'success';
     }
     return 'blue';
   }
@@ -781,56 +747,56 @@ export class EventMembersPopupComponent implements OnDestroy {
       return;
     }
     switch (context.action) {
-      case 'unfollow':
-        this.dialogStore.open({ title: 'event.following.unfollow.question', message: context.member.name,
-          confirmLabel: 'event.following.unfollow', cancelLabel: 'cancel', confirmPalette: 'cyan',
-          failureMessage: 'event.following.failed', onConfirm: async () => {
-            await this.followingStore.change(context.member.userId, false);
-            const previous = this.membersCacheByOwnerId.get(this.membersCacheKey(this.ownerId)) ?? [];
-            this.applyCommittedMembers(previous.filter(member => member.userId !== context.member.userId), previous);
-          } });
+      case 'unfollow': {
+        const ownerId = this.ownerId;
+        this.followingStore.confirmChange(context.member.userId, context.member.name, false, () => {
+          if (!this.followedOrganizers() || this.ownerId !== ownerId) return;
+          const previous = this.currentOwnerMembers();
+          this.applyCommittedMembers(previous.filter(member => member.userId !== context.member.userId), previous);
+        });
         break;
+      }
       case 'involvement':
         this.openMemberInvolvementPopup(context.member, event.sourceEvent);
         break;
       case 'approve':
-        this.approveMember(context.member, event.sourceEvent);
+        this.approveMember(context.member, event);
         break;
       case 'remove':
-        this.requestRemoveMember(context.member, event.sourceEvent);
+        this.requestRemoveMember(context.member, event);
         break;
       case 'leave':
-        this.requestLeaveEvent(context.member, event.sourceEvent);
+        this.requestLeaveEvent(context.member, event);
         break;
       case 'disqualify':
-        this.requestDisqualifyMember(context.member, event.sourceEvent);
+        this.requestDisqualifyMember(context.member, event);
         break;
       case 'reinstate':
-        this.requestReinstateMember(context.member, event.sourceEvent);
+        this.requestReinstateMember(context.member, event);
         break;
       case 'grantVote': case 'revokeVote':
-        this.requestVotingRight(context.member, context.action === 'grantVote');
+        this.requestVotingRight(context.member, context.action === 'grantVote', event);
         break;
       case 'promoteAdmin':
-        this.requestPromoteAdmin(context.member, event.sourceEvent);
+        this.requestPromoteAdmin(context.member, event);
         break;
       case 'revokeManager':
-        this.requestRevokeAssetManager(context.member, event.sourceEvent);
+        this.requestRevokeAssetManager(context.member, event);
         break;
       case 'leaveAsset':
-        this.requestLeaveAssetOwner(context.member, event.sourceEvent);
+        this.requestLeaveAssetOwner(context.member, event);
         break;
       case 'leaveScopedAsset':
-        this.requestLeaveScopedAsset(context.member, event.sourceEvent);
+        this.requestLeaveScopedAsset(context.member, event);
         break;
       case 'takeOverAsset':
-        this.requestTakeOverAsset(context.member, event.sourceEvent);
+        this.requestTakeOverAsset(context.member, event);
         break;
       case 'stepDownAdmin':
-        this.requestStepDownAdmin(context.member, event.sourceEvent);
+        this.requestStepDownAdmin(context.member, event);
         break;
       case 'toggleOrganizerParticipation':
-        this.requestToggleOrganizerParticipation(context.member, event.sourceEvent);
+        this.requestToggleOrganizerParticipation(context.member, event);
         break;
       case 'report':
         this.reportMember(context.member, event.sourceEvent);
@@ -838,258 +804,240 @@ export class EventMembersPopupComponent implements OnDestroy {
     }
   }
 
-  private memberActionPalette(entry: ActivityContracts.ActivityMemberDTO, action: MemberMenuAction): AppMenuPalette | undefined {
-    return this.memberActionMenuItems(entry).find(item => item.context?.action === action)?.palette;
+  // Each opening creates a distinct owner reference, including when another stage uses the same asset.
+  private isCurrentMembership(owner: ActivityMemberOwnerRef, actor: string): boolean {
+    return this.ownerRef === owner && this.activeUserId() === actor;
   }
 
-  protected approveMember(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  private openMemberDialog(
+    event: AppMenuItemSelectEvent,
+    dialog: Omit<DialogConfig, 'onConfirm'> & { onConfirm: (owner: ActivityMemberOwnerRef, actor: string) => Promise<void> }
+  ): void {
+    const owner = this.ownerRef;
+    const actor = this.activeUserId();
+    if (!owner || !actor) return;
+    this.membersSmartList?.closeMenu();
+    this.dialogStore.open({
+      ...dialog,
+      cancelLabel: 'cancel',
+      confirmPalette: event.item.palette,
+      onConfirm: async () => {
+        await this.waitForMemberActionRender();
+        if (this.isCurrentMembership(owner, actor)) await dialog.onConfirm(owner, actor);
+      }
+    });
+  }
+
+  protected approveMember(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canApproveMember(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: 'confirmation.approve.request',
       message: `Approve ${entry.name} for this ${this.ownerScopeLabel()}?`,
-      cancelLabel: 'cancel',
       confirmLabel: 'contact.chat.approve',
       busyConfirmLabel: 'Approving...',
       confirmTone: 'accent',
-      confirmPalette: this.memberActionPalette(entry, 'approve'),
       failureMessage: 'members.request.approve.error',
-      onConfirm: () => this.confirmApproveMember(entry)
+      onConfirm: (owner, actor) => this.confirmMemberAction(owner, actor, entry, 'accept')
     });
   }
 
-  protected requestRemoveMember(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestRemoveMember(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canDeleteMember(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
-    this.dialogStore.open({
-      title: this.memberRemovalTitle(entry),
-      message: this.memberRemovalMessage(entry),
-      cancelLabel: 'cancel',
-      confirmLabel: this.memberRemovalConfirmLabel(entry),
-      busyConfirmLabel: this.memberRemovalBusyLabel(entry),
+    this.openMemberDialog(event, {
+      ...this.memberRemovalDialog(entry),
       confirmTone: 'danger',
-      confirmPalette: this.memberActionPalette(entry, 'remove'),
-      failureMessage: this.memberRemovalFailureMessage(entry),
-      onConfirm: () => this.confirmRemoveMember(entry)
+      onConfirm: (owner, actor) => this.confirmMemberAction(owner, actor, entry, 'remove')
     });
   }
 
-  protected requestLeaveEvent(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestLeaveEvent(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canLeaveEvent(entry)) {
       return;
     }
-    const successor = this.successorAdminFor(entry);
+    const successor = this.memberSummary(this.currentOwnerMembers()).successorAdmin;
     const leavingAsAdmin = entry.role === 'Admin'
       || entry.userId === this.eventOwnerUserId();
     const ownershipTransferMessage = entry.userId === this.eventOwnerUserId() && successor
       ? ` Ownership will be transferred to ${successor.name}.`
       : '';
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: 'confirmation.leave.event',
       message: leavingAsAdmin
         ? `You will leave this event and lose access to its admin tools.${ownershipTransferMessage}`
         : 'event.leave.confirmation.description',
-      cancelLabel: 'cancel',
       confirmLabel: 'event.leave.action',
       busyConfirmLabel: 'Leaving...',
       confirmTone: 'danger',
-      confirmPalette: this.memberActionPalette(entry, 'leave'),
       failureMessage: leavingAsAdmin
         ? 'event.leave.admin.required.error'
         : 'event.leave.error',
-      onConfirm: () => this.confirmLeaveEvent(entry, successor)
+      onConfirm: (owner, actor) => this.confirmLeaveEvent(owner, actor, entry, successor)
     });
   }
 
-  protected requestDisqualifyMember(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestDisqualifyMember(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canDisqualifyMember(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: 'confirmation.disqualify.member',
       message: `Disqualify ${entry.name} from this ${this.ownerScopeLabel()}?`,
-      cancelLabel: 'cancel',
       confirmLabel: 'Disqualify',
       busyConfirmLabel: 'Disqualifying...',
       confirmTone: 'danger',
-      confirmPalette: this.memberActionPalette(entry, 'disqualify'),
       failureMessage: 'members.disqualify.error',
-      onConfirm: () => this.confirmMemberAction(entry, 'disqualify')
+      onConfirm: (owner, actor) => this.confirmMemberAction(owner, actor, entry, 'disqualify')
     });
   }
 
-  protected requestReinstateMember(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestReinstateMember(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canReinstateMember(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: 'confirmation.reinstate.member',
       message: `Reinstate ${entry.name} to this ${this.ownerScopeLabel()}?`,
-      cancelLabel: 'cancel',
       confirmLabel: 'Reinstate',
       busyConfirmLabel: 'Reinstating...',
       confirmTone: 'accent',
-      confirmPalette: this.memberActionPalette(entry, 'reinstate'),
       failureMessage: 'members.reinstate.error',
-      onConfirm: () => this.confirmMemberAction(entry, 'reinstate')
+      onConfirm: (owner, actor) => this.confirmMemberAction(owner, actor, entry, 'reinstate')
     });
   }
 
-  protected requestPromoteAdmin(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestPromoteAdmin(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canPromoteAdmin(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     const assetManagerPromotion = this.ownerRef?.ownerType === 'asset';
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: assetManagerPromotion ? 'members.manager.promote.confirmation.title' : 'confirmation.promote.member.to.admin',
       message: assetManagerPromotion
         ? `${entry.name} will be able to manage this Asset and appoint other Asset Managers.`
         : this.ownerRef?.ownerType === 'community' ? this.i18n.translateParams('groups.admin.promote.message', { name: entry.name }) : `${entry.name} will be able to manage this event and invite or approve members.`,
-      cancelLabel: 'cancel',
       confirmLabel: assetManagerPromotion ? 'members.manager.promote.action' : 'Promote',
       busyConfirmLabel: 'asset.requests.promoting',
       confirmTone: 'accent',
-      confirmPalette: this.memberActionPalette(entry, 'promoteAdmin'),
       failureMessage: 'members.promote.error',
-      onConfirm: () => assetManagerPromotion
-        ? this.confirmAssetManagerPromotion(entry)
-        : this.confirmMemberAction(entry, 'promote-admin')
+      onConfirm: (owner, actor) => assetManagerPromotion
+        ? this.changeAssetManager(owner, actor, entry, true)
+        : this.confirmMemberAction(owner, actor, entry, 'promote-admin')
     });
   }
 
-  protected requestStepDownAdmin(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestStepDownAdmin(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canStepDownAdmin(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     const scope = this.ownerScopeLabel();
     const managerRole = this.managerRoleLabel(entry);
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: `Step down as ${managerRole}?`,
       message: `You will remain a member, but will no longer be able to manage this ${scope}.`,
-      cancelLabel: 'cancel',
       confirmLabel: 'members.admin.resign.action',
       busyConfirmLabel: 'Stepping down...',
       confirmTone: 'warning',
-      confirmPalette: this.memberActionPalette(entry, 'stepDownAdmin'),
       failureMessage: `Unable to step down as ${managerRole}.`,
-      onConfirm: () => this.confirmMemberAction(entry, 'step-down-admin')
+      onConfirm: (owner, actor) => this.confirmMemberAction(owner, actor, entry, 'step-down-admin')
     });
   }
 
   protected requestToggleOrganizerParticipation(
     entry: ActivityContracts.ActivityMemberDTO,
-    event: Event
+    event: AppMenuItemSelectEvent
   ): void {
-    event.stopPropagation();
+    event.sourceEvent.stopPropagation();
     if (!this.canToggleOrganizerParticipation(entry)) {
       return;
     }
     const setAsParticipant = entry.organizerOnly === true;
-    this.membersSmartList?.closeMenu();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: setAsParticipant ? 'confirmation.count.as.participant' : 'confirmation.organizer.only',
       message: setAsParticipant
         ? 'members.participation.include.description'
         : 'members.participation.exclude.description',
-      cancelLabel: 'cancel',
       confirmLabel: setAsParticipant ? 'members.participation.include.action' : 'groups.organizer.only',
       busyConfirmLabel: 'saving',
       confirmTone: setAsParticipant ? 'accent' : 'warning',
-      confirmPalette: this.memberActionPalette(entry, 'toggleOrganizerParticipation'),
       failureMessage: 'members.participation.update.error',
-      onConfirm: () => this.confirmMemberAction(
-        entry,
+      onConfirm: (owner, actor) => this.confirmMemberAction(
+        owner, actor, entry,
         setAsParticipant ? 'set-participant' : 'set-organizer-only'
       )
     });
   }
 
-  protected requestRevokeAssetManager(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestRevokeAssetManager(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canRevokeAssetManager(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: this.ownerRef?.ownerType === 'community' ? 'groups.admin.revoke.title' : 'confirmation.revoke.asset.manager',
       message: this.ownerRef?.ownerType === 'community' ? this.i18n.translateParams('groups.admin.revoke.message', { name: entry.name }) : `${entry.name} will remain an Asset Member but will no longer be able to manage this Asset.`,
-      cancelLabel: 'cancel',
       confirmLabel: this.ownerRef?.ownerType === 'community' ? 'groups.admin.revoke' : 'members.manager.revoke.action',
       busyConfirmLabel: 'Revoking...',
       confirmTone: 'warning',
-      confirmPalette: this.memberActionPalette(entry, 'revokeManager'),
       failureMessage: 'members.manager.revoke.error',
-      onConfirm: () => this.ownerRef?.ownerType === 'community' ? this.confirmMemberAction(entry, 'revoke-admin') : this.confirmAssetManagerRevocation(entry)
+      onConfirm: (owner, actor) => this.ownerRef?.ownerType === 'community' ? this.confirmMemberAction(owner, actor, entry, 'revoke-admin') : this.changeAssetManager(owner, actor, entry, false)
     });
   }
 
-  protected requestLeaveAssetOwner(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestLeaveAssetOwner(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canLeaveAssetOwner(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: 'confirmation.leave.asset',
       message: 'asset.owner.leave.confirmation.description',
-      cancelLabel: 'cancel',
       confirmLabel: 'asset.leave.action',
       busyConfirmLabel: 'Leaving...',
       confirmTone: 'danger',
-      confirmPalette: this.memberActionPalette(entry, 'leaveAsset'),
       failureMessage: 'asset.owner.leave.error',
-      onConfirm: () => this.confirmLeaveAssetOwner()
+      onConfirm: (owner, actor) => this.changeAssetOwnership(owner, actor, false)
     });
   }
 
-  protected requestLeaveScopedAsset(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestLeaveScopedAsset(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canLeaveScopedAssetBorrower(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: 'confirmation.leave.asset',
       message: 'asset.borrowed.leave.confirmation.description',
-      cancelLabel: 'cancel',
       confirmLabel: 'leave.resource',
       busyConfirmLabel: 'Leaving...',
       confirmTone: 'danger',
-      confirmPalette: this.memberActionPalette(entry, 'leaveScopedAsset'),
       failureMessage: 'asset.owner.leave.error',
-      onConfirm: () => this.confirmLeaveScopedAsset(entry)
+      onConfirm: (owner, actor) => this.confirmLeaveScopedAsset(owner, actor)
     });
   }
 
-  protected requestTakeOverAsset(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
-    event.stopPropagation();
+  protected requestTakeOverAsset(entry: ActivityContracts.ActivityMemberDTO, event: AppMenuItemSelectEvent): void {
+    event.sourceEvent.stopPropagation();
     if (!this.canTakeOverAsset(entry)) {
       return;
     }
-    this.membersSmartList?.closeMenu();
     this.cdr.markForCheck();
     if (this.scopedBorrowAsset && this.takeOverAssetHandler) {
       const handler = this.takeOverAssetHandler;
@@ -1097,16 +1045,14 @@ export class EventMembersPopupComponent implements OnDestroy {
       handler();
       return;
     }
-    this.dialogStore.open({
+    this.openMemberDialog(event, {
       title: 'take.over.asset.question',
       message: 'asset.manager.takeover.confirmation.description',
-      cancelLabel: 'cancel',
       confirmLabel: 'take.over',
       busyConfirmLabel: 'taking.over',
       confirmTone: 'warning',
-      confirmPalette: this.memberActionPalette(entry, 'takeOverAsset'),
       failureMessage: 'asset.manager.takeover.error',
-      onConfirm: () => this.confirmTakeOverAsset()
+      onConfirm: (owner, actor) => this.changeAssetOwnership(owner, actor, true)
     });
   }
 
@@ -1135,7 +1081,7 @@ export class EventMembersPopupComponent implements OnDestroy {
 
   protected openMemberInvolvementPopup(entry: ActivityContracts.ActivityMemberDTO, event: Event): void {
     event.stopPropagation();
-    if (!this.canShowMemberInvolvement(entry)) {
+    if (!entry.involvements?.length) {
       return;
     }
     this.membersSmartList?.closeMenu();
@@ -1148,7 +1094,7 @@ export class EventMembersPopupComponent implements OnDestroy {
         backdropTone: 'dim',
         onClose: event => this.closeMemberInvolvementPopup(event)
       },
-      rows: (entry.involvements ?? []).map(row => ({
+      rows: entry.involvements.map(row => ({
         ...row,
         icon: this.memberInvolvementIcon(row),
         toneClass: this.memberInvolvementToneClass(row)
@@ -1222,11 +1168,12 @@ export class EventMembersPopupComponent implements OnDestroy {
         tone: 'info'
       }];
     }
-    if (this.canShowActionMenu(entry)) {
+    const items = this.memberActionMenuItems(entry);
+    if (items.length) {
       card.menu = {
         id: this.memberActionMenuId(entry),
         title: entry.name,
-        items: this.memberActionMenuItems(entry),
+        items,
         trigger: {
           palette: this.memberActionMenuPalette(entry),
           ariaLabel: `Open actions for ${entry.name}`
@@ -1259,48 +1206,15 @@ export class EventMembersPopupComponent implements OnDestroy {
     this.cdr.markForCheck();
   }
 
-  private async confirmApproveMember(entry: ActivityContracts.ActivityMemberDTO): Promise<void> {
-    const previousMembers = this.currentOwnerMembers();
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    if (owner) {
-      await this.runMemberActionAfterUiYield(owner, entry.userId, 'accept', previousMembers, entry.id);
-      return;
-    }
-    const nextMembers = previousMembers.map(member => member.id === entry.id
-      ? {
-          ...member,
-          status: 'accepted' as const,
-          pendingSource: null,
-          requestKind: null,
-          actionAtIso: UiDateUtils.toIsoDateTime(new Date())
-        }
-      : member);
-    await this.runMemberUpdateAfterUiYield(nextMembers, previousMembers);
-  }
-
-  private async confirmRemoveMember(entry: ActivityContracts.ActivityMemberDTO): Promise<void> {
-    const previousMembers = this.currentOwnerMembers();
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    if (owner) {
-      await this.runMemberActionAfterUiYield(owner, entry.userId, 'remove', previousMembers, entry.id);
-      return;
-    }
-    const nextMembers = previousMembers.filter(member => member.id !== entry.id);
-    await this.runMemberUpdateAfterUiYield(nextMembers, previousMembers);
-  }
-
   private async confirmLeaveEvent(
+    owner: ActivityMemberOwnerRef,
+    activeUserId: string,
     entry: ActivityContracts.ActivityMemberDTO,
     successor: ActivityContracts.ActivityMemberDTO | null
   ): Promise<void> {
-    const activeUserId = this.activeUserId();
-    if (!activeUserId) {
-      return;
-    }
     const previousMembers = this.currentOwnerMembers();
     const previousOwnerUserId = this.eventOwnerUserId();
-    await this.waitForMemberActionRender();
-    const leaveResult = await this.eventsService.leaveEvent(activeUserId, this.ownerId, {
+    const leaveResult = await this.eventsService.leaveEvent(activeUserId, owner.ownerId, {
       removeMembershipOnly: true,
       checkoutState: 'cancelled',
       checkoutResultState: 'deleted'
@@ -1311,11 +1225,12 @@ export class EventMembersPopupComponent implements OnDestroy {
       throw new Error('Unable to leave event.');
     }
 
+    if (!this.isCurrentMembership(owner, activeUserId)) return;
     const nextMembers = previousMembers.filter(member => member.userId !== entry.userId);
-    const owner = this.ownerRecord();
-    if (owner && entry.userId === previousOwnerUserId && successor) {
+    const record = this.ownerRecord();
+    if (record && entry.userId === previousOwnerUserId && successor) {
       this.ownerRecord.set({
-        ...owner,
+        ...record,
         creatorUserId: successor.userId,
         creatorName: successor.name,
         creatorInitials: successor.initials,
@@ -1364,204 +1279,122 @@ export class EventMembersPopupComponent implements OnDestroy {
   }
 
   private async confirmMemberAction(
+    owner: ActivityMemberOwnerRef,
+    actor: string,
     entry: ActivityContracts.ActivityMemberDTO,
     action: PersistedMemberAction
   ): Promise<void> {
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    if (!owner) {
-      return;
+    this.suppressedOwnerSyncId = this.memberAssetRequestId ? null : owner.ownerId;
+    try {
+      const members = await this.activityMembersService.applyMemberAction(owner, entry.userId, action, null, {
+        eventId: this.memberEventId, subEventId: this.memberSubEventId, assetRequestId: this.memberAssetRequestId,
+        targetMemberId: entry.id.trim() || undefined
+      });
+      if (this.isCurrentMembership(owner, actor)) this.applyCommittedMembers(members, this.currentOwnerMembers());
+    } catch (error) {
+      if (this.ownerRef === owner) this.suppressedOwnerSyncId = null;
+      throw error;
     }
-    const previousMembers = this.currentOwnerMembers();
-    const actionPromise = this.runMemberActionAfterUiYield(owner, entry.userId, action, previousMembers, entry.id);
-    await actionPromise;
   }
 
-  private async confirmAssetManagerPromotion(entry: ActivityContracts.ActivityMemberDTO): Promise<void> {
-    return this.changeAssetManager(entry, true);
+  private async changeAssetManager(
+    owner: ActivityMemberOwnerRef, actor: string, entry: ActivityContracts.ActivityMemberDTO, promote: boolean
+  ): Promise<void> {
+    const saved = promote
+      ? await this.assetsService.makeAssetManager(actor, owner.ownerId, entry.userId)
+      : await this.assetsService.revokeAssetManager(actor, owner.ownerId, entry.userId);
+    if (!saved) throw new Error(promote ? 'Unable to promote member.' : 'Unable to revoke Asset Manager.');
+    if (!this.isCurrentMembership(owner, actor)) return;
+    const members = await this.activityMembersService.queryMembersByOwner(owner, {
+      eventId: this.memberEventId, subEventId: this.memberSubEventId, assetRequestId: this.memberAssetRequestId
+    });
+    if (!this.isCurrentMembership(owner, actor)) return;
+    const previous = this.currentOwnerMembers();
+    const role: ActivityContracts.ActivityMemberDTO['role'] = promote ? 'Manager' : 'Member';
+    const next = members.some(member => member.userId === entry.userId && member.role === role)
+      ? members
+      : previous.map(member => member.userId === entry.userId ? {
+          ...member, role, status: 'accepted' as const, ...(promote ? { pendingSource: null, requestKind: null } : {}),
+          managerGrantedByUserId: promote ? actor : null, actionAtIso: UiDateUtils.toIsoDateTime(new Date())
+        } : member);
+    this.applyCommittedMembers(next, previous);
   }
 
-  private async confirmAssetManagerRevocation(entry: ActivityContracts.ActivityMemberDTO): Promise<void> {
-    return this.changeAssetManager(entry, false);
-  }
-
-  private async confirmLeaveScopedAsset(entry: ActivityContracts.ActivityMemberDTO): Promise<void> {
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    const actorUserId = this.activeUserId();
-    if (
-      !owner
-      || owner.ownerType !== 'asset'
-      || !actorUserId
-      || actorUserId !== entry.userId
-      || !this.memberEventId
-      || !this.memberSubEventId
-    ) {
-      throw new Error('Unable to resolve the borrowed Asset membership.');
-    }
-    const previousMembers = this.currentOwnerMembers();
-    await this.waitForMemberActionRender();
+  private async confirmLeaveScopedAsset(owner: ActivityMemberOwnerRef, actorUserId: string): Promise<void> {
     const change = await this.assetsService.applyMemberStatusChange({
-      assetId: owner.ownerId,
-      eventId: this.memberEventId,
-      subEventId: this.memberSubEventId,
-      actorUserId,
-      action: 'leave'
+      assetId: owner.ownerId, eventId: this.memberEventId, subEventId: this.memberSubEventId, actorUserId, action: 'leave'
     });
-    if (!change || change.status !== 'deleted') {
-      throw new Error('Unable to leave this Asset.');
-    }
-    const nextMembers = change.resourceAssignmentRemoved
-      ? []
-      : previousMembers.filter(member => member.userId !== entry.userId);
-    this.applyCommittedMembers(nextMembers, previousMembers, change);
+    if (change?.status !== 'deleted') throw new Error('Unable to leave this Asset.');
+    if (!this.isCurrentMembership(owner, actorUserId)) return;
+    const previous = this.currentOwnerMembers();
+    const next = change.resourceAssignmentRemoved ? [] : previous.filter(member => member.userId !== actorUserId);
+    this.applyCommittedMembers(next, previous, change);
   }
 
-  private async confirmLeaveAssetOwner(): Promise<void> {
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    const actorUserId = this.activeUserId();
-    if (!owner || owner.ownerType !== 'asset' || !actorUserId) {
-      return;
+  private async changeAssetOwnership(owner: ActivityMemberOwnerRef, actor: string, takeOver: boolean): Promise<void> {
+    if (takeOver) {
+      if (!this.canTakeOverAssetResponsibility()) return;
+      const asset = await this.assetsService.takeOverOwnedAsset(actor, owner.ownerId);
+      if (asset?.ownerUserId?.trim() !== actor || asset.ownerReleasedAtIso?.trim()) {
+        throw new Error('Unable to take over this Asset.');
+      }
+    } else {
+      const asset = await this.assetsService.leaveOwnedAsset(actor, owner.ownerId);
+      if (asset?.status !== 'UR') throw new Error('Unable to leave this Asset.');
     }
-    const previousMembers = this.currentOwnerMembers();
-    await this.waitForMemberActionRender();
-    const savedAsset = await this.assetsService.leaveOwnedAsset(actorUserId, owner.ownerId);
-    if (!savedAsset || savedAsset.status !== 'UR') {
-      throw new Error('Unable to leave this Asset.');
-    }
-    this.memberAssetOwnerUserId.set('');
-    this.canManageMembers.set(false);
-    const persistedMembers = await this.activityMembersService.queryMembersByOwner(owner, {
-      eventId: this.memberEventId,
-      subEventId: this.memberSubEventId,
-      assetRequestId: this.memberAssetRequestId
+    if (!this.isCurrentMembership(owner, actor)) return;
+    this.memberAssetOwnerUserId.set(takeOver ? actor : '');
+    if (takeOver) this.canTakeOverAssetResponsibility.set(false);
+    else this.canManageMembers.set(false);
+    const members = await this.activityMembersService.queryMembersByOwner(owner, {
+      eventId: this.memberEventId, subEventId: this.memberSubEventId, assetRequestId: this.memberAssetRequestId
     });
-    this.applyCommittedMembers(persistedMembers, previousMembers);
+    if (this.isCurrentMembership(owner, actor)) this.applyCommittedMembers(members, this.currentOwnerMembers());
   }
 
-  private async confirmTakeOverAsset(): Promise<void> {
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    const actorUserId = this.activeUserId();
-    if (!owner || owner.ownerType !== 'asset' || !actorUserId || !this.canTakeOverAssetResponsibility()) {
-      return;
-    }
-    const previousMembers = this.currentOwnerMembers();
-    await this.waitForMemberActionRender();
-    const savedAsset = await this.assetsService.takeOverOwnedAsset(actorUserId, owner.ownerId);
-    if (!savedAsset || `${savedAsset.ownerUserId ?? ''}`.trim() !== actorUserId || `${savedAsset.ownerReleasedAtIso ?? ''}`.trim()) {
-      throw new Error('Unable to take over this Asset.');
-    }
-
-    this.memberAssetOwnerUserId.set(actorUserId);
-    this.canTakeOverAssetResponsibility.set(false);
-    const persistedMembers = await this.activityMembersService.queryMembersByOwner(owner, {
-      eventId: this.memberEventId,
-      subEventId: this.memberSubEventId,
-      assetRequestId: this.memberAssetRequestId
-    });
-    this.applyCommittedMembers(persistedMembers, previousMembers);
-  }
-
-  private memberRemovalTitle(entry: ActivityContracts.ActivityMemberDTO): string {
+  private memberRemovalDialog(entry: ActivityContracts.ActivityMemberDTO) {
     if (this.isSelfManagedAssetJoinRequestCancellation(entry)) {
-      return this.i18n.translate('confirmation.cancel.join.request');
+      return {
+        title: this.i18n.translate('confirmation.cancel.join.request'),
+        message: 'Your pending request to join this asset will be cancelled.',
+        confirmLabel: 'Cancel request', busyConfirmLabel: 'Cancelling...',
+        failureMessage: 'Unable to cancel the join request.'
+      };
     }
+    const scope = this.ownerScopeLabel();
     if (this.isSelfManagedLeave(entry)) {
-      return `Leave ${this.ownerScopeLabel()}?`;
+      return {
+        title: `Leave ${scope}?`, message: `You will leave this ${scope}.`,
+        confirmLabel: this.i18n.translate('leave.resource'), busyConfirmLabel: 'Leaving...',
+        failureMessage: `Unable to leave this ${scope}.`
+      };
     }
-    if (this.isInvitation(entry) && this.isCurrentUser(entry)) {
-      return this.i18n.translate('confirmation.reject.invitation');
+    const invitation = this.isInvitation(entry) && this.isCurrentUser(entry);
+    if (invitation || this.isJoinRequest(entry)) {
+      return {
+        title: this.i18n.translate(invitation ? 'confirmation.reject.invitation' : 'confirmation.reject.request'),
+        message: invitation ? `Reject your invitation to this ${scope}?` : `Reject ${entry.name}'s request to join this ${scope}?`,
+        confirmLabel: this.i18n.translate('reject'), busyConfirmLabel: this.i18n.translate('request.reject.busy'),
+        failureMessage: invitation ? 'Unable to reject invitation.' : 'Unable to reject request.'
+      };
     }
-    if (this.isJoinRequest(entry)) {
-      return this.i18n.translate('confirmation.reject.request');
+    const accepted = entry.status === 'accepted';
+    if (accepted && entry.role === 'Admin') {
+      return {
+        title: this.i18n.translate('confirmation.remove.admin'),
+        message: `Remove ${entry.name} as an admin and from this ${scope}?`,
+        confirmLabel: 'Remove admin', busyConfirmLabel: 'Removing admin...',
+        failureMessage: 'Unable to remove admin.'
+      };
     }
-    if (entry.status === 'accepted' && entry.role === 'Admin') {
-      return this.i18n.translate('confirmation.remove.admin');
-    }
-    if (entry.status === 'accepted' || entry.requestKind === 'payment') {
-      return this.i18n.translate('confirmation.remove.member');
-    }
-    return this.i18n.translate('confirmation.delete.invitation');
-  }
-
-  private memberRemovalMessage(entry: ActivityContracts.ActivityMemberDTO): string {
-    if (this.isSelfManagedAssetJoinRequestCancellation(entry)) {
-      return 'Your pending request to join this asset will be cancelled.';
-    }
-    if (this.isSelfManagedLeave(entry)) {
-      return `You will leave this ${this.ownerScopeLabel()}.`;
-    }
-    if (this.isInvitation(entry) && this.isCurrentUser(entry)) {
-      return `Reject your invitation to this ${this.ownerScopeLabel()}?`;
-    }
-    if (this.isJoinRequest(entry)) {
-      return `Reject ${entry.name}'s request to join this ${this.ownerScopeLabel()}?`;
-    }
-    if (entry.status === 'accepted' && entry.role === 'Admin') {
-      return `Remove ${entry.name} as an admin and from this ${this.ownerScopeLabel()}?`;
-    }
-    if (entry.status === 'accepted' || entry.requestKind === 'payment') {
-      return `Remove ${entry.name} from this ${this.ownerScopeLabel()}?`;
-    }
-    return `Delete ${entry.name}'s invitation to this ${this.ownerScopeLabel()}?`;
-  }
-
-  private memberRemovalConfirmLabel(entry: ActivityContracts.ActivityMemberDTO): string {
-    if (this.isSelfManagedAssetJoinRequestCancellation(entry)) {
-      return 'Cancel request';
-    }
-    if (this.isSelfManagedLeave(entry)) {
-      return this.i18n.translate('leave.resource');
-    }
-    if (this.isInvitation(entry) && this.isCurrentUser(entry)) {
-      return this.i18n.translate('reject');
-    }
-    if (this.isJoinRequest(entry)) {
-      return this.i18n.translate('reject');
-    }
-    if (entry.status === 'accepted' && entry.role === 'Admin') {
-      return 'Remove admin';
-    }
-    return entry.status === 'accepted' ? this.i18n.translate('remove') : this.i18n.translate('delete');
-  }
-
-  private memberRemovalBusyLabel(entry: ActivityContracts.ActivityMemberDTO): string {
-    if (this.isSelfManagedAssetJoinRequestCancellation(entry)) {
-      return 'Cancelling...';
-    }
-    if (this.isSelfManagedLeave(entry)) {
-      return 'Leaving...';
-    }
-    if (this.isInvitation(entry) && this.isCurrentUser(entry)) {
-      return this.i18n.translate('request.reject.busy');
-    }
-    if (this.isJoinRequest(entry)) {
-      return this.i18n.translate('request.reject.busy');
-    }
-    if (entry.status === 'accepted' && entry.role === 'Admin') {
-      return 'Removing admin...';
-    }
-    return entry.status === 'accepted' ? this.i18n.translate('removing') : this.i18n.translate('delete.busy');
-  }
-
-  private memberRemovalFailureMessage(entry: ActivityContracts.ActivityMemberDTO): string {
-    if (this.isSelfManagedAssetJoinRequestCancellation(entry)) {
-      return 'Unable to cancel the join request.';
-    }
-    if (this.isSelfManagedLeave(entry)) {
-      return `Unable to leave this ${this.ownerScopeLabel()}.`;
-    }
-    if (this.isInvitation(entry) && this.isCurrentUser(entry)) {
-      return 'Unable to reject invitation.';
-    }
-    if (this.isJoinRequest(entry)) {
-      return 'Unable to reject request.';
-    }
-    if (entry.status === 'accepted' && entry.role === 'Admin') {
-      return 'Unable to remove admin.';
-    }
-    if (entry.status === 'accepted' || entry.requestKind === 'payment') {
-      return 'Unable to remove member.';
-    }
-    return 'Unable to delete invitation.';
+    const removeMember = accepted || entry.requestKind === 'payment';
+    return {
+      title: this.i18n.translate(removeMember ? 'confirmation.remove.member' : 'confirmation.delete.invitation'),
+      message: removeMember ? `Remove ${entry.name} from this ${scope}?` : `Delete ${entry.name}'s invitation to this ${scope}?`,
+      confirmLabel: this.i18n.translate(accepted ? 'remove' : 'delete'),
+      busyConfirmLabel: this.i18n.translate(accepted ? 'removing' : 'delete.busy'),
+      failureMessage: removeMember ? 'Unable to remove member.' : 'Unable to delete invitation.'
+    };
   }
 
   protected deleteLabel(entry: ActivityContracts.ActivityMemberDTO): string {
@@ -1587,17 +1420,15 @@ export class EventMembersPopupComponent implements OnDestroy {
   }
 
   private async applyInvites(
+    owner: ActivityMemberOwnerRef,
+    actor: string,
     selectedCandidates: readonly ActivityContracts.ActivityMemberDTO[]
   ): Promise<ActivityContracts.ActivityMembersInviteResultDTO> {
+    if (!this.isCurrentMembership(owner, actor)) return { members: [], invitedUserIds: [], rejections: [] };
     const previousMembers = this.currentOwnerMembers();
-    const existingUserIds = new Set(previousMembers.map(member => member.userId));
-    const additions = selectedCandidates.filter(candidate => !existingUserIds.has(candidate.userId));
-    if (additions.length === 0) {
-      return { members: previousMembers, invitedUserIds: [], rejections: [] };
-    }
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    if (!owner) {
-      return { members: previousMembers, invitedUserIds: [], rejections: [] };
+    const candidates = new Set(selectedCandidates.map(candidate => candidate.userId));
+    if (!candidates.size || previousMembers.some(member => candidates.delete(member.userId) && !candidates.size)) {
+      return { members: [...previousMembers], invitedUserIds: [], rejections: [] };
     }
     this.suppressedOwnerSyncId = this.ownerId;
     let result: ActivityContracts.ActivityMembersInviteResultDTO;
@@ -1613,12 +1444,12 @@ export class EventMembersPopupComponent implements OnDestroy {
         }
       );
     } catch (error) {
-      if (this.suppressedOwnerSyncId === this.ownerId) {
+      if (this.ownerRef === owner) {
         this.suppressedOwnerSyncId = null;
       }
       throw error;
     }
-    this.applyCommittedMembers(result.members, previousMembers);
+    if (this.isCurrentMembership(owner, actor)) this.applyCommittedMembers(result.members, this.currentOwnerMembers());
     return result;
   }
 
@@ -1650,10 +1481,7 @@ export class EventMembersPopupComponent implements OnDestroy {
       metricIdentity?: string;
       initialMembers?: readonly ActivityContracts.ActivityMemberDTO[];
       snapshotOnly?: boolean;
-      onMembersChanged?: (
-        members: readonly ActivityContracts.ActivityMemberDTO[],
-        statusChange?: AssetMemberStatusChangeDTO
-      ) => void;
+      onMembersChanged?: ActivityMembersChangedHandler;
       onTakeOverAsset?: () => void;
       onInvite?: () => void;
     }
@@ -1682,6 +1510,7 @@ export class EventMembersPopupComponent implements OnDestroy {
         ? providedInitialMembers
         : null;
     this.isOpen = true;
+    this.suppressedOwnerSyncId = null;
     this.unregisterExplanationContext?.();
     this.unregisterExplanationContext = !snapshotOnly && ownerType === 'event' && !this.followedOrganizers() && lookup?.type !== 'chat'
       ? this.explanationGuide.registerContext('event.members')
@@ -1719,9 +1548,9 @@ export class EventMembersPopupComponent implements OnDestroy {
     this.subtitle.set(options?.subtitle?.trim() || this.i18n.translate('event'));
     this.pendingOnly.set(false);
     this.membersSmartList?.closeMenu();
-    this.selectedMembersVisible = [];
+    this.selectedMemberCount = 0;
     this.membersListReady = false;
-    this.invalidateMembersCacheForOwner(normalizedOwnerId);
+    this.clearMembersCache();
     this.resetSummaryState();
     this.requestedCanManageMembers = options?.canManage === true;
     this.viewOnlyMode = snapshotOnly || options?.viewOnly === true;
@@ -1754,9 +1583,6 @@ export class EventMembersPopupComponent implements OnDestroy {
     this.membersChangeHandler = options?.onMembersChanged ?? null;
     this.takeOverAssetHandler = options?.onTakeOverAsset ?? null;
     this.membersSmartListQuery = {};
-    if (providedInitialMembers && !Number.isFinite(Number(options?.acceptedMembers)) && !Number.isFinite(Number(options?.pendingMembers)) && !Number.isFinite(Number(options?.capacityTotal))) {
-      this.applySummaryFromMembers(providedInitialMembers);
-    }
     const hasProvidedSummary =
       Number.isFinite(Number(options?.acceptedMembers))
       || Number.isFinite(Number(options?.pendingMembers))
@@ -1767,6 +1593,8 @@ export class EventMembersPopupComponent implements OnDestroy {
         ownerType === 'event' && !initialMembers ? 0 : Number(options?.pendingMembers) || 0,
         Number(options?.capacityTotal) || 0
       );
+    } else if (providedInitialMembers) {
+      this.applySummaryFromMembers(providedInitialMembers);
     }
     this.cdr.markForCheck();
 
@@ -1775,10 +1603,6 @@ export class EventMembersPopupComponent implements OnDestroy {
     }
     this.openMembersHydrationTimer = setTimeout(() => {
       this.openMembersHydrationTimer = null;
-      if (!this.isOpen || this.ownerId !== normalizedOwnerId) {
-        return;
-      }
-
       this.syncMembersSmartListQuery();
       if (!snapshotOnly && !this.followedOrganizers() && !this.mingleLive() && this.lookupRef?.type !== 'chat' && options?.ownerType !== 'asset' && options?.ownerType !== 'group' && options?.ownerType !== 'community' && options?.ownerType !== 'case') {
         void this.resolveOwnerPresentation(normalizedOwnerId, options);
@@ -1796,14 +1620,9 @@ export class EventMembersPopupComponent implements OnDestroy {
     };
   }
 
-  private invalidateMembersCacheForOwner(ownerId: string): void {
-    const normalizedOwnerId = ownerId.trim();
-    if (!normalizedOwnerId) {
-      return;
-    }
-    this.membersCacheByOwnerId.delete(this.membersCacheKey(normalizedOwnerId));
-    this.membersCacheByOwnerId.delete(this.membersCacheKey(normalizedOwnerId, true));
-    this.pendingInitialMembersDelayOwnerIds.delete(normalizedOwnerId);
+  private clearMembersCache(): void {
+    this.membersCacheByOwnerId.clear();
+    this.pendingInitialMembersDelayOwnerIds.clear();
   }
 
   private membersCacheKey(ownerId: string, pendingOnly = false): string {
@@ -1824,8 +1643,9 @@ export class EventMembersPopupComponent implements OnDestroy {
       return;
     }
 
+    const owner = this.ownerRef;
     const record = await this.eventsService.queryKnownRecordById(activeUserId, ownerId);
-    if (!record || !this.isOpen || this.ownerId !== ownerId) {
+    if (!record || !owner || !this.isCurrentMembership(owner, activeUserId)) {
       return;
     }
     this.applyOwnerRecord(record, options);
@@ -1841,7 +1661,8 @@ export class EventMembersPopupComponent implements OnDestroy {
     this.ownerRecord.set(record);
     this.subtitle.set(record.title.trim() || options?.subtitle?.trim() || this.i18n.translate('event'));
     this.syncCanManageMembers();
-    if (this.acceptedCount() <= 0 && this.pendingCount() <= 0 && this.capacityTotal <= 0) {
+    const { acceptedCount, pendingCount, capacityTotal } = this.pendingSummaryState;
+    if (!acceptedCount && !pendingCount && !capacityTotal) {
       this.applySummary(record.acceptedMembers, 0, record.capacityTotal);
     }
     this.cdr.markForCheck();
@@ -1852,15 +1673,17 @@ export class EventMembersPopupComponent implements OnDestroy {
   ): Promise<PageResult<ActivityContracts.ActivityMemberDTO>> {
     const ownerId = query.filters?.ownerId?.trim() ?? '';
     const pendingOnly = query.filters?.pendingOnly === true;
-    if (!ownerId || (this.mingleLive() && this.mingleStore.state()?.waitingForTable)) {
+    if (!ownerId || this.ownerId !== ownerId || (this.mingleLive() && this.mingleStore.state()?.waitingForTable)) {
       return { items: [], total: 0 };
     }
 
+    const owner = this.ownerRef;
+    const actor = this.activeUserId();
     const cacheKey = this.membersCacheKey(ownerId, pendingOnly);
     let members = this.membersCacheByOwnerId.get(cacheKey);
     if (this.followedOrganizers() && !members) {
       members = await this.followingStore.members();
-      if (!this.isOpen || this.ownerId !== ownerId) return { items: [], total: 0 };
+      if (!this.isOpen || !this.followedOrganizers() || this.ownerId !== ownerId || actor !== this.activeUserId()) return { items: [], total: 0 };
       this.membersCacheByOwnerId.set(cacheKey, members);
       this.applySummaryFromMembers(members);
     }
@@ -1869,38 +1692,25 @@ export class EventMembersPopupComponent implements OnDestroy {
     }
     if (!pendingOnly && members && this.pendingInitialMembersDelayOwnerIds.delete(ownerId)) {
       await this.activityMembersService.waitForMembersRouteDelay();
-      if (!this.isOpen || this.ownerId !== ownerId) {
-        return {
-          items: [],
-          total: 0
-        };
-      }
-      members = this.membersCacheByOwnerId.get(cacheKey) ?? members;
+      if (!owner || !this.isCurrentMembership(owner, actor)) return { items: [], total: 0 };
+      members = this.membersCacheByOwnerId.get(cacheKey);
     }
     if (!members) {
-      const owner = this.ownerRef && this.ownerRef.ownerId === ownerId
-        ? this.ownerRef
-        : null;
-      const loadedMembers = owner
-        ? await this.activityMembersService.queryMembersByOwner(owner, {
-            pendingOnly,
-            eventId: this.memberEventId,
-            subEventId: this.memberSubEventId,
-            assetRequestId: this.memberAssetRequestId
-          })
-        : await this.activityMembersService.queryMembersByOwnerId(ownerId, {
-            pendingOnly,
-            eventId: this.memberEventId,
-            subEventId: this.memberSubEventId,
-            assetRequestId: this.memberAssetRequestId
-          });
+      if (!owner) return { items: [], total: 0 };
+      const loadedMembers = await this.activityMembersService.queryMembersByOwner(owner, {
+        pendingOnly,
+        eventId: this.memberEventId,
+        subEventId: this.memberSubEventId,
+        assetRequestId: this.memberAssetRequestId
+      });
+      if (!this.isCurrentMembership(owner, actor)) return { items: [], total: 0 };
       members = [...loadedMembers];
       void this.usersService.warmCachedUsers(members.map(member => member.userId));
       this.membersCacheByOwnerId.set(cacheKey, members);
-      if (!pendingOnly && this.isOpen && this.membersCacheKey(this.ownerId, pendingOnly) === cacheKey) {
+      if (!pendingOnly) {
         this.syncCanManageMembers(members);
-        this.applySummaryFromMembers(members);
-        this.membersChangeHandler?.(members);
+        const summary = this.applySummaryFromMembers(members);
+        this.membersChangeHandler?.(members, undefined, summary.totals, summary.activeMember?.userId);
       }
     }
 
@@ -1912,83 +1722,70 @@ export class EventMembersPopupComponent implements OnDestroy {
     };
   }
 
-  private async commitMembers(
-    members: readonly ActivityContracts.ActivityMemberDTO[],
-    previousMembers: readonly ActivityContracts.ActivityMemberDTO[] = this.currentOwnerMembers()
-  ): Promise<void> {
-    if (!this.ownerId) {
-      return;
-    }
-    if (this.lookupRef?.type === 'chat') {
-      return;
-    }
-    const normalizedMembers = [...members];
-    const owner = this.ownerRef && this.ownerRef.ownerId === this.ownerId ? this.ownerRef : null;
-    const capacityTotal = Math.max(
-      normalizedMembers.filter(member => this.countsAsParticipant(member)).length,
-      this.capacityTotal
-    );
-    if (!this.isLocalMembersSource) {
-      this.suppressedOwnerSyncId = this.ownerId;
-      if (owner) {
-        try {
-          await this.activityMembersService.replaceMembersByOwner(owner, normalizedMembers, capacityTotal, {
-            eventId: this.memberEventId,
-            subEventId: this.memberSubEventId,
-            assetRequestId: this.memberAssetRequestId
-          });
-        } catch (error) {
-          if (this.suppressedOwnerSyncId === this.ownerId) {
-            this.suppressedOwnerSyncId = null;
-          }
-          throw error;
-        }
-      } else {
-        try {
-          await this.activityMembersService.replaceMembersByOwnerId(this.ownerId, normalizedMembers, capacityTotal, {
-            eventId: this.memberEventId,
-            subEventId: this.memberSubEventId,
-            assetRequestId: this.memberAssetRequestId
-          });
-        } catch (error) {
-          if (this.suppressedOwnerSyncId === this.ownerId) {
-            this.suppressedOwnerSyncId = null;
-          }
-          throw error;
-        }
-      }
-    }
-    this.applyCommittedMembers(normalizedMembers, previousMembers);
-  }
-
   private applyCommittedMembers(
-    normalizedMembers: readonly ActivityContracts.ActivityMemberDTO[],
+    update: readonly ActivityContracts.ActivityMemberDTO[] | MemberPollPatch,
     previousMembers: readonly ActivityContracts.ActivityMemberDTO[],
     statusChange?: AssetMemberStatusChangeDTO
   ): void {
     if (!this.ownerId) {
       return;
     }
-    const nextMembers = [...normalizedMembers];
+    const patch = 'changes' in update ? update : undefined;
+    const nextMembers = 'changes' in update
+      ? this.patchPolledMembers(previousMembers, update)
+      : update.slice();
     this.membersCacheByOwnerId.set(this.membersCacheKey(this.ownerId), nextMembers);
     this.membersCacheByOwnerId.delete(this.membersCacheKey(this.ownerId, true));
     this.syncCanManageMembers(nextMembers);
-    this.applySummaryFromMembers(nextMembers);
-    this.emitResourceMemberDelta(previousMembers, nextMembers, statusChange);
+    const summary = this.applySummaryFromMembers(nextMembers);
+    this.emitResourceMemberDelta(previousMembers, summary, statusChange);
     this.membersSmartList?.closeMenu();
-    this.syncVisibleMembers(previousMembers, nextMembers);
-    if (this.membersChangeHandler) {
-      this.membersChangeHandler(nextMembers, statusChange);
-    }
+    this.syncVisibleMembers(previousMembers, nextMembers, patch);
+    this.membersChangeHandler?.(nextMembers, statusChange, summary.totals, summary.activeMember?.userId);
     if (statusChange) {
-      this.emitScopedAssetMemberStatusSync(statusChange, nextMembers);
+      this.emitScopedAssetMemberStatusSync(statusChange, summary);
     }
     this.cdr.markForCheck();
   }
 
+  private patchPolledMembers(
+    previousMembers: readonly ActivityContracts.ActivityMemberDTO[],
+    { changes, poll }: MemberPollPatch
+  ): ActivityContracts.ActivityMemberDTO[] {
+    const nextMembers = previousMembers.slice();
+    const knownItems = poll.knownItems.slice();
+    const summary = this.memberSummaries.get(previousMembers);
+    let updated = summary && { ...summary, totals: { ...summary.totals } };
+    changes.forEach(({ member, index }) => {
+      const previous = nextMembers[index];
+      nextMembers[index] = member;
+      knownItems[index] = this.memberRevision(member);
+      if (!updated) return;
+      if (updated.viewerId === previous.userId || updated.viewerId === member.userId) {
+        // Re-evaluate the viewer's roles when one of their entries changes.
+        updated = undefined;
+        return;
+      }
+      if (updated.successorAdmin === previous && member.status === 'accepted' && member.role === 'Admin'
+          && previous.actionAtIso === member.actionAtIso) {
+        updated.successorAdmin = member;
+      } else if (updated.successorAdmin === previous || (member.status === 'accepted' && member.role === 'Admin'
+          && (previous.status !== member.status || previous.role !== member.role || previous.actionAtIso !== member.actionAtIso))) {
+        // A change in succession order needs the original roster order to break ties.
+        updated = undefined;
+        return;
+      }
+      this.countMember(updated, previous, -1);
+      this.countMember(updated, member, 1);
+    });
+    this.memberPollIndexes.set(nextMembers, { positions: poll.positions, knownItems });
+    if (updated) this.memberSummaries.set(nextMembers, updated);
+    return nextMembers;
+  }
+
   private emitResourceMemberDelta(
     previousMembers: readonly ActivityContracts.ActivityMemberDTO[],
-    nextMembers: readonly ActivityContracts.ActivityMemberDTO[],
+    next: MemberSummary,
     statusChange?: AssetMemberStatusChangeDTO
   ): void {
     if (
@@ -1999,10 +1796,9 @@ export class EventMembersPopupComponent implements OnDestroy {
     ) {
       return;
     }
-    const acceptedMemberDelta = nextMembers.filter(member => this.countsAsParticipant(member)).length
-      - previousMembers.filter(member => this.countsAsParticipant(member)).length;
-    const pendingMemberDelta = nextMembers.filter(member => member.status === 'pending').length
-      - previousMembers.filter(member => member.status === 'pending').length;
+    const previous = this.memberSummary(previousMembers);
+    const acceptedMemberDelta = next.participantCount - previous.participantCount;
+    const pendingMemberDelta = next.totals.pendingMembers - previous.totals.pendingMembers;
     const resourceAssignmentRemoved = statusChange?.resourceAssignmentRemoved === true;
     if (acceptedMemberDelta === 0 && pendingMemberDelta === 0 && !resourceAssignmentRemoved) {
       return;
@@ -2022,7 +1818,7 @@ export class EventMembersPopupComponent implements OnDestroy {
 
   private emitScopedAssetMemberStatusSync(
     change: AssetMemberStatusChangeDTO,
-    members: readonly ActivityContracts.ActivityMemberDTO[]
+    { participantCount: acceptedMembers, totals: { pendingMembers } }: MemberSummary
   ): void {
     if (
       this.ownerRef?.ownerType !== 'asset'
@@ -2034,8 +1830,6 @@ export class EventMembersPopupComponent implements OnDestroy {
     ) {
       return;
     }
-    const acceptedMembers = members.filter(member => this.countsAsParticipant(member)).length;
-    const pendingMembers = members.filter(member => member.status === 'pending').length;
     this.suppressedOwnerSyncId = change.assetId;
     this.activityStore.emitActivityMembersSync({
       id: change.assetId,
@@ -2053,7 +1847,8 @@ export class EventMembersPopupComponent implements OnDestroy {
 
   private syncVisibleMembers(
     previousMembers: readonly ActivityContracts.ActivityMemberDTO[],
-    nextMembers: readonly ActivityContracts.ActivityMemberDTO[]
+    nextMembers: readonly ActivityContracts.ActivityMemberDTO[],
+    patch?: MemberPollPatch
   ): void {
     if (!this.membersListReady || !this.membersSmartList) {
       return;
@@ -2063,12 +1858,20 @@ export class EventMembersPopupComponent implements OnDestroy {
       this.membersSmartList.reload();
       return;
     }
-    const previousFilteredMembers = previousMembers.filter(member => !this.pendingOnly() || member.status === 'pending');
-    const nextFilteredMembers = nextMembers.filter(member => !this.pendingOnly() || member.status === 'pending');
-    const visibleCount = Math.max(this.selectedMembersVisible.length, this.membersSmartList.itemsSnapshot().length);
-    const allMembersWereVisible = visibleCount >= previousFilteredMembers.length;
+    const pendingOnly = this.pendingOnly();
+    if (patch && !pendingOnly) {
+      const list = this.membersSmartList;
+      const loaded = list.visibleItemCount();
+      if (patch.changes.every(({ member, index }) =>
+        index >= loaded || list.patchVisibleItemByKey(member.id, () => member)
+      )) return;
+    }
+    const previousCount = pendingOnly ? this.memberSummary(previousMembers).totals.pendingMembers : previousMembers.length;
+    const nextFilteredMembers = pendingOnly ? nextMembers.filter(member => member.status === 'pending') : nextMembers;
+    const visibleCount = Math.max(this.selectedMemberCount, this.membersSmartList.visibleItemCount());
+    const allMembersWereVisible = visibleCount >= previousCount;
     let nextVisibleCount = Math.min(nextFilteredMembers.length, visibleCount);
-    if (nextFilteredMembers.length > previousFilteredMembers.length && allMembersWereVisible) {
+    if (nextFilteredMembers.length > previousCount && allMembersWereVisible) {
       nextVisibleCount = nextFilteredMembers.length;
     }
     this.membersSmartList.replaceVisibleItems(nextFilteredMembers.slice(0, nextVisibleCount), {
@@ -2076,8 +1879,10 @@ export class EventMembersPopupComponent implements OnDestroy {
     });
   }
 
-  private currentOwnerMembers(): ActivityContracts.ActivityMemberDTO[] {
-    return [...(this.membersCacheByOwnerId.get(this.membersCacheKey(this.ownerId)) ?? [])];
+  private static readonly EMPTY_MEMBERS: readonly ActivityContracts.ActivityMemberDTO[] = [];
+
+  private currentOwnerMembers(): readonly ActivityContracts.ActivityMemberDTO[] {
+    return this.membersCacheByOwnerId.get(this.membersCacheKey(this.ownerId)) ?? EventMembersPopupComponent.EMPTY_MEMBERS;
   }
 
   private shouldPollMembersList(): boolean {
@@ -2090,16 +1895,30 @@ export class EventMembersPopupComponent implements OnDestroy {
       && this.ownerRef.ownerId === this.ownerId;
   }
 
+  private readonly memberPollIndexes = new WeakMap<readonly ActivityContracts.ActivityMemberDTO[], MemberPollIndex>();
+
+  private memberRevision(member: ActivityContracts.ActivityMemberDTO) {
+    return { id: member.id, revision: `${member.revision ?? member.actionAtIso ?? member.id}` };
+  }
+
   private membersListPollState(): ActivityMembersListPollState {
+    const members = this.currentOwnerMembers();
+    let poll = this.memberPollIndexes.get(members);
+    if (!poll) {
+      const positions = new Map<string, number>();
+      const knownItems = members.map((member, index) => {
+        positions.set(member.id, index);
+        return this.memberRevision(member);
+      });
+      poll = { positions, knownItems };
+      this.memberPollIndexes.set(members, poll);
+    }
     return {
       owner: this.ownerRef ? { ...this.ownerRef } : null,
       ownerId: this.ownerId,
       eventId: this.memberEventId,
       subEventId: this.memberSubEventId,
-      knownItems: this.currentOwnerMembers().map(member => ({
-        id: member.id,
-        revision: `${member.revision ?? member.actionAtIso ?? member.id}`
-      }))
+      knownItems: poll.knownItems
     };
   }
 
@@ -2123,25 +1942,41 @@ export class EventMembersPopupComponent implements OnDestroy {
     if (signal?.aborted
         || !this.isOpen
         || this.ownerId !== state.ownerId
-        || this.ownerRef?.ownerId !== state.ownerId) {
+        || this.ownerRef?.ownerId !== state.ownerId
+        || this.ownerRef.ownerType !== owner.ownerType
+        || this.memberEventId !== state.eventId
+        || this.memberSubEventId !== state.subEventId) {
       return;
     }
     if (result.upserts.length === 0 && result.removedIds.length === 0) {
       return;
     }
     const previousMembers = this.currentOwnerMembers();
-    const removedIds = new Set(result.removedIds);
-    const upsertsById = new Map(result.upserts.map(member => [member.id, member] as const));
-    const nextMembers = previousMembers
-      .filter(member => !removedIds.has(member.id))
-      .map(member => upsertsById.get(member.id) ?? member);
-    const existingIds = new Set(nextMembers.map(member => member.id));
-    for (const upsert of result.upserts) {
-      if (!existingIds.has(upsert.id)) {
-        nextMembers.push(upsert);
-        existingIds.add(upsert.id);
+    const poll = this.memberPollIndexes.get(previousMembers);
+    if (!poll || poll.knownItems !== state.knownItems) return;
+    if (!result.removedIds.length && poll.positions.size === previousMembers.length) {
+      const changes: MemberPollPatch['changes'] = [];
+      result.upserts.forEach(member => {
+        const index = poll.positions.get(member.id);
+        if (index !== undefined) changes.push({ member, index });
+      });
+      if (changes.length === result.upserts.length) {
+        this.applyCommittedMembers({ changes, poll }, previousMembers);
+        return;
       }
     }
+
+    // Structural updates retain the current order and append newly seen IDs.
+    const removedIds = new Set(result.removedIds);
+    const replacements = new Map(result.upserts.map(member => [member.id, member] as const));
+    const nextMembers: ActivityContracts.ActivityMemberDTO[] = [];
+    previousMembers.forEach(member => {
+      if (!removedIds.has(member.id)) nextMembers.push(replacements.get(member.id) ?? member);
+    });
+    result.upserts.forEach(member => {
+      if (poll.positions.has(member.id) && !removedIds.has(member.id)) return;
+      if (replacements.delete(member.id)) nextMembers.push(member);
+    });
     this.applyCommittedMembers(nextMembers, previousMembers);
   }
 
@@ -2198,12 +2033,6 @@ export class EventMembersPopupComponent implements OnDestroy {
         && this.isProtectedManagerMember(entry)) {
       return false;
     }
-    if (this.ownerRef != null
-        && this.ownerRef.ownerType !== 'event'
-        && entry.status === 'accepted'
-        && this.isCurrentUser(entry)) {
-      return true;
-    }
     if (this.ownerRef?.ownerType === 'event' && entry.userId === this.eventOwnerUserId()) {
       return false;
     }
@@ -2215,13 +2044,7 @@ export class EventMembersPopupComponent implements OnDestroy {
         || (this.ownerRef?.ownerType !== 'event'
           && (this.isCurrentUser(entry) || this.canManageMembers()));
     }
-    if (entry.status === 'pending' && this.isJoinRequest(entry)) {
-      return this.canManageMembers();
-    }
-    if (this.canManageMembers()) {
-      return true;
-    }
-    return false;
+    return this.canManageMembers();
   }
 
   protected canDisqualifyMember(entry: ActivityContracts.ActivityMemberDTO): boolean {
@@ -2245,13 +2068,14 @@ export class EventMembersPopupComponent implements OnDestroy {
       && !this.communityUnderReview() && entry.status === 'accepted';
   }
 
-  private requestVotingRight(entry: ActivityContracts.ActivityMemberDTO, grant: boolean): void {
+  private requestVotingRight(entry: ActivityContracts.ActivityMemberDTO, grant: boolean, event: AppMenuItemSelectEvent): void {
     if (!this.canManageVoting(entry)) return;
-    this.membersSmartList?.closeMenu();
     const key = grant ? 'groups.voting.grant' : 'groups.voting.revoke';
-    this.dialogStore.open({ title: `${key}.title`, message: this.i18n.translateParams(`${key}.message`, { name: entry.name }),
-      cancelLabel: 'cancel', confirmLabel: key, confirmPalette: this.memberActionPalette(entry, grant ? 'grantVote' : 'revokeVote'),
-      failureMessage: 'groups.voting.failed', onConfirm: () => this.confirmMemberAction(entry, grant ? 'grant-vote' : 'revoke-vote') });
+    this.openMemberDialog(event, {
+      title: `${key}.title`, message: this.i18n.translateParams(`${key}.message`, { name: entry.name }),
+      confirmLabel: key, failureMessage: 'groups.voting.failed',
+      onConfirm: (owner, actor) => this.confirmMemberAction(owner, actor, entry, grant ? 'grant-vote' : 'revoke-vote')
+    });
   }
 
   protected canPromoteAdmin(entry: ActivityContracts.ActivityMemberDTO): boolean {
@@ -2273,23 +2097,16 @@ export class EventMembersPopupComponent implements OnDestroy {
   }
 
   protected canToggleOrganizerParticipation(entry: ActivityContracts.ActivityMemberDTO): boolean {
-    if (this.ownerRef?.ownerType === 'case') return false;
-    if (this.ownerRef?.ownerType === 'group' || this.ownerRef?.ownerType === 'subEvent') {
+    if (!this.ownerRef || this.ownerRef.ownerType === 'case' || this.lookupRef?.type === 'chat'
+      || this.viewOnlyMode || !this.isCurrentUser(entry)
+      || (entry.status !== 'accepted' && entry.status !== 'pending')
+      || (!this.canManageMembers() && !this.scopedBorrowAsset)) return false;
+    if (this.ownerRef.ownerType === 'group' || this.ownerRef.ownerType === 'subEvent') {
       const event = this.eventsService.peekKnownRecordById(this.activeUserId(), this.memberEventId);
       const stage = event?.subEvents?.find(item => item.id === this.memberSubEventId);
-      if (!stage || tournamentParticipationLocked(stage)) {
-        return false;
-      }
+      return !!stage && !tournamentParticipationLocked(stage);
     }
-    const ownsScopedBorrowRequest = this.scopedBorrowAsset
-      && this.isCurrentUser(entry)
-      && (entry.status === 'accepted' || entry.status === 'pending');
-    return this.lookupRef?.type !== 'chat'
-      && !this.viewOnlyMode
-      && this.ownerRef != null
-      && this.isCurrentUser(entry)
-      && (this.canManageMembers() || ownsScopedBorrowRequest)
-      && (entry.status === 'accepted' || entry.status === 'pending');
+    return true;
   }
 
   protected canRevokeAssetManager(entry: ActivityContracts.ActivityMemberDTO): boolean {
@@ -2361,7 +2178,7 @@ export class EventMembersPopupComponent implements OnDestroy {
       return entry.role === 'Admin' && entry.userId !== this.eventOwnerUserId();
     }
     return this.isProtectedManagerMember(entry)
-      && this.successorManagerFor(entry) !== null;
+      && this.memberSummary(this.currentOwnerMembers()).otherManagers > 0;
   }
 
   protected canLeaveEvent(entry: ActivityContracts.ActivityMemberDTO): boolean {
@@ -2374,7 +2191,7 @@ export class EventMembersPopupComponent implements OnDestroy {
     const leavingAsAdmin = entry.role === 'Admin'
       || entry.userId === this.eventOwnerUserId();
     return !leavingAsAdmin
-      || this.successorAdminFor(entry) !== null;
+      || this.memberSummary(this.currentOwnerMembers()).successorAdmin !== null;
   }
 
   protected canReportMember(entry: ActivityContracts.ActivityMemberDTO): boolean {
@@ -2385,10 +2202,7 @@ export class EventMembersPopupComponent implements OnDestroy {
     if (!activeUserId || entry.userId === activeUserId || entry.status !== 'accepted') {
       return false;
     }
-    return this.currentOwnerMembers().some(member =>
-      member.userId === activeUserId
-      && member.status === 'accepted'
-    );
+    return !!this.memberSummary(this.currentOwnerMembers()).activeMember;
   }
 
   private syncCanManageMembers(members: readonly ActivityContracts.ActivityMemberDTO[] = this.currentOwnerMembers()): void {
@@ -2398,7 +2212,7 @@ export class EventMembersPopupComponent implements OnDestroy {
       return;
     }
     const activeUserId = this.activeUserId();
-    const activeMember = members.find(member => member.userId === activeUserId && member.status === 'accepted');
+    const { activeMember, viewerEntries } = this.memberSummary(members);
     const activeMemberCanManage = this.ownerRef?.ownerType === 'event'
       ? activeMember?.role === 'Admin'
       : activeMember?.role === 'Admin' || activeMember?.role === 'Manager';
@@ -2410,25 +2224,65 @@ export class EventMembersPopupComponent implements OnDestroy {
     this.canManageMembers.set(this.ownerRef?.ownerType === 'community' ? activeMemberCanManage && !this.communityUnderReview() : this.ownerRef?.ownerType === 'event'
       ? ownerRecordCanManage || activeMemberCanManage
       : this.scopedBorrowAsset
-        ? canManageScopedAssetMembers(activeUserId, members)
+        ? canManageScopedAssetMembers(activeUserId, viewerEntries)
         : this.requestedCanManageMembers || ownerRecordCanManage || activeMemberCanManage);
     this.canShowInviteButton.set(this.canManageMembers()
       || (this.ownerRef?.ownerType !== 'community' && this.ownerRef?.ownerType !== 'case') && (this.ownerRef?.ownerType !== 'asset' && !!activeMember));
   }
 
-  private applySummaryFromMembers(members: readonly ActivityContracts.ActivityMemberDTO[]): void {
-    const visibleMembers = [...members];
-    const acceptedCount = visibleMembers.filter(member => this.countsAsParticipant(member)).length;
-    const pendingCount = visibleMembers.filter(member => member.status === 'pending').length;
+  // Published rosters are replaced on writes. A viewer change also invalidates permissions.
+  private readonly memberSummaries = new WeakMap<readonly ActivityContracts.ActivityMemberDTO[], MemberSummary>();
+
+  private countMember(summary: MemberSummary, member: ActivityContracts.ActivityMemberDTO, delta: 1 | -1): void {
+    if (member.status === 'pending') summary.totals.pendingMembers += delta;
+    if (member.status === 'accepted') {
+      summary.totals.acceptedMembers += delta;
+      if (member.organizerOnly !== true) summary.participantCount += delta;
+      if (member.userId !== summary.viewerId && (member.role === 'Admin' || member.role === 'Manager')) {
+        summary.otherManagers += delta;
+      }
+    }
+  }
+
+  private memberSummary(members: readonly ActivityContracts.ActivityMemberDTO[]): MemberSummary {
+    const viewerId = this.activeUserId();
+    const cached = this.memberSummaries.get(members);
+    if (cached?.viewerId === viewerId) return cached;
+    const result: MemberSummary = {
+      viewerId, viewerEntries: [], isAdmin: false, participantCount: 0, otherManagers: 0, successorAdmin: null,
+      totals: { acceptedMembers: 0, pendingMembers: 0 }
+    };
+    let earliest = Number.POSITIVE_INFINITY;
+    members.forEach(member => {
+      this.countMember(result, member, 1);
+      if (member.userId !== viewerId) {
+        if (member.status === 'accepted' && member.role === 'Admin') {
+          const time = UiDateUtils.toSortableDate(member.actionAtIso);
+          if (!result.successorAdmin || time < earliest) {
+            earliest = time;
+            result.successorAdmin = member;
+          }
+        }
+        return;
+      }
+      result.viewerEntries.push(member);
+      if (member.status === 'accepted') {
+        result.activeMember ??= member;
+        if (member.role === 'Admin') result.isAdmin = true;
+      }
+    });
+    this.memberSummaries.set(members, result);
+    return result;
+  }
+
+  private applySummaryFromMembers(members: readonly ActivityContracts.ActivityMemberDTO[]): MemberSummary {
+    const summary = this.memberSummary(members);
     this.applySummary(
-      acceptedCount,
-      pendingCount,
-      Math.max(
-        acceptedCount,
-        this.capacityTotal,
-        this.ownerRecord()?.capacityTotal ?? 0
-      )
+      summary.participantCount,
+      summary.totals.pendingMembers,
+      Math.max(summary.participantCount, this.capacityTotal, this.ownerRecord()?.capacityTotal ?? 0)
     );
+    return summary;
   }
 
   private applySummary(acceptedCount: number, pendingCount: number, capacityTotal: number): void {
@@ -2446,34 +2300,23 @@ export class EventMembersPopupComponent implements OnDestroy {
     if (this.isLocalMembersSource) {
       return;
     }
-    if (this.lookupRef?.type === 'chat') {
-      return;
-    }
     if (sync.id === this.suppressedOwnerSyncId) {
       this.suppressedOwnerSyncId = null;
       return;
     }
-    if (sync.id !== this.ownerId) {
-      return;
-    }
-    const owner = this.ownerRef && this.ownerRef.ownerId === sync.id ? this.ownerRef : null;
-    if (!owner) {
-      this.invalidateMembersCacheForOwner(sync.id);
-      this.applySummary(sync.acceptedMembers, 0, sync.capacityTotal);
-      this.cdr.markForCheck();
-      return;
-    }
-    const scopeKey = this.membersCacheKey(this.ownerId);
-    const previousMembers = this.currentOwnerMembers();
+    const owner = this.ownerRef;
+    if (owner?.ownerId !== sync.id) return;
+    const actor = this.activeUserId();
     void this.activityMembersService.queryMembersByOwner(owner, {
       eventId: this.memberEventId,
       subEventId: this.memberSubEventId,
       assetRequestId: this.memberAssetRequestId
     })
       .then(members => {
-        if (!this.isOpen || this.membersCacheKey(this.ownerId) !== scopeKey || this.ownerId !== sync.id || !this.ownerRef || this.ownerRef.ownerId !== sync.id) {
+        if (!this.isCurrentMembership(owner, actor)) {
           return;
         }
+        const previousMembers = this.currentOwnerMembers();
         const normalizedMembers = [...members];
         this.membersCacheByOwnerId.set(this.membersCacheKey(sync.id), normalizedMembers);
         this.membersCacheByOwnerId.delete(this.membersCacheKey(sync.id, true));
@@ -2483,7 +2326,7 @@ export class EventMembersPopupComponent implements OnDestroy {
         this.cdr.markForCheck();
       })
       .catch(() => {
-        if (!this.isOpen || this.membersCacheKey(this.ownerId) !== scopeKey || this.ownerId !== sync.id) {
+        if (!this.isCurrentMembership(owner, actor)) {
           return;
         }
         if (!this.memberAssetRequestId) this.applySummary(sync.acceptedMembers, 0, sync.capacityTotal);
@@ -2510,53 +2353,8 @@ export class EventMembersPopupComponent implements OnDestroy {
           || entry.statusText.toLowerCase().includes('admin approval'))));
   }
 
-  private isWaitlistMember(entry: ActivityContracts.ActivityMemberDTO): boolean {
-    return entry.requestKind === 'waitlist' || entry.requestKind === 'waitlist-invite';
-  }
-
-  private async runMemberUpdateAfterUiYield(
-    nextMembers: readonly ActivityContracts.ActivityMemberDTO[],
-    previousMembers: readonly ActivityContracts.ActivityMemberDTO[]
-  ): Promise<void> {
-    await this.waitForMemberActionRender();
-    await this.commitMembers(nextMembers, previousMembers);
-  }
-
-  private async runMemberActionAfterUiYield(
-    owner: ActivityMemberOwnerRef,
-    targetUserId: string,
-    action: PersistedMemberAction,
-    previousMembers: readonly ActivityContracts.ActivityMemberDTO[],
-    targetMemberId?: string | null
-  ): Promise<void> {
-    await this.waitForMemberActionRender();
-    if (!this.ownerId) {
-      return;
-    }
-    this.suppressedOwnerSyncId = this.memberAssetRequestId ? null : this.ownerId;
-    let normalizedMembers: ActivityContracts.ActivityMemberDTO[];
-    try {
-      normalizedMembers = [...await this.activityMembersService.applyMemberAction(owner, targetUserId, action, null, {
-        eventId: this.memberEventId,
-        subEventId: this.memberSubEventId,
-        assetRequestId: this.memberAssetRequestId,
-        targetMemberId: `${targetMemberId ?? ''}`.trim() || undefined
-      })];
-    } catch (error) {
-      if (this.suppressedOwnerSyncId === this.ownerId) {
-        this.suppressedOwnerSyncId = null;
-      }
-      throw error;
-    }
-    this.applyCommittedMembers(normalizedMembers, previousMembers);
-  }
-
   private isCurrentUser(entry: ActivityContracts.ActivityMemberDTO): boolean {
     return entry.userId === this.activeUserId();
-  }
-
-  private countsAsParticipant(entry: ActivityContracts.ActivityMemberDTO): boolean {
-    return entry.status === 'accepted' && entry.organizerOnly !== true;
   }
 
   private isSelfManagedAssetJoinRequestCancellation(entry: ActivityContracts.ActivityMemberDTO): boolean {
@@ -2577,33 +2375,6 @@ export class EventMembersPopupComponent implements OnDestroy {
       );
   }
 
-  private successorAdminFor(
-    entry: ActivityContracts.ActivityMemberDTO
-  ): ActivityContracts.ActivityMemberDTO | null {
-    return this.currentOwnerMembers()
-      .filter(member => member.userId !== entry.userId)
-      .filter(member => member.status === 'accepted' && member.role === 'Admin')
-      .sort((left, right) =>
-        UiDateUtils.toSortableDate(left.actionAtIso)
-        - UiDateUtils.toSortableDate(right.actionAtIso)
-      )[0] ?? null;
-  }
-
-  private successorManagerFor(
-    entry: ActivityContracts.ActivityMemberDTO
-  ): ActivityContracts.ActivityMemberDTO | null {
-    return this.currentOwnerMembers()
-      .filter(member => member.userId !== entry.userId)
-      .filter(member =>
-        member.status === 'accepted'
-        && (member.role === 'Admin' || member.role === 'Manager')
-      )
-      .sort((left, right) =>
-        UiDateUtils.toSortableDate(left.actionAtIso)
-        - UiDateUtils.toSortableDate(right.actionAtIso)
-      )[0] ?? null;
-  }
-
   private eventOwnerUserId(): string {
     return `${this.ownerRecord()?.creatorUserId ?? ''}`.trim();
   }
@@ -2621,11 +2392,7 @@ export class EventMembersPopupComponent implements OnDestroy {
     if (this.isActiveUserEventOwner() || (this.ownerRecord()?.adminIds ?? []).includes(activeUserId)) {
       return true;
     }
-    return this.currentOwnerMembers().some(member =>
-      member.userId === activeUserId
-      && member.status === 'accepted'
-      && member.role === 'Admin'
-    );
+    return this.memberSummary(this.currentOwnerMembers()).isAdmin;
   }
 
   private isProtectedManagerMember(entry: ActivityContracts.ActivityMemberDTO): boolean {

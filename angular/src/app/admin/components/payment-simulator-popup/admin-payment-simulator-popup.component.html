@@ -2,7 +2,7 @@
   <app-popup [guideContext]="authorizationSurface() ? 'admin.payment-authorizations' : 'admin.payment-simulator'" class="payment-simulator-popup" [model]="popupModel()">
     <div class="payment-simulator-body">
       @if (frameVisible() && sourceUrl(); as url) {
-        <iframe
+        <iframe #simulatorFrame
           class="payment-simulator-frame"
           [src]="url"
           [attr.title]="titleKey() | i18n"

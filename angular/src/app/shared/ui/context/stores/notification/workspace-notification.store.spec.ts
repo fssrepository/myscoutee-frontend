@@ -69,4 +69,15 @@ describe('NotificationCenterStore realtime unread synchronization', () => {
     expect(store.unreadCount()).toBe(7);
     expect(setUserCounterOverride).toHaveBeenLastCalledWith('user-2', 'notifications', 7);
   });
+
+  it('updates the unread badge without changing group attention when the source or delta is absent', async () => {
+    const store = TestBed.inject(NotificationCenterStore);
+    store.initialize('member', 4);
+    markRead.mockResolvedValueOnce({ notification: { id: 'one' }, unreadCount: 3, communityActivityDelta: -1 })
+      .mockResolvedValueOnce({ notification: { id: 'two', sourceId: 'group' }, unreadCount: 2 });
+    await store.markRead('one');
+    await store.markRead('two');
+    expect(store.unreadCount()).toBe(2);
+    expect(signalAttentionDelta).not.toHaveBeenCalled();
+  });
 });

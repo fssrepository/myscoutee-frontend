@@ -47,32 +47,28 @@ export class LocalAdminModerationRepository {
     return true;
   }
 
-  async setReportResolved(
-    reportId: string,
-    adminUserId: string,
-    resolvedAtIso: string | null
-  ): Promise<AdminModerationStore | null> {
-    const normalizedReportId = `${reportId ?? ''}`.trim();
-    if (!normalizedReportId) {
-      return await this.readStore();
-    }
-    const store = await this.readStore();
-    if (!store) {
-      return null;
-    }
-    const next: AdminModerationStore = {
-      ...store,
-      reports: (store.reports ?? []).map(report => report.id === normalizedReportId
-        ? {
-          ...report,
-          resolvedAtIso,
-          resolvedByAdminUserId: resolvedAtIso ? adminUserId : null
-        }
-        : report),
-      feedback: [...(store.feedback ?? [])]
-    };
-    await this.writeStore(next);
-    return next;
+  async setReviewResolved(
+    queue: 'reports' | 'feedback',
+    id: string,
+    adminId: string,
+    resolved: boolean,
+    requireScope: (userId: string) => void
+  ) {
+    let review!: AdminReportDto | AdminFeedbackDto;
+    let wasResolved = false;
+    const store = await this.memoryDb.updateIndexedDbTableEntry<AdminModerationStore>(
+      APP_INDEXED_DB_KEYS.adminModeration, current => {
+        const item = current?.[queue]?.find(entry => entry.id === id);
+        if (!current || !item) throw new Error(queue === 'reports' ? 'Report not found' : 'Feedback not found');
+        requireScope('userId' in item ? item.userId : item.reporterUserId || item.targetUserId);
+        wasResolved = !!item.resolvedAtIso?.trim();
+        item.resolvedAtIso = resolved ? new Date().toISOString() : null;
+        item.resolvedByAdminUserId = resolved ? adminId : null;
+        review = item;
+        return current;
+      }
+    );
+    return { store, review, wasResolved };
   }
 
   async setReportWarned(
@@ -98,34 +94,6 @@ export class LocalAdminModerationRepository {
         }
         : report),
       feedback: [...(store.feedback ?? [])]
-    };
-    await this.writeStore(next);
-    return next;
-  }
-
-  async setFeedbackResolved(
-    feedbackId: string,
-    adminUserId: string,
-    resolvedAtIso: string | null
-  ): Promise<AdminModerationStore | null> {
-    const normalizedFeedbackId = `${feedbackId ?? ''}`.trim();
-    if (!normalizedFeedbackId) {
-      return await this.readStore();
-    }
-    const store = await this.readStore();
-    if (!store) {
-      return null;
-    }
-    const next: AdminModerationStore = {
-      ...store,
-      reports: [...(store.reports ?? [])],
-      feedback: (store.feedback ?? []).map(item => item.id === normalizedFeedbackId
-        ? {
-          ...item,
-          resolvedAtIso,
-          resolvedByAdminUserId: resolvedAtIso ? adminUserId : null
-        }
-        : item)
     };
     await this.writeStore(next);
     return next;

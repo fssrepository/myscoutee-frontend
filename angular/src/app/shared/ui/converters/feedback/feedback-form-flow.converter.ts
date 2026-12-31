@@ -1,4 +1,3 @@
-import { APP_STATIC_DATA } from '../../../core/common/app-static-data';
 import type * as AppTypes from './feedback.model';
 import { FeedbackDetailDto } from '../../../core/contracts/feedback/feedback.interface';
 import {
@@ -22,6 +21,16 @@ export interface FeedbackFormFlowConverterOptions {
 type FeedbackOptionMenuContext = {
   cardId: string;
   group: 'primary' | 'secondary' | 'traits';
+};
+
+const traitPalettes: Readonly<Record<string, AppMenuPalette>> = {
+  'creative-soul': 'violet',
+  empath: 'pink',
+  'reliable-one': 'green',
+  adventurer: 'cyan',
+  'social-charmer': 'teal',
+  'playful-spirit': 'orange',
+  'ambitious-go-getter': 'sky'
 };
 
 export class FeedbackFormFlowConverter {
@@ -49,12 +58,12 @@ export class FeedbackFormFlowConverter {
       },
       steps: cards.map((card, cardIndex) => ({
         id: card.id,
-        title: card.kind === 'event' ? card.heading : card.identityTitle || card.heading,
+        title: card.kind === 'event' ? card.heading : card.identityTitle,
         subtitle: card.subheading,
         icon: card.icon,
         header: {
-          title: card.kind === 'event' ? card.heading : card.identityTitle || card.heading,
-          subtitle: card.kind === 'event' ? card.subheading : card.identitySubtitle || card.subheading,
+          title: card.kind === 'event' ? card.heading : card.identityTitle,
+          subtitle: card.kind === 'event' ? card.subheading : card.identitySubtitle,
           imageCard: card.kind === 'event' ? null : FeedbackDetailImageCardConverter.convert(card),
           infoCard: card.kind === 'event' ? FeedbackDetailInfoCardConverter.convert(card) : null,
           imageUrl: card.imageUrl,
@@ -143,11 +152,11 @@ export class FeedbackFormFlowConverter {
     const items = card.traitOptions.map((trait): AppMenuItem<string, FeedbackOptionMenuContext> => {
       return {
         id: `${card.id}-trait-${trait.id}`,
-        label: APP_STATIC_DATA.personalityTraitCatalog.find(item => item.id === trait.id)?.labelKey ?? trait.label,
+        label: trait.labelKey,
         icon: trait.icon,
         kind: 'checkbox',
         value: trait.id,
-        palette: this.traitPalette(trait),
+        palette: traitPalettes[trait.id] ?? 'blue',
         surface: 'tinted',
         closeOnSelect: false,
         context: {
@@ -170,7 +179,7 @@ export class FeedbackFormFlowConverter {
       icon: option.icon,
       kind: 'radio',
       value: option.value,
-      palette: this.optionPalette(option),
+      palette: option.palette,
       surface: 'tinted',
       closeOnSelect: false,
       context: { cardId: card.id, group }
@@ -190,67 +199,5 @@ export class FeedbackFormFlowConverter {
         items
       }]
     };
-  }
-
-  private static optionPalette(option: AppTypes.FeedbackOption): AppMenuPalette {
-    const impressionTag = `${option.impressionTag ?? ''}`.trim().toLowerCase();
-    if (impressionTag.includes('reliab') || impressionTag.includes('trust') || impressionTag.includes('teamwork')) {
-      return 'green';
-    }
-    if (impressionTag.includes('communicat') || impressionTag.includes('compat')) {
-      return 'violet';
-    }
-    if (impressionTag.includes('organization') || impressionTag.includes('timing')) {
-      return 'amber';
-    }
-    if (impressionTag.includes('planning') || impressionTag.includes('resource') || impressionTag.includes('quality')) {
-      return 'mint';
-    }
-    if (impressionTag.includes('consistency') || impressionTag.includes('neutral')) {
-      return 'slate';
-    }
-    if (impressionTag.includes('risk')) {
-      return 'red';
-    }
-    if (impressionTag.includes('fit')) {
-      return 'orange';
-    }
-    switch (option.value.trim().toLowerCase()) {
-      case 'excellent':
-      case 'great':
-      case 'yes':
-        return 'sky';
-      case 'good':
-      case 'reliable':
-        return 'cyan';
-      case 'mixed':
-      case 'communication':
-      case 'neutral':
-      case 'maybe':
-        return 'violet';
-      case 'needs-work':
-      case 'resources':
-      case 'context':
-        return 'mint';
-      case 'timing':
-      case 'rough':
-        return 'amber';
-      case 'none':
-      case 'no':
-        return 'slate';
-      default:
-        return 'sky';
-    }
-  }
-
-  private static traitPalette(trait: AppTypes.FeedbackTraitOption): AppMenuPalette {
-    const lookup = `${trait.id} ${trait.label} ${trait.coreVibe}`.toLowerCase();
-    const palettes: Array<[AppMenuPalette, readonly string[]]> = [
-      ['violet', ['creative']], ['pink', ['empath', 'kind', 'nurtur']],
-      ['green', ['reliable', 'trust', 'stable']], ['cyan', ['adventur', 'energetic', 'bold']],
-      ['blue', ['think', 'reflect', 'intellectual']], ['teal', ['social', 'magnetic', 'talk']],
-      ['orange', ['playful', 'fun', 'lighthearted']], ['sky', ['ambitious', 'driven', 'goal']]
-    ];
-    return palettes.find(([, tokens]) => tokens.some(token => lookup.includes(token)))?.[0] ?? 'blue';
   }
 }

@@ -18,9 +18,10 @@ server accounts, provider connections and shared persistent data.
 > [Lorem Picsum](https://picsum.photos/) and [Random User](https://randomuser.me/documentation).
 > Local and server demos use generated WebP images served from MinIO.
 
-The Pages build runs `npm --prefix angular run build:github`. Its optional manual
-`deploy:github` job commits the generated `docs/` files to the permanent
-`gh-pages` branch. GitHub Pages publishes that branch's `/docs` folder.
+To update the demo, choose **Actions → Deploy GitHub Pages → Run workflow**
+on `master`. GitHub builds the standalone app, publishes `gh-pages` from
+`/docs` and verifies the live version and commit. GitLab's manual
+`deploy:github` job uses the same branch and folder.
 Generated files, including local font binaries from
 `@fssrepository/myscoutee-components`, are ignored on `master`.
 The site uses `/myscoutee-frontend/`, including deep-link redirects.
@@ -48,6 +49,8 @@ npm run test:core -- --list-tests
 ```
 
 Use `npm run test:coverage` for the complete Sonar execution and coverage reports.
+This runs Angular and the service worker tests in sequence. Use `npm run test:worker:coverage`
+to check the worker separately and produce `coverage/worker.lcov`.
 
 ## Independent frontend build
 

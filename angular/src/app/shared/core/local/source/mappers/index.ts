@@ -5,10 +5,8 @@ export {
   LocalActivitySubEventStageRuntimeMapper,
   type ActivityMemberProfileFallback,
   type ActivityMemberProfileResolver,
-  type LocalActivityInviteCandidateRecord,
-  type LocalActivityMembersOwnerSnapshot
+  type LocalActivityInviteCandidateRecord
 } from './common/activity.mapper';
-export { LocalContactsMapper } from './accounts/contacts.mapper';
 export { LocalActivityEventDetailsMapper, LocalActivityEventsMapper } from './events/event.mapper';
 export {
   LocalEventCheckoutBasketsMapper,

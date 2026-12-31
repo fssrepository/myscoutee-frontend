@@ -44,51 +44,6 @@
   box-sizing: border-box;
 }
 
-.event-subevents-slot-section--green {
-  --event-subevents-slot-section-border: rgba(54, 156, 106, 0.28);
-  --event-subevents-slot-section-bg-start: rgba(232, 249, 240, 0.96);
-  --event-subevents-slot-section-bg-end: rgba(244, 252, 247, 0.9);
-  --event-subevents-slot-section-shadow: rgba(54, 156, 106, 0.09);
-  --smart-list-slot-header-color: #166c45;
-  --smart-list-slot-header-action-color: #166c45;
-}
-
-.event-subevents-slot-section--cyan {
-  --event-subevents-slot-section-border: rgba(40, 148, 164, 0.28);
-  --event-subevents-slot-section-bg-start: rgba(226, 248, 251, 0.96);
-  --event-subevents-slot-section-bg-end: rgba(242, 252, 253, 0.9);
-  --event-subevents-slot-section-shadow: rgba(40, 148, 164, 0.09);
-  --smart-list-slot-header-color: #146b78;
-  --smart-list-slot-header-action-color: #146b78;
-}
-
-.event-subevents-slot-section--violet {
-  --event-subevents-slot-section-border: rgba(128, 83, 209, 0.3);
-  --event-subevents-slot-section-bg-start: rgba(241, 233, 255, 0.96);
-  --event-subevents-slot-section-bg-end: rgba(249, 245, 255, 0.9);
-  --event-subevents-slot-section-shadow: rgba(128, 83, 209, 0.09);
-  --smart-list-slot-header-color: #6640a8;
-  --smart-list-slot-header-action-color: #6640a8;
-}
-
-.event-subevents-slot-section--amber {
-  --event-subevents-slot-section-border: rgba(195, 124, 42, 0.3);
-  --event-subevents-slot-section-bg-start: rgba(255, 241, 221, 0.96);
-  --event-subevents-slot-section-bg-end: rgba(255, 249, 240, 0.9);
-  --event-subevents-slot-section-shadow: rgba(195, 124, 42, 0.09);
-  --smart-list-slot-header-color: #804c11;
-  --smart-list-slot-header-action-color: #804c11;
-}
-
-.event-subevents-slot-section--gold {
-  --event-subevents-slot-section-border: rgba(196, 151, 35, 0.3);
-  --event-subevents-slot-section-bg-start: rgba(255, 247, 202, 0.96);
-  --event-subevents-slot-section-bg-end: rgba(255, 252, 232, 0.9);
-  --event-subevents-slot-section-shadow: rgba(196, 151, 35, 0.09);
-  --smart-list-slot-header-color: #765915;
-  --smart-list-slot-header-action-color: #765915;
-}
-
 .event-subevents-slot-section--flat {
   min-height: 0;
   padding: 0;

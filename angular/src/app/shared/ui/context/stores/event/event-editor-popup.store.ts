@@ -1,5 +1,5 @@
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../popup-adapter-loaders';
-import { Injectable, Type, computed, signal, inject } from '@angular/core';
+import { Injectable, Type, signal, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 
 import type { AppMenuItem, AppMenuItemSelectEvent } from '@fssrepository/myscoutee-components';
@@ -74,13 +74,6 @@ export interface EventEditorPresentationOptions {
   onClose?: () => void;
 }
 
-export interface EventEditorState {
-  isOpen: boolean;
-  mode: 'create' | 'edit';
-  sourceEvent?: any;
-  readOnly?: boolean;
-}
-
 @Injectable({
   providedIn: 'root'
 })
@@ -102,12 +95,11 @@ export class EventEditorPopupStore {
   readonly presentation = this._presentation.asReadonly();
   readonly eventEditorPopupComponent = this.eventEditorPopupComponentRef.asReadonly();
 
-  readonly isOpenBoolean = computed(() => this._isOpen());
   readonly onOpen$ = this._onOpen.asObservable();
   readonly onClose$ = this._onClose.asObservable();
 
   open(
-    mode: 'create' | 'edit' = 'create',
+    mode: 'create' | 'edit',
     sourceEvent?: any,
     readOnly?: boolean,
     presentation?: EventEditorPresentationOptions | null
@@ -131,9 +123,7 @@ export class EventEditorPopupStore {
   openCheckoutReview(sourceEvent: any, presentation?: EventEditorPresentationOptions | null): void {
     this.open('edit', sourceEvent, true, {
       ...presentation,
-      mode: 'checkout-review',
-      hideSubEventsPanel: presentation?.hideSubEventsPanel === true,
-      hideSlotsPanel: presentation?.hideSlotsPanel === true
+      mode: 'checkout-review'
     });
   }
 
@@ -143,9 +133,7 @@ export class EventEditorPopupStore {
     }
     this._presentation.set(this.normalizePresentation({
       ...presentation,
-      mode: 'checkout-review',
-      hideSubEventsPanel: presentation?.hideSubEventsPanel === true,
-      hideSlotsPanel: presentation?.hideSlotsPanel === true
+      mode: 'checkout-review'
     }));
   }
 
@@ -174,35 +162,6 @@ export class EventEditorPopupStore {
     this._readOnly.set(false);
     this._presentation.set({ mode: 'default' });
     this._onClose.next();
-  }
-
-  toggle(
-    mode: 'create' | 'edit' = 'create',
-    sourceEvent?: any,
-    readOnly?: boolean,
-    presentation?: EventEditorPresentationOptions | null
-  ): void {
-    if (this._isOpen()) {
-      this.close();
-      return;
-    }
-    this.open(mode, sourceEvent, readOnly, presentation);
-  }
-
-  get isCurrentlyOpen(): boolean {
-    return this._isOpen();
-  }
-
-  get currentMode(): 'create' | 'edit' {
-    return this._mode();
-  }
-
-  get currentSourceEvent(): any {
-    return this._sourceEvent();
-  }
-
-  get isReadOnly(): boolean {
-    return this._readOnly();
   }
 
   async ensureEventEditorPopupLoaded(): Promise<void> {

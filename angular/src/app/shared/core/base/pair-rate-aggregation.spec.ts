@@ -60,6 +60,10 @@ describe('Pair summaries rebuilt from local ratings', () => {
     expect(projectPairRateRecords([vote], first)[0].bridgeCount).toBe(0);
     const participant = { ...vote, ownerUserId: 'a', socialContext: 'separated-friends' as const, bridgeUserId: 'v' };
     const both = [...first, member('b', 'two')];
+    const social: Record<string, true> = {};
+    expect(projectPairRateRecords([vote, { ...vote, id: 'outside', ownerUserId: 'other' }], both, social)[0])
+      .toMatchObject({ bridgeCount: 1, voteCount: 2 });
+    expect(social).toEqual({ [vote.id]: true });
     expect(projectPairRateRecords([vote], both)[0]).toMatchObject({
       socialContext: 'separated-friends', bridgeUserId: 'v', bridgeCount: 1
     });

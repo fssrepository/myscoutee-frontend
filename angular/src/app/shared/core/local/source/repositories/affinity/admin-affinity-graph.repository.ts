@@ -93,7 +93,7 @@ export class LocalAdminAffinityGraphRepository {
       headline: user.headline ?? null,
       traitLabel: user.traitLabel ?? null,
       statusText: user.statusText ?? null,
-      profileStatus: user.profileStatus ?? null,
+      profileStatus: user.profileStatus,
       image: images[0] ?? null,
       images
     };
@@ -144,9 +144,5 @@ export class LocalAdminAffinityGraphRepository {
       .join('')
       .slice(0, 2)
       .toUpperCase() || 'M';
-  }
-
-  private clamp(value: number, min: number, max: number): number {
-    return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
   }
 }

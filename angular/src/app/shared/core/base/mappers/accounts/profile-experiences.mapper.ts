@@ -1,6 +1,11 @@
 import type { ExperienceEntry } from '../../../contracts/accounts/profile.interface';
 
 export class ProfileExperiencesMapper {
+  static signature(entry: Omit<ExperienceEntry, 'id'>): string {
+    return [entry.type, `${entry.title}`.trim().toLowerCase(), `${entry.org}`.trim().toLowerCase(),
+      `${entry.dateFrom}`.trim(), `${entry.dateTo}`.trim()].join('|');
+  }
+
   static toEntry(entry: Partial<ExperienceEntry> | null | undefined): ExperienceEntry | null {
     const id = `${entry?.id ?? ''}`.trim();
     if (!id) {

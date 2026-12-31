@@ -57,4 +57,17 @@ describe('Account-owned tools in group workspaces', () => {
     activity.clearUserCounterOverrides('profile-a', ['supplies']);
     expect(activity.getUserCounterOverride('account', 'supplies')).toBeNull();
   });
+
+  it('clears only a profile badge before any account counters arrive', () => {
+    const context = TestBed.inject(GroupWorkspaceContextService);
+    const activity = TestBed.inject(ActivityStore);
+    context.accountUserId.set('account');
+    context.active.set(workspace('a'));
+    expect(activity.resolveUserCounter('profile-a', 'tickets', 3.5)).toBe(3);
+    activity.setUserCounterOverride('profile-a', 'events', 0);
+    expect(activity.resolveUserCounter('profile-a', 'events', 7)).toBe(0);
+    activity.clearUserCounterOverrides('profile-a', ['events']);
+    expect(activity.resolveUserCounter('profile-a', 'events', 7)).toBe(7);
+    expect(activity.counterOverridesByUserId()).toEqual({});
+  });
 });

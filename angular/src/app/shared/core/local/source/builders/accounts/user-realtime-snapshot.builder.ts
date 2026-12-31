@@ -1,7 +1,6 @@
+import { cloneImpressions } from '../../../../base/builders/accounts/user-impressions.builder';
 import type {
   UserDto,
-  UserImpressionsDto,
-  UserImpressionsSectionDto,
   UserRealtimeLongPollResponseDto,
   UserMenuCountersDto
 } from '../../../../contracts/accounts/workspace-user.interface';
@@ -26,21 +25,21 @@ export class LocalUserRealtimeSnapshotBuilder {
   }
 
   static menuCountersForUser(user: UserDto): UserMenuCountersDto {
-    const {
-      impressionsHostChanged: _impressionsHostChanged,
-      impressionsMemberChanged: _impressionsMemberChanged,
-      ...counters
-    } = this.buildInitialSnapshot(user).counters;
-    return counters;
+    const activities = user.activities;
+    return {
+      ...activities,
+      menuCounters: { ...activities?.menuCounters },
+      chat: activities?.chat ? { ...activities.chat } : undefined,
+      event: activities?.event ? { ...activities.event } : undefined,
+      asset: activities?.asset ? { ...activities.asset } : undefined,
+      feedbackCounts: activities?.feedbackCounts ? { ...activities.feedbackCounts } : undefined
+    };
   }
 
   static rebaseState(
     state: LocalUserRealtimeSnapshotState,
     user: UserDto
   ): LocalUserRealtimeSnapshotState {
-    if (state.sourceUser === user) {
-      return state;
-    }
     const fresh = this.buildInitialSnapshot(user);
     return {
       ...state,
@@ -111,37 +110,16 @@ export class LocalUserRealtimeSnapshotBuilder {
   }
 
   private static buildInitialSnapshot(user: UserDto): UserRealtimeLongPollResponseDto {
-    const activities = user.activities ?? {};
     return {
       userId: user.id,
       profileStatus: user.profileStatus,
       notificationDevices: user.notificationDevices?.map(device => ({ ...device })),
       counters: {
-        game: activities.game,
-        chats: activities.chats,
-        invitations: activities.invitations,
-        events: activities.events,
-        hosting: activities.hosting,
-        cars: activities.cars,
-        accommodation: activities.accommodation,
-        supplies: activities.supplies,
-        tickets: activities.tickets,
-        contacts: activities.contacts,
-        feedback: activities.feedback,
-        notifications: activities.notifications,
-        menuCounters: { ...(activities.menuCounters ?? {}) },
-        paymentRefundsPending: activities.paymentRefundsPending,
-        contactRequestsPending: activities.contactRequestsPending,
-        chat: activities.chat ? { ...activities.chat } : undefined,
-        event: activities.event ? { ...activities.event } : undefined,
-        asset: activities.asset ? { ...activities.asset } : undefined,
-        feedbackCounts: activities.feedbackCounts ? { ...activities.feedbackCounts } : undefined,
-        adminJobs: activities.adminJobs,
-        adminMetrics: activities.adminMetrics,
+        ...this.menuCountersForUser(user),
         impressionsHostChanged: false,
         impressionsMemberChanged: false
       },
-      impressions: this.cloneImpressions(user.impressions),
+      impressions: user.impressions ? cloneImpressions(user.impressions) : {},
       paymentTotals: user.paymentTotals
         ? {
           outgoing: { ...(user.paymentTotals.outgoing ?? {}) },
@@ -150,32 +128,6 @@ export class LocalUserRealtimeSnapshotBuilder {
         }
         : { outgoing: {}, incoming: {}, all: {} },
       cursor: '0'
-    };
-  }
-
-  private static cloneImpressions(impressions: UserImpressionsDto | undefined): UserImpressionsDto {
-    if (!impressions) {
-      return {};
-    }
-    return {
-      score: impressions.score,
-      host: this.cloneImpressionSection(impressions.host),
-      member: this.cloneImpressionSection(impressions.member)
-    };
-  }
-
-  private static cloneImpressionSection(
-    section: UserImpressionsSectionDto | undefined
-  ): UserImpressionsSectionDto | undefined {
-    if (!section) {
-      return undefined;
-    }
-    return {
-      ...section,
-      vibeBadges: [...(section.vibeBadges ?? [])],
-      personalityBadges: [...(section.personalityBadges ?? [])],
-      personalityTraits: (section.personalityTraits ?? []).map(trait => ({ ...trait })),
-      categoryBadges: [...(section.categoryBadges ?? [])]
     };
   }
 

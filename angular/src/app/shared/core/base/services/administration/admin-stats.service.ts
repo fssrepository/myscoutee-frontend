@@ -1,3 +1,4 @@
+import { compactAdminNumber } from '../../builders/administration/admin-configuration.builder';
 import { TRANSPORT_ADAPTERS, HTTP_ADAPTER, LOCAL_ADAPTER, type AdapterInstance } from '../../product-adapters';
 import { Injectable, inject } from '@angular/core';
 
@@ -62,7 +63,7 @@ export class AdminStatsService extends BaseRouteModeService {
       key: `${metric.key ?? ''}`.trim(),
       labelKey: `${metric.labelKey ?? ''}`.trim(),
       value,
-      valueLabel: `${metric.valueLabel ?? ''}`.trim() || this.compactNumber(value),
+      valueLabel: `${metric.valueLabel ?? ''}`.trim() || compactAdminNumber(value),
       captionKey: `${metric.captionKey ?? ''}`.trim(),
       caption: `${metric.caption ?? ''}`.trim(),
       icon: `${metric.icon ?? ''}`.trim() || 'query_stats',
@@ -143,16 +144,6 @@ export class AdminStatsService extends BaseRouteModeService {
     return ['blue', 'green', 'gold', 'red', 'purple', 'slate'].includes(normalized)
       ? normalized as AdminStatsMetricDto['tone']
       : 'slate';
-  }
-
-  private compactNumber(value: number): string {
-    if (value >= 1_000_000) {
-      return `${(value / 1_000_000).toFixed(1)}M`;
-    }
-    if (value >= 1_000) {
-      return `${(value / 1_000).toFixed(1)}k`;
-    }
-    return String(value);
   }
 
   private clampInteger(value: number | undefined, min: number, max: number, fallback: number): number {

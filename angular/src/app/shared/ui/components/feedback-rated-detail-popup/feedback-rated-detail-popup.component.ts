@@ -1,12 +1,11 @@
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
-import { APP_STATIC_DATA } from '../../../core/common/app-static-data';
+import { feedbackTraitLabels } from '../../converters/feedback/feedback-page.converter';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
 import { FeedbackService } from '../../../core/base/services/feedback/feedback.service';
 import { CommonModule } from '@angular/common';
 import { Component, DestroyRef, computed, effect, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 
-import { EventsService } from '../../../core/base';
 import {
   IndicatorComponent,
   PopupComponent,
@@ -15,7 +14,6 @@ import {
 import { FeedbackDetailDto } from '../../../core/contracts/feedback/feedback.interface';
 
 import { FeedbackDetailConverter } from '../..';
-import type { FeedbackCard } from '../../converters/feedback/feedback.model';
 import {
   ActivitiesPopupStore,
   type FeedbackRatedDetailPopupSession
@@ -36,7 +34,6 @@ import {
 })
 export class FeedbackRatedDetailPopupComponent {
   private readonly feedbackService = inject(FeedbackService);
-  private readonly eventsService = inject(EventsService);
   private readonly explanationGuide = inject(ExplanationGuideService);
   private readonly activitiesPopupStore = inject(ActivitiesPopupStore);
   private readonly destroyRef = inject(DestroyRef);
@@ -53,7 +50,7 @@ export class FeedbackRatedDetailPopupComponent {
       ...card,
       primaryLabel: this.optionLabel(card.answerPrimary, card.primaryOptions),
       secondaryLabel: this.optionLabel(card.answerSecondary, card.secondaryOptions),
-      traits: this.traitLabels(card)
+      traits: card.selectedTraitIds.map(id => feedbackTraitLabels.get(id) ?? id).filter(Boolean)
     })) : [];
   });
 
@@ -114,14 +111,6 @@ export class FeedbackRatedDetailPopupComponent {
       timeStyle: 'short'
     }).format(submittedAt);
   });
-
-  protected traitLabels(card: FeedbackCard): string[] {
-    const labelsById = new Map(card.traitOptions.map(option => [option.id,
-      APP_STATIC_DATA.personalityTraitCatalog.find(trait => trait.id === option.id)?.labelKey ?? option.label]));
-    return card.selectedTraitIds
-      .map(traitId => labelsById.get(traitId) ?? traitId)
-      .filter(Boolean);
-  }
 
   protected close(event?: Event): void {
     event?.stopPropagation();

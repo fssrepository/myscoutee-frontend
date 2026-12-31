@@ -1,6 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
+import { environment } from '../../../../../../environments/environment';
 
 import type { HelpCenterStateDto, IdeaPostDto } from '../../../contracts';
 import { WorkspaceHttpHelpService } from '../help/workspace-help-center.service';
@@ -34,6 +35,57 @@ describe('HttpLandingContentService', () => {
     TestBed.resetTestingModule();
   });
 
+  it('keeps explanation requests scoped to the requested language and optional workspace', async () => {
+    const service = TestBed.inject(HttpLandingContentService);
+    const explanation = helpCenterState();
+    get.mockReturnValue(of(explanation));
+    await service.loadExplanationState('start', 'de', 'work');
+    expect(get).toHaveBeenLastCalledWith(expect.stringContaining('/landing/explanation'), {
+      params: { contextKey: 'start', lang: 'de', groupId: 'work' }
+    });
+    expect(normalizeExternalState).toHaveBeenCalledWith(explanation, 'explanation');
+    await service.loadExplanationState('home', 'hu');
+    expect(get).toHaveBeenLastCalledWith(expect.any(String), { params: { contextKey: 'home', lang: 'hu' } });
+  });
+
+  it('requests a fresh workspace preview without dropping country or access information', async () => {
+    const slide = { id: 'one' };
+    const country = { code: 'DE' };
+    const loginAvailability = {
+      eligible: false, partitionKey: 'eu', message: 'Unavailable', securityGateEnabled: true
+    };
+    get.mockReturnValue(of({ slides: [slide], supportedCountries: [country], loginAvailability }));
+    normalizePosts.mockReturnValue([]);
+    const state = await TestBed.inject(HttpLandingContentService).loadContent('work');
+    expect(get).toHaveBeenCalledWith(expect.stringContaining('/landing/content'), {
+      headers: { 'Cache-Control': 'no-cache' }, params: { lang: 'en', groupId: 'work' }
+    });
+    expect(normalizePosts).toHaveBeenCalledWith([]);
+    expect(state).toMatchObject({
+      groupId: 'work', slides: [slide], supportedCountries: [country],
+      loginAvailability: { ...loginAvailability, locationRequired: false }
+    });
+    expect(state.slides?.[0]).not.toBe(slide);
+    expect(state.supportedCountries?.[0]).not.toBe(country);
+  });
+
+  it('uses the default API path and normalizes incomplete availability and empty content', async () => {
+    const configured = environment.apiBaseUrl;
+    try {
+      Reflect.deleteProperty(environment, 'apiBaseUrl');
+      const service = TestBed.runInInjectionContext(() => new HttpLandingContentService());
+      get.mockReturnValueOnce(of({ loginAvailability: {} })).mockReturnValueOnce(of(null));
+      normalizePosts.mockReturnValue([]);
+      expect((await service.loadContent()).loginAvailability).toEqual({
+        eligible: true, partitionKey: null, message: null, securityGateEnabled: false, locationRequired: false
+      });
+      expect(get).toHaveBeenCalledWith('/api/landing/content', expect.any(Object));
+      expect(await service.loadContent()).toMatchObject({
+        slides: [], supportedCountries: [], ideas: [], ideasTotal: 0, loginAvailability: null
+      });
+    } finally { environment.apiBaseUrl = configured; }
+  });
+
   it('preserves the all-published total alongside the featured preview', async () => {
     const preview = [post('featured-article')];
     get.mockReturnValue(of({ ideas: preview, ideasTotal: 21 }));
@@ -62,7 +114,9 @@ describe('HttpLandingContentService', () => {
       get.mockReturnValue(of({ ideas: [], ideasTotal: 0 }));
       normalizePosts.mockReturnValue([]);
       await TestBed.inject(HttpLandingContentService).loadContent();
-      expect(get).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/landing/content'), { params: { lang } });
+      expect(get).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/landing/content'), {
+        headers: { 'Cache-Control': 'no-cache' }, params: { lang }
+      });
     } finally {
       languages.mockRestore();
     }

@@ -6,7 +6,8 @@ import { RateOutboxRepository } from '../../../../base/repositories/affinity/rat
 import { BaseUserRatesMapper } from '../../../../base/mappers/affinity/rate.mapper';
 import type { ActivityRateDTO } from '../../../../contracts/common/activity.interface';
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
-import { USER_RATES_TABLE_NAME } from '../../entity/affinity/rate.entity';
+import { USER_RATES_TABLE_NAME, type UserRateRecord } from '../../entity/affinity/rate.entity';
+import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { projectPairRateRecords } from '../../../../base/pair-rate-aggregation';
 import { LocalRatesRepository } from './rates.repository';
@@ -61,6 +62,33 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
+  it('reuses the page index until the scope, visibility or saved scores change', async () => {
+    expect(repository.peekRateItem(' ', 'meeting')).toBeNull();
+    expect(repository.peekRateItem('a', 'meeting')).toMatchObject({ scoreGiven: 0 });
+    const read = vi.spyOn(outbox, 'queryPendingUserRateRecords');
+    const page = await repository.queryActivityRateItemsPage({
+      ownerUserId: 'a', mode: 'single', displayDirection: 'met', limit: 10, sort: 'happenedAt'
+    });
+    expect(repository.peekRateCounters('a').regular['individual-met']).toBe(1);
+    page.items[0].scoreGiven = 10;
+    const item = repository.peekRateItem(' a ', 'meeting')!;
+    expect(item.scoreGiven).toBe(0);
+    item.scoreGiven = 2;
+    expect(repository.peekRateItem('a', 'meeting')).toMatchObject({ scoreGiven: 0 });
+    expect(repository.peekRateItem('a', 'missing')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(repository.peekRateItem('a', 'meeting', 'campaign')).toBeNull();
+    expect(repository.peekRateItem('other', 'meeting')).toBeNull();
+    expect(repository.peekRateItem('a', 'meeting')).toMatchObject({ scoreGiven: 0 });
+    expect(outbox.peekPendingRate('meeting')).toBeUndefined();
+    outbox.enqueueUserRateOutbox(BaseUserRatesMapper.toRecord('a', { ...emptyMet, direction: 'given', scoreGiven: 8 }));
+    expect(outbox.peekPendingRate('meeting')?.scoreGiven).toBe(8);
+    expect(repository.peekRateCounters('a').regular).toEqual({ 'individual-given': 1 });
+    expect(repository.peekRateItem('a', 'meeting')).toMatchObject({ scoreGiven: 8 });
+    db.write(state => ({ ...state, users: { ids: [], byId: {} } }));
+    expect(repository.peekRateItem('a', 'meeting')).toBeNull();
+  });
+
   function addUsers(...ids: string[]): void {
     db.write(state => ({ ...state, users: {
       ids: [...state.users.ids, ...ids],
@@ -86,6 +114,58 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
     expect(repository.queryRatedGameCardPairKeys('b')).toEqual([]);
   });
 
+  it('looks up only relevant votes and participant profiles for a viewer', async () => {
+    addUsers('other', 'third');
+    const unrelated = BaseUserRatesMapper.toRecord('other', { ...emptyMet, id: 'other-meeting', userId: 'third' });
+    repository.upsertGameCardRatings([unrelated]);
+    const state = db.read();
+    const unrelatedUser = vi.fn(() => ({ id: 'other' }));
+    const unrelatedVote = vi.fn(() => unrelated);
+    Object.defineProperty(state.users.byId, 'other', { configurable: true, get: unrelatedUser });
+    Object.defineProperty(state[USER_RATES_TABLE_NAME].byId, unrelated.id, { configurable: true, get: unrelatedVote });
+    expect(repository.queryRatedGameCardUserIds('a')).toEqual(['b']);
+    expect(repository.queryRatedGameCardPairKeys('a')).toEqual([]);
+    expect(repository.queryRatedGameCardUserIds('missing')).toEqual([]);
+    expect(repository.queryRatedGameCardPairKeys('missing')).toEqual([]);
+    expect(await repository.queryActivityRateItemsPage({
+      ownerUserId: 'a', mode: 'single', displayDirection: 'met', sort: 'happenedAt'
+    })).toMatchObject({ items: [{ userId: 'b' }], total: 1 });
+    expect(unrelatedUser).not.toHaveBeenCalled();
+    expect(unrelatedVote).not.toHaveBeenCalled();
+  });
+
+  it('updates pair visibility for changed memberships without rereading them per card', async () => {
+    addUsers('x', 'y');
+    const vote = (raterUserId: string) => BaseUserRatesMapper.toRecord({
+      kind: 'game-card-pair', raterUserId, firstRatedUserId: 'a', secondRatedUserId: 'b', rating: 7
+    })!;
+    const page = (ownerUserId: string) => repository.queryActivityRateItemsPage({
+      ownerUserId, mode: 'pair', displayDirection: 'given', sort: 'happenedAt', socialBadgeEnabled: true
+    });
+    const setMembership = (status: string) => db.write(state => {
+      const byId = Object.fromEntries(['x', 'a', 'b'].map(userId => [userId, {
+        id: userId, ownerType: 'event', ownerId: 'one', userId, status: userId === 'b' ? status : 'accepted'
+      }]));
+      const restored = db['restoreStoredState']({ [ACTIVITY_MEMBERS_TABLE_NAME]: { ids: Object.keys(byId), byId } });
+      return { ...state, [ACTIVITY_MEMBERS_TABLE_NAME]: restored[ACTIVITY_MEMBERS_TABLE_NAME] };
+    });
+    repository.upsertGameCardRatings([vote('x'), vote('y')]);
+    setMembership('pending');
+    expect((await page('x')).items).toEqual([]);
+    setMembership('accepted');
+    const members = db.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const original = members.byId['a'];
+    const read = vi.fn(() => original);
+    Object.defineProperty(members.byId, 'a', { configurable: true, get: read });
+    expect((await page('x')).items).toMatchObject([{
+      userId: 'a', secondaryUserId: 'b', socialContext: 'separated-friends', bridgeCount: 2
+    }]);
+    expect((await page('y')).items).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+    setMembership('removed');
+    expect((await page('x')).items).toEqual([]);
+  });
+
   it('returns empty results for a blank viewer even with a populated index', async () => {
     expect(repository.queryRatedGameCardUserIds(' ')).toEqual([]);
     expect(repository.queryRatedGameCardPairKeys(' ')).toEqual([]);
@@ -104,6 +184,7 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
     repository.projectMetTables([{ memberUserIds: ['a', 'd'] }], 'Third', '2026-01-03T10:00:00Z');
     const query = { ownerUserId: ' a ', mode: 'single', displayDirection: 'met', sort: 'happenedAt' } as const;
     const first = await repository.queryActivityRateItemsPage({ ...query, limit: 1 });
+    expect(repository.queryMetRateItems(' a ').map(item => item.userId).sort()).toEqual(['b', 'c', 'd']);
     expect(first).toMatchObject({ total: 3, items: [{ userId: 'd' }], nextCursor: 'met:a:d' });
     for (const cursor of [first.nextCursor, JSON.stringify({ id: first.nextCursor })]) {
       const page = await repository.queryActivityRateItemsPage({ ...query, cursor });
@@ -144,7 +225,7 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
   });
 
   function item(user: string): ActivityRateDTO {
-    const items = repository.queryActivityRateItemsByUserId(user);
+    const items = repository.peekRateItemsByUserId(user);
     expect(items).toHaveLength(1);
     return items[0];
   }
@@ -170,6 +251,143 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
     expect(repository.upsertGameCardRatings([pair])).toEqual([]);
     rate('a', item('a'), 7);
     expect(item('a').scoreGiven).toBe(7);
+  });
+
+  function storeRatings(...records: UserRateRecord[]): void {
+    db.write(state => ({ ...state, [USER_RATES_TABLE_NAME]: {
+      ids: records.map(row => row.id), byId: Object.fromEntries(records.map(row => [row.id, row])),
+      idsByRelevantUserId: {}
+    } }));
+  }
+
+  it('keeps campaign votes separate from completed meetings and normalizes table participants', () => {
+    const campaign = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: 'b', ratedUserId: 'a',
+      rating: 7, campaignId: 'work' })!;
+    const reverse = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: 'c', ratedUserId: 'a', rating: 8 })!;
+    const other = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: 'a', ratedUserId: 'z', rating: 6 })!;
+    storeRatings(campaign, reverse, other);
+    const tables = [{ memberUserIds: ['a', ' a ', '', ' b', 'c'] }, { memberUserIds: ['b','a'] }];
+    repository.projectMetTables(tables, 'Round', '2026-03-01T10:00:00Z');
+    repository.projectMetTables(tables, 'Next', '2026-03-01T11:00:00Z');
+    const { ids, byId } = db.read()[USER_RATES_TABLE_NAME];
+    expect(ids).toEqual([campaign.id, reverse.id, other.id, 'met:a:b', 'met:b:c']);
+    expect(byId[campaign.id].met).not.toBe(true);
+    expect(byId[other.id].met).not.toBe(true);
+    expect(byId[reverse.id]).toMatchObject({ eventName: 'Next', met: true, scoreGiven: 8, displayDirection: 'given' });
+    expect(byId['met:a:b']).toMatchObject({ eventName: 'Next', scoreGiven: 0, scoreReceived: 0, met: true });
+  });
+
+  it('separates meetings when profile IDs contain delimiters', () => {
+    repository.projectMetTables([{ memberUserIds: ['x:y', 'z'] }, { memberUserIds: ['x', 'y:z'] }],
+      'Groups', '2026-02-01');
+    expect(repository.queryUserRatesByUserId('x:y')).toMatchObject([{ toUserId: 'z' }]);
+    expect(repository.queryUserRatesByUserId('x')).toMatchObject([{ toUserId: 'y:z' }]);
+    expect(repository.queryUserRatesByUserId('unknown')).toEqual([]);
+  });
+
+  it('reconstructs both orientations of old scalar scores without inventing a vote for the peer', () => {
+    const base = { mode: 'single', ownerUserId: 'a', id: 'legacy', fromUserId: 'a', toUserId: 'b',
+      rate: 6, createdAtIso: '2026-01-01', updatedAtIso: '2026-01-02' } as const;
+    storeRatings(base);
+    expect(item('a')).toMatchObject({ scoreGiven: 6, scoreReceived: 0, direction: 'given', eventName: 'Rate' });
+    expect(item('b')).toMatchObject({ scoreGiven: 0, scoreReceived: 6, direction: 'received' });
+    storeRatings({ ...base, fromUserId: 'b', toUserId: 'a' });
+    expect(item('a')).toMatchObject({ scoreGiven: 0, scoreReceived: 6, direction: 'received', userId: 'b' });
+    expect(item('b')).toMatchObject({ scoreGiven: 6, scoreReceived: 0, direction: 'given', userId: 'a' });
+    storeRatings({ ...base, rate: 0 });
+    expect(repository.peekRateItemsByUserId('a')).toEqual([]);
+    expect(repository.peekRateItemsByUserId('b')).toEqual([]);
+    expect(repository.peekRateItemsByUserId('missing')).toEqual([]);
+    storeRatings({ ...base, rate: 0, met: true, happenedAtIso: '2999-01-01' });
+    expect(repository.peekRateItemsByUserId('a')).toEqual([]);
+    expect(repository.peekRateItemsByUserId('b')).toEqual([]);
+    storeRatings({ ...base, rate: 0, met: true });
+    expect(item('b')).toMatchObject({ direction: 'met', eventName: 'Met', happenedAt: base.updatedAtIso });
+  });
+
+  it('ignores malformed and unrelated rows, including pending ratings from a different voter', () => {
+    const base = BaseUserRatesMapper.toRecord('a', emptyMet);
+    storeRatings({ ...base, fromUserId: '' }, { ...base, id: 'empty', toUserId: '' },
+      { ...base, id: 'same', fromUserId: 'b' }, { ...base, id: 'no-owner', ownerUserId: undefined },
+      { ...base, id: 'missing-pair', mode: 'pair', fromUserId: '' },
+      { ...base, id: 'empty-pair', mode: 'pair', toUserId: '' },
+      { ...base, id: 'self-pair', mode: 'pair', fromUserId: 'b' });
+    outbox.enqueueUserRateOutbox({ ...base, id: 'else', fromUserId: 'x', ownerUserId: 'x', toUserId: 'y' });
+    expect(repository.peekRateItemsByUserId('a')).toEqual([]);
+    expect(repository.peekRateItemsByUserId('b')).toEqual([]);
+    expect(repository.queryRatedGameCardUserIds('a', 'outside-network')).toEqual([]);
+    expect(repository.upsertGameCardRatings([{ ...base, aggregated: true }, { ...base, displayDirection: undefined },
+      { ...base, mode: 'pair', fromUserId: 'b' }])).toEqual([]);
+  });
+
+  it('reads legacy pair rows and hides suggestions already rated by the viewer', () => {
+    addUsers('c');
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'game-card-pair', raterUserId: 'c',
+      firstRatedUserId: 'a', secondRatedUserId: 'b', rating: 7 })!;
+    const legacy = { ...vote, displayId: undefined, eventName: '', happenedAtIso: undefined, distanceMetersExact: undefined };
+    const pending = vi.spyOn(outbox, 'queryPendingUserRateRecords').mockReturnValue([legacy]);
+    expect(repository.peekRateItemsByUserId('c')).toMatchObject([{
+      id: vote.id, distanceMetersExact: 0, happenedAt: vote.updatedAtIso, eventName: 'Pair rate'
+    }]);
+    const average = { ...legacy, aggregated: true, ownerUserId: undefined, scoreReceived: undefined };
+    pending.mockReturnValue([average]);
+    expect(repository.peekRateItemsByUserId('a')).toContainEqual(expect.objectContaining({
+      scoreReceived: 7, id: 'pair-received:a:b', happenedAt: vote.createdAtIso
+    }));
+    expect(repository.peekRateItemsByUserId('c')).toEqual([]);
+    pending.mockReturnValue([{ ...average, ratedUserIds: ['a'] }]);
+    expect(repository.peekRateItemsByUserId('a')).toMatchObject([{ id: 'meeting' }]);
+  });
+
+  it('keeps a blocked intermediary out of both the submitted vote and the viewer list', () => {
+    addUsers('c');
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: 'a', ratedUserId: 'b',
+      rating: 7, socialContext: 'friends-in-common', bridgeUserId: 'c' })!;
+    expect(repository.upsertGameCardRatings([vote])).toEqual([vote.id]);
+    for (const blocked of ['b', 'a']) {
+      db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+        c: { ...state.users.byId['c'], blockedUserIds: [blocked] }
+      } } }));
+      expect(repository.upsertGameCardRatings([vote])).toEqual([]);
+      expect(repository.peekRateItemsByUserId('a').map(row => row.id)).toEqual(['meeting']);
+    }
+  });
+
+  it('keeps ratings in the appropriate workspace domain and restores missing display metadata', () => {
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: 'a', ratedUserId: 'b', rating: 9 })!;
+    expect(repository.upsertGameCardRatings([{ ...vote, scoreGiven: undefined, displayId: undefined,
+      createdAtIso: '', updatedAtIso: '' }])).toEqual([vote.id]);
+    const stored = db.read()[USER_RATES_TABLE_NAME].byId[vote.id];
+    expect(stored).toMatchObject({ displayId: vote.id, createdAtIso: vote.happenedAtIso, updatedAtIso: vote.happenedAtIso });
+    expect(repository.upsertGameCardRatings([{ ...vote, scoreGiven: undefined, rate: NaN }])).toEqual([]);
+    for (const [groupType, domain] of [['work', 'work'], ['community', 'service-interest']]) {
+      const group = db['restoreStoredState']({ communityGroups: { ids: ['g'], byId: { g: { id: 'g', groupType } } } });
+      db.write(state => ({ ...state, communityGroups: group.communityGroups, users: { ...state.users, byId: {
+        ...state.users.byId, a: { ...state.users.byId['a'], workspaceGroupId: 'g' }
+      } } }));
+      expect(repository.peekRateItemsByUserId('a').map(row => row.ratingDomain)).toEqual([domain, domain]);
+    }
+  });
+
+  it('returns only records belonging to the viewer when the index has stale entries', () => {
+    const pair = BaseUserRatesMapper.toRecord({ kind: 'game-card-pair', raterUserId: 'v',
+      firstRatedUserId: 'a', secondRatedUserId: 'b', rating: 7 })!;
+    const foreign = BaseUserRatesMapper.toRecord('x', { ...emptyMet, id: 'foreign', userId: 'y' });
+    storeRatings(pair, foreign);
+    const table = db.read()[USER_RATES_TABLE_NAME];
+    table.idsByRelevantUserId['v'].push('gone', foreign.id);
+    expect(repository.queryRatedGameCardPairKeys('v')).toEqual(['a:b']);
+    expect(repository.queryUserRatesByUserId('v').map(row => row.id)).toEqual([pair.id]);
+    expect(repository.peekRateItemsByUserId('v').map(row => row.id)).toEqual([pair.id]);
+  });
+
+  it('displays the campaign summary from the second participant’s perspective', () => {
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: 'a', ratedUserId: 'b',
+      rating: 8, campaignId: 'one' })!;
+    storeRatings(vote);
+    expect(repository.peekRateItemsByUserId('b')).toMatchObject([{
+      userId: 'a', direction: 'received', ratingDomain: 'campaign', scoreReceived: 8
+    }]);
   });
 
   it('keeps meeting evidence visible without reconstructing current event membership', () => {
@@ -281,7 +499,9 @@ describe('LocalRatesRepository Met rating lifecycle', () => {
     const reply = BaseUserRatesMapper.toRecord({ kind: 'activity-rate', ownerUserId: 'a', item: suggestion,
       rating: 8, ratingSnapshot: vote('x', 8).ratingSnapshot, direction: 'given' })!;
     expect(reply.id).toBe('game-card:a:b');
+    expect(repository.peekRateItem('a', suggestion.id, null, 'b')).toMatchObject({ scoreReceived: 7 });
     repository.upsertGameCardRatings([reply]);
+    expect(repository.peekRateItem('a', suggestion.id, null, 'b')).toMatchObject({ id: reply.id, scoreGiven: 8 });
     const stored = JSON.parse(JSON.stringify(db.read().userRates));
     expect(stored.ids).toHaveLength(5);
     expect(stored.byId['pair-average:a:b']).toMatchObject({ aggregated: true, ratedUserIds: ['a'], scoreReceived: 7 });

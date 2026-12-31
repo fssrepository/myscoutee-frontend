@@ -28,6 +28,30 @@ describe('planMingleTables', () => {
       requireGenderBalance: true, affinity: () => 0 });
     expect(balanced.map(table => table.memberUserIds.length)).toEqual([3,3]);
   });
+
+  it('handles missing players and categories and scores only previous attendees', () => {
+    const input = {
+      userIds: ['a', 'b', 'c', 'd'], groupSize: 2, roundNumber: 2, genders: new Map(),
+      previousTables: [{ tableNumber: 1, memberUserIds: ['b', 'd'] }], requireGenderBalance: true, affinity: () => 0
+    };
+    expect(plan([], 2)).toEqual([]);
+    expect(planMingleTables(input)).toEqual([]);
+    const assigned = planMingleTables({ ...input, requireGenderBalance: false });
+    expect(assigned.map(t => t.memberUserIds)).toEqual([['a','b'],['c','d']]);
+  });
+
+  it('moves a donor only when compatible with the singleton', () => {
+    const input = {
+      userIds: ['a', 'b', 'c', 'd', 'e'], groupSize: 4, roundNumber: 1, previousTables: [],
+      genders: new Map(), requireGenderBalance: false, affinity: () => 1
+    };
+    expect(planMingleTables(input).map(t => t.memberUserIds.length)).toEqual([3, 2]);
+    const separate = planMingleTables({ ...input, blocked: (a, b) => [a,b].sort().join('') === 'de' });
+    expect(separate.map(t => t.memberUserIds.length)).toEqual([4, 1]);
+    expect(plan(['a','b','c'], 2)).toHaveLength(2);
+    const laterDonor = planMingleTables({ ...input, blocked: (a, b) => a === 'a' || b === 'a' });
+    expect(laterDonor.map(t => t.memberUserIds.length)).toEqual([1, 4]);
+  });
 });
 function plan(userIds: string[], groupSize: number) {
   return planMingleTables({ userIds, groupSize, roundNumber: 1, previousTables: [],

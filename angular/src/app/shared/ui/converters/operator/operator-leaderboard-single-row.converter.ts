@@ -32,13 +32,10 @@ export class OperatorLeaderboardSingleRowConverter implements UiConverter<
   ): SingleRowData<OperatorLeaderboardEntryDto> {
     const options = optionsArg[0] ?? {};
     const locale = `${options.locale ?? ''}`.trim() || undefined;
-    const units = new Intl.NumberFormat(locale, {
-      maximumFractionDigits: 0
-    }).format(Math.max(0, entry.verifiedWeight));
-    const share = new Intl.NumberFormat(locale, {
-      minimumFractionDigits: entry.sharePercent > 0 && entry.sharePercent < 1 ? 2 : 1,
-      maximumFractionDigits: 2
-    }).format(Math.max(0, entry.sharePercent));
+    const formats = OperatorLeaderboardSingleRowConverter.numberFormats(locale);
+    const units = formats.units.format(Math.max(0, entry.verifiedWeight));
+    const percent = entry.sharePercent > 0 && entry.sharePercent < 1 ? formats.smallShare : formats.share;
+    const share = percent.format(Math.max(0, entry.sharePercent));
     const claimantName = `${entry.claimantName ?? ''}`.trim();
     const shareLabel = `${options.shareLabel ?? ''}`.trim() || 'share';
     const unitsLabel = `${options.unitsLabel ?? ''}`.trim() || 'contribution units';
@@ -176,12 +173,31 @@ export class OperatorLeaderboardSingleRowConverter implements UiConverter<
     };
   }
 
+  private static formats?: {
+    locale: string | undefined;
+    units: Intl.NumberFormat;
+    share: Intl.NumberFormat;
+    smallShare: Intl.NumberFormat;
+  };
+
+  private static numberFormats(locale: string | undefined) {
+    if (!this.formats || this.formats.locale !== locale) {
+      this.formats = {
+        locale,
+        units: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
+        share: new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 2 }),
+        smallShare: new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      };
+    }
+    return this.formats;
+  }
+
   private initials(value: string): string {
     return value
       .split(/\s+/)
       .filter(Boolean)
       .slice(0, 2)
-      .map(part => part[0]?.toUpperCase() ?? '')
+      .map(part => part[0].toUpperCase())
       .join('');
   }
 }

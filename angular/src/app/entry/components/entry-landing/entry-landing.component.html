@@ -97,11 +97,7 @@
         @if (articlesLoading || featuredCount > 0 || contentError) {
           <app-smart-list
             class="entry-featured-list"
-            [class.entry-ideas-carousel-smart-list]="mobile"
-            [attr.role]="mobile ? 'region' : null"
-            [attr.aria-label]="mobile ? ('landing.articles.carousel.aria' | i18n) : null"
-            [attr.aria-roledescription]="mobile ? 'carousel' : null"
-            [config]="mobile ? featuredCarouselConfig : featuredDetailConfig"
+            [config]="featuredDetailConfig"
             [query]="featuredIdeaQuery"
             [loadPage]="entryFeaturedIdeaSmartListLoadPage"
             [emptyError]="contentError"
@@ -109,21 +105,13 @@
           ></app-smart-list>
 
           <ng-template #entryFeaturedIdeaCardTemplate let-card>
-            @if (card.detail) {
-              <app-detail-card [card]="card.detail" [imagePosition]="card.imagePosition">
-                <a cardTitle class="entry-article-link" [href]="card.href"
-                  (click)="openIdeaArticlePopup(card, $event)">{{ card.detail.title }}</a>
-              </app-detail-card>
-            } @else {
-              <app-info-card class="entry-idea-info-card" [card]="card" [headingLevel]="2"
-                (click)="openIdeaArticlePopup(card, $event)"
-                (menuAction)="onFeaturedIdeaCardAction(card, $event.actionId)">
-                <a cardTitle class="entry-article-link" [href]="card.href">{{ card.title }}</a>
-              </app-info-card>
-            }
+            <app-detail-card [card]="card.detail" [imagePosition]="card.imagePosition">
+              <a cardTitle class="entry-article-link" [href]="card.href"
+                (click)="openIdeaArticlePopup(card, $event)">{{ card.detail.title }}</a>
+            </app-detail-card>
           </ng-template>
         }
-        @if (mobile || publishedIdeaCount() > featuredCount || featuredCount > desktopArticleLimit) {
+        @if (publishedIdeaCount() > featuredCount || featuredCount > featuredArticleLimit) {
           <div class="entry-ideas-more-row">
             <button type="button" class="entry-ideas-more-btn" (click)="openIdeasPopup(undefined, $event)">
               <span>{{ 'more.article' | i18n: 'More articles' }}</span>
@@ -477,6 +465,8 @@
       @if (articleViewer; as viewer) {
         <app-smart-list
           class="entry-article-viewer"
+          role="region" aria-roledescription="carousel"
+          [attr.aria-label]="'landing.articles.carousel.aria' | i18n"
           [config]="viewer.config"
           [loadPage]="viewer.loadPage"
           [itemTemplate]="articleBody"

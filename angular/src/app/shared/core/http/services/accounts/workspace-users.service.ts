@@ -18,7 +18,7 @@ import type {
   UserGameSettings,
   UserDto
 } from '../../../contracts/accounts/workspace-user.interface';
-import type { EventExploreFilterPreferences, UserGameFilterPreferencesDto } from '../../../contracts/common/activity.interface';
+import type { EventExploreFilterDraft, EventExploreFilterPreferences, UserGameFilterPreferencesDto } from '../../../contracts/common/activity.interface';
 import type * as AssetContracts from '../../../contracts/assets/asset.interface';
 import type { LocationCoordinates } from '../../../contracts/accounts/workspace-user.interface';
 import { bootstrapProcessStep, type BootstrapProcessState } from '../../../base/services/platform/workspace-bootstrap.service';
@@ -68,7 +68,6 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
     const previewSession = normalizedUserId ? null : this.sessionService.currentSession();
     try {
       type HttpUserByIdResponse = UserDto & {
-        filterCount?: number;
         filterPreferences?: UserGameFilterPreferencesDto | null;
         counterOverrides?: UserMenuCountersDto | null;
       };
@@ -90,7 +89,6 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
       }
       const result = this.cacheUserResponse({
         user: me,
-        filterCount: Number.isFinite(me.filterCount) ? Math.max(0, Math.trunc(Number(me.filterCount))) : undefined,
         gameSettings: me.gameSettings,
         filterPreferences: me.filterPreferences ?? null,
         counterOverrides: this.buildInitialMenuCounterOverrides(me, me.counterOverrides)
@@ -107,18 +105,14 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
     } catch (error) {
       const status = (error as { status?: number } | null)?.status;
       if (status === 401 || status === 403) throw error;
-      if ([0, 502, 503, 504].includes(status ?? -1) || this.isTimeoutError(error, 'User details request timeout.')) {
-        const cached = this.offlineCache.readUser(normalizedUserId || this.sessionService.activeUserId());
-        if (cached) return cached;
-      }
-      if (this.isTimeoutError(error, 'User details request timeout.')) {
-        throw error;
-      }
-      if (this.requiresServerProfileAuthority()) {
-        throw error;
-      }
-      const cached = this.offlineCache.readUser(normalizedUserId);
-      return cached ?? this.readUserByIdFallback(normalizedUserId) ?? { user: null };
+      if (this.requiresServerProfileAuthority()) throw error;
+      const timedOut = this.isTimeoutError(error, 'User details request timeout.');
+      const transient = timedOut || [0, 502, 503, 504].includes(status ?? -1);
+      const cacheId = transient ? normalizedUserId || this.sessionService.activeUserId() : normalizedUserId;
+      const cached = this.offlineCache.readUser(cacheId);
+      if (cached) return cached;
+      if (timedOut) throw error;
+      return this.readUserByIdFallback(normalizedUserId) ?? { user: null };
     }
   }
 
@@ -150,9 +144,6 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
         workspace: response?.workspace ?? null,
         accountProfile: response?.accountProfile ?? null,
         profileExt,
-        filterCount: Number.isFinite(response?.filterCount)
-          ? Math.max(0, Math.trunc(Number(response?.filterCount)))
-          : undefined,
         gameSettings: response?.gameSettings,
         filterPreferences: response?.filterPreferences ?? null,
         counterOverrides: this.buildInitialMenuCounterOverrides(profileExt.profile, response?.counterOverrides ?? null)
@@ -161,15 +152,12 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
       if (groupId !== undefined || location || this.requiresServerProfileAuthority()) throw error;
       const status = (error as { status?: number } | null)?.status;
       if (status === 401 || status === 403) throw error;
-      const cacheUserId = normalizedUserId || this.sessionService.activeUserId();
-      if (([0, 502, 503, 504].includes(status ?? -1) || this.isTimeoutError(error, 'User profile request timeout.'))
-        && this.offlineCache.readUser(cacheUserId)?.user) {
-        return this.readProfileExtByIdFallback(cacheUserId)!;
-      }
-      if (this.isTimeoutError(error, 'User profile request timeout.')) {
-        throw error;
-      }
-      return this.readProfileExtByIdFallback(normalizedUserId) ?? { profileExt: null };
+      const timedOut = this.isTimeoutError(error, 'User profile request timeout.');
+      const transient = timedOut || [0, 502, 503, 504].includes(status ?? -1);
+      const cacheId = transient ? normalizedUserId || this.sessionService.activeUserId() : normalizedUserId;
+      const cached = this.offlineCache.readUser(cacheId) ?? null;
+      if (timedOut && !cached?.user) throw error;
+      return this.readProfileExtByIdFallback(normalizedUserId, cached) ?? { profileExt: null };
     }
   }
 
@@ -266,8 +254,8 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
     return result;
   }
 
-  async loadPageFilterPreferences(userId: string, pageKey: 'event-explore'): Promise<EventExploreFilterPreferences> {
-    const result = await this.http.get<EventExploreFilterPreferences>(`${this.apiBaseUrl}/auth/me/page-filter-preferences`, {
+  async loadPageFilterPreferences(userId: string, pageKey: 'event-explore'): Promise<EventExploreFilterDraft> {
+    const result = await this.http.get<EventExploreFilterDraft>(`${this.apiBaseUrl}/auth/me/page-filter-preferences`, {
       params: { userId, pageKey }
     }).toPromise();
     if (!result) throw new Error('Missing filter preferences.');
@@ -362,7 +350,8 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
       }
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onload = () => typeof reader.result === 'string'
+          ? resolve(reader.result) : reject(new Error('Invalid avatar preview'));
         reader.onerror = () => reject(reader.error ?? new Error('Failed to read avatar image'));
         reader.readAsDataURL(blob);
       });
@@ -384,32 +373,16 @@ export class WorkspaceHttpUsersService extends HttpAccounts<UserDto, UserSelecto
     return response;
   }
 
-  private readProfileExtByIdFallback(userId: string): ProfileExtByIdQueryResponse | null {
-    const cached = this.offlineCache.readUser(userId.trim());
-    if (cached?.user) {
-      return {
-        profileExt: {
-          profile: cached.user,
-          experienceEntries: []
-        },
-        filterCount: cached.filterCount,
-        filterPreferences: cached.filterPreferences,
-        counterOverrides: cached.counterOverrides
-      };
-    }
-
-    const fallback = this.readUserByIdFallback(userId);
-    return fallback?.user
-      ? {
-          profileExt: {
-            profile: fallback.user,
-            experienceEntries: []
-          },
-          filterCount: fallback.filterCount,
-          filterPreferences: fallback.filterPreferences,
-          counterOverrides: fallback.counterOverrides
-        }
-      : null;
+  private readProfileExtByIdFallback(
+    userId: string,
+    cached = this.offlineCache.readUser(userId)
+  ): ProfileExtByIdQueryResponse | null {
+    const source = cached?.user ? cached : this.readUserByIdFallback(userId);
+    return source?.user ? {
+      profileExt: { profile: source.user, experienceEntries: [] },
+      filterPreferences: source.filterPreferences,
+      counterOverrides: source.counterOverrides
+    } : null;
   }
 
   private requiresServerProfileAuthority(): boolean {

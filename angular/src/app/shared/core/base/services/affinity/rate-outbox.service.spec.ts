@@ -6,6 +6,7 @@ import type { ActivityRateDTO } from '../../../contracts/common/activity.interfa
 import { HttpRatesService } from '../../../http/services/affinity/rates.service';
 import { LocalRatesRepository } from '../../../local/source/repositories/affinity/rates.repository';
 import { RateOutboxRepository } from '../../repositories/affinity/rate-outbox.repository';
+import { BaseUserRatesMapper } from '../../mappers/affinity/rate.mapper';
 import { GameService } from '../accounts/game.service';
 import { RateOutboxService } from './rate-outbox.service';
 import { RatesService } from './rates.service';
@@ -59,6 +60,50 @@ describe('Pending ratings', () => {
     expect(service.queryPendingUserRatesOutbox(0)).toHaveLength(2);
   });
 
+  it('keeps the newest edit when an old request succeeds or fails with the same timestamp', async () => {
+    const { service, repository } = await setup();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-01T10:00:00Z'));
+    service.enqueueActivityRateOutbox('owner', received, 3, 'mutual');
+    const sent = service.queryPendingUserRatesOutbox();
+    service.enqueueActivityRateOutbox('owner', received, 8, 'mutual');
+    const [current] = service.queryPendingUserRatesOutbox();
+    expect(current.updatedAtIso).toBe(sent[0].updatedAtIso);
+    expect(current.editId).not.toBe(sent[0].editId);
+    const ok = { syncedRateIds: [current.rateId], failedRateIds: [], error: null };
+    service.applyUserRatesSyncResult(sent, ok);
+    service.applyUserRatesSyncResult(sent, { syncedRateIds: [], failedRateIds: [current.rateId], error: 'offline' });
+    expect(service.queryPendingUserRatesOutbox()).toMatchObject([{
+      payload: { scoreGiven: 8 }, retryCount: 0, lastError: null
+    }]);
+    service.applyUserRatesSyncResult([current], ok);
+    service.applyUserRatesSyncResult([current], ok);
+    repository.markUserRatesOutboxFailed([current.id]);
+    expect(service.queryPendingUserRatesOutbox()).toEqual([]);
+  });
+
+  it('keeps pending local votes separate from the HTTP queue', async () => {
+    TestBed.configureTestingModule({ providers: [{ provide: SessionService, useValue: {} }] });
+    const repository = TestBed.inject(RateOutboxRepository);
+    await TestBed.inject(WorkspaceLocalMemoryDb).resetStorage();
+    await TestBed.inject(WorkspaceHttpMemoryDb).resetStorage();
+    repository['resolveRouteMode'] = () => 'local';
+    const record = BaseUserRatesMapper.toRecord(card)!;
+    repository.enqueueUserRateOutbox(record);
+    repository['resolveRouteMode'] = () => 'http';
+    expect(repository.queryPendingUserRateRecords()).toEqual([]);
+    repository['resolveRouteMode'] = () => 'local';
+    expect(repository.queryPendingUserRateRecords()).toMatchObject([{ id: record.id }]);
+  });
+
+  it('leaves invalid pending rows out of the visible list', async () => {
+    const { service, repository } = await setup();
+    service.enqueueGameCardRatingOutbox(card);
+    const [row] = service.queryPendingUserRatesOutbox();
+    vi.spyOn(repository, 'queryPendingUserRateRecords').mockReturnValue([{ ...row.payload, displayDirection: undefined }]);
+    expect(service.mergePendingOutboxRateItems('owner', [received])).toEqual([received]);
+  });
+
   it('removes acknowledgements and retries both rejected and unreported votes', async () => {
     const { service, repository } = await setup();
     for (const ratedUserId of ['a', 'b', 'c']) service.enqueueGameCardRatingOutbox({ ...card, ratedUserId });
@@ -89,6 +134,16 @@ describe('Pending ratings', () => {
     expect(service.queryPendingRatedGameCardPairKeys(' owner ')).toEqual(['b:c']);
     expect(service.queryPendingRatedGameCardUserIds('owner')).toEqual(['a']);
     expect(service.queryPendingRatedGameCardUserIds('owner', 'outside-network')).toEqual(['b', 'c']);
+  });
+
+  it('does not queue a fabricated vote or refresh the stack for invalid input', async () => {
+    const { game, service } = await setup();
+    expect(service.enqueueGameCardRatingOutbox({ ...card, rating: NaN })).toBe(false);
+    expect(service.enqueueGameCardPairRatingOutbox({ ...pair, rating: Infinity })).toBe(false);
+    TestBed.inject(RatesService).recordActivityRate('owner', received, NaN, 'mutual');
+    expect(service.queryPendingUserRatesOutbox()).toEqual([]);
+    expect(game.resetUserGameCardsStack).not.toHaveBeenCalled();
+    expect(game.kickUserRatesOutboxSync).not.toHaveBeenCalled();
   });
 
   it('merges a reply over its server row, invalidates the game stack and starts delivery', async () => {

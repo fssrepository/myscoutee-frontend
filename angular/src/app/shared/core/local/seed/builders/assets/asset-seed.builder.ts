@@ -1,5 +1,5 @@
 import { SeedPricingBuilder } from '../payments/pricing-seed.builder';
-import type { AssetPolicyRecord, AssetPricingConfigRecord } from '../../../source/entity/assets/asset.entity';
+import type { AssetPolicyRecord, AssetPricingConfigRecord, AssetRecord, AssetsRecordCollection } from '../../../source/entity/assets/asset.entity';
 
 import * as AppConstants from '../../../../common/workspace-constants';
 import { demoAssetPlaceholderUrl } from '../media/demo-image-pool';
@@ -25,6 +25,12 @@ export interface SeedAssetTemplate {
 }
 
 export class SeedAssetBuilder {
+  static ownedAssets(table: AssetsRecordCollection, ownerId: string): AssetRecord[] {
+    return (table.idsByOwnerUserId[ownerId] ?? [])
+      .map(id => table.byId[id])
+      .filter(record => record && !['UR', 'B', 'D', 'I', 'T'].includes(record.status?.trim() ?? ''));
+  }
+
   static createSamplePricingConfig(
     mode: AppConstants.PricingMode = 'hybrid'
   ): AssetPricingConfigRecord { return SeedPricingBuilder.createSamplePricingConfig(mode); }
@@ -32,38 +38,7 @@ export class SeedAssetBuilder {
   static clonePricingConfig(
     pricing: AssetPricingConfigRecord | null | undefined
   ): AssetPricingConfigRecord | null {
-    if (!pricing) {
-      return null;
-    }
-    return {
-      ...pricing,
-      quantityRules: (pricing.quantityRules ?? []).map(rule => ({
-        ...rule,
-        action: { ...rule.action }
-      })),
-      demandRules: (pricing.demandRules ?? []).map(rule => ({
-        ...rule,
-        action: { ...rule.action },
-        slotIds: [...(rule.slotIds ?? [])]
-      })),
-      timeRules: (pricing.timeRules ?? []).map(rule => ({
-        ...rule,
-        action: { ...rule.action },
-        slotIds: [...(rule.slotIds ?? [])]
-      })),
-      cancellationPolicy: {
-        enabled: pricing.cancellationPolicy?.enabled === true,
-        rules: (pricing.cancellationPolicy?.rules ?? []).map(rule => ({ ...rule }))
-      },
-      slotOverrides: (pricing.slotOverrides ?? []).map(item => ({ ...item })),
-      audience: {
-        ...pricing.audience,
-        promoCodes: (pricing.audience?.promoCodes ?? []).map(code => ({
-          ...code,
-          action: { ...code.action }
-        }))
-      }
-    };
+    return pricing ? SeedPricingBuilder.clonePricingConfig(pricing) : null;
   }
 
   static defaultAssetImage(type: AppConstants.AssetType, seed = type.toLowerCase()): string {

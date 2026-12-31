@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -8,7 +9,6 @@ import {
   SmartListEmptyStateComponent,
   InfoCardComponent,
   SingleRowComponent,
-  type InfoCardData,
   type SingleRowData,
   type SmartListConfig,
   type SmartListItemSelectEvent,
@@ -74,7 +74,7 @@ export class CommunityCasesPopupComponent {
       badgeColors: {palette: CommunityCaseConverter.calendarColors, resolveKey: card => CommunityCaseConverter.calendarColorKey(card.eagerDetail?.status, card.eagerDetail?.caseType)},
       badgeToneClass: card => `calendar-badge-tone-${AppUtils.hashText(card.id) % 8 + 1}`
     },
-    pageSize: 20, listLayout: 'card-grid', trackBy: (_, c) => c.id, cacheable: { identity: c => c.id },
+    pageSize: 20, listLayout: 'card-grid', trackBy: (_, c) => c.id, cacheable: true,
     headerProgress: { enabled: true, placement: 'inline' }, sortable: { sortKey: c => [-Date.parse(c.dateIso ?? ''), c.id] },
     groupBy: card => UiDateUtils.smartListDayLabel(new Date(card.dateIso!)), showFirstGroupMarker: false,
     menuItems: context => context.item?.eagerDetail ? this.menu(context.item.eagerDetail) : []
@@ -82,14 +82,14 @@ export class CommunityCasesPopupComponent {
   protected readonly taskLoadError = computed(() => this.store.error() === 'case.tasks.load.failed' ? this.store.error() : null);
   protected readonly taskQuery = signal<{filters:ScheduledTaskFilters}>({filters:{status:'active'}});
   protected readonly taskConfig: SmartListConfig<SingleRowData<CommunityScheduledTask>, ScheduledTaskFilters> = {
-    pageSize: 20, trackBy: (_, row) => row.id, cacheable: { identity: row => row.id },
+    pageSize: 20, trackBy: (_, row) => row.id, cacheable: true,
     headerProgress: { enabled: true, placement: 'inline' }, sortable: { sortKey: row => [row.eagerDetail?.nextDueAtIso ?? '', row.id] },
     groupBy: row => UiDateUtils.smartListDayLabel(new Date(row.eagerDetail!.nextDueAtIso)), showFirstGroupMarker: false,
     menuItems: context => context.item?.eagerDetail ? this.taskMenu(context.item.eagerDetail) : []
   };
   protected readonly loadPage: SmartListLoadPage<CommunityCaseCalendarCard, CaseFilters> = (query, context) =>
     defer(() => this.store.page(query, context?.signal)).pipe(map(page => {
-      if (query.view !== 'week' && query.view !== 'month') return {...page, items: page.items.map(c => this.card(c))};
+      if (query.view !== 'week' && query.view !== 'month') return {...page, items: page.items.map(c => CommunityCaseConverter.card(c))};
       const items = page.items.flatMap(c => CommunityCaseConverter.calendarCards(c, query));
       return {...page, items, total: items.length, nextCursor: null};
     }));
@@ -102,35 +102,25 @@ export class CommunityCasesPopupComponent {
       if (session?.list) onCleanup(untracked(() => this.guide.registerContext(session.tasks ? 'community.tasks' : 'community.cases')));
     });
     effect(() => {
-      const c = this.store.changed(); if (!c) return;
-      const query = untracked(() => this.query());
+      const change = this.store.changed(); if (!change) return;
+      const { current: c, previous } = change;
+      const query = untracked(this.query);
       if (query.view !== 'list') {
-        untracked(() => {
-          const list = this.list; if (!list) return;
-          const previous = list.itemsSnapshot().find(row => row.eagerDetail?.id === c.id)?.eagerDetail;
-          if (!previous && !c.boardTasks.some(task => task.startAtIso)) return;
-          if (previous && previous.title === c.title && previous.status === c.status && previous.caseType === c.caseType
-            && JSON.stringify(previous.boardTasks) === JSON.stringify(c.boardTasks)) return;
-          // Task dates can move across cached periods; SmartList's mutation APIs currently cover list mode only.
-          // Its reload invalidates those period caches while retaining the calendar window.
-          list.reload();
-        });
+        // A task can leave a cached period even when its old card is offscreen.
+        if (CommunityCaseConverter.calendarChanged(previous, c)) untracked(() => this.list?.reload());
         return;
       }
       const f = query.filters, matches = (!f.caseType || c.caseType === f.caseType)
         && (f.status === 'active' ? ['open', 'in-progress'].includes(c.status) : c.status === f.status);
       if (!matches) untracked(() => this.list?.removeVisibleItemByIdentity(c.id));
-      else if (!untracked(() => this.list?.patchVisibleItem(row => row.id === c.id, () => this.card(c)))) untracked(() => this.list?.reinsertVisibleItem(this.card(c), { loadedRange: 'before-or-within' }));
+      else if (!untracked(() => patchVisibleRowById(this.list, c.id, () => CommunityCaseConverter.card(c)))) untracked(() => this.list?.reinsertVisibleItem(CommunityCaseConverter.card(c), { loadedRange: 'before-or-within' }));
     });
     effect(() => {
       const t=this.store.taskChanged(); if(!t)return;
-      if(t.status!==this.taskQuery().filters.status)untracked(()=>this.taskList?.removeVisibleItemByIdentity(t.id));
-      else if(!untracked(()=>this.taskList?.patchVisibleItem(row=>row.id===t.id,()=>this.taskRow(t))))
+      if (t.status !== untracked(this.taskQuery).filters.status) untracked(() => this.taskList?.removeVisibleItemByIdentity(t.id));
+      else if(!untracked(()=>patchVisibleRowById(this.taskList, t.id, ()=>this.taskRow(t))))
         untracked(()=>this.taskList?.reinsertVisibleItem(this.taskRow(t),{loadedRange:'before-or-within'}));
     });
-  }
-  private card(c: CommunityCase): InfoCardData<CommunityCase> {
-    return CommunityCaseConverter.card(c);
   }
   private taskRow(t: CommunityScheduledTask): SingleRowData<CommunityScheduledTask> {
     return { id:t.id,title:t.title,subtitle:t.communityName || this.i18n.translate('case.task.personal'),
@@ -161,7 +151,7 @@ export class CommunityCasesPopupComponent {
     else if (event.id === 'offers') void this.store.openQuotations(c);
     else if (event.id === 'members') void this.store.openMembers(c);
     else if (event.id === 'edit') void this.store.edit(c);
-    else if (event.id === 'recommend' || event.id === 'invite-provider') void this.store.chooseProvider(c, event.id === 'recommend');
+    else if (event.id === 'invite-provider') void this.store.chooseProvider(c);
     else void this.store.command(c, { action: event.id as CaseAction }, event.item);
   }
   protected taskAction(event: AppMenuItemSelectEvent): void {

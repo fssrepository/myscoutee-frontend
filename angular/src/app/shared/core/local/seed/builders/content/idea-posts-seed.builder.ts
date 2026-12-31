@@ -1,12 +1,11 @@
-import SUPPORTED_CONTENT_LANGUAGES from '../../../../common/content-languages.json';
+import { WorkspaceHelpContent } from '../../../../base/builders/help/workspace-help-center-content.builder';
 import { sanitizeHtml } from '@fssrepository/myscoutee-base/app/shared/core/base/html-sanitizer';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import datingArticles from '../../data/dating-articles.json';
 import workArticles from '../../data/work-articles.json';
 import communityArticles from '../../data/community-articles.json';
-import { APP_STATIC_DATA } from '../../../../common/app-static-data';
 import { environment } from '../../../../../../../environments/environment';
-import type { IdeaPostDto } from '../../../../contracts/content/publishing.interface';
+import { ideaPostContentKey, type IdeaPostDto } from '../../../../contracts/content/publishing.interface';
 import { SEED_SCHEDULE_REFERENCE_DATE } from '../../seed-constants';
 
 export class SeedIdeaPostsBuilder {
@@ -35,9 +34,9 @@ export class SeedIdeaPostsBuilder {
     return {
       id: options.id,
       workspaceGroupId: options.workspaceGroupId ?? null,
-      contentKey: this.contentKeyFromId(options.id),
-      lang: this.normalizeLang(options.lang),
-      languageLabel: this.languageLabel(options.lang),
+      contentKey: ideaPostContentKey(options.id),
+      lang: WorkspaceHelpContent.normalizeLang(options.lang),
+      languageLabel: WorkspaceHelpContent.languageLabel(options.lang),
       title: options.title,
       excerpt: options.excerpt,
       contentHtml: this.withPrimaryImage(contentHtml, imageUrl, options.title),
@@ -124,21 +123,5 @@ export class SeedIdeaPostsBuilder {
 
   private static normalizeHtml(value: string): string {
     return sanitizeHtml(value);
-  }
-
-  private static normalizeLang(lang: string | null | undefined): string {
-    const normalized = `${lang ?? ''}`.trim().toLowerCase().split('-')[0];
-    return SUPPORTED_CONTENT_LANGUAGES.some(item => item.lang === normalized) ? normalized : 'en';
-  }
-
-  private static languageLabel(lang: string | null | undefined): string {
-    const normalized = this.normalizeLang(lang);
-    return APP_STATIC_DATA.contentLanguages.find(language => this.normalizeLang(language.lang) === normalized)?.label
-      ?? (normalized === 'hu' ? 'Magyar' : 'English');
-  }
-
-  private static contentKeyFromId(id: string | null | undefined): string {
-    const normalized = `${id ?? ''}`.trim();
-    return normalized.replace(/-(?:hu|de|es)$/, '');
   }
 }

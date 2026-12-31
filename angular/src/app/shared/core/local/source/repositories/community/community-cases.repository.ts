@@ -4,7 +4,7 @@ import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.sch
 import type { CaseListContext } from '../../../../contracts/community/community-case.interface';
 import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { COMMUNITY_BASE_GROUP_ID } from '../../../../contracts/groups/group-type';
-import { COMMUNITY_CASES_TABLE_NAME, COMMUNITY_TASKS_TABLE_NAME, caseMembershipStatus, type CommunityCaseRecord, type CommunityTaskRecord } from '../../entity/community/community-case.entity';
+import { COMMUNITY_CASES_TABLE_NAME, COMMUNITY_TASKS_TABLE_NAME, type CommunityCaseRecord, type CommunityTaskRecord } from '../../entity/community/community-case.entity';
 
 @Injectable({ providedIn: 'root' })
 export class LocalCommunityCasesRepository {
@@ -15,7 +15,7 @@ export class LocalCommunityCasesRepository {
   tasks(): CommunityTaskRecord[] { const table = this.db.read()[COMMUNITY_TASKS_TABLE_NAME]; return table.ids.map(id => table.byId[id]); }
   visibleCases(accountId: string, managedGroups: ReadonlySet<string>): CommunityCaseRecord[] {
     return this.cases().filter(c => c.baseGroupId === COMMUNITY_BASE_GROUP_ID
-      && (c.participantAccountIds.includes(accountId) && caseMembershipStatus(c, accountId) !== 'removed'
+      && (c.participantAccountIds.includes(accountId) && c.memberStates?.[accountId] !== 'removed'
         || !!c.communityId && managedGroups.has(c.communityId)));
   }
   context(accountId: string): CaseListContext {
@@ -27,54 +27,63 @@ export class LocalCommunityCasesRepository {
     }
     return context;
   }
-  static withCounterWrite(state: WorkspaceMemorySchema, record: CommunityCaseRecord): WorkspaceMemorySchema {
-    const old = state[COMMUNITY_CASES_TABLE_NAME].byId[record.id];
-    const group = record.communityId ? state.communityGroups.byId[record.communityId] : null;
+  private static addGroupRecipients(state: WorkspaceMemorySchema, groupId: string, recipients: Set<string>, task?: CommunityTaskRecord): void {
+    const group = state.communityGroups.byId[groupId];
+    if (group?.groupType !== 'community' || group.lifecycleStatus === 'deleted' || group.lifecycleStatus === 'under-review') return;
     const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
-    const admins = group && group.groupType === 'community' && !['deleted', 'under-review'].includes(group.lifecycleStatus ?? '')
-      ? members.ids.map(id => members.byId[id]).filter(m => m.ownerType === 'community' && m.ownerId === group.id
-        && m.status === 'accepted' && m.role === 'Admin').map(m => m.userId) : [];
-    const visible = new Set([...record.participantAccountIds.filter(id => caseMembershipStatus(record, id) !== 'removed'), ...admins]);
-    const bucket = `communityCase_${record.status.replaceAll('-', '_')}__${record.caseType.replaceAll('-', '_')}`;
-    const nextOwners = Object.fromEntries([...visible].map(id => [id, bucket]));
-    const byId = { ...state.users.byId };
+    const selected = task && !task.audienceAll ? new Set(task.audienceAccountIds) : null;
+    for (const id of members.idsByOwnerKey[`community:${groupId}`] ?? []) {
+      const member = members.byId[id];
+      if (member?.status === 'accepted' && (member.role === 'Admin' || task?.audienceAll || selected?.has(member.userId))) {
+        recipients.add(member.userId);
+      }
+    }
+  }
+
+  private static updateCounters(
+    users: WorkspaceMemorySchema['users'], previous: Record<string, string> = {}, current: Record<string, string>, kind: 'Case' | 'Task'
+  ): WorkspaceMemorySchema['users'] {
+    let byId = users.byId;
     const active = (key: string | undefined) => key && !key.startsWith('communityCase_trash__') ? 1 : 0;
-    for (const id of new Set([...Object.keys(old?.counterOwners ?? {}), ...visible])) {
-      const user = byId[id]; if (!user) throw new Error('Case account not found');
-      const before = old?.counterOwners?.[id], after = nextOwners[id];
+    for (const id of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+      const before = previous[id], after = current[id];
       if (before === after) continue;
+      const user = byId[id];
+      if (!user) throw new Error(`${kind} account not found`);
       const values = { ...user.menuCounters };
-      if (before) values[before] = (values[before] ?? 0) - 1;
+      if (before) values[before] = Math.max(0, (values[before] ?? 0) - 1);
       if (after) values[after] = (values[after] ?? 0) + 1;
-      values['communityCases'] = (values['communityCases'] ?? 0) + active(after) - active(before);
+      if (kind === 'Case') {
+        values['communityCases'] = Math.max(0, (values['communityCases'] ?? 0) + active(after) - active(before));
+      }
+      if (byId === users.byId) byId = { ...byId };
       byId[id] = { ...user, menuCounters: values };
     }
-    return { ...state, users: { ...state.users, byId }, [COMMUNITY_CASES_TABLE_NAME]: {
+    return byId === users.byId ? users : { ...users, byId };
+  }
+
+  static withCounterWrite(state: WorkspaceMemorySchema, record: CommunityCaseRecord): WorkspaceMemorySchema {
+    const old = state[COMMUNITY_CASES_TABLE_NAME].byId[record.id];
+    // Only explicit case membership can be removed. Provider statuses cannot be 'removed'.
+    const visible = new Set(record.participantAccountIds.filter(id => record.memberStates?.[id] !== 'removed'));
+    if (record.communityId) this.addGroupRecipients(state, record.communityId, visible);
+    const bucket = `communityCase_${record.status.replaceAll('-', '_')}__${record.caseType.replaceAll('-', '_')}`;
+    const nextOwners = Object.fromEntries([...visible].map(id => [id, bucket]));
+    const users = this.updateCounters(state.users, old?.counterOwners, nextOwners, 'Case');
+    return { ...state, users, [COMMUNITY_CASES_TABLE_NAME]: {
       byId: { ...state[COMMUNITY_CASES_TABLE_NAME].byId, [record.id]: { ...structuredClone(record), counterOwners: nextOwners } },
       ids: old ? state[COMMUNITY_CASES_TABLE_NAME].ids : [...state[COMMUNITY_CASES_TABLE_NAME].ids, record.id]
     } };
   }
   static withTaskCounterWrite(state: WorkspaceMemorySchema, record: CommunityTaskRecord): WorkspaceMemorySchema {
     const table = state[COMMUNITY_TASKS_TABLE_NAME], old = table.byId[record.id];
-    const group = record.communityId ? state.communityGroups.byId[record.communityId] : null;
-    const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
-    const visible = new Set(!record.communityId ? [record.ownerAccountId]
-      : group?.groupType === 'community' && !['deleted', 'under-review'].includes(group.lifecycleStatus ?? '')
-        ? members.ids.map(id => members.byId[id]).filter(m => m.ownerType === 'community' && m.ownerId === record.communityId
-          && m.status === 'accepted' && (m.role === 'Admin' || record.audienceAll || record.audienceAccountIds.includes(m.userId))).map(m => m.userId) : []);
+    const visible = new Set<string>();
+    if (record.communityId) this.addGroupRecipients(state, record.communityId, visible, record);
+    else visible.add(record.ownerAccountId);
     const bucket = `communityTask_${record.deleted ? 'trash' : record.enabled ? 'active' : 'paused'}`;
     const owners = Object.fromEntries([...visible].map(id => [id, bucket]));
-    const byId = { ...state.users.byId };
-    for (const id of new Set([...Object.keys(old?.counterOwners ?? {}), ...visible])) {
-      const before = old?.counterOwners?.[id], after = owners[id];
-      if (before === after) continue;
-      const user = byId[id]; if (!user) throw new Error('Task account not found');
-      const values = { ...user.menuCounters };
-      if (before) values[before] = (values[before] ?? 0) - 1;
-      if (after) values[after] = (values[after] ?? 0) + 1;
-      byId[id] = { ...user, menuCounters: values };
-    }
-    return { ...state, users: { ...state.users, byId }, [COMMUNITY_TASKS_TABLE_NAME]: {
+    const users = this.updateCounters(state.users, old?.counterOwners, owners, 'Task');
+    return { ...state, users, [COMMUNITY_TASKS_TABLE_NAME]: {
       ids: old ? table.ids : [...table.ids, record.id], byId: { ...table.byId, [record.id]: { ...structuredClone(record), counterOwners: owners } }
     } };
   }

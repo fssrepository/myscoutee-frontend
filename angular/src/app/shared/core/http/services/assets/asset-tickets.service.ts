@@ -1,5 +1,4 @@
-import { LocalAssetTicketsMapper } from '../../../local/source/mappers/assets/asset.mapper';
-import { LocalAssetsMapper } from '../../../local/source/mappers/assets/asset.mapper';
+import { AssetTicketBuilder } from '../../../base/builders/assets/asset-ticket.builder';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
@@ -16,10 +15,15 @@ export class HttpAssetTicketsService {
   private readonly http = inject(HttpClient);
   private readonly offlineCache = inject(TicketOfflineCacheService);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-  private readonly cachedRowsByUserId: Record<string, AssetContracts.AssetTicketDTO[]> = {};
+  private readonly cachedPages = new Map<string, AssetContracts.AssetTicketPageResultDTO & { order: AppConstants.AssetTicketOrder }>();
 
   peekTicketCountByUser(userId: string): number {
-    return this.peekTicketRowsByUser(userId).length;
+    const id = userId.trim();
+    if (!id) return 0;
+    return this.cachedPages.get(id)?.items.length
+      ?? this.offlineCache.readTicketPage(id, 'upcoming')?.items.length
+      ?? this.offlineCache.readTicketPage(id, 'past')?.items.length
+      ?? 0;
   }
 
   async queryTicketPage(query: AssetContracts.AssetTicketPageQueryDTO): Promise<AssetContracts.AssetTicketPageResultDTO> {
@@ -43,22 +47,11 @@ export class HttpAssetTicketsService {
         .toPromise();
       const rows = this.cloneRows(response?.items ?? []);
       const total = Number.isFinite(response?.total) ? Math.max(0, Math.trunc(Number(response?.total))) : rows.length;
-      this.cachedRowsByUserId[normalizedUserId] = rows;
-      this.offlineCache.writeTicketPage(normalizedUserId, query.order, {
-        items: rows,
-        total
-      });
-      return {
-        items: this.cloneRows(rows),
-        total
-      };
+      this.storePage(normalizedUserId, query.order, rows, total);
+      return { items: this.cloneRows(rows), total };
     } catch {
-      const cachedPage = this.offlineCache.readTicketPage(normalizedUserId, query.order);
-      if (cachedPage) {
-        this.cachedRowsByUserId[normalizedUserId] = this.cloneRows(cachedPage.items);
-        return this.pageRows(cachedPage.items, query);
-      }
-      return this.pageRows(this.peekTicketRowsByUser(normalizedUserId), query);
+      const cached = this.readPage(normalizedUserId, query.order);
+      return AssetTicketBuilder.page(AssetTicketBuilder.index(cached?.items ?? [], query.order), query);
     }
   }
 
@@ -104,9 +97,12 @@ export class HttpAssetTicketsService {
         total: result.total
       };
     } catch {
-      const cachedRows = this.offlineCache.readTicketPage(normalizedUserId, request.order)?.items
-        ?? this.peekTicketRowsByUser(normalizedUserId);
-      return this.syncFromRows(cachedRows, request);
+      if (signal?.aborted) return { upserts: [], removedIds: [], total: 0 };
+      const cached = this.readPage(normalizedUserId, request.order);
+      if (!cached) return { upserts: [], removedIds: [], total: request.knownItems.length };
+      const index = AssetTicketBuilder.index(cached.items, request.order);
+      const partialTotal = cached.total > cached.items.length ? cached.total : undefined;
+      return AssetTicketBuilder.sync(index, request, partialTotal);
     }
   }
 
@@ -126,26 +122,19 @@ export class HttpAssetTicketsService {
     return response;
   }
 
-  private peekTicketRowsByUser(userId: string): AssetContracts.AssetTicketDTO[] {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const cachedRows = this.cachedRowsByUserId[normalizedUserId];
-    if (cachedRows && cachedRows.length > 0) {
-      return this.cloneRows(cachedRows);
-    }
-    const offlineRows = this.offlineCache.readTicketPage(normalizedUserId, 'upcoming')?.items
-      ?? this.offlineCache.readTicketPage(normalizedUserId, 'past')?.items
-      ?? [];
-    if (offlineRows.length > 0) {
-      this.cachedRowsByUserId[normalizedUserId] = this.cloneRows(offlineRows);
-    }
-    return this.cloneRows(offlineRows);
+  private readPage(userId: string, order: AppConstants.AssetTicketOrder) {
+    // Realtime snapshots can replace the persisted page while the list is open.
+    const page = this.offlineCache.readTicketPage(userId, order);
+    if (page) return page;
+    const cached = this.cachedPages.get(userId);
+    return cached?.order === order ? cached : null;
   }
 
-  private pageRows(rows: readonly AssetContracts.AssetTicketDTO[], query: AssetContracts.AssetTicketPageQueryDTO): AssetContracts.AssetTicketPageResultDTO {
-    return LocalAssetTicketsMapper.pageRows(rows, query);
+  private storePage(
+    userId: string, order: AppConstants.AssetTicketOrder, items: AssetContracts.AssetTicketDTO[], total: number
+  ): void {
+    this.cachedPages.set(userId, { order, items, total });
+    this.offlineCache.writeTicketPage(userId, order, { items, total });
   }
 
   private cloneRows(rows: readonly AssetContracts.AssetTicketDTO[]): AssetContracts.AssetTicketDTO[] {
@@ -157,103 +146,15 @@ export class HttpAssetTicketsService {
     order: AppConstants.AssetTicketOrder,
     result: AssetContracts.AssetTicketSyncResultDTO
   ): void {
-    const removedIds = new Set(result.removedIds);
-    const rowsById = new Map(
-      this.peekTicketRowsByUser(userId)
-        .filter(row => !removedIds.has(this.ticketIdentity(row)))
-        .map(row => [this.ticketIdentity(row), row])
-    );
-    for (const row of result.upserts) {
-      rowsById.set(this.ticketIdentity(row), { ...row });
-    }
-    const rows = [...rowsById.values()]
-      .filter(row => this.matchesTicketOrder(row, order))
-      .sort((left, right) => this.compareTicketRows(left, right, order));
-    this.cachedRowsByUserId[userId] = this.cloneRows(rows);
-    this.offlineCache.writeTicketPage(userId, order, {
-      items: this.cloneRows(rows),
-      total: result.total
-    });
+    const previous = this.cachedPages.get(userId);
+    if (!result.removedIds.length && !result.upserts.length
+        && previous?.order === order && previous.total === result.total) return;
+    const cached = previous?.order === order ? previous : this.readPage(userId, order);
+    const rows = new Map<string, AssetContracts.AssetTicketDTO>();
+    cached?.items.forEach(row => rows.set(AssetTicketBuilder.identity(row), row));
+    result.removedIds.forEach(id => rows.delete(id));
+    result.upserts.forEach(row => rows.set(AssetTicketBuilder.identity(row), row));
+    const index = AssetTicketBuilder.index(Array.from(rows.values()), order);
+    this.storePage(userId, order, index.items, result.total);
   }
-
-  private syncFromRows(
-    sourceRows: readonly AssetContracts.AssetTicketDTO[],
-    request: AssetContracts.AssetTicketSyncRequestDTO
-  ): AssetContracts.AssetTicketSyncResultDTO {
-    const rows = sourceRows
-      .filter(row => this.matchesTicketOrder(row, request.order))
-      .sort((left, right) => this.compareTicketRows(left, right, request.order));
-    const currentById = new Map(rows.map(row => [this.ticketIdentity(row), row]));
-    const knownRevisions = new Map(request.knownItems.map(item => [item.id.trim(), `${item.revision}`]));
-    const removedIds = [...knownRevisions.keys()].filter(id => !currentById.has(id));
-    const limit = Math.max(1, Math.trunc(Number(request.limit) || 18));
-    const tailId = `${request.loadedTail?.id ?? ''}`.trim();
-    const tailIndex = tailId ? rows.findIndex(row => this.ticketIdentity(row) === tailId) : -1;
-    const windowLimit = tailIndex >= 0
-      ? Math.max(request.knownItems.length + limit, tailIndex + 1 + limit)
-      : (request.knownItems.length > 0 ? request.knownItems.length + limit : limit);
-    const upsertsById = new Map<string, AssetContracts.AssetTicketDTO>();
-    for (const row of rows.slice(0, windowLimit)) {
-      const id = this.ticketIdentity(row);
-      if (knownRevisions.get(id) !== this.ticketRevision(row)) {
-        upsertsById.set(id, row);
-      }
-    }
-    return {
-      upserts: this.cloneRows([...upsertsById.values()]),
-      removedIds,
-      total: rows.length
-    };
-  }
-
-  private ticketIdentity(row: AssetContracts.AssetTicketDTO): string {
-    return `${row.type}:${row.id}`;
-  }
-
-  private ticketRevision(row: AssetContracts.AssetTicketDTO): string {
-    return `${row.revision ?? ''}`.trim() || [
-      row.scanCode,
-      row.status,
-      row.usedAtIso,
-      row.issuedAtIso,
-      row.title,
-      row.subtitle,
-      row.detail,
-      row.dateIso,
-      row.startAt,
-      row.endAt,
-      row.imageUrl,
-      row.visibility
-    ].map(value => `${value ?? ''}`).join('\u001f');
-  }
-
-  private compareTicketRows(
-    left: AssetContracts.AssetTicketDTO,
-    right: AssetContracts.AssetTicketDTO,
-    order: AppConstants.AssetTicketOrder
-  ): number {
-    const comparison = this.toSortableDate(left.dateIso) - this.toSortableDate(right.dateIso)
-      || this.ticketIdentity(left).localeCompare(this.ticketIdentity(right));
-    return order === 'past' ? -comparison : comparison;
-  }
-
-  private matchesTicketOrder(row: AssetContracts.AssetTicketDTO, order: AppConstants.AssetTicketOrder): boolean {
-    const isPast = this.resolveTicketEndTimestamp(row) < Date.now();
-    return order === 'past' ? isPast : !isPast;
-  }
-
-  private resolveTicketEndTimestamp(row: AssetContracts.AssetTicketDTO): number {
-    const endAtMs = this.toSortableDate(row.endAt ?? '');
-    if (endAtMs > 0) {
-      return endAtMs;
-    }
-    return this.toSortableDate(row.dateIso);
-  }
-
-  private toSortableDate(dateIso: string): number {
-    const parsed = new Date(dateIso);
-    const value = parsed.getTime();
-    return Number.isNaN(value) ? 0 : value;
-  }
-
 }

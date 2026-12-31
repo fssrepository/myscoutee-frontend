@@ -72,6 +72,15 @@ describe('Bootstrap adapter selection', () => {
     document.head.append(snapshot);
     await prepareDemoFailover();
     expect(environment.activitiesDataSource).toBe('local');
+    const { EntryPageComponent } = await import('./entry/components/entry-page/entry-page.component');
+    const page = Object.assign(Object.create(EntryPageComponent.prototype), {
+      changeDetectorRef: { markForCheck: vi.fn() },
+      synchronizeDeploymentAuthMode: vi.fn()
+    });
+    page.syncEntryAuthGateState();
+    expect(page.entryAuthUnavailable).toBe(true);
+    await page.openEntryAuthPopup();
+    expect(page.synchronizeDeploymentAuthMode).not.toHaveBeenCalled();
     await loadAppConfig();
     expect(adapters.ADAPTER_MODE_LOADERS.local).toHaveBeenCalledExactlyOnceWith();
     expect(adapters.ADAPTER_MODE_LOADERS.http).not.toHaveBeenCalled();

@@ -91,7 +91,7 @@ export class PhotoFeedPopupComponent implements OnDestroy {
     const event = post.imageDetails[request.imageUrl ?? post.imageUrls[0]]?.event;
     const items: AppMenuItem[] = [];
     if (event?.organizerId && event.organizerId !== this.store.userId()) {
-      const followed = () => this.followingStore.state().organizerIds.includes(event.organizerId);
+      const followed = () => this.followingStore.followedIds().has(event.organizerId);
       items.push({ id: 'follow-organizer', label: () => followed() ? 'event.following.unfollow' : 'event.following.follow',
         icon: () => followed() ? 'remove_circle_outline' : 'rss_feed', palette: 'cyan', surface: 'tinted', context: event });
     }
@@ -107,8 +107,11 @@ export class PhotoFeedPopupComponent implements OnDestroy {
       this.dialogStore.open({ title: 'feed.remove.question', message: 'feed.removeConfirm', confirmLabel: 'feed.remove',
         cancelLabel: 'cancel', confirmPalette: 'danger', failureMessage: 'feed.removeFailed',
         onConfirm: async () => {
+          if (post.creatorUserId !== this.store.userId()) return;
           await this.store.remove(post.id);
-          this.list?.removeVisibleItemByIdentity(post.id, { totalDelta: -1 });
+          if (post.creatorUserId === this.store.userId()) {
+            this.list?.removeVisibleItemByIdentity(post.id, { totalDelta: -1 });
+          }
         } });
       return;
     }
@@ -116,7 +119,7 @@ export class PhotoFeedPopupComponent implements OnDestroy {
     if (event.id !== 'follow-organizer' || !linked?.organizerId || linked.organizerId === this.store.userId()) return;
     this.list?.closeMenu();
     this.followingStore.confirmChange(linked.organizerId, linked.organizerName,
-      !this.followingStore.state().organizerIds.includes(linked.organizerId));
+      !this.followingStore.followedIds().has(linked.organizerId));
   }
   protected readonly popupModel = computed<PopupModel>(() => {
     this.i18n.revision();

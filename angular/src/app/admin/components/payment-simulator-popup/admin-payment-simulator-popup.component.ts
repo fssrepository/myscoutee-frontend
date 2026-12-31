@@ -1,6 +1,6 @@
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import { CommonModule } from '@angular/common';
-import { Component, HostListener, computed, effect, inject, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, DestroyRef, ElementRef, HostListener, computed, effect, inject, signal, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 
@@ -21,6 +21,9 @@ import { AdminMenuStore } from '../../../shared/ui/context/stores/admin/admin-me
 export class AdminPaymentSimulatorPopupComponent {
   protected readonly admin = inject(AdminMenuStore);
   private readonly workspace = inject(GroupWorkspaceContextService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly frame = viewChild<ElementRef<HTMLIFrameElement>>('simulatorFrame');
+  private readonly profileId = computed(() => this.workspace.active()?.profileId ?? this.workspace.accountUserId());
   private activeProfile = '';
   private readonly simulator = inject(HttpPaymentSimulatorAdminService);
   private readonly deploymentConfiguration = inject(WorkspaceDeploymentConfigurationService);
@@ -48,19 +51,19 @@ export class AdminPaymentSimulatorPopupComponent {
       const surface = activePopup === 'payment-simulator' || activePopup === 'payment-authorizations'
         ? activePopup
         : null;
-      const profile = this.workspace.active()?.profileId ?? this.workspace.accountUserId();
+      const profile = this.profileId();
       if (surface === this.activeSurface && profile === this.activeProfile) {
         return;
       }
       this.activeProfile = profile;
       this.activeSurface = surface;
-      this.requestGeneration += 1;
+      const generation = ++this.requestGeneration;
       this.sourceUrl.set(null);
       this.simulatorOrigin = '';
       this.loading.set(false);
       this.errorKey.set('');
       if (surface) {
-        queueMicrotask(() => void this.loadConfiguration());
+        queueMicrotask(() => void this.loadConfiguration(generation));
       }
     });
   }
@@ -68,15 +71,11 @@ export class AdminPaymentSimulatorPopupComponent {
   protected readonly popupModel = computed<PopupModel>(() => {
     const authorizationSurface = this.authorizationSurface();
     return {
-      title: authorizationSurface
-        ? 'admin.payment.simulator.authorization'
-        : 'admin.payment.simulator',
+      title: this.titleKey(),
       subtitle: authorizationSurface
         ? 'admin.payment.simulator.authorization.subtitle'
         : 'admin.payment.simulator.subtitle',
-      ariaLabel: authorizationSurface
-        ? 'admin.payment.simulator.authorization'
-        : 'admin.payment.simulator',
+      ariaLabel: this.titleKey(),
       closeAriaLabel: 'close',
       size: 'wide',
       height: 'full',
@@ -91,7 +90,7 @@ export class AdminPaymentSimulatorPopupComponent {
   }
 
   protected retry(): void {
-    void this.loadConfiguration();
+    void this.loadConfiguration(++this.requestGeneration);
   }
 
   protected frameLoaded(): void {
@@ -104,6 +103,8 @@ export class AdminPaymentSimulatorPopupComponent {
       this.admin.activePopup() !== 'payment-simulator'
       || !this.simulatorOrigin
       || event.origin !== this.simulatorOrigin
+      || event.source !== this.frame()?.nativeElement.contentWindow
+      || this.activeProfile !== this.profileId()
     ) {
       return;
     }
@@ -125,8 +126,11 @@ export class AdminPaymentSimulatorPopupComponent {
     );
   }
 
-  private async loadConfiguration(): Promise<void> {
-    const generation = ++this.requestGeneration;
+  private async loadConfiguration(generation: number): Promise<void> {
+    const current = () => generation === this.requestGeneration && !this.destroyRef.destroyed
+      && this.activeSurface === this.admin.activePopup() && this.activeProfile === this.profileId();
+    if (!this.activeSurface || !current()) return;
+    this.simulatorOrigin = '';
     const authorizationSurface = this.authorizationSurface();
     this.loading.set(true);
     this.errorKey.set('');
@@ -135,15 +139,11 @@ export class AdminPaymentSimulatorPopupComponent {
       const access = authorizationSurface
         ? await this.simulator.createAuthorizationAccess()
         : await this.simulator.createConfigurationAccess();
-      if (generation !== this.requestGeneration || this.authorizationSurface() !== authorizationSurface) {
-        return;
-      }
+      if (!current()) return;
       this.simulatorOrigin = new URL(access.url).origin;
       this.sourceUrl.set(this.sanitizer.bypassSecurityTrustResourceUrl(access.url)); // NOSONAR S6268: authenticated admin access URL, HTTP(S)-validated by HttpPaymentSimulatorAdminService.
     } catch (error) {
-      if (generation !== this.requestGeneration || this.authorizationSurface() !== authorizationSurface) {
-        return;
-      }
+      if (!current()) return;
       const message = error instanceof Error ? error.message.trim() : '';
       this.errorKey.set(message.startsWith('admin.payment.simulator.')
         ? message

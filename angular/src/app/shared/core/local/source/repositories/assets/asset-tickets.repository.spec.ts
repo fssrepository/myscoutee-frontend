@@ -277,6 +277,176 @@ describe('LocalAssetTicketsRepository physical ticket lifecycle', () => {
     expect(memoryDb.read()[USERS_TABLE_NAME].byId['other-1'].activities.asset?.tickets).toBe(1);
   });
 
+  it('updates only the affected holder, account and event across table replacements', () => {
+    const ids = Array.from({length: 300}, (_, index) => 'holder-' + (index + 1));
+    seedUsers([user('owner-1', 'Owner'), ...ids.map(id => user(id, id))]);
+    updateEvent({acceptedMemberUserIds: ids});
+    repository.synchronizeForEvent('event-1');
+    expect(activeTickets()).toHaveLength(300);
+    const original = memoryDb.read()[EVENT_TICKETS_TABLE_NAME];
+    repository.synchronizeForEvent('event-1');
+    repository.synchronizeForMemberChange('event-1', 'holder-300');
+    expect(memoryDb.read()[EVENT_TICKETS_TABLE_NAME]).toBe(original);
+    expect(repository.peekTicketCountByUser('holder-300')).toBe(1);
+    updateEvent({acceptedMemberUserIds: ids.slice(0, -1)});
+    repository.synchronizeForMemberChange('event-1', 'holder-300');
+    expect(activeTickets()).toHaveLength(299);
+    expect(repository.peekTicketCountByUser('holder-300')).toBe(0);
+    expect(memoryDb.read()[USERS_TABLE_NAME].byId['holder-300'].activities.tickets).toBe(0);
+    expect(memoryDb.read()[USERS_TABLE_NAME].byId['holder-299'].activities.tickets).toBe(1);
+  });
+
+  it('refreshes profile ownership and handles a missing owner index without mutating stored memberships', () => {
+    const holder = eventHolderRecord();
+    updateEvent({ acceptedMemberUserIds: [] });
+    memoryDb.write(state => ({ ...state, [ACTIVITY_MEMBERS_TABLE_NAME]: {
+      byId: { [holder.id]: holder }, ids: [holder.id], idsByOwnerKey: {}
+    } }));
+    const storedIndex = memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME].idsByOwnerKey;
+    expect(storedIndex).toEqual({ 'event:event-1': [holder.id] });
+    expect(repository.peekTicketCountByUser('holder-1')).toBe(1);
+    expect(repository.peekTicketCountByUser('other-1')).toBe(0);
+    expect(memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME].idsByOwnerKey).toBe(storedIndex);
+    memoryDb.write(state => ({...state, [USERS_TABLE_NAME]: {...state[USERS_TABLE_NAME], byId: {
+      ...state[USERS_TABLE_NAME].byId,
+      'holder-1': {...state[USERS_TABLE_NAME].byId['holder-1'], accountUserId: 'other-1'}
+    }}}));
+    expect(repository.peekTicketCountByUser('other-1')).toBe(1);
+    seedEventMembers([{...holder, status: 'removed'}]);
+    expect(repository.peekTicketCountByUser('other-1')).toBe(0);
+    expect(repository.peekTicketCountByUser(' ')).toBe(0);
+  });
+
+  it('prefers the holder copy, then the creator, and preserves the first copy on ties', async () => {
+    const page = () => repository.queryTicketPage({userId: 'holder-1', page: 0, pageSize: 10, order: 'upcoming'});
+    const copies = (ids: string[]) => memoryDb.write(state => ({...state, [EVENTS_TABLE_NAME]: {
+      ids: ids.map((_, index) => 'copy-' + index),
+      byId: Object.fromEntries(ids.map((userId, index) => ['copy-' + index, {
+        ...eventRecord(), userId, title: 'Copy ' + index
+      }]))
+    }}));
+    copies(['other-1', 'owner-1', 'holder-1', 'holder-1']);
+    expect(repository.peekTicketCountByUser('holder-1')).toBe(1);
+    expect((await page()).items[0].title).toBe('Copy 2');
+    expect((await page()).items[0].title).toBe('Copy 2');
+    copies(['other-1', 'owner-1']);
+    expect((await page()).items[0].title).toBe('Copy 1');
+    copies(['other-1', 'another']);
+    expect((await page()).items[0].title).toBe('Copy 0');
+    seedEvents([]);
+    expect((await page()).items).toEqual([]);
+  });
+
+  it('does not validate absent, unavailable or expired tickets', () => {
+    const ticket = activeTickets()[0];
+    const validate = (code = ticket.code) => repository.validateTicket({code, userId: 'owner-1'}).reason;
+    expect(validate('')).toBe('invalid_code');
+    expect(repository.validateTicket({code: ticket.code, userId: ' '}).reason).toBe('invalid_code');
+    updateEvent({cancelled: true});
+    expect(validate()).toBe('event_unavailable');
+    updateEvent({cancelled: false, trashedAtIso: '2034-01-01'});
+    expect(validate()).toBe('event_unavailable');
+    updateEvent({trashedAtIso: null, endAtIso: 'invalid'});
+    expect(validate()).toBe('expired');
+    updateEvent({endAtIso: '2000-01-01'});
+    expect(validate()).toBe('expired');
+    updateEvent({ticketing: false});
+    expect(validate()).toBe('revoked');
+    seedEvents([]);
+    expect(validate()).toBe('not_found');
+    clearTickets();
+    expect(validate()).toBe('not_found');
+    repository.synchronizeForEvent(' ');
+    repository.synchronizeForMemberChange('event-1', 'holder-1');
+    expect(allTickets()).toEqual([]);
+  });
+
+  it('grants validation to accepted managers only and invalidates their permissions on removal', () => {
+    const code = activeTickets()[0].code;
+    const validate = () => repository.validateTicket({ code, userId: 'other-1' }).reason;
+    const holder = eventHolderRecord();
+    const manager = eventManagerRecord();
+    seedEventMembers([holder, {...manager, status: 'pending'}]);
+    expect(validate()).toBe('not_authorized');
+    seedEventMembers([holder, {...manager, status: 'deleted'}]);
+    expect(validate()).toBe('not_authorized');
+    seedEventMembers([holder, manager]);
+    expect(validate()).toBe('valid');
+    seedEventMembers([holder, {...manager, status: 'removed'}]);
+    expect(validate()).toBe('not_authorized');
+  });
+
+  it('keeps accepted event projections usable without an attendance row', () => {
+    seedEventMembers([]);
+    const ticket = activeTickets()[0];
+    const request = {code: ticket.code, userId: 'owner-1'};
+    expect(repository.validateTicket(request).valid).toBe(true);
+    expect(memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME].ids).toEqual([]);
+    expect(repository.validateTicket(request).reason).toBe('already_used');
+  });
+
+  it('rejects blocked holders and revoked tickets and keeps unavailable events out of counters', () => {
+    const request = {code: activeTickets()[0].code, userId: 'owner-1'};
+    seedUsers([user('owner-1', 'Owner'), {...user('holder-1', 'Holder'), profileStatus: 'blocked'}]);
+    expect(repository.validateTicket(request).reason).toBe('revoked');
+    seedUsers([user('owner-1', 'Owner')]);
+    expect(repository.validateTicket(request).reason).toBe('revoked');
+    seedUsers([user('owner-1', 'Owner'), user('holder-1', 'Holder')]);
+    updateEvent({cancelled: true});
+    repository.synchronizeForEvent('event-1');
+    expect(memoryDb.read()[USERS_TABLE_NAME].byId['holder-1'].activities.tickets).toBe(0);
+    updateEvent({cancelled: false, ticketing: false});
+    repository.synchronizeForEvent('event-1');
+    expect(repository.validateTicket(request).reason).toBe('revoked');
+  });
+
+  it('returns only changed ticket cards and expires the page after the end instant', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(eventRecord().endAtIso));
+    try {
+      const query = {userId: 'holder-1', order: 'upcoming' as const, page: 0, pageSize: 1};
+      const [ticket] = (await repository.queryTicketPage(query)).items;
+      const request = {...query, limit: 1, loadedTail: null, knownItems: [{id: 'events:event-1', revision: ticket.revision!}]};
+      ticket.title = 'draft';
+      expect(repository.syncTickets(request)).toEqual({upserts: [], removedIds: [], total: 1});
+      expect((await repository.queryTicketPage(query)).items[0].title).toBe(eventRecord().title);
+      updateEvent({distanceKm: 1.24});
+      expect(repository.syncTickets(request).upserts[0].distanceMetersExact).toBe(1240);
+      clock.mockReturnValue(Date.parse(eventRecord().endAtIso) + 1);
+      expect(repository.syncTickets(request)).toEqual({upserts: [], removedIds: ['events:event-1'], total: 0});
+      expect((await repository.queryTicketPage({...query, order: 'past'})).items).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('handles stale references and prefers the first ticket for repeated codes', () => {
+    const ticket = activeTickets()[0];
+    const duplicate = {...ticket, id: 'later'};
+    memoryDb.write(state => ({...state, [EVENT_TICKETS_TABLE_NAME]: {
+      ids: ['missing', ticket.id, duplicate.id], byId: {[ticket.id]: ticket, [duplicate.id]: duplicate}
+    }}));
+    const first = repository.validateTicket({code: ticket.code, userId: 'owner-1'});
+    expect(first.valid).toBe(true);
+    expect(memoryDb.read()[EVENT_TICKETS_TABLE_NAME].byId[duplicate.id].usedAtIso).toBeNull();
+  });
+
+  it('accepts legacy membership projections and preserves the original check-in when metadata is missing', () => {
+    const holder = eventHolderRecord();
+    const extra = {...holder, id: 'alias'};
+    const empty = {...holder, id: 'empty', userId: ' '};
+    seedEventMembers([holder, extra, empty, {...holder, id: 'missing', userId: 'unknown', status: 'pending'}]);
+    updateEvent({status: undefined, title: '', adminIds: undefined, acceptedMemberUserIds: undefined, pendingMemberUserIds: undefined});
+    const profile = user('holder-1', 'Holder');
+    seedUsers([{...profile, activities: {...profile.activities, asset: undefined}}]);
+    repository.synchronizeForEvent('event-1');
+    expect(memoryDb.read()[USERS_TABLE_NAME].byId['holder-1'].activities.asset?.tickets).toBe(1);
+    const ticket = activeTickets()[0];
+    const used = {...ticket, usedAtIso: '2031-02-01T10:00:00Z', usedByUserId: null};
+    memoryDb.write(state => ({...state, [EVENT_TICKETS_TABLE_NAME]: {ids: [ticket.id], byId: {[ticket.id]: used}}}));
+    expect(repository.validateTicket({code: ticket.code, userId: 'owner-1'}).reason).toBe('already_used');
+    expect(allTickets()[0].replayAudits?.[0]).toMatchObject({originalUsedByUserId: '', originalUsedAtIso: used.usedAtIso});
+  });
+
   function seedUsers(users: UserDto[]): void {
     memoryDb.write(state => ({
       ...state,

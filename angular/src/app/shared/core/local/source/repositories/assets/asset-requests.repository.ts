@@ -1,3 +1,6 @@
+import { pageBounds } from '../../../common/record-collection';
+import { LocalEventsRepository } from '../events/events.repository';
+import { LocalAssetsMapper } from '../../mappers/assets/asset.mapper';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { WorkspaceUsersRepository } from '../accounts/workspace-users.repository';
 import { Injectable, inject } from '@angular/core';
@@ -5,6 +8,7 @@ import { Injectable, inject } from '@angular/core';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import {
   ASSET_REQUESTS_TABLE_NAME,
+  visitAssetRequests,
   type AssetAvailabilityDateRangeRecord,
   type AssetAvailabilityFilterRecord,
   type AssetAvailabilityOrderRecord,
@@ -12,8 +16,7 @@ import {
   type AssetAvailabilityRecordPageResult,
   type AssetAvailabilityStatRecordPageQuery,
   type AssetAvailabilityStatRecordPageResult,
-  type AssetRequestRecord,
-  type AssetRequestsRecordCollection
+  type AssetRequestRecord
 } from '../../entity/assets/asset.entity';
 
 @Injectable({
@@ -22,13 +25,14 @@ import {
 export class LocalAssetRequestsRepository {
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
   private readonly users = inject(WorkspaceUsersRepository);
+  private readonly events = inject(LocalEventsRepository);
 
   withWorkspaceLabels(page: import('../../../../contracts/assets/asset.interface').AssetOccupancyPageResultDTO) {
     const state = this.memoryDb.read();
-    const eventGroups = new Map(Object.values(state.events.byId).map(event =>
-      [event.id, state.users.byId[event.creatorUserId]?.workspaceGroupId]));
     return { ...page, items: page.items.map(row => {
-      const groupId = row.eventId ? eventGroups.get(row.eventId) : undefined;
+      const keys = row.eventId ? this.events.eventKeys(state.events, row.eventId) : [];
+      const event = keys.length ? state.events.byId[keys[keys.length - 1]] : null;
+      const groupId = event ? state.users.byId[event.creatorUserId]?.workspaceGroupId : undefined;
       return { ...row, workspaceGroupId: groupId ?? undefined,
         workspaceGroupName: groupId ? state.communityGroups.byId[groupId]?.name : undefined };
     }) };
@@ -40,15 +44,10 @@ export class LocalAssetRequestsRepository {
     if (!normalizedOwnerUserId || !normalizedAssetId) {
       return [];
     }
-    const table = this.normalizeCollection(this.memoryDb.read()[ASSET_REQUESTS_TABLE_NAME]);
-    return (table.idsByOwnerKey[this.ownerKey(normalizedAssetId)] ?? [])
-      .map(id => table.byId[id])
-      .filter((record): record is AssetRequestRecord =>
-        Boolean(record)
-        && record.recordStatus !== 'D'
-        && record.assetId === normalizedAssetId
-        && record.ownerUserId === normalizedOwnerUserId)
-      .map(record => this.cloneRecord(record));
+    const table = this.memoryDb.read()[ASSET_REQUESTS_TABLE_NAME];
+    const requests: AssetRequestRecord[] = [];
+    visitAssetRequests(table, normalizedOwnerUserId, normalizedAssetId, request => requests.push(this.cloneRecord(request)));
+    return requests;
   }
 
   queryAssetAvailabilityRecordPage(query: AssetAvailabilityRecordPageQuery): AssetAvailabilityRecordPageResult {
@@ -56,21 +55,26 @@ export class LocalAssetRequestsRepository {
     const filter = this.normalizeAvailabilityFilter(query.filter);
     const order = this.normalizeAvailabilityOrder(query.order);
     const dateRange = this.availabilityDateRange(query.dateIso, query.rangeStart, query.rangeEnd);
-    const filtered = requests
-      .filter(request => this.matchesAvailabilityOrder(request, order))
-      .filter(request => this.matchesAvailabilityFilter(request, filter))
-      .filter(request => !dateRange || this.assetRequestDateRangeOverlaps(request, dateRange.start, dateRange.end))
-      .sort((left, right) => this.compareAvailabilityRequests(left, right, order));
-    const page = this.slicePage(filtered, query.page, query.pageSize, query.cursor);
-    return {
-      records: page.items.map(request => ({
-        request,
-        requests,
-        dateRange
-      })),
-      total: filtered.length,
-      nextCursor: page.nextCursor
-    };
+    const direction = order === 'earlier' ? -1 : 1;
+    const now = Date.now();
+    const filtered: { request: AssetRequestRecord; start: number; bucket: number }[] = [];
+    requests.forEach(request => {
+      if (!this.matchesAvailabilityFilter(request, filter)) return;
+      const range = LocalAssetsMapper.assetRequestDateRange(request);
+      const fallback = range ? null : LocalAssetsMapper.parseAssetRequestDate(request.requestedAtIso);
+      const end = range?.end ?? fallback;
+      if (!end || (end.getTime() < now) !== (order === 'earlier')) return;
+      if (dateRange && (!range || range.start >= dateRange.end || range.end <= dateRange.start)) return;
+      const start = (range?.start ?? end).getTime();
+      filtered.push({ request, start, bucket: this.availabilityBucketOrder(request) });
+    });
+    filtered.sort((a, b) => direction * (a.start - b.start) || a.bucket - b.bucket || a.request.id.localeCompare(b.request.id));
+    const total = filtered.length;
+    const { start, end, nextCursor } = pageBounds(total, query, 20);
+    const records = Array.from({ length: end - start }, (_, i) => ({
+      request: filtered[start + i].request, requests, dateRange
+    }));
+    return { records, total, nextCursor };
   }
 
   queryAssetAvailabilityStatRecordPage(query: AssetAvailabilityStatRecordPageQuery): AssetAvailabilityStatRecordPageResult {
@@ -86,30 +90,28 @@ export class LocalAssetRequestsRepository {
     const requests = this.queryRecordsByOwner(normalizedOwnerUserId, normalizedAssetId);
     const filter = this.normalizeAvailabilityFilter(query.filter);
     const order = this.normalizeAvailabilityStatsOrder(query.order);
-    const filteredRequests = requests
-      .filter(request => this.matchesAvailabilityOrder(request, order))
-      .filter(request => this.matchesAvailabilityFilter(request, filter));
+    const now = Date.now();
+    let assetCapacity = 0;
+    const filteredRequests = requests.filter(request => {
+      if (!assetCapacity) assetCapacity = Math.max(0, Math.trunc(Number(request.assetCapacity) || 0));
+      if (!this.matchesAvailabilityFilter(request, filter)) return false;
+      if (order === 'all') return true;
+      const end = LocalAssetsMapper.assetRequestDateRange(request)?.end
+        ?? LocalAssetsMapper.parseAssetRequestDate(request.requestedAtIso);
+      return !!end && (end.getTime() < now) === (order === 'earlier');
+    });
     const range = this.availabilityStatsRange(query.rangeStart, query.rangeEnd);
-    const assetCapacity = this.resolveAssetCapacity(requests);
-    const dates: Date[] = [];
-    for (let cursor = new Date(range.start); cursor.getTime() <= range.end.getTime(); cursor = UiDateUtils.addDays(cursor, 1)) {
-      dates.push(new Date(cursor));
-    }
-    if (order === 'earlier') {
-      dates.reverse();
-    }
-    const page = this.slicePage(dates, query.page, query.pageSize, query.cursor);
-    return {
-      records: page.items.map(date => ({
-        assetId: normalizedAssetId,
-        ownerUserId: normalizedOwnerUserId,
-        assetCapacity,
-        date,
-        requests: filteredRequests
-      })),
-      total: dates.length,
-      nextCursor: page.nextCursor
-    };
+    const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+    const total = (day(range.end) - day(range.start)) / 86_400_000 + 1;
+    const { start, end, nextCursor } = pageBounds(total, query, 20);
+    const records = Array.from({ length: end - start }, (_, i) => ({
+      assetId: normalizedAssetId,
+      ownerUserId: normalizedOwnerUserId,
+      assetCapacity,
+      date: order === 'earlier' ? UiDateUtils.addDays(range.end, -start - i) : UiDateUtils.addDays(range.start, start + i),
+      requests: filteredRequests
+    }));
+    return { records, total, nextCursor };
   }
 
   private normalizeAvailabilityFilter(filter: AssetAvailabilityFilterRecord | null | undefined): AssetAvailabilityFilterRecord {
@@ -134,83 +136,25 @@ export class LocalAssetRequestsRepository {
     filter: AssetAvailabilityFilterRecord
   ): boolean {
     if (filter === 'pending-requests') {
-      return this.isPendingAvailabilityRequest(request);
+      return LocalAssetsMapper.isPendingAssetRequest(request);
     }
     if (filter === 'borrowed-items') {
       return request.status === 'accepted' && request.requestKind !== 'manual';
     }
     if (filter === 'active-items') {
-      return this.isCommittedAvailabilityRequest(request);
+      return LocalAssetsMapper.isCommittedAssetRequest(request);
     }
     return true;
   }
 
-  private matchesAvailabilityOrder(
-    request: AssetRequestRecord,
-    order: AssetAvailabilityOrderRecord
-  ): boolean {
-    if (order === 'all') {
-      return true;
-    }
-    const end = this.assetRequestDateRange(request)?.end
-      ?? this.parseAvailabilityDate(request.requestedAtIso);
-    if (!end) {
-      return false;
-    }
-    const finished = end.getTime() < Date.now();
-    return order === 'earlier' ? finished : !finished;
-  }
-
-  private compareAvailabilityRequests(
-    left: AssetRequestRecord,
-    right: AssetRequestRecord,
-    order: AssetAvailabilityOrderRecord
-  ): number {
-    const direction = order === 'earlier' ? -1 : 1;
-    return direction * (this.availabilityRequestDaySortTime(left) - this.availabilityRequestDaySortTime(right))
-      || direction * (this.availabilityRequestSortTime(left) - this.availabilityRequestSortTime(right))
-      || this.availabilityBucketOrder(left) - this.availabilityBucketOrder(right)
-      || left.id.localeCompare(right.id);
-  }
-
   private availabilityBucketOrder(request: AssetRequestRecord): number {
-    if (this.isPendingAvailabilityRequest(request)) {
+    if (LocalAssetsMapper.isPendingAssetRequest(request)) {
       return 0;
     }
     if (request.status === 'accepted' && request.requestKind !== 'manual') {
       return 1;
     }
     return 2;
-  }
-
-  private availabilityRequestSortTime(request: AssetRequestRecord): number {
-    return this.assetRequestDateRange(request)?.start.getTime()
-      ?? this.parseAvailabilityDate(request.requestedAtIso)?.getTime()
-      ?? 0;
-  }
-
-  private availabilityRequestDaySortTime(request: AssetRequestRecord): number {
-    const timestamp = this.availabilityRequestSortTime(request);
-    return timestamp > 0 ? UiDateUtils.dateOnly(new Date(timestamp)).getTime() : 0;
-  }
-
-  private assetRequestDateRangeOverlaps(request: AssetRequestRecord, start: Date, end: Date): boolean {
-    const range = this.assetRequestDateRange(request);
-    return range
-      ? range.start.getTime() < end.getTime() && start.getTime() < range.end.getTime()
-      : false;
-  }
-
-  private assetRequestDateRange(request: AssetRequestRecord): AssetAvailabilityDateRangeRecord | null {
-    const start = this.parseAvailabilityDate(request.booking?.startAtIso ?? request.requestedAtIso);
-    if (!start) {
-      return null;
-    }
-    const parsedEnd = this.parseAvailabilityDate(request.booking?.endAtIso);
-    const end = parsedEnd && parsedEnd.getTime() > start.getTime()
-      ? parsedEnd
-      : UiDateUtils.addDays(start, 1);
-    return { start, end };
   }
 
   private availabilityDateRange(
@@ -259,15 +203,9 @@ export class LocalAssetRequestsRepository {
     return { start, end };
   }
 
-  private parseAvailabilityRangeBoundary(value: string, isEnd: boolean): Date | null {
-    const normalized = `${value ?? ''}`.trim();
-    if (!normalized) {
-      return null;
-    }
+  private parseAvailabilityRangeBoundary(normalized: string, isEnd: boolean): Date | null {
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(normalized);
-    const parsed = dateOnly
-      ? UiDateUtils.parseDateOnlyLocal(normalized)
-      : this.parseAvailabilityDate(normalized);
+    const parsed = LocalAssetsMapper.parseAssetRequestDate(normalized);
     if (!parsed) {
       return null;
     }
@@ -287,73 +225,6 @@ export class LocalAssetRequestsRepository {
     return { start, end };
   }
 
-  private parseAvailabilityDate(value: string | null | undefined): Date | null {
-    const normalized = `${value ?? ''}`.trim();
-    if (!normalized) {
-      return null;
-    }
-    return UiDateUtils.isoLocalDateTimeToDate(normalized) ?? UiDateUtils.parseDate(normalized);
-  }
-
-  private isCommittedAvailabilityRequest(request: AssetRequestRecord): boolean {
-    return request.status === 'accepted' || request.requestKind === 'manual';
-  }
-
-  private isPendingAvailabilityRequest(request: AssetRequestRecord): boolean {
-    return request.status === 'pending' && request.requestKind !== 'manual';
-  }
-
-  private resolveAssetCapacity(requests: readonly AssetRequestRecord[]): number {
-    return requests
-      .map(request => Math.max(0, Math.trunc(Number(request.assetCapacity) || 0)))
-      .find(capacity => capacity > 0) ?? 0;
-  }
-
-  private slicePage<T>(
-    items: readonly T[],
-    rawPage: number | null | undefined,
-    rawPageSize: number | null | undefined,
-    rawCursor: string | null | undefined
-  ): { items: T[]; nextCursor: string | null } {
-    const total = items.length;
-    const pageSize = Math.max(1, Math.trunc(Number(rawPageSize) || 20));
-    const cursorOffset = this.parseCursor(rawCursor);
-    const page = Math.max(0, Math.trunc(Number(rawPage) || 0));
-    const start = Math.min(total, cursorOffset ?? (page * pageSize));
-    const end = Math.min(total, start + pageSize);
-    return {
-      items: items.slice(start, end),
-      nextCursor: end < total ? `${end}` : null
-    };
-  }
-
-  private parseCursor(cursor: string | null | undefined): number | null {
-    const value = Math.trunc(Number(`${cursor ?? ''}`.trim()));
-    return Number.isFinite(value) && value >= 0 ? value : null;
-  }
-
-  private normalizeCollection(value: unknown): AssetRequestsRecordCollection {
-    const raw = value as Partial<AssetRequestsRecordCollection> | null | undefined;
-    return {
-      byId: raw?.byId && typeof raw.byId === 'object'
-        ? { ...(raw.byId as Record<string, AssetRequestRecord>) }
-        : {},
-      ids: Array.isArray(raw?.ids) ? raw.ids.map(id => String(id)).filter(Boolean) : [],
-      idsByOwnerKey: this.cloneOwnerKeyIndex(raw?.idsByOwnerKey)
-    };
-  }
-
-  private cloneOwnerKeyIndex(index: Record<string, readonly string[] | string[] | undefined> | undefined): Record<string, string[]> {
-    const next: Record<string, string[]> = {};
-    for (const [ownerKey, ids] of Object.entries(index ?? {})) {
-      if (!ownerKey.trim() || !Array.isArray(ids)) {
-        continue;
-      }
-      next[ownerKey] = ids.map(id => String(id)).filter(Boolean);
-    }
-    return next;
-  }
-
   private cloneRecord(record: AssetRequestRecord): AssetRequestRecord {
     return {
       ...record,
@@ -365,9 +236,5 @@ export class LocalAssetRequestsRepository {
         : null,
       menuActions: [...(record.menuActions ?? [])]
     };
-  }
-
-  private ownerKey(assetId: string): string {
-    return `asset:${assetId.trim()}`;
   }
 }

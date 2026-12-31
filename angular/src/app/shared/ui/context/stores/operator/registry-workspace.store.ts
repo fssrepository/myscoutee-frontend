@@ -3,13 +3,13 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 
 import { WorkspaceDeploymentConfigurationService } from '../../../../core/base/services/platform/workspace-deployment-configuration.service';
 import { OperatorRegistryService } from '../../../../core/base/services/operator/operator-registry.service';
+import { operatorWebsite } from '../../../../core/base/operator-registry-candidate';
 import { PaymentConfigurationMapper } from '../../../../core/base/mappers/operator/payment-configuration.mapper';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
 import type {
   OperatorGroupingTokenDto,
   OperatorClaimRequestDto,
   OperatorClaimStatusDto,
-  OperatorCommunityAvailability,
   OperatorCommunityStatusDto,
   OperatorConfigurationDto,
   OperatorConfigurationSaveRequestDto,
@@ -28,8 +28,8 @@ import { OperatorSettings, operatorDraft, type OperatorWorkspaceBusyAction as Se
 
 type PaymentAction = 'register-payment' | 'save-exchange-rates';
 type RegistryAction = PaymentAction
-  | 'load-workspace' | 'load-claim' | 'claim-share' | 'issue-grouping-token' | 'link-operator-group'
-  | 'load-revenue' | 'synchronize-revenue' | 'requeue-revenue-report' | 'load-community' | 'set-community';
+  | 'load-claim' | 'claim-share' | 'issue-grouping-token' | 'link-operator-group'
+  | 'load-revenue' | 'synchronize-revenue' | 'requeue-revenue-report' | 'load-community';
 
 export type OperatorWorkspaceBusyAction = SettingsAction | RegistryAction;
 
@@ -75,7 +75,6 @@ export class RegistryWorkspaceStore extends OperatorSettings<
   override clearFeedback(): void {
     this.revenueRef.set(null);
     this.revenueSyncRef.set(null);
-    this.revenueSettlementInitialPageRef.set(null);
     this.revenueSettlementAvailableRef.set(null);
     super.clearFeedback();
   }
@@ -87,7 +86,6 @@ export class RegistryWorkspaceStore extends OperatorSettings<
   protected override reset(): void {
     this.claimStatusRef.set(null);
     this.claimDraftRef.set(this.emptyClaimDraft());
-    this.groupingTokenRef.set(null);
     this.groupTokenInputRef.set('');
     this.communityRef.set(null);
     super.reset();
@@ -103,20 +101,16 @@ export class RegistryWorkspaceStore extends OperatorSettings<
   private readonly claimDraftRef = signal<OperatorClaimRequestDto>(
     this.emptyClaimDraft()
   );
-  private readonly groupingTokenRef = signal<OperatorGroupingTokenDto | null>(null);
   private readonly groupTokenInputRef = signal('');
 
   private readonly revenueRef = signal<OperatorRevenueDto | null>(null);
   private readonly revenueSyncRef = signal<OperatorRevenueSyncDto | null>(null);
-  private readonly revenueSettlementInitialPageRef =
-    signal<OperatorSettlementPageDto | null>(null);
   private readonly revenueSettlementAvailableRef =
     signal<boolean | null>(null);
   private readonly communityRef = signal<OperatorCommunityStatusDto | null>(null);
 
   readonly claimStatus = this.claimStatusRef.asReadonly();
   readonly claimDraft = this.claimDraftRef.asReadonly();
-  readonly groupingToken = this.groupingTokenRef.asReadonly();
   readonly groupTokenInput = this.groupTokenInputRef.asReadonly();
 
   readonly revenue = this.revenueRef.asReadonly();
@@ -139,14 +133,13 @@ export class RegistryWorkspaceStore extends OperatorSettings<
       && Boolean(draft.verificationContactName.trim())
       && Boolean(draft.verificationContactRole.trim())
       && AppUtils.isEmail(draft.verificationContactEmail.trim())
-      && this.validPublicWebsite(draft.website)
+      && Boolean(operatorWebsite(draft.website))
       && draft.authorityAttested
     );
   });
   readonly claimClientCodeReady = computed(
     () => Boolean(this.groupTokenInputRef().trim())
   );
-  readonly claimVerificationReady = computed(() => this.claimCompanyReady());
 
   readonly configurationPaymentValidationKey = computed(() =>
     PaymentConfigurationMapper.paymentValidationKey(
@@ -157,32 +150,6 @@ export class RegistryWorkspaceStore extends OperatorSettings<
     this.configurationDraftRef()?.payment.providerId
     && this.configurationPaymentValidationKey() === null
   ));
-
-  async loadInitialWorkspace(): Promise<void> {
-    const settled = await this.run(
-      'load-workspace',
-      () => Promise.allSettled([
-        this.service.loadClaimStatus(),
-        this.service.loadCommunityStatus()
-      ])
-    );
-    if (!settled) {
-      return;
-    }
-    const [claimResult, communityResult] = settled;
-    if (claimResult.status === 'fulfilled') {
-      this.applyClaimOverview(claimResult.value);
-    }
-    if (communityResult.status === 'fulfilled') {
-      this.communityRef.set(communityResult.value);
-    }
-    const failure = settled.find(
-      (result): result is PromiseRejectedResult => result.status === 'rejected'
-    );
-    if (failure) {
-      this.errorRef.set(this.messageFromError(failure.reason));
-    }
-  }
 
   async loadClaimStatus(
     force = false
@@ -204,7 +171,6 @@ export class RegistryWorkspaceStore extends OperatorSettings<
       () => this.service.issueGroupingToken()
     );
     if (result) {
-      this.groupingTokenRef.set(result);
       this.noticeRef.set('operator.group.token.issued');
     }
     return result;
@@ -264,42 +230,10 @@ export class RegistryWorkspaceStore extends OperatorSettings<
 
   async loadRevenue(): Promise<OperatorRevenueDto | null> {
     const cached = this.revenueRef();
-    if (
-      cached
-      && this.revenueSettlementAvailableRef() !== null
-    ) {
-      return cached;
-    }
-    const result = await this.run(
-      'load-revenue',
-      async () => {
-        const [revenue, settlementPage] = await Promise.all([
-          this.service.loadRevenue(),
-          this.service.settlementPage({
-            page: 0,
-            pageSize: 6,
-            sort: 'period',
-            direction: 'desc',
-            filters: {
-              includeSuperseded: false
-            }
-          }).catch(() => null)
-        ]);
-        return { revenue, settlementPage };
-      }
-    );
-    if (result) {
-      this.revenueRef.set(result.revenue);
-      this.revenueSettlementInitialPageRef.set(
-        result.settlementPage
-          ? structuredClone(result.settlementPage)
-          : null
-      );
-      this.revenueSettlementAvailableRef.set(
-        result.settlementPage !== null
-      );
-    }
-    return result?.revenue ?? null;
+    if (cached) return cached;
+    const revenue = await this.run('load-revenue', () => this.service.loadRevenue());
+    if (revenue) this.revenueRef.set(revenue);
+    return revenue;
   }
 
   async synchronizeRevenue(): Promise<OperatorRevenueSyncDto | null> {
@@ -320,24 +254,21 @@ export class RegistryWorkspaceStore extends OperatorSettings<
     return this.service.revenueReportPage(query, signal);
   }
 
-  settlementPage(
+  async settlementPage(
     query: ListQuery<OperatorSettlementFilters>,
     signal?: AbortSignal
   ): Promise<OperatorSettlementPageDto> {
-    const initialPage = this.revenueSettlementInitialPageRef();
-    if (
-      initialPage
-      && Math.max(0, Math.trunc(Number(query.page) || 0)) === 0
-      && Math.max(1, Math.trunc(Number(query.pageSize) || 0)) === 6
-      && !query.cursor
-      && !`${query.filters?.currencyCode ?? ''}`.trim()
-      && !`${query.filters?.fromPeriod ?? ''}`.trim()
-      && !`${query.filters?.throughPeriod ?? ''}`.trim()
-      && query.filters?.includeSuperseded !== true
-    ) {
-      return Promise.resolve(structuredClone(initialPage));
+    const revenue = this.revenueRef();
+    const initial = () => revenue === this.revenueRef() && !signal?.aborted && this.revenueSettlementAvailableRef() === null;
+    try {
+      const page = await this.service.settlementPage(query, signal);
+      if (initial()) this.revenueSettlementAvailableRef.set(true);
+      return page;
+    } catch (error) {
+      if (!initial()) throw error;
+      this.revenueSettlementAvailableRef.set(false);
+      return { items: [], total: 0, nextCursor: null };
     }
-    return this.service.settlementPage(query, signal);
   }
 
   async requeueRevenueReport(
@@ -392,20 +323,6 @@ export class RegistryWorkspaceStore extends OperatorSettings<
     return result;
   }
 
-  async setCommunityAvailability(
-    availability: OperatorCommunityAvailability
-  ): Promise<OperatorCommunityStatusDto | null> {
-    const result = await this.run(
-      'set-community',
-      () => this.service.setCommunityAvailability(availability)
-    );
-    if (result) {
-      this.communityRef.set(result);
-      this.noticeRef.set('operator.community.updated');
-    }
-    return result;
-  }
-
   setGroupTokenInput(value: string): void {
     this.groupTokenInputRef.set(`${value ?? ''}`);
   }
@@ -440,7 +357,6 @@ export class RegistryWorkspaceStore extends OperatorSettings<
       : current
     );
     this.claimDraftRef.set(this.emptyClaimDraft());
-    this.groupingTokenRef.set(null);
     this.groupTokenInputRef.set('');
   }
 
@@ -458,6 +374,7 @@ export class RegistryWorkspaceStore extends OperatorSettings<
         ...current,
         payment: providerRemoved
           ? {
+              exchangeRateUrl: current.payment.exchangeRateUrl,
               providerId: null,
               publicBaseUrl: '',
               merchantAccount: '',
@@ -471,7 +388,7 @@ export class RegistryWorkspaceStore extends OperatorSettings<
     });
   }
 
-  private applyClaimOverview(
+  applyClaimOverview(
     overview: Awaited<ReturnType<OperatorRegistryService['loadClaimStatus']>>
   ): void {
     this.claimStatusRef.set(overview.status);
@@ -530,22 +447,5 @@ export class RegistryWorkspaceStore extends OperatorSettings<
           ? session.profile.email.trim()
           : '')
     }));
-  }
-
-  private validPublicWebsite(value: string | null | undefined): boolean {
-    const source = `${value ?? ''}`.trim();
-    if (!source) {
-      return false;
-    }
-    try {
-      const url = new URL(source);
-      return (
-        (url.protocol === 'https:' || url.protocol === 'http:')
-        && !url.username
-        && !url.password
-      );
-    } catch {
-      return false;
-    }
   }
 }

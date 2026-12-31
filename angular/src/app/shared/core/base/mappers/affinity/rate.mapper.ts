@@ -1,6 +1,4 @@
 import type { UserGameMode } from '../../../contracts/common/activity.interface';
-import { UiDateUtils } from '@fssrepository/myscoutee-components';
-import { UserRatesRecordCollection } from '../../../local/source/entity/affinity/rate.entity';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import type { RatingSnapshot } from '@fssrepository/myscoutee-components';
 import type {
@@ -80,6 +78,22 @@ export class BaseUserRatesMapper {
     return [...ratedUserIds];
   }
 
+  static ratedGameCardPairKey(record: UserRateRecord, ownerUserId: string): string | null {
+    if (record.mode !== 'pair' || record.ownerUserId?.trim() !== ownerUserId) return null;
+    const item = this.toDto(record);
+    if (!this.shouldExcludePendingItemFromHome(item)) return null;
+    return [item.userId, item.secondaryUserId!].sort((a, b) => a.localeCompare(b)).join(':');
+  }
+
+  static pendingRatedGameCardPairKeys(records: readonly UserRateRecord[], ownerUserId: string): Set<string> {
+    const keys = new Set<string>();
+    for (const record of records) {
+      const key = this.ratedGameCardPairKey(record, ownerUserId);
+      if (key) keys.add(key);
+    }
+    return keys;
+  }
+
   static shouldExcludePendingItemFromHome(item: ActivityRateDTO | null): item is ActivityRateDTO {
     if (!item) {
       return false;
@@ -111,42 +125,6 @@ export class BaseUserRatesMapper {
     };
   }
 
-  static dynamicRecordDateValue(record: UserRateRecord | null | undefined): number {
-    return UiDateUtils.toSortableDate(record?.happenedAtIso ?? record?.updatedAtIso ?? record?.createdAtIso ?? '');
-  }
-
-  static relevantUserRateUserIds(record: UserRateRecord): string[] {
-    return [...new Set([record.ownerUserId, record.fromUserId, record.toUserId]
-      .map(value => `${value ?? ''}`.trim())
-      .filter(Boolean))];
-  }
-
-  static rebuildUserRatesTableIndex(table: UserRatesRecordCollection): UserRatesRecordCollection {
-    const idsByRelevantUserId: Record<string, string[]> = {};
-    for (const id of table.ids) {
-      const record = table.byId[id];
-      if (!record) {
-        continue;
-      }
-      for (const userId of this.relevantUserRateUserIds(record)) {
-        const bucket = idsByRelevantUserId[userId] ?? [];
-        bucket.push(id);
-        idsByRelevantUserId[userId] = bucket;
-      }
-    }
-    for (const ids of Object.values(idsByRelevantUserId)) {
-      ids.sort((leftId, rightId) => {
-        const left = table.byId[leftId];
-        const right = table.byId[rightId];
-        return this.dynamicRecordDateValue(right) - this.dynamicRecordDateValue(left);
-      });
-    }
-    return {
-      ...table,
-      idsByRelevantUserId
-    };
-  }
-
   static toRecord(ownerUserId: string, item: ActivityRateDTO): UserRateRecord;
 
   static toRecord(input: UserRateRecordDTO): UserRateRecord | null;
@@ -154,6 +132,7 @@ export class BaseUserRatesMapper {
     if (typeof ownerUserIdOrInput === 'string') {
       return this.toActivityRateRecord(ownerUserIdOrInput, item!);
     }
+    if (!Number.isFinite(ownerUserIdOrInput.rating)) return null;
     switch (ownerUserIdOrInput.kind) {
       case 'game-card':
         return this.toGameCardRateRecord(ownerUserIdOrInput);
@@ -226,9 +205,6 @@ export class BaseUserRatesMapper {
       return null;
     }
     const normalizedRating = this.normalizeRequiredRateScore(input.rating);
-    if (!Number.isFinite(normalizedRating) || normalizedRating <= 0) {
-      return null;
-    }
     const nowIso = new Date().toISOString();
     const normalizedSocialContext = this.normalizeRateSocialContext(mode, input.socialContext);
     const normalizedBridgeUserId = normalizedSocialContext === 'friends-in-common'
@@ -270,9 +246,6 @@ export class BaseUserRatesMapper {
       return null;
     }
     const normalizedRating = this.normalizeRequiredRateScore(input.rating);
-    if (!Number.isFinite(normalizedRating) || normalizedRating <= 0) {
-      return null;
-    }
     const [fromUserId, toUserId] = [normalizedFirstUserId, normalizedSecondUserId].sort((left, right) => left.localeCompare(right));
     const nowIso = new Date().toISOString();
     return this.toActivityRateRecord(normalizedOwnerUserId, {
@@ -324,7 +297,7 @@ export class BaseUserRatesMapper {
       bridgeCount: Number.isFinite(input.item.bridgeCount) ? Math.max(0, Math.trunc(Number(input.item.bridgeCount))) : undefined,
       ratingSnapshot: input.ratingSnapshot,
       scoreGiven: this.normalizeRequiredRateScore(input.rating),
-      scoreReceived: this.normalizeOptionalRateScore(input.item.scoreReceived),
+      scoreReceived: this.normalizeRateScore(input.item.scoreReceived),
       eventName: input.item.eventName?.trim() || 'Rate',
       happenedAt: input.item.happenedAt?.trim() || new Date().toISOString(),
       distanceMetersExact: Number.isFinite(input.item.distanceMetersExact)
@@ -346,7 +319,7 @@ export class BaseUserRatesMapper {
       if (!firstUserId || !secondUserId || firstUserId === secondUserId) {
         return null;
       }
-      const socialContext = this.resolvePairSocialContext(record);
+      const socialContext = record.socialContext;
       if (direction === 'received') {
         if (firstUserId === ownerUserId) {
           return this.pairDto(record, direction, socialContext, secondUserId, firstUserId);
@@ -400,7 +373,7 @@ export class BaseUserRatesMapper {
       campaignId: record.campaignId?.trim() || null,
       fromUserId,
       toUserId,
-      rate: this.normalizeOptionalRateScore(record.rate),
+      rate: this.normalizeRateScore(record.rate),
       mode,
       createdAtIso,
       updatedAtIso
@@ -428,8 +401,8 @@ export class BaseUserRatesMapper {
     if (Number.isFinite(Number(record.bridgeCount))) {
       payload.bridgeCount = Math.max(0, Math.trunc(Number(record.bridgeCount)));
     }
-    payload.scoreGiven = this.normalizeOptionalRateScore(record.scoreGiven);
-    payload.scoreReceived = this.normalizeOptionalRateScore(record.scoreReceived);
+    payload.scoreGiven = this.normalizeRateScore(record.scoreGiven);
+    payload.scoreReceived = this.normalizeRateScore(record.scoreReceived);
     const eventName = record.eventName?.trim() ?? '';
     if (eventName) {
       payload.eventName = eventName;
@@ -461,15 +434,8 @@ export class BaseUserRatesMapper {
     return Math.max(0, Math.min(10, Number(value)));
   }
 
-  static normalizeOptionalRateScore(value: unknown): number {
-    if (!Number.isFinite(Number(value))) {
-      return 0;
-    }
-    return Math.max(0, Math.min(10, Number(value)));
-  }
-
-  private static normalizeRequiredRateScore(value: unknown): number {
-    return Math.max(1, Math.min(10, Number(value) || 0));
+  private static normalizeRequiredRateScore(value: number): number {
+    return Math.max(1, Math.min(10, value));
   }
 
   static normalizeRateSocialContext(
@@ -487,12 +453,6 @@ export class BaseUserRatesMapper {
       return crypto.randomUUID();
     }
     return `rate-${Date.now()}-${secureRandomUuid()}`;
-  }
-
-  private static resolvePairSocialContext(
-    record: UserRateRecord
-  ): ActivityRateDTO['socialContext'] {
-    return record.socialContext;
   }
 
   private static normalizeDistanceMetersExact(value: unknown): number {

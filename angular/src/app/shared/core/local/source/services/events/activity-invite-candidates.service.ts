@@ -17,18 +17,14 @@ export class LocalActivityInviteCandidatesService extends LocalRouteDelayService
   private readonly activityInviteCandidatesRepository = inject(LocalActivityInviteCandidatesRepository);
 
   async queryCandidates(query: ActivityInviteCandidatesQuery): Promise<ActivityInviteCandidatesPage> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(inviteCandidatesRoute(query.owner.ownerType)),
-      (async (): Promise<ActivityInviteCandidatesPage> => {
-        const result = await this.activityInviteCandidatesRepository.queryCandidateRecords(query);
-        return {
-          items: LocalActivityInviteCandidatesMapper.toEntries(query, result.items),
-          total: result.total,
-          page: result.page,
-          pageSize: result.pageSize
-        };
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay(inviteCandidatesRoute(query.owner.ownerType), async () => {
+      const result = await this.activityInviteCandidatesRepository.queryCandidateRecords(query);
+      return {
+        items: LocalActivityInviteCandidatesMapper.toEntries(query, result.items),
+        total: result.total,
+        page: result.page,
+        pageSize: result.pageSize
+      };
+    });
   }
 }

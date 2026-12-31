@@ -51,6 +51,16 @@ export interface CashReceiptRequestDto {
   note: string;
 }
 
+export function isValidCashReceipt(recipientId: string, request: CashReceiptRequestDto): boolean {
+  const { amount, payerUserId, method = 'cash' } = request;
+  return !!recipientId.trim() && !!payerUserId.trim() && payerUserId.trim() !== recipientId.trim()
+    && /^[a-f0-9-]{36}$/i.test(request.requestId)
+    && Number.isFinite(amount) && amount > 0 && amount <= 1_000_000_000
+    && Math.abs(amount * 100 - Math.round(amount * 100)) <= 0.000001
+    && /^[A-Z]{3}$/.test(request.currency) && request.note.length <= 1000
+    && (method === 'cash' || method === 'bank-transfer');
+}
+
 export interface PaymentHistoryItemDto {
   counterpartyUserId?: string | null;
   note?: string | null;

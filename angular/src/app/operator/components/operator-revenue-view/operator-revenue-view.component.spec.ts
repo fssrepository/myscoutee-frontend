@@ -105,6 +105,66 @@ describe('OperatorRevenueViewComponent', () => {
     expect(dot?.getAttribute('cx')).not.toBe(dotXBefore);
     expect(dot?.getAttribute('cy')).toBe('88');
   });
+  it('switches the local currency view and clears selection when the report is removed', () => {
+    const component = TestBed.createComponent(OperatorRevenueViewComponent).componentInstance;
+    type Choice = Parameters<typeof component['onCurrencySelect']>[0];
+    const choose = (currencyCode?: string) =>
+      component['onCurrencySelect']({ context: { currencyCode } } as Choice);
+    component.revenue = null;
+    expect(component['display']()).toBeNull();
+    expect(component['cursor']()).toBeNull();
+    expect(component['currencyItems']()).toEqual([]);
+    expect(component['currencyTrigger']().label).toBe('operator.revenue.currency.select');
+    const report = revenueFixture();
+    report.commissionRateBasisPoints = 525;
+    report.currencies[0].payableEvents = 0;
+    Reflect.deleteProperty(report, 'rulesetVersion');
+    report.currencies[0].assetCategories = [
+      { key: 'ticket', labelKey: 'tickets', label: ' Ticket ', projectedMinor: 600, payableAssets: 2 },
+      { key: 'asset', labelKey: 'assets', projectedMinor: 300, payableAssets: 1 },
+      { key: 'other', labelKey: '', projectedMinor: 0, payableAssets: 0 }
+    ];
+    component.revenue = report;
+    choose();
+    expect(component['display']()).toMatchObject({ ruleset: '', commission: '5.25%', assetCategories: [
+      { labelText: 'Ticket', percent: 60 }, { labelText: 'assets', percent: 30 }, { labelText: 'other', percent: 0 }
+    ] });
+    choose(' eur ');
+    expect(component['display']()?.currencyCode).toBe('EUR');
+    expect(component['cursor']()).toBeNull();
+    expect(component['currencyItems']().map(item => item.checked)).toEqual([false, true]);
+    component.revenue = { ...report, commissionRateBasisPoints: 0 };
+    expect(component['display']()).toMatchObject({ currencyCode: 'EUR', commission: '0%' });
+    choose('USD');
+    expect(component['cursor']()?.index).toBe(1);
+    component.revenue = undefined;
+    expect(component['timeline'].selected()).toBeNull();
+  });
+
+  it('bounds timeline keyboard navigation and lets unrelated keys through', () => {
+    const component = TestBed.createComponent(OperatorRevenueViewComponent).componentInstance;
+    const report = revenueFixture();
+    const points = report.currencies[0].timeline;
+    const move = (key: string, rows = points) => {
+      const event = new KeyboardEvent('keydown', { key, cancelable: true });
+      component['moveTimelineSelection'](event, rows);
+      return event.defaultPrevented;
+    };
+    expect(move('ArrowLeft', [])).toBe(false);
+    expect(move('Tab')).toBe(false);
+    expect(move('End')).toBe(true);
+    expect(component['timeline'].selected()).toBe(points.at(-1));
+    component.revenue = report;
+    expect(move('Home')).toBe(true);
+    expect(component['cursor']()?.index).toBe(0);
+    move('ArrowLeft');
+    expect(component['cursor']()?.index).toBe(0);
+    move('ArrowRight');
+    expect(component['cursor']()?.index).toBe(1);
+    move('ArrowLeft');
+    move('End');
+    expect(component['cursor']()?.index).toBe(1);
+  });
 });
 
 function revenueFixture(): OperatorRevenueDto {

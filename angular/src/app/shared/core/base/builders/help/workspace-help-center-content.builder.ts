@@ -9,6 +9,14 @@ import {
 export class WorkspaceHelpContent extends HelpCenterContentBuilder {
   static override readonly languages = CONTENT_LANGUAGES;
 
+  private static readonly flags = new Map([
+    ['en', '🇬🇧'], ['hu', '🇭🇺'], ['de', '🇩🇪'], ['es', '🇪🇸']
+  ]);
+
+  static languageFlag(languageCode: string): string {
+    return this.flags.get(languageCode) ?? '🌐';
+  }
+
   // A workspace row without an explicit kind cannot become a public help page.
   static override storedDocumentKind = HelpCenterContentBuilder.toDocumentKind;
 

@@ -6,6 +6,9 @@ import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/
 import { LocalCommunityGroupsService } from '../groups/community-groups.service';
 import { LocalAdminStatsRepository } from '../../repositories/administration/admin-stats.repository';
 import { LocalAdminAffinityGraphRepository } from '../../repositories/affinity/admin-affinity-graph.repository';
+import { LocalAdminNotificationsRepository } from '../../repositories/administration/admin-notifications.repository';
+import { APP_INDEXED_DB_KEYS } from '../../../../common/product-storage';
+import { AdminNotificationsSeedBuilder } from '../../../seed/builders/admin/admin-notifications-seed.builder';
 import { LocalAdminNotificationsService } from './admin-notifications.service';
 import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chats.repository';
 import { afterEach, vi } from 'vitest';
@@ -44,6 +47,47 @@ describe('App-admin base group data isolation', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); TestBed.resetTestingModule(); });
 
+  it('handles absent, unscoped and missing group job stores without creating unseeded jobs', async () => {
+    const repo = TestBed.inject(LocalAdminNotificationsRepository);
+    expect(repo.groupForAdmin()).toBeNull();
+    const store = AdminNotificationsSeedBuilder.buildDefaultNotificationCenter();
+    await db.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.adminNotificationRules, null);
+    expect(await repo.groupIds()).toEqual([]);
+    expect(await repo.readStore()).toBeNull();
+    await expect(repo.writeStore(store)).rejects.toThrow('not bootstrapped');
+    await expect(repo.updateRule('unknown', rule => rule, 'missing')).rejects.toThrow('not seeded');
+    await db.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.adminNotificationRules, store);
+    expect(await repo.groupIds()).toEqual([null]);
+    expect(await repo.readStore('missing')).toBeNull();
+    await expect(repo.updateRule('unknown', rule => rule, null)).rejects.toThrow('not seeded');
+  });
+
+  it('uses the committed job for scoped counters without another IndexedDB read or an unchanged users write', async () => {
+    const repo = TestBed.inject(LocalAdminNotificationsRepository);
+    const group = repo.groupForAdmin(workAdmin);
+    const key = 'admin-telemetry';
+    const currentCount = (id: string) => db.read().users.byId[id].activities.adminJobs;
+    const datingBefore = currentCount('admin-demo-ava');
+    vi.mocked(db.readIndexedDbTableEntry).mockClear();
+    await repo.updateRule(key, rule => ({ ...rule, runState: { ...rule.runState, currentStatus: 'failed' } }), group);
+    expect(db.readIndexedDbTableEntry).not.toHaveBeenCalled();
+    expect(currentCount(workAdmin)).toBe(1);
+    expect(currentCount('admin-demo-ava')).toBe(datingBefore);
+    const users = db.read().users;
+    await repo.updateRule(key, rule => rule, group);
+    expect(db.read().users).toBe(users);
+    await repo.updateRule(key, rule => {
+      Reflect.deleteProperty(rule.runState, 'currentStatus');
+      return { ...rule, runState: { ...rule.runState, lastRunStatus: 'timeout' } };
+    }, group);
+    expect(currentCount(workAdmin)).toBe(1);
+    await repo.updateRule(key, rule => ({ ...rule, runState: { ...rule.runState, lastRunStatus: 'completed' } }), group);
+    expect(currentCount(workAdmin)).toBe(0);
+    await repo.updateRule(key, rule => ({ ...rule, runState: { ...rule.runState, currentStatus: 'error' } }), null);
+    expect(currentCount('admin-demo-ava')).toBeGreaterThan(0);
+    expect(currentCount(workAdmin)).toBe(0);
+  });
+
   it('keeps Community admin jobs, profiles and demo membership separate from Work and Dating', async () => {
     const communityAdmin = Object.values(db.read().users.byId).find(u => u.workspaceGroupId === 'myscoutee-community' && u.accountUserId === 'admin-demo-ava')!;
     expect(communityAdmin.admin).toBe(true);
@@ -61,10 +105,9 @@ describe('App-admin base group data isolation', () => {
     const alex = Object.values(db.read().users.byId).find(u => !u.workspaceGroupId && u.name === 'Alex Turner')!;
     const workspace = TestBed.inject(GroupWorkspaceContextService);
     expect(users.queryDemoBaseGroupTypes([alex.id]).get(alex.id)).toEqual(['dating', 'work', 'community']);
+    expect(users.queryDemoBaseGroupTypes([alex.id, 'missing']).get('missing')).toEqual(['dating']);
     workspace.enabledTypes.set(['community']);
-    expect(users.queryDemoBaseGroupTypes([alex.id]).get(alex.id)).toEqual(['community']);
-    workspace.enabledTypes.set(['dating']);
-    expect(users.queryDemoBaseGroupTypes([alex.id]).get(alex.id)).toEqual(['dating']);
+    expect(users.queryDemoBaseGroupTypes([alex.id]).get(alex.id)).toEqual(['dating', 'work', 'community']);
     workspace.enabledTypes.set(['dating', 'work', 'community']);
   });
 
@@ -128,14 +171,15 @@ describe('App-admin base group data isolation', () => {
   it('updates the selected admin job badge and its workspace aggregate', async () => {
     const groups = TestBed.inject(LocalCommunityGroupsService);
     const jobs = TestBed.inject(LocalAdminNotificationsService);
-    const before = (await groups.workspaces('admin-demo-ava')).find(group => group.groupId === 'myscoutee-work')!.activity;
+    TestBed.inject(GroupWorkspaceContextService).active.set((await groups.resolveWorkspace('admin-demo-ava', 'myscoutee-work')).workspace);
+    const before = (await groups.workspaces('admin-demo-ava')).workspaces.find(group => group.groupId === 'myscoutee-work')!.activity;
     const datingBadge = db.read().users.byId['admin-demo-ava'].activities.adminJobs;
     const state = await jobs.loadNotificationCenter({ skipDemoDelay: true }, workAdmin);
     const rule = state.rules[0];
     await jobs.saveNotificationCenter([{ ...rule, runState: { ...rule.runState, currentStatus: 'failed', lastRunStatus: 'failed' } }], workAdmin);
     expect(db.read().users.byId[workAdmin].activities.adminJobs).toBe(1);
     expect(db.read().users.byId['admin-demo-ava'].activities.adminJobs).toBe(datingBadge);
-    expect((await groups.workspaces('admin-demo-ava')).find(group => group.groupId === 'myscoutee-work')!.activity).toBe(before + 1);
+    expect((await groups.workspaces('admin-demo-ava')).workspaces.find(group => group.groupId === 'myscoutee-work')!.activity).toBe(before + 1);
   });
 
   it('saves and reloads Work parameters and history without changing Dating', async () => {
@@ -149,6 +193,32 @@ describe('App-admin base group data isolation', () => {
     const history = await params.loadParamsHistory('matching', undefined, workAdmin);
     expect(history.versions[0].summary).toBe('Work-specific update');
     expect((await params.loadParamsState(undefined, workAdmin)).sections.find(s => s.key === 'matching')!.summary).toBe('Work-specific update');
+  });
+
+  it('keeps a legacy root edit local and rejects a missing group without overwriting the root', async () => {
+    const params = TestBed.inject(LocalAdminParamsService);
+    const { sections, updatedDate } = await params.loadParamsState();
+    await db.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.adminParams, { sections, updatedDate });
+    expect(await params.revertParamsSection('matching', 0)).toMatchObject({ sections });
+    await params.saveParamsSection('matching', sections[0].fields, 'Root update');
+    expect((await params.loadParamsHistory('matching')).versions[0].summary).toBe('Root update');
+    await expect(params.saveParamsSection('matching', [], 'Lost', workAdmin)).rejects.toThrow('not bootstrapped');
+    expect((await params.loadParamsState()).sections[0].summary).toBe('Root update');
+    await db.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.adminParams, null);
+    await expect(params.loadParamsState(undefined, workAdmin)).rejects.toThrow('not bootstrapped');
+  });
+
+  it('retains both edits and consecutive versions when two sections are saved together', async () => {
+    const params = TestBed.inject(LocalAdminParamsService);
+    const before = await params.loadParamsState(undefined, workAdmin);
+    const [first, second] = before.sections;
+    await Promise.all([
+      params.saveParamsSection(first.key, first.fields, 'New matching', workAdmin),
+      params.saveParamsSection(second.key, second.fields, 'New profile', workAdmin)
+    ]);
+    const after = await params.loadParamsState(undefined, workAdmin);
+    expect(after.sections.slice(0, 2).map(row => row.summary)).toEqual(['New matching', 'New profile']);
+    expect(Math.abs(after.sections[0].version - after.sections[1].version)).toBe(1);
   });
 
   it('keeps monitoring categories but reads separate Work measurements', async () => {

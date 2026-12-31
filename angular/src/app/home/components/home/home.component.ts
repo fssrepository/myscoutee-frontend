@@ -1,5 +1,7 @@
-import { isMobileViewport } from '@fssrepository/myscoutee-components/foundation';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
+import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
+import { getGameUserFacet, matchesGameFilter } from '../../../shared/core/common/game-user-facet';
+import { UserProfileState } from '../../../shared/core/common/user-profile-state';
 import { ActivityUtils } from '../../../shared/core/base/activity-utils';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { CommunityServicesHomeComponent } from '../community-services-home/community-services-home.component';
@@ -14,7 +16,6 @@ import {
   DialogStore,
   type AppMenuItem,
   type AppMenuItemSelectEvent,
-  type AppMenuPalette,
   type CardProfileViewData,
   type ListQuery,
   type PageResult,
@@ -37,7 +38,6 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
-  HostListener,
   OnDestroy,
   ViewChild,
   effect,
@@ -76,38 +76,24 @@ import {
 
 import {
   GameFilterForm,
-  GameFilterOptionGroup,
-  GameUserFacet,
+  type GameFilterResult,
+  type GameType,
+  DEFAULT_GAME_TYPE,
   HomeGameFilterPopupContext,
-  cloneGameFilter,
+  homeFilterItem,
   createInitialGameFilter,
-  getGameUserFacet,
-  resolvePersonalityTraitId,
-  getGameUserInterests,
-  getGameUserValues,
-  isGameFilterActive,
   countGameFilterSelections,
-  normalizeGameFilter,
-  parseGameHeightCm
+  normalizeGameFilter
 } from '../../shared/home-game-filter.shared';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 
 type LocalPopup = 'filter' | 'game' | null;
 
-interface LeavingGameCardState {
-  candidate: UserDto;
-  imageUrl: string | null;
-  imageCount: number;
-  imageIndex: number;
-  initials: string;
-  rating: number;
-}
-
 interface PairModeRoundState {
-  woman: UserDto | null;
-  man: UserDto | null;
-  socialCard?: UserGameSocialCard;
+  woman: UserDto;
+  man: UserDto;
+  socialCard: UserGameSocialCard;
 }
 
 interface HomeSmartListFilters {
@@ -131,49 +117,30 @@ interface HomePairSmartListRow {
 
 type HomeSmartListRow = HomeSingleSmartListRow | HomePairSmartListRow;
 
-interface HomeModeOption {
-  key: UserGameMode;
-  label: string;
-  icon: string;
-}
-
 type HomeHeaderMenuContext =
-  | { action: 'mode'; mode: UserGameMode }
   | { action: 'game' }
   | { action: 'filter' }
   | { action: 'chat' }
   | { action: 'history' };
 
-const PROFILE_DETAIL_LABEL_KEYS: Record<string, string> = {
-  name: 'profile.name',
-  city: 'profile.city',
-  birthday: 'profile.birthday',
-  height: 'profile.height',
-  physique: 'profile.physique',
-  languages: 'profile.languages',
-  horoscope: 'profile.horoscope',
-  gender: 'profile.gender',
-  interest: 'profile.details.interest',
-  drinking: 'profile.details.drinking',
-  smoking: 'profile.details.smoking',
-  workout: 'profile.details.workout',
-  pets: 'profile.details.pets',
-  'family plans': 'profile.details.familyPlans',
-  children: 'profile.details.children',
-  'love style': 'profile.details.loveStyle',
-  'communication style': 'profile.details.communicationStyle',
-  'sexual orientation': 'profile.details.sexualOrientation',
-  religion: 'profile.details.religion',
-  values: 'profile.details.values'
-};
-
 const PUBLIC_PROFILE_DETAIL_KEYS = new Set(
   APP_STATIC_DATA.profileDetailGroupTemplates.flatMap(group =>
-    group.rows
-      .filter(row => row.privacy === 'Public')
-      .map(row => row.labelKey.trim().toLowerCase())
+    group.rows.filter(row => row.privacy === 'Public').map(row => row.labelKey.trim().toLowerCase())
   )
 );
+
+const OVERLAY_PAIRS = ([
+  ['Name', 'profile.name', 'City', 'profile.city'],
+  ['Languages', 'profile.languages', 'Horoscope', 'profile.horoscope'],
+  ['Workout', 'profile.details.workout', 'Pets', 'profile.details.pets'],
+  ['Gender', 'profile.gender', 'City', 'profile.city'],
+  ['Height', 'profile.height', 'Physique', 'profile.physique'],
+  ['Drinking', 'profile.details.drinking', 'Smoking', 'profile.details.smoking'],
+  ['Interest', 'profile.details.interest', 'Values', 'profile.details.values'],
+  ['Communication style', 'profile.details.communicationstyle', 'Love style', 'profile.details.lovestyle'],
+  ['Family plans', 'profile.details.familyplans', 'Children', 'profile.details.children'],
+  ['Religion', 'profile.details.religion', 'Sexual orientation', 'profile.details.sexualorientation']
+] as const).filter(([, first, , second]) => PUBLIC_PROFILE_DETAIL_KEYS.has(first) && PUBLIC_PROFILE_DETAIL_KEYS.has(second));
 
 @Component({
   selector: 'app-home',
@@ -206,82 +173,41 @@ export class HomeComponent implements OnDestroy {
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly chatsService = inject(EventChatsService);
   private readonly dialogStore = inject(DialogStore);
-  private static readonly PAIR_MODE_SPLIT_DEFAULT_PERCENT = 50;
-  private static readonly PAIR_MODE_SPLIT_MIN_PERCENT = 0;
-  private static readonly PAIR_MODE_SPLIT_MAX_PERCENT = 100;
   private static readonly GAME_STACK_PRELOAD_THRESHOLD = 2;
   private static readonly GAME_STACK_PAGE_SIZE_SINGLE = 10;
   private static readonly GAME_STACK_PAGE_SIZE_PAIR = 10;
   private static readonly GAME_STACK_PHOTO_PRELOAD_TARGET = 12;
   private static readonly GAME_RATING_CONFIRMATION_MS = 120;
-  private readonly gameFilterInterestGroups: GameFilterOptionGroup[] = APP_STATIC_DATA.homeGameFilterInterestGroups;
-  private readonly gameFilterValuesGroups: GameFilterOptionGroup[] = APP_STATIC_DATA.homeGameFilterValuesGroups;
-  protected readonly homeModeOptions: ReadonlyArray<HomeModeOption> = [
-    { key: 'single', label: 'preferences', icon: 'person' },
-    { key: 'friends-in-common', label: 'friends.in.common', icon: 'diversity_3' },
-    { key: 'separated-friends', label: 'inside.network', icon: 'group_add' },
-    { key: 'outside-network', label: 'outside.network', icon: 'groups' }
-  ];
-  private readonly users = signal<UserDto[]>([]);
+  private readonly usersById = signal(new Map<string, UserDto>());
+  private readonly users = computed(() => Array.from(this.usersById().values()));
   protected selectedRating = 0;
-  protected readonly selectedHomeMode = signal<UserGameMode>('single');
-  protected leftSocialQuery = '';
-  protected rightSocialQuery = '';
+  private readonly gameType = signal<GameType>(DEFAULT_GAME_TYPE);
+  private readonly selectedHomeMode = computed<UserGameMode>(() => {
+    const { pair, friends } = this.gameType();
+    return pair ? (friends ? 'separated-friends' : 'outside-network') : (friends ? 'friends-in-common' : 'single');
+  });
+  private readonly friendUserIds = computed(() => this.gameType().people.map(person => person.userId));
   protected cardIndex = 0;
   protected isRatingBarBlinking = false;
-  protected isCandidateImageLoading = false;
-  protected isCandidateImageIndicatorRevealing = false;
-  protected leavingGameCard: LeavingGameCardState | null = null;
-  protected leavingPairModeWomanCard: LeavingGameCardState | null = null;
-  protected leavingPairModeManCard: LeavingGameCardState | null = null;
-  protected selectedCandidateImageIndex = 0;
-  protected pairModeWomanImageIndex = 0;
-  protected pairModeManImageIndex = 0;
-  protected pairModeSplitPercent = HomeComponent.PAIR_MODE_SPLIT_DEFAULT_PERCENT;
-  protected isPairModeSplitDragging = false;
-  protected isPairModeWomanImageLoading = false;
-  protected isPairModeManImageLoading = false;
-  protected isPairModeWomanImageIndicatorRevealing = false;
-  protected isPairModeManImageIndicatorRevealing = false;
   protected gameStackCardsLoaded = 0;
   protected gameInitialCardsLoadPending = false;
-  protected candidateImageZoom = 1;
-  protected candidateImagePanX = 0;
-  protected candidateImagePanY = 0;
   protected localPopup: LocalPopup = null;
   protected readonly activeUserId = signal('');
   private readonly gameFilter: WritableSignal<GameFilterForm>;
   protected gameFilterPopupContext: HomeGameFilterPopupContext | null = null;
   protected isGameFilterSaving = false;
-  private readonly failedCandidateImageUrls = new Set<string>();
   private readonly preloadedGameImageUrls = new Set<string>();
   private readonly pendingGameImageUrls = new Set<string>();
   private ratingBarBlinkTimeout: ReturnType<typeof setTimeout> | null = null;
   private ratingAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
-  private candidateImageIndicatorRevealTimer: ReturnType<typeof setTimeout> | null = null;
-  private candidateImageLoadingPulseTimer: ReturnType<typeof setTimeout> | null = null;
-  private pairModeWomanImageIndicatorRevealTimer: ReturnType<typeof setTimeout> | null = null;
-  private pairModeManImageIndicatorRevealTimer: ReturnType<typeof setTimeout> | null = null;
-  private pairModeWomanImageLoadingPulseTimer: ReturnType<typeof setTimeout> | null = null;
-  private pairModeManImageLoadingPulseTimer: ReturnType<typeof setTimeout> | null = null;
-  private gameCardLeaveTimer: ReturnType<typeof setTimeout> | null = null;
   private gameStackPaginationKey = '';
-  private gameStackPaginating = false;
+  private paginationLoad: Promise<boolean> | null = null;
   private gameStackExhausted = false;
   private homeSmartListQueryKey = '';
   private homeSmartListRefreshRevision = 0;
   private unregisterExplanationContext: (() => void) | null = null;
-  private inFlightServiceCardStackReloadKey: string | null = null;
-  private queuedServiceCardStackReloadKey: string | null = null;
   private initialServiceCardStackLoadPromise: Promise<void> | null = null;
-  private isCandidateImageDragging = false;
-  private candidateDragOffsetX = 0;
-  private candidateDragOffsetY = 0;
-  private activeTouchId: number | null = null;
-  private pairModeSplitPointerId: number | null = null;
-  private pairModeSplitBounds: { left: number; width: number } | null = null;
   private readonly awaitingUserBootstrapRef = signal(false);
-  private awaitingUserByIdLoadingSeen = false;
   private lastHandledActiveUserId = '';
   private lastHandledProfileSavedRevision = 0;
 
@@ -309,7 +235,7 @@ export class HomeComponent implements OnDestroy {
     }
   };
   protected readonly homeSmartListLoadPage: SmartListLoadPage<HomeSmartListRow, HomeSmartListFilters>
-    = query => from(this.loadHomeSmartListPage(query));
+    = (query, context) => from(this.loadHomeSmartListPage(query, context?.signal));
 
   protected get isPairMode(): boolean {
     return this.isOutsideNetworkMode || this.isSeparatedFriendsMode;
@@ -335,12 +261,11 @@ export class HomeComponent implements OnDestroy {
     private readonly gameService: GameService,
     private readonly usersService: WorkspaceUsersService
   ) {
-    this.users.set(this.gameService.getGameCardsUsersSnapshot() as UserDto[]);
+    this.usersById.set(new Map(this.gameService.getGameCardsUsersSnapshot().map(user => [user.id, user])));
     this.unregisterExplanationContext = this.explanationGuide.registerContext('home.game');
     this.activeUserId.set(this.getActiveUserId());
     this.socialCards.set(this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId()).socialCards);
-    const initialFilter = createInitialGameFilter(this.activeUser());
-    this.gameFilter = signal(cloneGameFilter(initialFilter));
+    this.gameFilter = signal(createInitialGameFilter());
     if (this.activeUserId()) {
       this.lastHandledActiveUserId = this.activeUserId();
       this.handleActiveUserChanged(this.activeUserId());
@@ -373,25 +298,13 @@ export class HomeComponent implements OnDestroy {
         return;
       }
       const status = userByIdLoadState().status;
-      const activeProfile = this.userProfileStore.activeUserProfile();
-      const alreadyLoaded = activeProfile?.id === this.activeUserId();
-      if (status === 'loading') {
-        this.awaitingUserByIdLoadingSeen = true;
-        return;
-      }
-      const terminalStatus = status === 'success' || status === 'error' || status === 'timeout';
-      if (status === 'idle' && !alreadyLoaded) {
-        return;
-      }
-      if (!this.awaitingUserByIdLoadingSeen && !alreadyLoaded && !terminalStatus) {
-        return;
-      }
+      const activeProfile = this.avatarLoadedUser;
+      if (status === 'loading' || (status === 'idle' && !activeProfile)) return;
       if (activeProfile) {
         this.upsertHomeUser(activeProfile);
       }
       const previousReloadKey = this.serviceCardStackReloadKey();
       this.awaitingUserBootstrapRef.set(false);
-      this.awaitingUserByIdLoadingSeen = false;
       this.applyFilterPreferencesFromUserProfileStore();
       if (this.gameInitialCardsLoadPending) {
         if (previousReloadKey !== this.serviceCardStackReloadKey()) {
@@ -406,41 +319,16 @@ export class HomeComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
-    this.stopPairModeSplitDrag();
     if (this.ratingBarBlinkTimeout) {
       clearTimeout(this.ratingBarBlinkTimeout);
       this.ratingBarBlinkTimeout = null;
     }
     this.clearPendingRatingAdvanceTimer();
-    if (this.candidateImageIndicatorRevealTimer) {
-      clearTimeout(this.candidateImageIndicatorRevealTimer);
-      this.candidateImageIndicatorRevealTimer = null;
-    }
-    this.clearCandidateImageLoadingPulseTimer();
-    this.clearPairModeCandidateImageIndicatorRevealTimer('woman');
-    this.clearPairModeCandidateImageIndicatorRevealTimer('man');
-    this.clearPairModeCandidateImageLoadingPulseTimer('woman');
-    this.clearPairModeCandidateImageLoadingPulseTimer('man');
-    if (this.gameCardLeaveTimer) {
-      clearTimeout(this.gameCardLeaveTimer);
-      this.gameCardLeaveTimer = null;
-    }
-    this.cancelGameStackPaginationLoad();
+    this.paginationLoad = null;
+    this.initialServiceCardStackLoadPromise = null;
     this.unregisterExplanationContext?.();
     this.unregisterExplanationContext = null;
   }
-
-  private readonly activeUser = computed<UserDto>(() => {
-    const localUser = this.users().find(user => user.id === this.activeUserId()) ?? this.users()[0] ?? null;
-    const contextUser = this.userProfileStore.activeUserProfile();
-    if (!localUser) {
-      return contextUser ? this.toHomeUser(contextUser) : this.createFallbackActiveUser();
-    }
-    if (!contextUser || contextUser.id !== localUser.id) {
-      return localUser;
-    }
-    return this.mergeActiveUserFromContext(localUser, contextUser);
-  });
 
   protected get isAccountReactivationPending(): boolean {
     return this.profileStore.deletedAccountReactivationPending();
@@ -466,7 +354,7 @@ export class HomeComponent implements OnDestroy {
   }
 
   protected get isBlockedUserStatusPending(): boolean {
-    return this.activeUser().profileStatus === 'blocked' && !this.isAvatarProfileSettled;
+    return this.resolvedActiveProfileStatus() === 'blocked' && !this.isAvatarProfileSettled;
   }
 
   protected get isBlockedUser(): boolean {
@@ -518,7 +406,7 @@ export class HomeComponent implements OnDestroy {
   }
 
   private resolvedActiveProfileStatus(): UserDto['profileStatus'] {
-    return this.avatarLoadedUser?.profileStatus ?? this.activeUser().profileStatus ?? 'public';
+    return this.avatarLoadedUser?.profileStatus ?? this.userById(this.activeUserId())?.profileStatus ?? 'public';
   }
 
   protected readonly gamePageStatusClass = computed<string>(() => {
@@ -527,7 +415,7 @@ export class HomeComponent implements OnDestroy {
     }
     const profileStatus = this.isBlockedUserStatusPending
       ? 'public'
-      : (this.avatarLoadedUser?.profileStatus ?? this.activeUser().profileStatus);
+      : this.resolvedActiveProfileStatus();
     switch (profileStatus) {
       case 'friends only':
         return 'game-page-status-friends';
@@ -548,13 +436,13 @@ export class HomeComponent implements OnDestroy {
       || serviceStack.nextCursor !== null
       || serviceStack.filterCount !== null;
     if (this.isFriendsInCommonMode && hasResolvedServiceStack) {
-      const usersById = new Map(this.users().map(user => [user.id, user] as const));
+      const usersById = this.usersById();
       return this.visibleFriendsInCommonSocialCards(serviceStack.socialCards)
         .map(card => usersById.get(card.userId))
         .filter((user): user is UserDto => !!user);
     }
     if (!this.isPairMode && hasResolvedServiceStack) {
-      const usersById = new Map(this.users().map(user => [user.id, user] as const));
+      const usersById = this.usersById();
       return serviceStack.cardUserIds
         .map(id => usersById.get(id))
         .filter((user): user is UserDto => !!user);
@@ -563,55 +451,13 @@ export class HomeComponent implements OnDestroy {
     const metUserIds = this.selectedHomeMode() !== 'single'
       ? null
       : new Set(this.gameService.queryMetUserIds(this.activeUserId()));
-    return this.users()
-      .filter(user => user.id !== this.activeUserId())
-      .filter(user => this.isGameCandidateVisibleForSelectedMode(user))
-      .filter(user => !excludedUserIds.has(user.id))
-      .filter(user => !metUserIds || !metUserIds.has(user.id))
-      .filter(user => this.matchesFilter(user));
-  }
-
-  protected get activeCandidate(): UserDto | null {
-    const pool = this.candidatePool;
-    if (pool.length === 0 || this.cardIndex < 0) {
-      return null;
-    }
-    const visibleCount = Math.min(this.gameStackCardsLoaded, pool.length);
-    if (this.cardIndex >= visibleCount) {
-      return null;
-    }
-    return pool[this.cardIndex] ?? null;
-  }
-
-  protected get pairModeWomanCandidate(): UserDto | null {
-    return this.pairModeCandidateForGender('woman');
-  }
-
-  protected get pairModeManCandidate(): UserDto | null {
-    return this.pairModeCandidateForGender('man');
-  }
-
-  protected get hasPairModeCandidates(): boolean {
-    return this.pairModeWomanCandidate !== null && this.pairModeManCandidate !== null;
-  }
-
-  protected get pairModeSplitCssValue(): string {
-    if (!this.isCompactViewport()) {
-      return `${HomeComponent.PAIR_MODE_SPLIT_DEFAULT_PERCENT}%`;
-    }
-    return `${this.pairModeSplitPercent}%`;
-  }
-
-  protected get isPairModeWomanCollapsed(): boolean {
-    return this.isCompactViewport() && this.pairModeSplitPercent <= 0.1;
-  }
-
-  protected get isPairModeManCollapsed(): boolean {
-    return this.isCompactViewport() && this.pairModeSplitPercent >= 99.9;
-  }
-
-  protected get hasCandidatesForCurrentMode(): boolean {
-    return this.isPairMode ? this.hasPairModeCandidates : this.activeCandidate !== null;
+    const viewer = this.activeUserId();
+    const filter = this.gameFilter();
+    const inside = this.isSeparatedFriendsMode;
+    return this.users().filter(user => user.id !== viewer && !excludedUserIds.has(user.id)
+      && !metUserIds?.has(user.id)
+      && (inside ? UserProfileState.isInsideNetworkGameProfile(user) : UserProfileState.isPublicGameProfile(user))
+      && matchesGameFilter(user, filter));
   }
 
   protected get hasFilteredCandidates(): boolean {
@@ -629,18 +475,9 @@ export class HomeComponent implements OnDestroy {
   }
 
   protected get remainingCandidateCount(): number {
-    const overrideTotal = this.gameService.peekUserGameCardsStackSnapshot(this.activeUser().id).filterCount;
-    if (this.gameInitialCardsLoadPending) {
-      if (overrideTotal === null) {
-        return 0;
-      }
-      return Math.max(0, overrideTotal);
-    }
-    const fallback = Math.max(0, this.totalRoundsForCurrentMode() - this.cardIndex);
-    if (overrideTotal === null) {
-      return fallback;
-    }
-    return Math.max(0, overrideTotal);
+    const overrideTotal = this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId()).filterCount;
+    if (overrideTotal !== null) return Math.max(0, overrideTotal);
+    return this.gameInitialCardsLoadPending ? 0 : Math.max(0, this.totalRoundsForCurrentMode() - this.cardIndex);
   }
 
   protected get hasRemainingCandidatesForCurrentMode(): boolean {
@@ -648,7 +485,7 @@ export class HomeComponent implements OnDestroy {
   }
 
   protected get isAwaitingMoreGameCards(): boolean {
-    return this.gameStackPaginating;
+    return this.paginationLoad !== null;
   }
 
   protected get noCandidateTitle(): string {
@@ -697,10 +534,6 @@ export class HomeComponent implements OnDestroy {
     };
   }
 
-  protected get isFilterActive(): boolean {
-    return isGameFilterActive(this.gameFilter(), this.activeUser());
-  }
-
   protected get gameOff(): boolean {
     return this.avatarLoadedUser?.gameSettings?.enabled === false;
   }
@@ -710,7 +543,6 @@ export class HomeComponent implements OnDestroy {
   }
 
   protected readonly gameDraft = signal<UserGameSettings>(DEFAULT_GAME_SETTINGS);
-  protected readonly draftMode = signal<UserGameMode>('single');
   protected readonly savingGame = signal(false);
   protected readonly gameSaveError = signal(false);
 
@@ -756,46 +588,17 @@ export class HomeComponent implements OnDestroy {
           || previous.excludeAfterSecondMeeting !== draft.excludeAfterSecondMeeting) {
         await this.usersService.saveGameSettings(draft);
       }
-      if (this.activeUserId() !== user.id) return;
+      if (this.avatarLoadedUser?.id !== user.id) return;
       this.closeLocalPopup();
-      if (draft.enabled && this.draftMode() !== this.selectedHomeMode()) {
-        this.selectHomeMode(this.draftMode());
-      } else if (draft.newContacts !== previous.newContacts) {
+      if (draft.newContacts !== previous.newContacts) {
         this.reloadHomeSmartListAfterProfileSave();
       }
     } catch {
-      this.gameSaveError.set(true);
+      if (this.avatarLoadedUser?.id === user.id) this.gameSaveError.set(true);
     } finally {
       this.savingGame.set(false);
     }
   }
-
-  protected readonly gameModeItems = computed<readonly AppMenuItem<string, HomeHeaderMenuContext>[]>(() => {
-    if (this.userProfileStore.datingLite()) return [];
-    const mode = this.draftMode();
-    const selected = this.homeModeOptions.find(option => option.key === mode);
-    return [{
-      id: 'home-mode',
-      label: selected?.label ?? 'preferences',
-      icon: selected?.icon ?? 'person',
-      kind: 'select-trigger',
-      layout: 'pill',
-      palette: this.homeModePalette(mode),
-      disabled: !this.gameDraft().enabled || this.savingGame(),
-      ariaLabel: 'home.mode.select.aria',
-      items: this.homeModeOptions.map(option => ({
-        id: `home-mode:${option.key}`,
-        label: option.label,
-        icon: option.icon,
-        kind: 'radio',
-        active: option.key === mode,
-        checked: option.key === mode,
-        palette: this.homeModePalette(option.key),
-        surface: 'tinted',
-        context: { action: 'mode', mode: option.key }
-      }))
-    }];
-  });
 
   protected readonly homeHeader = computed(() => {
     this.i18n.revision();
@@ -816,14 +619,8 @@ export class HomeComponent implements OnDestroy {
     });
     if (!this.isGameVisibilityPaused && this.homeSmartListQueryReady()) {
       items.push({
-        id: 'home-filter', label: 'home.filters', layout: 'pill', counterTone: 'alert',
-        icon: 'filter_alt',
-        kind: 'action',
-        palette: 'filter',
-        disabled: !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser,
-        counter: this.filterBadgeCount > 0 ? { value: this.filterBadgeCount, max: 99 } : null,
-        ariaLabel: 'open.profile.filters',
-        context: { action: 'filter' }
+        ...homeFilterItem(this.filterBadgeCount, !this.homeHeaderControlsReady || !this.memberActionsAvailable || this.isBlockedUser),
+        ariaLabel: 'open.profile.filters'
       });
     }
     items.push({
@@ -843,12 +640,8 @@ export class HomeComponent implements OnDestroy {
       case 'game':
         if (!this.homeHeaderControlsReady || this.isGameVisibilityPaused) return;
         this.gameDraft.set({ ...(this.avatarLoadedUser?.gameSettings ?? DEFAULT_GAME_SETTINGS) });
-        this.draftMode.set(this.selectedHomeMode());
         this.gameSaveError.set(false);
         this.localPopup = 'game';
-        return;
-      case 'mode':
-        this.draftMode.set(context.mode);
         return;
       case 'filter':
         this.openFilter();
@@ -863,80 +656,39 @@ export class HomeComponent implements OnDestroy {
     }
   }
 
-  private homeModePalette(mode: UserGameMode): AppMenuPalette {
-    const map: Record<UserGameMode, AppMenuPalette> = {
-      single: 'blue',
-      'outside-network': 'violet',
-      'separated-friends': 'orange',
-      'friends-in-common': 'green'
-    };
-    return map[mode] ?? 'blue';
-  }
-
   private readonly socialCards = signal<readonly UserGameSocialCard[]>([]);
-  protected readonly socialQuerySuggestions = computed(() => {
-    const left = new Set<string>();
-    const right = new Set<string>();
-    const users = new Map(this.users().map(user => [user.id, user.name]));
-    for (const card of this.socialCardsForCurrentMode(this.socialCards())) {
-      const primary = users.get(card.userId);
-      const secondary = users.get(card.secondaryUserId ?? card.bridgeUserId ?? '');
-      if (primary) {
-        left.add(primary);
-        right.add(primary);
-      }
-      if (secondary) {
-        right.add(secondary);
-      }
-      const event = card.eventName?.trim();
-      if (event) {
-        left.add(event);
-        right.add(event);
-      }
-      if (left.size >= 24 && right.size >= 24) {
-        break;
-      }
-    }
-    return { left: [...left].slice(0, 24), right: [...right].slice(0, 24) };
-  });
-
-  private homeSingleCard(row: HomeSmartListRow): SingleCardData {
-    const candidate = row?.mode === 'single' ? row.candidate : null;
+  private homeSingleCard(row: HomeSingleSmartListRow): SingleCardData {
+    const candidate = row.candidate;
     return {
-      rowId: row?.id ?? 'home-single-empty',
-      slides: this.homeCandidateSlides(candidate, row?.mode === 'single' ? row.socialCard : undefined),
+      rowId: row.id,
+      slides: this.homeCandidateSlides(candidate, row.socialCard),
       guideImageSwitch: true,
       statusBadgeLabel: this.candidateActivityBadge(candidate),
-      profileView: candidate
-        ? {
-            userId: candidate.id,
-            label: candidate.name
-          }
-        : null,
-      contextBadge: row?.mode === 'single' ? this.homeSocialContextBadge(row.socialCard) : null,
+      profileView: { userId: candidate.id, label: candidate.name },
+      contextBadge: this.homeSocialContextBadge(row.socialCard),
       presentation: 'fullscreen',
       state: 'default'
     };
   }
 
-  private homePairCard(row: HomeSmartListRow): PairCardData {
-    const round = row?.mode === 'pair' ? row.round : null;
+  private homePairCard(row: HomePairSmartListRow): PairCardData {
+    const round = row.round;
     return {
-      rowId: row?.id ?? 'home-pair-empty',
+      rowId: row.id,
       stackClasses: ['activities-rate-profile-stack-pair'],
       guideImageSwitch: true,
       slots: [
         this.homePairCardSlot(
           'woman',
-          this.homePairSlotLabel(round?.socialCard, 'left'),
-          round?.woman ?? null,
-          round?.socialCard
+          this.homePairSlotLabel(round.socialCard, 'left'),
+          round.woman,
+          round.socialCard
         ),
         this.homePairCardSlot(
           'man',
-          this.homePairSlotLabel(round?.socialCard, 'right'),
-          round?.man ?? null,
-          round?.socialCard
+          this.homePairSlotLabel(round.socialCard, 'right'),
+          round.man,
+          round.socialCard
         )
       ],
       presentation: 'fullscreen',
@@ -962,107 +714,6 @@ export class HomeComponent implements OnDestroy {
     this.profileStore.openProfileView(profileView);
   }
 
-  protected setRating(value: number): void {
-    if (!this.memberActionsAvailable || this.isBlockedUser) return;
-    this.stopPairModeSplitDrag();
-    if (this.ratingAdvanceTimer) {
-      return;
-    }
-    const currentCandidate = this.isPairMode
-      ? (this.hasPairModeCandidates ? this.pairModeWomanCandidate : null)
-      : this.activeCandidate;
-    if (!currentCandidate) {
-      this.maybeStartGameStackPaginationLoad();
-      return;
-    }
-    if (this.isPairMode) {
-      const woman = this.pairModeWomanCandidate;
-      const man = this.pairModeManCandidate;
-      if (!woman || !man) {
-        this.maybeStartGameStackPaginationLoad();
-        return;
-      }
-      this.gameService.recordUserGameCardPairRating(
-        this.activeUserId(),
-        woman.id,
-        man.id,
-        value,
-        this.isSeparatedFriendsMode ? 'separated-friends' : undefined
-      );
-    } else {
-      const activeSocialCard = this.isFriendsInCommonMode
-        ? this.visibleFriendsInCommonSocialCards(
-          this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId()).socialCards
-        ).find(card => card.userId.trim() === currentCandidate.id)
-        : undefined;
-      this.gameService.recordUserGameCardRating(
-        this.activeUserId(),
-        currentCandidate.id,
-        value,
-        'single',
-        activeSocialCard?.socialContext === 'friends-in-common' ? 'friends-in-common' : undefined,
-        activeSocialCard?.bridgeUserId,
-        activeSocialCard?.bridgeCount
-      );
-    }
-    this.selectedRating = value;
-    this.triggerRatingBarBlink();
-    this.ratingAdvanceTimer = setTimeout(() => {
-      this.ratingAdvanceTimer = null;
-      const hasUpcomingRound = this.cardIndex + 1 < this.totalRoundsForCurrentMode();
-      if (hasUpcomingRound) {
-        if (this.isPairMode) {
-          this.startPairModeCardLeaveAnimation(value);
-        } else {
-          this.startGameCardLeaveAnimation(currentCandidate, value);
-        }
-      }
-      this.cardIndex += 1;
-      this.selectedRating = 0;
-      this.maybeStartGameStackPaginationLoad();
-      this.preloadGameImageWindow();
-      this.resetCandidateImageState();
-      this.beginCandidateImageLoadingForCurrentSelection(true);
-      this.cdr.markForCheck();
-    }, HomeComponent.GAME_RATING_CONFIRMATION_MS);
-  }
-
-  protected selectHomeMode(mode: UserGameMode): void {
-    if (!this.memberActionsAvailable || this.isBlockedUser) {
-      return;
-    }
-    const normalizedMode = this.normalizeHomeMode(mode);
-    if (this.selectedHomeMode() === normalizedMode) {
-      return;
-    }
-    this.stopPairModeSplitDrag();
-    this.selectedHomeMode.set(normalizedMode);
-    this.userProfileStore.clearUserFilterCountOverride(this.activeUserId());
-    this.resetServiceCardState();
-    this.cardIndex = 0;
-    this.leftSocialQuery = '';
-    this.rightSocialQuery = '';
-    this.resetCandidateImageState();
-    this.resetGameStackPaginationState(false);
-    this.syncHomeSmartListQuery();
-    this.gameInitialCardsLoadPending = true;
-    if (this.homeSmartList) {
-      this.homeSmartList.reload();
-      return;
-    }
-    void this.reloadServiceCardStack();
-  }
-
-  protected onLeftSocialQueryChanged(value: string): void {
-    this.leftSocialQuery = value.trimStart();
-    this.reloadSocialModeCards();
-  }
-
-  protected onRightSocialQueryChanged(value: string): void {
-    this.rightSocialQuery = value.trimStart();
-    this.reloadSocialModeCards();
-  }
-
   private async openBlockedUserSupportChat(): Promise<void> {
     const user = this.avatarLoadedUser;
     if (!user || !this.memberActionsAvailable || !this.isBlockedUser) {
@@ -1075,6 +726,7 @@ export class HomeComponent implements OnDestroy {
     const chat = await this.chatsService
       .queryChatById(`c-support-admin-${activeUserId}`)
       .catch(() => null);
+    if (this.avatarLoadedUser?.id !== user.id || !this.memberActionsAvailable || !this.isBlockedUser) return;
     if (!chat) {
       this.dialogStore.openInfo('chat.load.failed', {
         title: 'support.chat.open.error.title'
@@ -1093,12 +745,7 @@ export class HomeComponent implements OnDestroy {
       return;
     }
     const initialRateFilter = this.isPairMode ? 'pair-given' : 'individual-given';
-    this.activitiesStore.openActivities(
-      'rates',
-      undefined,
-      initialRateFilter,
-      this.isSeparatedFriendsMode || this.isFriendsInCommonMode
-    );
+    this.activitiesStore.openActivities('rates', undefined, initialRateFilter);
   }
 
   protected closeLocalPopup(): void {
@@ -1114,29 +761,31 @@ export class HomeComponent implements OnDestroy {
     this.localPopup = 'filter';
   }
 
-  protected async onGameFilterPopupClosed(filter: GameFilterForm | null): Promise<void> {
+  protected async onGameFilterPopupClosed(filter: GameFilterResult | null): Promise<void> {
+    const context = this.gameFilterPopupContext;
+    if (this.isGameFilterSaving || !context) return;
     if (!filter) {
-      if (this.isGameFilterSaving) {
-        return;
-      }
-      this.gameFilterPopupContext = null;
-      this.localPopup = null;
+      this.closeLocalPopup();
       return;
     }
-    this.gameFilter.set(normalizeGameFilter(filter));
-    this.isGameFilterSaving = true;
-    this.cdr.markForCheck();
-    try {
-      await this.usersService.saveUserFilterPreferences(this.activeUserId(), this.gameFilter());
-    } finally {
-      this.isGameFilterSaving = false;
+    const { gameType, ...preferences } = filter;
+    const next = normalizeGameFilter(preferences);
+    if (!gameType || JSON.stringify(next) !== JSON.stringify(context.filter)) {
+      this.isGameFilterSaving = true;
+      this.cdr.markForCheck();
+      try {
+        await this.usersService.saveUserFilterPreferences(this.activeUserId(), next);
+      } finally {
+        this.isGameFilterSaving = false;
+      }
     }
-    this.gameFilterPopupContext = null;
-    this.localPopup = null;
-    this.userProfileStore.clearUserFilterCountOverride(this.activeUserId());
+    if (context !== this.gameFilterPopupContext) return;
+    this.gameFilter.set(next);
+    if (gameType) this.gameType.set(gameType);
+    this.closeLocalPopup();
+    if (context.work) return;
     this.resetServiceCardState();
     this.cardIndex = 0;
-    this.resetCandidateImageState();
     this.resetGameStackPaginationState(false);
     this.syncHomeSmartListQuery();
     this.gameInitialCardsLoadPending = true;
@@ -1147,398 +796,37 @@ export class HomeComponent implements OnDestroy {
     void this.reloadServiceCardStack();
   }
 
-  protected gameCardOverlay(candidate: UserDto, imageIndex: number): { primary: string; secondary: string } | null {
-    const safeImageIndex = Math.max(0, imageIndex);
-    const cards = this.gameCardOverlayCards(candidate);
-    if (safeImageIndex >= cards.length) {
-      return null;
-    }
-    return cards[safeImageIndex] ?? null;
-  }
-
   private gameCardOverlayCards(candidate: UserDto): Array<{ primary: string; secondary: string }> {
     const cards: Array<{ primary: string; secondary: string }> = [];
-    const seen = new Set<string>();
-    const usedLabels = new Set<string>();
-    const pushPair = (primaryLabel: string, secondaryLabel: string): void => {
-      const normalizedPrimaryLabel = this.normalizeOverlayLabel(primaryLabel);
-      const normalizedSecondaryLabel = this.normalizeOverlayLabel(secondaryLabel);
-      if (usedLabels.has(normalizedPrimaryLabel) || usedLabels.has(normalizedSecondaryLabel)) {
-        return;
-      }
-      const primaryValue = this.publicOverlayDetailValue(candidate, primaryLabel);
-      const secondaryValue = this.publicOverlayDetailValue(candidate, secondaryLabel);
-      if (!primaryValue || !secondaryValue) {
-        return;
-      }
-      const primary = `${primaryLabel} · ${primaryValue}`;
-      const secondary = `${secondaryLabel} · ${secondaryValue}`;
-      const key = `${primary}::${secondary}`;
-      if (seen.has(key)) {
-        return;
-      }
-      seen.add(key);
-      usedLabels.add(normalizedPrimaryLabel);
-      usedLabels.add(normalizedSecondaryLabel);
-      cards.push({ primary, secondary });
+    const facet = getGameUserFacet(candidate);
+    const values = {
+      Name: candidate.name, City: candidate.city, Languages: candidate.languages, Horoscope: candidate.horoscope,
+      Workout: facet.workout, Pets: facet.pets, Gender: candidate.gender === 'woman' ? 'Woman' : 'Man',
+      Height: candidate.height, Physique: candidate.physique, Drinking: facet.drinking, Smoking: facet.smoking,
+      Interest: facet.interests, Values: facet.values, 'Communication style': facet.communicationStyle,
+      'Love style': facet.loveStyle, 'Family plans': facet.familyPlans, Children: facet.children,
+      Religion: facet.religion, 'Sexual orientation': facet.sexualOrientation
     };
-
-    // Match the Activities rate-card pattern: fixed first pair, then prioritized detail pairs.
-    pushPair('Name', 'City');
-    pushPair('Languages', 'Horoscope');
-    pushPair('Workout', 'Pets');
-    pushPair('Gender', 'City');
-    pushPair('Height', 'Physique');
-    pushPair('Drinking', 'Smoking');
-    pushPair('Interest', 'Values');
-    pushPair('Communication style', 'Love style');
-    pushPair('Family plans', 'Children');
-    pushPair('Religion', 'Sexual orientation');
-
+    const used = new Set<string>();
+    for (const [first, , second] of OVERLAY_PAIRS) {
+      if (used.has(first) || used.has(second)) continue;
+      const primary = this.overlayValue(values[first]);
+      const secondary = this.overlayValue(values[second]);
+      if (!primary || !secondary) continue;
+      cards.push({ primary: `${first} · ${primary}`, secondary: `${second} · ${secondary}` });
+      used.add(first);
+      used.add(second);
+    }
     return cards;
   }
 
-  private publicOverlayDetailValue(candidate: UserDto, label: string): string {
-    const normalizedLabel = this.normalizeOverlayLabel(label);
-    const normalizedKey = this.normalizeOverlayLabel(PROFILE_DETAIL_LABEL_KEYS[normalizedLabel] ?? label);
-    if (!PUBLIC_PROFILE_DETAIL_KEYS.has(normalizedKey)) {
-      return '';
-    }
-    const facet = this.userFacet(candidate);
-    switch (normalizedKey) {
-      case 'profile.name':
-        return candidate.name;
-      case 'profile.city':
-        return candidate.city;
-      case 'profile.languages':
-        return this.compactList(candidate.languages, 2);
-      case 'profile.horoscope':
-        return candidate.horoscope;
-      case 'profile.gender':
-        return candidate.gender === 'woman' ? 'Woman' : 'Man';
-      case 'profile.details.workout':
-        return facet.workout;
-      case 'profile.details.pets':
-        return facet.pets;
-      case 'profile.height':
-        return candidate.height;
-      case 'profile.physique':
-        return candidate.physique;
-      case 'profile.details.drinking':
-        return facet.drinking;
-      case 'profile.details.smoking':
-        return facet.smoking;
-      case 'profile.details.interest':
-        return this.compactList(this.userInterests(candidate), 2);
-      case 'profile.details.values':
-        return this.compactList(this.userValues(candidate), 2);
-      case 'profile.details.communicationstyle':
-        return facet.communicationStyle;
-      case 'profile.details.lovestyle':
-        return facet.loveStyle;
-      case 'profile.details.familyplans':
-        return facet.familyPlans;
-      case 'profile.details.children':
-        return facet.children;
-      case 'profile.details.religion':
-        return facet.religion;
-      case 'profile.details.sexualorientation':
-        return facet.sexualOrientation;
-      default:
-        return '';
-    }
+  private overlayValue(value: string | string[]): string {
+    if (!Array.isArray(value)) return value;
+    const label = value.slice(0, 2).join(', ');
+    return value.length > 2 ? `${label} +${value.length - 2}` : label;
   }
 
-  private normalizeOverlayLabel(value: string): string {
-    return value.trim().toLowerCase();
-  }
-
-  private compactList(values: string[], maxItems: number): string {
-    if (values.length === 0) {
-      return '';
-    }
-    const selected = values.slice(0, Math.max(1, maxItems));
-    if (values.length <= selected.length) {
-      return selected.join(', ');
-    }
-    return `${selected.join(', ')} +${values.length - selected.length}`;
-  }
-
-  protected get candidateImageStack(): string[] {
-    return this.activeCandidate ? this.imageStackForCandidate(this.activeCandidate) : [];
-  }
-
-  protected get candidateImage(): string | null {
-    if (this.candidateImageStack.length === 0) {
-      return null;
-    }
-    const safeIndex = Math.min(this.selectedCandidateImageIndex, this.candidateImageStack.length - 1);
-    const imageUrl = this.candidateImageStack[safeIndex] ?? null;
-    if (!imageUrl || this.failedCandidateImageUrls.has(imageUrl)) {
-      return null;
-    }
-    return imageUrl;
-  }
-
-  protected gameCardIndicatorIndexes(count: number): number[] {
-    return Array.from({ length: count }, (_, index) => index);
-  }
-
-  protected onCandidateImageAssetReady(imageUrl: string): void {
-    if (!imageUrl || imageUrl !== this.candidateImage) {
-      return;
-    }
-    this.markGameImagePreloaded(imageUrl);
-    if (this.candidateImageLoadingPulseTimer) {
-      return;
-    }
-    const hadPendingLoad = this.isCandidateImageLoading;
-    this.isCandidateImageLoading = false;
-    if (hadPendingLoad) {
-      this.triggerCandidateImageIndicatorReveal();
-    }
-  }
-
-  protected onCandidateImageAssetError(imageUrl: string): void {
-    this.onCandidateImageAssetReady(imageUrl);
-    if (!imageUrl) {
-      return;
-    }
-    this.pendingGameImageUrls.delete(imageUrl);
-    this.failedCandidateImageUrls.add(imageUrl);
-    const nextAvailableImageIndex = this.candidateImageStack.findIndex(url => !this.failedCandidateImageUrls.has(url));
-    if (nextAvailableImageIndex >= 0 && nextAvailableImageIndex !== this.selectedCandidateImageIndex) {
-      this.selectCandidateImage(nextAvailableImageIndex);
-      return;
-    }
-    this.cdr.markForCheck();
-  }
-
-  protected selectCandidateImage(index: number): void {
-    if (index < 0 || index >= this.candidateImageStack.length) {
-      return;
-    }
-    if (index === this.selectedCandidateImageIndex) {
-      return;
-    }
-    this.selectedCandidateImageIndex = index;
-    this.candidateImageZoom = 1;
-    this.candidateImagePanX = 0;
-    this.candidateImagePanY = 0;
-    this.isCandidateImageDragging = false;
-    this.beginCandidateImageLoadingForCurrentSelection(true);
-  }
-
-  protected onCandidateImageWheel(event: WheelEvent): void {
-    if (!this.candidateImage) {
-      return;
-    }
-    event.preventDefault();
-    const zoomDelta = event.deltaY < 0 ? 0.12 : -0.12;
-    this.candidateImageZoom = this.clamp(this.candidateImageZoom + zoomDelta, 1, 3.5);
-    this.clampCandidateImagePan();
-  }
-
-  protected onCandidateImageMouseDown(event: MouseEvent): void {
-    if (this.candidateImageZoom <= 1) {
-      return;
-    }
-    this.isCandidateImageDragging = true;
-    this.candidateDragOffsetX = event.clientX - this.candidateImagePanX;
-    this.candidateDragOffsetY = event.clientY - this.candidateImagePanY;
-  }
-
-  protected onCandidateImageMouseMove(event: MouseEvent): void {
-    if (!this.isCandidateImageDragging) {
-      return;
-    }
-    this.candidateImagePanX = event.clientX - this.candidateDragOffsetX;
-    this.candidateImagePanY = event.clientY - this.candidateDragOffsetY;
-    this.clampCandidateImagePan();
-  }
-
-  protected onCandidateImageMouseUp(): void {
-    this.isCandidateImageDragging = false;
-  }
-
-  protected onCandidateImageTouchStart(event: TouchEvent): void {
-    if (this.candidateImageZoom <= 1 || event.touches.length === 0) {
-      return;
-    }
-    const touch = event.touches[0];
-    this.activeTouchId = touch.identifier;
-    this.isCandidateImageDragging = true;
-    this.candidateDragOffsetX = touch.clientX - this.candidateImagePanX;
-    this.candidateDragOffsetY = touch.clientY - this.candidateImagePanY;
-  }
-
-  protected onCandidateImageTouchMove(event: TouchEvent): void {
-    if (!this.isCandidateImageDragging || this.activeTouchId === null) {
-      return;
-    }
-    const touch = Array.from(event.touches).find(item => item.identifier === this.activeTouchId);
-    if (!touch) {
-      return;
-    }
-    event.preventDefault();
-    this.candidateImagePanX = touch.clientX - this.candidateDragOffsetX;
-    this.candidateImagePanY = touch.clientY - this.candidateDragOffsetY;
-    this.clampCandidateImagePan();
-  }
-
-  protected onCandidateImageTouchEnd(): void {
-    this.isCandidateImageDragging = false;
-    this.activeTouchId = null;
-  }
-
-  protected get candidateInitials(): string {
-    return this.activeCandidate ? this.initialsForCandidate(this.activeCandidate) : 'NO';
-  }
-
-  protected pairModeCandidateImageStack(candidate: UserDto | null): string[] {
-    return candidate ? this.imageStackForCandidate(candidate) : [];
-  }
-
-  protected pairModeCandidateImageIndex(gender: UserDto['gender']): number {
-    return gender === 'woman' ? this.pairModeWomanImageIndex : this.pairModeManImageIndex;
-  }
-
-  protected isPairModeCandidateImageLoading(gender: UserDto['gender']): boolean {
-    return gender === 'woman' ? this.isPairModeWomanImageLoading : this.isPairModeManImageLoading;
-  }
-
-  protected isPairModeCandidateImageIndicatorRevealing(gender: UserDto['gender']): boolean {
-    return gender === 'woman'
-      ? this.isPairModeWomanImageIndicatorRevealing
-      : this.isPairModeManImageIndicatorRevealing;
-  }
-
-  protected pairModeCandidateImage(candidate: UserDto | null, gender: UserDto['gender']): string | null {
-    if (!candidate) {
-      return null;
-    }
-    const stack = this.pairModeCandidateImageStack(candidate);
-    if (stack.length === 0) {
-      return null;
-    }
-    const safeIndex = Math.min(this.pairModeCandidateImageIndex(gender), stack.length - 1);
-    const imageUrl = stack[safeIndex] ?? null;
-    if (imageUrl && !this.failedCandidateImageUrls.has(imageUrl)) {
-      return imageUrl;
-    }
-    return stack.find(url => !this.failedCandidateImageUrls.has(url)) ?? null;
-  }
-
-  protected selectPairModeCandidateImage(gender: UserDto['gender'], index: number): void {
-    const candidate = gender === 'woman' ? this.pairModeWomanCandidate : this.pairModeManCandidate;
-    if (!candidate) {
-      return;
-    }
-    const stack = this.pairModeCandidateImageStack(candidate);
-    if (index < 0 || index >= stack.length) {
-      return;
-    }
-    if (index === this.pairModeCandidateImageIndex(gender)) {
-      return;
-    }
-    if (gender === 'woman') {
-      this.pairModeWomanImageIndex = index;
-    } else {
-      this.pairModeManImageIndex = index;
-    }
-    this.beginPairModeCandidateImageLoading(gender, true);
-  }
-
-  protected onPairModeCandidateImageReady(candidate: UserDto, gender: UserDto['gender'], imageUrl: string): void {
-    if (!this.isPairMode || !imageUrl) {
-      return;
-    }
-    this.markGameImagePreloaded(imageUrl);
-    const hasForcedPulseTimer = gender === 'woman'
-      ? this.pairModeWomanImageLoadingPulseTimer !== null
-      : this.pairModeManImageLoadingPulseTimer !== null;
-    if (hasForcedPulseTimer) {
-      return;
-    }
-    const currentImage = this.pairModeCandidateImage(candidate, gender);
-    if (imageUrl !== currentImage) {
-      return;
-    }
-    const hadPendingLoad = this.isPairModeCandidateImageLoading(gender);
-    const finalizeReady = () => {
-      if (!this.isPairMode) {
-        return;
-      }
-      const latestImage = this.pairModeCandidateImage(candidate, gender);
-      if (latestImage !== imageUrl) {
-        return;
-      }
-      if (gender === 'woman') {
-        this.isPairModeWomanImageLoading = false;
-      } else {
-        this.isPairModeManImageLoading = false;
-      }
-      if (hadPendingLoad) {
-        this.triggerPairModeCandidateImageIndicatorReveal(gender);
-        return;
-      }
-      this.cdr.markForCheck();
-    };
-    if (hadPendingLoad) {
-      // Keep loading class briefly visible so bounce animation is perceivable.
-      setTimeout(() => finalizeReady(), 80);
-      return;
-    }
-    finalizeReady();
-  }
-
-  protected onPairModeCandidateImageError(candidate: UserDto, gender: UserDto['gender'], imageUrl: string): void {
-    this.onPairModeCandidateImageReady(candidate, gender, imageUrl);
-    if (!imageUrl) {
-      return;
-    }
-    this.pendingGameImageUrls.delete(imageUrl);
-    this.failedCandidateImageUrls.add(imageUrl);
-    const stack = this.pairModeCandidateImageStack(candidate);
-    const nextAvailableImageIndex = stack.findIndex(url => !this.failedCandidateImageUrls.has(url));
-    if (nextAvailableImageIndex >= 0 && nextAvailableImageIndex !== this.pairModeCandidateImageIndex(gender)) {
-      this.selectPairModeCandidateImage(gender, nextAvailableImageIndex);
-      return;
-    }
-    this.cdr.markForCheck();
-  }
-
-  protected onPairModeSplitHandlePointerDown(event: PointerEvent, stackElement: HTMLElement): void {
-    if (!this.isPairMode || !this.isCompactViewport() || !stackElement) {
-      return;
-    }
-    const bounds = stackElement.getBoundingClientRect();
-    if (bounds.width <= 0) {
-      return;
-    }
-    this.pairModeSplitBounds = { left: bounds.left, width: bounds.width };
-    this.pairModeSplitPointerId = event.pointerId;
-    this.isPairModeSplitDragging = true;
-    this.updatePairModeSplitFromClientX(event.clientX);
-    if (event.cancelable) {
-      event.preventDefault();
-    }
-    event.stopPropagation();
-    const target = event.currentTarget as HTMLElement | null;
-    if (target?.setPointerCapture) {
-      target.setPointerCapture(event.pointerId);
-    }
-    this.cdr.markForCheck();
-  }
-
-  protected pairModeCandidateInitials(candidate: UserDto | null): string {
-    return candidate ? this.initialsForCandidate(candidate) : '∅';
-  }
-
-  protected candidateActivityBadge(candidate: UserDto | null): string | null {
-    if (!candidate) {
-      return null;
-    }
+  private candidateActivityBadge(candidate: UserDto): string | null {
     const status = candidate.statusText?.trim();
     if (!status) {
       return null;
@@ -1551,22 +839,19 @@ export class HomeComponent implements OnDestroy {
   }
 
   private handleActiveUserChanged(userId: string): void {
-    this.stopPairModeSplitDrag();
     this.activeUserId.set(userId);
+    this.gameType.set(DEFAULT_GAME_TYPE);
     this.localPopup = null;
     this.gameFilterPopupContext = null;
     this.resetServiceCardState();
     this.socialCards.set(this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId()).socialCards);
-    const initialFilter = createInitialGameFilter(this.activeUser());
-    this.gameFilter.set(cloneGameFilter(initialFilter));
+    this.gameFilter.set(createInitialGameFilter());
     this.applyFilterPreferencesFromUserProfileStore();
     this.homeSmartListQueryReady.set(false);
     this.cardIndex = 0;
-    this.resetCandidateImageState();
     this.resetGameStackPaginationState(false);
     this.gameInitialCardsLoadPending = true;
     this.awaitingUserBootstrapRef.set(true);
-    this.awaitingUserByIdLoadingSeen = false;
     this.cdr.markForCheck();
   }
 
@@ -1577,7 +862,6 @@ export class HomeComponent implements OnDestroy {
     this.homeSmartListRefreshRevision += 1;
     this.resetServiceCardState();
     this.cardIndex = 0;
-    this.resetCandidateImageState();
     this.resetGameStackPaginationState(false);
     this.syncHomeSmartListQuery();
     this.homeSmartListQueryReady.set(true);
@@ -1591,6 +875,7 @@ export class HomeComponent implements OnDestroy {
   }
 
   private resetServiceCardState(): void {
+    this.initialServiceCardStackLoadPromise = null;
     this.clearPendingRatingAdvanceTimer();
     this.gameService.resetUserGameCardsStack(this.activeUserId());
     this.socialCards.set([]);
@@ -1605,99 +890,33 @@ export class HomeComponent implements OnDestroy {
   }
 
   private applyFilterPreferencesFromUserProfileStore(): void {
-    const next = this.userProfileStore.resolveUserFilterPreferences(this.activeUserId(), createInitialGameFilter(this.activeUser()));
+    const next = this.userProfileStore.resolveUserFilterPreferences(this.activeUserId(), createInitialGameFilter());
     this.gameFilter.set(normalizeGameFilter(next));
-  }
-
-  private gameFilterForRequest(): GameFilterForm | null {
-    return this.gameFilter();
   }
 
   private async reloadServiceCardStack(): Promise<void> {
     if (this.workspace.isWork() || this.workspace.isCommunity()) return;
     if (!this.isAvatarProfileSettled || !this.memberActionsAvailable || this.isGameVisibilityPaused || this.homeCardsPaused) return;
-    const reloadKey = this.serviceCardStackReloadKey();
-    if (this.gameService.isUserGameCardsStackRequestInFlight(this.activeUserId())) {
-      if (this.inFlightServiceCardStackReloadKey !== reloadKey) {
-        this.queuedServiceCardStackReloadKey = reloadKey;
-      }
-      return;
-    }
-    const requestUserId = this.activeUserId();
-    this.inFlightServiceCardStackReloadKey = reloadKey;
-    this.queuedServiceCardStackReloadKey = null;
-    const shouldReloadSmartList = this.gameInitialCardsLoadPending === false;
-    try {
-      const serviceStack = await this.gameService.loadInitialUserGameCardsStackPage(
-        this.activeUserId(),
-        this.gameFilterForRequest(),
-        this.gameStackPageSizeForCurrentMode(),
-        this.selectedHomeMode(),
-        this.leftSocialQuery.trim() || null,
-        this.rightSocialQuery.trim() || null
-      );
-      if (requestUserId !== this.activeUserId() || !this.memberActionsAvailable) {
-        return;
-      }
-      if (reloadKey !== this.serviceCardStackReloadKey()) {
-        this.queuedServiceCardStackReloadKey = this.serviceCardStackReloadKey();
-        return;
-      }
+    if (this.initialServiceCardStackLoadPromise) return this.initialServiceCardStackLoadPromise;
+    const load = this.gameService.loadInitialUserGameCardsStackPage(
+      this.activeUserId(),
+      this.gameFilter(),
+      this.gameStackPageSizeForCurrentMode(),
+      this.selectedHomeMode(),
+      this.friendUserIds()
+    ).then(stack => {
+      if (this.initialServiceCardStackLoadPromise !== load || !this.memberActionsAvailable) return;
       this.mergeGameStackUsersIntoHomeUsers();
-      this.syncGameStackLoadedStateFromSnapshot(serviceStack);
+      this.syncGameStackLoadedStateFromSnapshot(stack);
       this.preloadGameImageWindow();
-      if (!this.queuedServiceCardStackReloadKey) {
-        this.gameInitialCardsLoadPending = false;
-      }
-      if (shouldReloadSmartList && !this.queuedServiceCardStackReloadKey) {
-        this.homeSmartList?.reload();
-      }
-    } finally {
-      this.inFlightServiceCardStackReloadKey = null;
-      const queuedReloadKey = requestUserId === this.activeUserId()
-        ? this.queuedServiceCardStackReloadKey
-        : null;
-      if (!queuedReloadKey) {
-        this.gameInitialCardsLoadPending = false;
-      }
+    }).finally(() => {
+      if (this.initialServiceCardStackLoadPromise !== load) return;
+      this.initialServiceCardStackLoadPromise = null;
+      this.gameInitialCardsLoadPending = false;
       this.cdr.markForCheck();
-      if (queuedReloadKey) {
-        this.queuedServiceCardStackReloadKey = null;
-        if (queuedReloadKey !== reloadKey) {
-          this.resetServiceCardState();
-          this.resetGameStackPaginationState(false);
-          this.syncHomeSmartListQuery();
-        }
-        void this.reloadServiceCardStack();
-      }
-    }
-  }
-
-  @HostListener('window:pointermove', ['$event'])
-  onWindowPointerMove(event: PointerEvent): void {
-    if (!this.isPairModeSplitDragging || this.pairModeSplitPointerId !== event.pointerId) {
-      return;
-    }
-    if (event.cancelable) {
-      event.preventDefault();
-    }
-    this.updatePairModeSplitFromClientX(event.clientX);
-  }
-
-  @HostListener('window:pointerup', ['$event'])
-  onWindowPointerUp(event: PointerEvent): void {
-    if (this.pairModeSplitPointerId !== event.pointerId) {
-      return;
-    }
-    this.stopPairModeSplitDrag();
-  }
-
-  @HostListener('window:pointercancel', ['$event'])
-  onWindowPointerCancel(event: PointerEvent): void {
-    if (this.pairModeSplitPointerId !== event.pointerId) {
-      return;
-    }
-    this.stopPairModeSplitDrag();
+    });
+    this.initialServiceCardStackLoadPromise = load;
+    return load;
   }
 
   private getActiveUserId(): string {
@@ -1711,49 +930,13 @@ export class HomeComponent implements OnDestroy {
     return this.users()[0].id;
   }
 
-  private clampCandidateImagePan(): void {
-    const bound = (this.candidateImageZoom - 1) * 140;
-    this.candidateImagePanX = this.clamp(this.candidateImagePanX, -bound, bound);
-    this.candidateImagePanY = this.clamp(this.candidateImagePanY, -bound, bound);
-  }
-
-  private updatePairModeSplitFromClientX(clientX: number): void {
-    if (!this.pairModeSplitBounds || this.pairModeSplitBounds.width <= 0) {
-      return;
-    }
-    const relative = ((clientX - this.pairModeSplitBounds.left) / this.pairModeSplitBounds.width) * 100;
-    this.pairModeSplitPercent = this.clamp(
-      relative,
-      HomeComponent.PAIR_MODE_SPLIT_MIN_PERCENT,
-      HomeComponent.PAIR_MODE_SPLIT_MAX_PERCENT
-    );
-    this.cdr.markForCheck();
-  }
-
-  private stopPairModeSplitDrag(): void {
-    if (!this.isPairModeSplitDragging && this.pairModeSplitPointerId === null && this.pairModeSplitBounds === null) {
-      return;
-    }
-    this.isPairModeSplitDragging = false;
-    this.pairModeSplitPointerId = null;
-    this.pairModeSplitBounds = null;
-    this.cdr.markForCheck();
-  }
-
-  private isCompactViewport(): boolean {
-    return isMobileViewport();
-  }
-
-  private clamp(value: number, min: number, max: number): number {
-    return Math.min(max, Math.max(min, value));
-  }
+  private readonly gameFilterKey = computed(() => JSON.stringify({
+    gameFilter: this.gameFilter(),
+    friendUserIds: this.friendUserIds()
+  }));
 
   private syncHomeSmartListQuery(): void {
-    const filterKey = JSON.stringify({
-      gameFilter: this.gameFilter(),
-      leftSocialQuery: this.leftSocialQuery.trim(),
-      rightSocialQuery: this.rightSocialQuery.trim()
-    });
+    const filterKey = this.gameFilterKey();
     const queryKey = `${this.activeUserId()}|${this.selectedHomeMode()}|${filterKey}`;
     if (this.homeSmartListQueryKey === queryKey) {
       return;
@@ -1769,30 +952,27 @@ export class HomeComponent implements OnDestroy {
   }
 
   private async loadHomeSmartListPage(
-    query: ListQuery<HomeSmartListFilters>
+    query: ListQuery<HomeSmartListFilters>,
+    signal?: AbortSignal
   ): Promise<PageResult<HomeSmartListRow>> {
-    if (!this.memberActionsAvailable || this.isBlockedUserStatusPending || this.isBlockedUser || this.isGameVisibilityPaused || this.homeCardsPaused) {
-      return {
-        items: [],
-        total: 0,
-        nextCursor: null
-      };
+    const empty = { items: [], total: 0, nextCursor: null };
+    if (!this.memberActionsAvailable || this.isBlockedUserStatusPending || this.isBlockedUser || this.isGameVisibilityPaused || this.homeCardsPaused) return empty;
+    if (!query.filters?.activeUserId || query.filters.activeUserId !== this.activeUserId()) return empty;
+    const key = this.serviceCardStackReloadKey();
+    const cancelled = () => signal?.aborted || key !== this.serviceCardStackReloadKey();
+    if (query.page === 0) {
+      while (this.awaitingUserBootstrapRef() && !cancelled()) await this.waitForHomeGameStackTick();
+      if (this.gameInitialCardsLoadPending && !cancelled()) await this.reloadServiceCardStack();
     }
-    if (!query.filters?.activeUserId?.trim()) {
-      return {
-        items: [],
-        total: 0,
-        nextCursor: null
-      };
-    }
-    await this.waitForInitialHomeGameStack(query);
+    if (cancelled()) return empty;
     const pageSize = Number.isFinite(query.pageSize)
       ? Math.max(1, Math.trunc(Number(query.pageSize)))
       : this.gameStackPageSizeForCurrentMode();
     // A previous page may have been short before new matching cards appeared.
     const startIndex = query.page > 0 ? (this.homeSmartList?.visibleItemCount() ?? 0) : 0;
     const endIndex = startIndex + pageSize;
-    await this.ensureHomeSmartListRowsAvailable(query, endIndex);
+    await this.ensureHomeSmartListRowsAvailable(query, endIndex, cancelled);
+    if (cancelled() || !this.memberActionsAvailable) return empty;
     const total = this.totalRoundsForCurrentMode();
     return {
       items: this.homeSmartListRowsPage(startIndex, endIndex).map(row => ({
@@ -1812,31 +992,6 @@ export class HomeComponent implements OnDestroy {
     };
   }
 
-  private async waitForInitialHomeGameStack(query: ListQuery<HomeSmartListFilters>): Promise<void> {
-    if (this.awaitingUserBootstrapRef() && query.page === 0) {
-      while (this.awaitingUserBootstrapRef()) {
-        await this.waitForHomeGameStackTick();
-      }
-    }
-    if (query.page > 0 || this.gameInitialCardsLoadPending === false) {
-      return;
-    }
-    await this.ensureInitialServiceCardStackLoaded();
-  }
-
-  private async ensureInitialServiceCardStackLoaded(): Promise<void> {
-    if (!this.gameInitialCardsLoadPending) {
-      return;
-    }
-    if (!this.initialServiceCardStackLoadPromise) {
-      this.initialServiceCardStackLoadPromise = this.reloadServiceCardStack()
-        .finally(() => {
-          this.initialServiceCardStackLoadPromise = null;
-        });
-    }
-    await this.initialServiceCardStackLoadPromise;
-  }
-
   private waitForHomeGameStackTick(): Promise<void> {
     return new Promise(resolve => {
       setTimeout(() => resolve(), 16);
@@ -1845,13 +1000,14 @@ export class HomeComponent implements OnDestroy {
 
   private async ensureHomeSmartListRowsAvailable(
     query: ListQuery<HomeSmartListFilters>,
-    requiredCount: number
+    requiredCount: number,
+    cancelled: () => boolean
   ): Promise<void> {
-    if (!this.memberActionsAvailable || !this.gameService.shouldUseUserGameCardsStack(this.activeUserId())) {
+    if (!this.gameService.shouldUseUserGameCardsStack(this.activeUserId())) {
       return;
     }
     let pageRequestAttempted = false;
-    while (this.memberActionsAvailable && this.availableServiceRowsCount() < requiredCount) {
+    while (!cancelled() && this.memberActionsAvailable && this.availableServiceRowsCount() < requiredCount) {
       const snapshot = this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId());
       if (snapshot.requestInFlight) {
         await this.waitForHomeGameStackTick();
@@ -1868,14 +1024,14 @@ export class HomeComponent implements OnDestroy {
       const previousLoadedCount = this.loadedServiceRowsCount(snapshot);
       const nextSnapshot = await this.gameService.loadNextUserGameCardsStackPage(
         this.activeUserId(),
-        this.gameFilterForRequest(),
+        this.gameFilter(),
         this.gameStackPageSizeForCurrentMode(),
         this.selectedHomeMode(),
-        this.leftSocialQuery.trim() || null,
-        this.rightSocialQuery.trim() || null,
+        this.friendUserIds(),
         undefined,
         forceRequest
       );
+      if (cancelled()) return;
       pageRequestAttempted = true;
       this.mergeGameStackUsersIntoHomeUsers();
       if (
@@ -1891,13 +1047,7 @@ export class HomeComponent implements OnDestroy {
     cardUserIds: string[];
     socialCards: UserGameSocialCard[];
   }): number {
-    if (this.isFriendsInCommonMode) {
-      return serviceStack.socialCards.filter(card => card.socialContext === 'friends-in-common').length;
-    }
-    if (this.isPairMode) {
-      return this.socialCardsForCurrentMode(serviceStack.socialCards).length;
-    }
-    return serviceStack.cardUserIds.length;
+    return this.selectedHomeMode() === 'single' ? serviceStack.cardUserIds.length : serviceStack.socialCards.length;
   }
 
   private loadedRemainingServiceRowsCount(serviceStack: {
@@ -1910,7 +1060,7 @@ export class HomeComponent implements OnDestroy {
     }
     if (this.isPairMode) {
       const ratedPairKeys = new Set(this.gameService.queryExcludedGameCardPairKeys(this.activeUserId()));
-      return this.socialCardsForCurrentMode(serviceStack.socialCards).filter(card => {
+      return serviceStack.socialCards.filter(card => {
         const secondUserId = card.secondaryUserId?.trim() || card.bridgeUserId?.trim() || '';
         return !ratedPairKeys.has(this.sortedHomePairKey(card.userId, secondUserId));
       }).length;
@@ -1931,14 +1081,9 @@ export class HomeComponent implements OnDestroy {
   }
 
   private availableServiceRowsCount(): number {
-    const snapshot = this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId());
-    if (this.isFriendsInCommonMode) {
-      return snapshot.socialCards.filter(card => card.socialContext === 'friends-in-common').length;
-    }
-    if (this.isPairMode) {
-      return this.socialCardsForCurrentMode(snapshot.socialCards).length;
-    }
-    return this.isPairMode ? this.pairModeCycleSize() : this.candidatePool.length;
+    return this.isPairMode || this.isFriendsInCommonMode
+      ? this.loadedServiceRowsCount(this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId()))
+      : this.candidatePool.length;
   }
 
   private homeSmartListRowsPage(startIndex: number, endIndex: number): HomeSmartListRow[] {
@@ -1965,15 +1110,12 @@ export class HomeComponent implements OnDestroy {
     if (row.mode === 'pair') {
       const woman = row.round.woman;
       const man = row.round.man;
-      if (!woman || !man) {
-        return;
-      }
       this.gameService.recordUserGameCardPairRating(
         this.activeUserId(),
         woman.id,
         man.id,
         score,
-        row.round.socialCard?.socialContext === 'separated-friends' ? 'separated-friends' : undefined,
+        row.round.socialCard.socialContext === 'separated-friends' ? 'separated-friends' : undefined,
         ratingSnapshot
       );
     } else {
@@ -2000,27 +1142,14 @@ export class HomeComponent implements OnDestroy {
     }, HomeComponent.GAME_RATING_CONFIRMATION_MS + 24);
   }
 
-  private homeCandidateSlides(candidate: UserDto | null): SingleCardData['slides'];
-  private homeCandidateSlides(candidate: UserDto | null, socialCard: UserGameSocialCard | undefined): SingleCardData['slides'];
-  private homeCandidateSlides(
-    candidate: UserDto | null,
-    socialCard?: UserGameSocialCard
-  ): SingleCardData['slides'] {
-    if (!candidate) {
-      return [{
-        imageUrl: '',
-        primaryLine: 'No card available',
-        secondaryLine: 'Adjust filters to load more profiles',
-        placeholderLabel: '∅'
-      }];
-    }
+  private homeCandidateSlides(candidate: UserDto, socialCard?: UserGameSocialCard): SingleCardData['slides'] {
     const overlays = this.gameCardOverlayCards(candidate);
     const initials = this.initialsForCandidate(candidate);
     return this.imageStackForCandidate(candidate).map((imageUrl, index) => {
       const overlay = overlays[index] ?? overlays[0] ?? null;
       return {
         imageUrl,
-        primaryLine: overlay?.primary ?? this.homeCandidatePrimaryLine(candidate, socialCard),
+        primaryLine: overlay?.primary ?? `${candidate.name}, ${candidate.age}`,
         secondaryLine: this.homeCandidateSecondaryLine(candidate, socialCard, overlay?.secondary),
         placeholderLabel: initials
       };
@@ -2030,7 +1159,7 @@ export class HomeComponent implements OnDestroy {
   private homePairCardSlot(
     gender: UserDto['gender'],
     label: string,
-    candidate: UserDto | null,
+    candidate: UserDto,
     socialCard?: UserGameSocialCard
   ): PairCardData['slots'][number] {
     return {
@@ -2039,31 +1168,22 @@ export class HomeComponent implements OnDestroy {
       tone: gender,
       slides: this.homeCandidateSlides(candidate, socialCard),
       statusBadgeLabel: this.candidateActivityBadge(candidate),
-      profileView: candidate
-        ? {
-            userId: candidate.id,
-            label: candidate.name
-          }
-        : null
+      profileView: { userId: candidate.id, label: candidate.name }
     };
   }
 
-  private socialPairRows(): HomePairSmartListRow[] {
-    return this.socialCardsForCurrentMode(this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId()).socialCards)
-      .map(card => ({
-        id: card.id,
-        mode: 'pair' as const,
-        round: {
-          woman: this.userById(card.userId),
-          man: this.userById(card.secondaryUserId ?? ''),
-          socialCard: card
-        }
-      }))
-      .filter(row => !!row.round.woman && !!row.round.man);
-  }
+  private readonly socialPairRows = computed<HomePairSmartListRow[]>(() => {
+    const context = this.isSeparatedFriendsMode ? 'separated-friends' : undefined;
+    return this.socialCards().flatMap(card => {
+      if (card.socialContext !== context) return [];
+      const woman = this.userById(card.userId);
+      const man = this.userById(card.secondaryUserId ?? '');
+      return woman && man ? [{ id: card.id, mode: 'pair' as const, round: { woman, man, socialCard: card } }] : [];
+    });
+  });
 
-  private socialFriendsInCommonSingleRows(): HomeSingleSmartListRow[] {
-    return this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId()).socialCards
+  private readonly socialFriendsInCommonSingleRows = computed<HomeSingleSmartListRow[]>(() => {
+    return this.socialCards()
       .filter(card => card.socialContext === 'friends-in-common')
       .flatMap(card => {
         const candidate = this.userById(card.userId);
@@ -2076,20 +1196,7 @@ export class HomeComponent implements OnDestroy {
             }]
           : [];
       });
-  }
-
-  private socialCardsForCurrentMode(cards: readonly UserGameSocialCard[]): UserGameSocialCard[] {
-    if (this.isFriendsInCommonMode) {
-      return cards.filter(card => card.socialContext === 'friends-in-common');
-    }
-    if (this.isSeparatedFriendsMode) {
-      return cards.filter(card => card.socialContext === 'separated-friends');
-    }
-    if (this.isOutsideNetworkMode) {
-      return cards.filter(card => !card.socialContext);
-    }
-    return [];
-  }
+  });
 
   private visibleFriendsInCommonSocialCards(cards: readonly UserGameSocialCard[]): UserGameSocialCard[] {
     const excludedUserIds = new Set(this.gameService.queryExcludedGameCardUserIds(this.activeUserId(), 'friends-in-common'));
@@ -2116,16 +1223,8 @@ export class HomeComponent implements OnDestroy {
       .join(':');
   }
 
-  private isGameCandidateVisibleForSelectedMode(user: UserDto): boolean {
-    if (user.gameSettings?.enabled === false || user.gameSettings?.newContacts === false) return false;
-    if (this.isSeparatedFriendsMode) {
-      return user.profileStatus === 'public' || user.profileStatus === 'friends only';
-    }
-    return user.profileStatus === 'public';
-  }
-
   private userById(userId: string): UserDto | null {
-    return this.users().find(user => user.id === userId) ?? null;
+    return this.usersById().get(userId) ?? null;
   }
 
   private homeSocialContextBadge(card: UserGameSocialCard | undefined): SingleCardData['contextBadge'] {
@@ -2141,7 +1240,7 @@ export class HomeComponent implements OnDestroy {
     const bridgeCount = Math.max(0, Math.trunc(Number(card.bridgeCount) || 0));
     return {
       label: bridgeUser.initials || this.initialsForCandidate(bridgeUser),
-      imageUrl: this.imageStackForCandidate(bridgeUser)[0] ?? null,
+      imageUrl: this.imageStackForCandidate(bridgeUser)[0],
       counterLabel: bridgeCount > 1 ? `+${bridgeCount - 1}` : null,
       title: this.homeSocialContextBadgeTitle(bridgeUser.name, bridgeCount),
       ariaLabel: `View ${bridgeUser.name} profile`,
@@ -2159,27 +1258,9 @@ export class HomeComponent implements OnDestroy {
       : `Shown via ${bridgeName}`;
   }
 
-  private homePairSlotLabel(
-    socialCard: UserGameSocialCard | undefined,
-    side: 'left' | 'right'
-  ): string {
-    if (!socialCard) {
-      return side === 'left' ? 'Person A' : 'Person B';
-    }
-    if (socialCard.socialContext === 'friends-in-common') {
-      return side === 'left' ? this.i18n.translate('person') : this.i18n.translate('common.friend');
-    }
-    if (!socialCard.socialContext) {
-      return side === 'left' ? 'Person A' : 'Person B';
-    }
-    return side === 'left' ? this.i18n.translate('home.pair.left.empty') : this.i18n.translate('home.pair.right.empty');
-  }
-
-  private homeCandidatePrimaryLine(candidate: UserDto, socialCard?: UserGameSocialCard): string {
-    if (socialCard?.socialContext === 'friends-in-common') {
-      return `${candidate.name}, ${candidate.age}`;
-    }
-    return `${candidate.name}, ${candidate.age}`;
+  private homePairSlotLabel(socialCard: UserGameSocialCard, side: 'left' | 'right'): string {
+    if (!socialCard.socialContext) return side === 'left' ? 'Person A' : 'Person B';
+    return this.i18n.translate(side === 'left' ? 'home.pair.left.empty' : 'home.pair.right.empty');
   }
 
   private homeCandidateSecondaryLine(
@@ -2199,180 +1280,12 @@ export class HomeComponent implements OnDestroy {
     return fallback || candidate.city;
   }
 
-  private reloadSocialModeCards(): void {
-    if (!this.isSeparatedFriendsMode && !this.isFriendsInCommonMode) {
-      return;
-    }
-    this.userProfileStore.clearUserFilterCountOverride(this.activeUserId());
-    this.resetServiceCardState();
-    this.cardIndex = 0;
-    this.resetCandidateImageState();
-    this.resetGameStackPaginationState(false);
-    this.syncHomeSmartListQuery();
-    this.gameInitialCardsLoadPending = true;
-    void this.reloadServiceCardStack();
-  }
-
-  private normalizeHomeMode(mode: UserGameMode | string | null | undefined): UserGameMode {
-    return mode === 'outside-network'
-      || mode === 'separated-friends'
-      || mode === 'friends-in-common'
-      ? mode
-      : 'single';
-  }
-
-  private resetCandidateImageState(): void {
-    this.stopPairModeSplitDrag();
-    this.selectedCandidateImageIndex = 0;
-    this.pairModeWomanImageIndex = 0;
-    this.pairModeManImageIndex = 0;
-    this.isPairModeWomanImageLoading = false;
-    this.isPairModeManImageLoading = false;
-    this.isPairModeWomanImageIndicatorRevealing = false;
-    this.isPairModeManImageIndicatorRevealing = false;
-    this.candidateImageZoom = 1;
-    this.candidateImagePanX = 0;
-    this.candidateImagePanY = 0;
-    this.isCandidateImageDragging = false;
-    this.activeTouchId = null;
-    this.clearPairModeCandidateImageIndicatorRevealTimer('woman');
-    this.clearPairModeCandidateImageIndicatorRevealTimer('man');
-    this.clearCandidateImageLoadingPulseTimer();
-    this.clearPairModeCandidateImageLoadingPulseTimer('woman');
-    this.clearPairModeCandidateImageLoadingPulseTimer('man');
-    this.failedCandidateImageUrls.clear();
-  }
-
   private createGameFilterPopupContext(): HomeGameFilterPopupContext {
     return {
-      activeUser: this.activeUser(),
-      filter: cloneGameFilter(this.gameFilter()),
-      users: this.users(),
-      interestOptionGroups: this.gameFilterInterestGroups,
-      valueOptionGroups: this.gameFilterValuesGroups
+      work: this.workspace.isWork(),
+      gameType: this.workspace.isWork() || this.userProfileStore.datingLite() ? undefined : this.gameType(),
+      filter: this.gameFilter()
     };
-  }
-
-  private matchesFilter(user: UserDto): boolean {
-    return this.matchesUserWithFilter(user, this.gameFilter());
-  }
-
-  private matchesUserWithFilter(user: UserDto, filter: GameFilterForm): boolean {
-    if (user.age < filter.ageMin || user.age > filter.ageMax) {
-      return false;
-    }
-    const userHeight = parseGameHeightCm(user.height);
-    if (userHeight !== null && (userHeight < filter.heightMinCm || userHeight > filter.heightMaxCm)) {
-      return false;
-    }
-    if (filter.interests.length > 0) {
-      const hasInterestMatch = this.userInterests(user).some(interest => filter.interests.some(selected => selected.trim().toLowerCase() === interest.trim().toLowerCase()));
-      if (!hasInterestMatch) {
-        return false;
-      }
-    }
-    if (filter.values.length > 0) {
-      const hasValuesMatch = this.userValues(user).some(value => filter.values.some(selected => selected.trim().toLowerCase() === value.trim().toLowerCase()));
-      if (!hasValuesMatch) {
-        return false;
-      }
-    }
-    const facet = this.userFacet(user);
-    if (filter.smoking.length > 0 && !filter.smoking.some(value => value.trim().toLowerCase() === facet.smoking)) {
-      return false;
-    }
-    if (filter.drinking.length > 0 && !filter.drinking.some(value => value.trim().toLowerCase() === facet.drinking)) {
-      return false;
-    }
-    if (filter.workout.length > 0 && !filter.workout.some(value => value.trim().toLowerCase() === facet.workout)) {
-      return false;
-    }
-    if (filter.pets.length > 0 && !filter.pets.some(value => value.trim().toLowerCase() === facet.pets)) {
-      return false;
-    }
-    if (filter.familyPlans.length > 0 && !filter.familyPlans.some(value => value.trim().toLowerCase() === facet.familyPlans)) {
-      return false;
-    }
-    if (filter.children.length > 0 && !filter.children.some(value => value.trim().toLowerCase() === facet.children)) {
-      return false;
-    }
-    if (filter.loveStyles.length > 0 && !filter.loveStyles.some(value => value.trim().toLowerCase() === facet.loveStyle)) {
-      return false;
-    }
-    if (filter.communicationStyles.length > 0 && !filter.communicationStyles.some(value => value.trim().toLowerCase() === facet.communicationStyle)) {
-      return false;
-    }
-    if (filter.sexualOrientations.length > 0 && !filter.sexualOrientations.some(value => value.trim().toLowerCase() === facet.sexualOrientation)) {
-      return false;
-    }
-    if (filter.religions.length > 0 && !filter.religions.some(value => value.trim().toLowerCase() === facet.religion)) {
-      return false;
-    }
-    if (filter.physiques.length > 0 && !filter.physiques.some(value => value.trim().toLowerCase() === user.physique?.trim().toLowerCase())) {
-      return false;
-    }
-    if (filter.languages.length > 0) {
-      const hasLanguageMatch = user.languages.some(language => filter.languages.some(selected => selected.trim().toLowerCase() === language.trim().toLowerCase()));
-      if (!hasLanguageMatch) {
-        return false;
-      }
-    }
-    if (filter.genders.length > 0 && !filter.genders.some(value => value.trim().toLowerCase() === facet.gender)) {
-      return false;
-    }
-    if (filter.horoscopes.length > 0 && !filter.horoscopes.some(value => value.trim().toLowerCase() === user.horoscope?.trim().toLowerCase())) {
-      return false;
-    }
-    if (filter.traitLabels.length > 0 && !filter.traitLabels.some(value => (resolvePersonalityTraitId(value) ?? value.trim().toLowerCase()) === (resolvePersonalityTraitId(user.traitLabel) ?? user.traitLabel?.trim().toLowerCase()))) {
-      return false;
-    }
-    return true;
-  }
-
-  private userInterests(user: UserDto): string[] {
-    return getGameUserInterests(user);
-  }
-
-  private userValues(user: UserDto): string[] {
-    return getGameUserValues(user);
-  }
-
-  private userFacet(user: UserDto): GameUserFacet {
-    return getGameUserFacet(user);
-  }
-
-  private pairModeCandidateForGender(gender: UserDto['gender']): UserDto | null {
-    const visibleCount = Math.min(this.gameStackCardsLoaded, this.pairModeCycleSize());
-    if (this.cardIndex < 0 || this.cardIndex >= visibleCount) {
-      return null;
-    }
-    const round = this.pairModeRoundAt(this.cardIndex);
-    if (!round) {
-      return null;
-    }
-    return gender === 'woman' ? round.woman : round.man;
-  }
-
-  private pairModeCycleSize(): number {
-    return this.pairModeRounds().length;
-  }
-
-  private pairModeRounds(): PairModeRoundState[] {
-    if (this.isPairMode) {
-      return this.socialPairRows().map(row => row.round);
-    }
-    return [];
-  }
-
-  private pairModeRoundAt(index: number): PairModeRoundState | null {
-    if (index < 0) {
-      return null;
-    }
-    const rounds = this.pairModeRounds();
-    if (index >= rounds.length) {
-      return null;
-    }
-    return rounds[index] ?? null;
   }
 
   private imageStackForCandidate(candidate: UserDto): string[] {
@@ -2381,15 +1294,9 @@ export class HomeComponent implements OnDestroy {
       return explicitImages;
     }
     const genderFolder = candidate.gender === 'woman' ? 'women' : 'men';
-    const baseSeed = this.hashText(`game-card-image:${candidate.id}:${candidate.gender}`);
-    const portraitIndexes: number[] = [];
-    for (let offset = 0; offset < 8 && portraitIndexes.length < 3; offset += 1) {
-      const portraitIndex = (baseSeed + offset * 17) % 100;
-      if (!portraitIndexes.includes(portraitIndex)) {
-        portraitIndexes.push(portraitIndex);
-      }
-    }
-    return portraitIndexes.map(index => `https://randomuser.me/api/portraits/${genderFolder}/${index}.jpg`);
+    const baseSeed = AppUtils.hashText(`game-card-image:${candidate.id}:${candidate.gender}`);
+    return [0, 17, 34].map(offset =>
+      `https://randomuser.me/api/portraits/${genderFolder}/${(baseSeed + offset) % 100}.jpg`);
   }
 
   private initialsForCandidate(candidate: UserDto): string {
@@ -2401,276 +1308,6 @@ export class HomeComponent implements OnDestroy {
       return parts[0].slice(0, 2).toUpperCase();
     }
     return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-
-  private beginCandidateImageLoadingForCurrentSelection(forceLoadingPulse = false): void {
-    if (this.isPairMode) {
-      this.beginPairModeCandidateImageLoading('woman', forceLoadingPulse);
-      this.beginPairModeCandidateImageLoading('man', forceLoadingPulse);
-      this.maybeStartGameStackPaginationLoad();
-      return;
-    }
-    if (!this.candidateImage) {
-      this.isCandidateImageLoading = false;
-      this.isCandidateImageIndicatorRevealing = false;
-      this.clearCandidateImageIndicatorRevealTimer();
-      this.clearCandidateImageLoadingPulseTimer();
-      this.maybeStartGameStackPaginationLoad();
-      this.cdr.markForCheck();
-      return;
-    }
-    const activeImage = this.candidateImage;
-    const isPreloaded = this.isGameImagePreloaded(activeImage);
-    this.isCandidateImageLoading = !isPreloaded;
-    this.isCandidateImageIndicatorRevealing = false;
-    this.clearCandidateImageIndicatorRevealTimer();
-    this.clearCandidateImageLoadingPulseTimer();
-    if (forceLoadingPulse && isPreloaded) {
-      this.isCandidateImageLoading = true;
-      this.candidateImageLoadingPulseTimer = setTimeout(() => {
-        this.candidateImageLoadingPulseTimer = null;
-        if (this.isPairMode || this.candidateImage !== activeImage) {
-          return;
-        }
-        this.isCandidateImageLoading = false;
-        this.isCandidateImageIndicatorRevealing = false;
-        this.cdr.markForCheck();
-      }, 420);
-      this.cdr.markForCheck();
-      return;
-    }
-    if (!this.isCandidateImageLoading) {
-      this.triggerCandidateImageIndicatorReveal();
-      return;
-    }
-    this.cdr.markForCheck();
-  }
-
-  private triggerCandidateImageIndicatorReveal(): void {
-    this.clearCandidateImageIndicatorRevealTimer();
-    this.isCandidateImageIndicatorRevealing = false;
-    this.cdr.markForCheck();
-    const startReveal = () => {
-      this.isCandidateImageIndicatorRevealing = true;
-      this.cdr.markForCheck();
-      this.candidateImageIndicatorRevealTimer = setTimeout(() => {
-        this.isCandidateImageIndicatorRevealing = false;
-        this.candidateImageIndicatorRevealTimer = null;
-        this.cdr.markForCheck();
-      }, 320);
-    };
-    if (typeof globalThis.requestAnimationFrame === 'function') {
-      globalThis.requestAnimationFrame(() => startReveal());
-      return;
-    }
-    setTimeout(() => startReveal(), 0);
-  }
-
-  private clearCandidateImageIndicatorRevealTimer(): void {
-    if (this.candidateImageIndicatorRevealTimer) {
-      clearTimeout(this.candidateImageIndicatorRevealTimer);
-      this.candidateImageIndicatorRevealTimer = null;
-    }
-  }
-
-  private clearCandidateImageLoadingPulseTimer(): void {
-    if (this.candidateImageLoadingPulseTimer) {
-      clearTimeout(this.candidateImageLoadingPulseTimer);
-      this.candidateImageLoadingPulseTimer = null;
-    }
-  }
-
-  private beginPairModeCandidateImageLoading(gender: UserDto['gender'], forceLoadingPulse = false): void {
-    const candidate = gender === 'woman' ? this.pairModeWomanCandidate : this.pairModeManCandidate;
-    const imageUrl = this.pairModeCandidateImage(candidate, gender);
-    if (!imageUrl) {
-      if (gender === 'woman') {
-        this.isPairModeWomanImageLoading = false;
-        this.isPairModeWomanImageIndicatorRevealing = false;
-      } else {
-        this.isPairModeManImageLoading = false;
-        this.isPairModeManImageIndicatorRevealing = false;
-      }
-      this.clearPairModeCandidateImageIndicatorRevealTimer(gender);
-      this.clearPairModeCandidateImageLoadingPulseTimer(gender);
-      this.cdr.markForCheck();
-      return;
-    }
-    const isPreloaded = this.isGameImagePreloaded(imageUrl);
-    if (gender === 'woman') {
-      this.isPairModeWomanImageLoading = !isPreloaded;
-      this.isPairModeWomanImageIndicatorRevealing = false;
-    } else {
-      this.isPairModeManImageLoading = !isPreloaded;
-      this.isPairModeManImageIndicatorRevealing = false;
-    }
-    this.clearPairModeCandidateImageIndicatorRevealTimer(gender);
-    this.clearPairModeCandidateImageLoadingPulseTimer(gender);
-    if (forceLoadingPulse && isPreloaded) {
-      if (gender === 'woman') {
-        this.isPairModeWomanImageLoading = true;
-        this.pairModeWomanImageLoadingPulseTimer = setTimeout(() => {
-          this.pairModeWomanImageLoadingPulseTimer = null;
-          if (!this.isPairMode || this.pairModeCandidateImage(this.pairModeWomanCandidate, 'woman') !== imageUrl) {
-            return;
-          }
-          this.isPairModeWomanImageLoading = false;
-          this.isPairModeWomanImageIndicatorRevealing = false;
-          this.cdr.markForCheck();
-        }, 420);
-      } else {
-        this.isPairModeManImageLoading = true;
-        this.pairModeManImageLoadingPulseTimer = setTimeout(() => {
-          this.pairModeManImageLoadingPulseTimer = null;
-          if (!this.isPairMode || this.pairModeCandidateImage(this.pairModeManCandidate, 'man') !== imageUrl) {
-            return;
-          }
-          this.isPairModeManImageLoading = false;
-          this.isPairModeManImageIndicatorRevealing = false;
-          this.cdr.markForCheck();
-        }, 420);
-      }
-      this.cdr.markForCheck();
-      return;
-    }
-    if (!this.isPairModeCandidateImageLoading(gender)) {
-      this.triggerPairModeCandidateImageIndicatorReveal(gender);
-      return;
-    }
-    this.cdr.markForCheck();
-  }
-
-  private triggerPairModeCandidateImageIndicatorReveal(gender: UserDto['gender']): void {
-    this.clearPairModeCandidateImageIndicatorRevealTimer(gender);
-    if (gender === 'woman') {
-      this.isPairModeWomanImageIndicatorRevealing = false;
-    } else {
-      this.isPairModeManImageIndicatorRevealing = false;
-    }
-    this.cdr.markForCheck();
-    const startReveal = () => {
-      if (gender === 'woman') {
-        this.isPairModeWomanImageIndicatorRevealing = true;
-      } else {
-        this.isPairModeManImageIndicatorRevealing = true;
-      }
-      this.cdr.markForCheck();
-      const timer = setTimeout(() => {
-        if (gender === 'woman') {
-          this.isPairModeWomanImageIndicatorRevealing = false;
-          this.pairModeWomanImageIndicatorRevealTimer = null;
-        } else {
-          this.isPairModeManImageIndicatorRevealing = false;
-          this.pairModeManImageIndicatorRevealTimer = null;
-        }
-        this.cdr.markForCheck();
-      }, 320);
-      if (gender === 'woman') {
-        this.pairModeWomanImageIndicatorRevealTimer = timer;
-      } else {
-        this.pairModeManImageIndicatorRevealTimer = timer;
-      }
-    };
-    if (typeof globalThis.requestAnimationFrame === 'function') {
-      globalThis.requestAnimationFrame(() => startReveal());
-      return;
-    }
-    setTimeout(() => startReveal(), 0);
-  }
-
-  private clearPairModeCandidateImageIndicatorRevealTimer(gender: UserDto['gender']): void {
-    if (gender === 'woman') {
-      if (this.pairModeWomanImageIndicatorRevealTimer) {
-        clearTimeout(this.pairModeWomanImageIndicatorRevealTimer);
-        this.pairModeWomanImageIndicatorRevealTimer = null;
-      }
-      return;
-    }
-    if (this.pairModeManImageIndicatorRevealTimer) {
-      clearTimeout(this.pairModeManImageIndicatorRevealTimer);
-      this.pairModeManImageIndicatorRevealTimer = null;
-    }
-  }
-
-  private clearPairModeCandidateImageLoadingPulseTimer(gender: UserDto['gender']): void {
-    if (gender === 'woman') {
-      if (this.pairModeWomanImageLoadingPulseTimer) {
-        clearTimeout(this.pairModeWomanImageLoadingPulseTimer);
-        this.pairModeWomanImageLoadingPulseTimer = null;
-      }
-      return;
-    }
-    if (this.pairModeManImageLoadingPulseTimer) {
-      clearTimeout(this.pairModeManImageLoadingPulseTimer);
-      this.pairModeManImageLoadingPulseTimer = null;
-    }
-  }
-
-  private startGameCardLeaveAnimation(candidate: UserDto, rating: number): void {
-    this.leavingPairModeWomanCard = null;
-    this.leavingPairModeManCard = null;
-    const stack = this.imageStackForCandidate(candidate);
-    const safeImageIndex = stack.length === 0 ? 0 : Math.min(this.selectedCandidateImageIndex, stack.length - 1);
-    this.leavingGameCard = {
-      candidate,
-      imageUrl: stack[safeImageIndex] ?? null,
-      imageCount: stack.length,
-      imageIndex: safeImageIndex,
-      initials: this.initialsForCandidate(candidate),
-      rating
-    };
-    if (this.gameCardLeaveTimer) {
-      clearTimeout(this.gameCardLeaveTimer);
-      this.gameCardLeaveTimer = null;
-    }
-    this.gameCardLeaveTimer = setTimeout(() => {
-      this.leavingGameCard = null;
-      this.leavingPairModeWomanCard = null;
-      this.leavingPairModeManCard = null;
-      this.gameCardLeaveTimer = null;
-      this.cdr.markForCheck();
-    }, 440);
-  }
-
-  private startPairModeCardLeaveAnimation(rating: number): void {
-    this.leavingGameCard = null;
-    this.leavingPairModeWomanCard = this.buildPairModeLeavingCardState(this.pairModeWomanCandidate, 'woman', rating);
-    this.leavingPairModeManCard = this.buildPairModeLeavingCardState(this.pairModeManCandidate, 'man', rating);
-    if (!this.leavingPairModeWomanCard && !this.leavingPairModeManCard) {
-      return;
-    }
-    if (this.gameCardLeaveTimer) {
-      clearTimeout(this.gameCardLeaveTimer);
-      this.gameCardLeaveTimer = null;
-    }
-    this.gameCardLeaveTimer = setTimeout(() => {
-      this.leavingGameCard = null;
-      this.leavingPairModeWomanCard = null;
-      this.leavingPairModeManCard = null;
-      this.gameCardLeaveTimer = null;
-      this.cdr.markForCheck();
-    }, 440);
-  }
-
-  private buildPairModeLeavingCardState(
-    candidate: UserDto | null,
-    gender: UserDto['gender'],
-    rating: number
-  ): LeavingGameCardState | null {
-    if (!candidate) {
-      return null;
-    }
-    const stack = this.pairModeCandidateImageStack(candidate);
-    const selectedImageIndex = gender === 'woman' ? this.pairModeWomanImageIndex : this.pairModeManImageIndex;
-    const safeImageIndex = stack.length === 0 ? 0 : Math.min(selectedImageIndex, stack.length - 1);
-    return {
-      candidate,
-      imageUrl: stack[safeImageIndex] ?? null,
-      imageCount: stack.length,
-      imageIndex: safeImageIndex,
-      initials: this.initialsForCandidate(candidate),
-      rating
-    };
   }
 
   private triggerRatingBarBlink(): void {
@@ -2712,11 +1349,7 @@ export class HomeComponent implements OnDestroy {
   }
 
   private gameStackPaginationStateKey(): string {
-    const filterKey = JSON.stringify({
-      gameFilter: this.gameFilter(),
-      leftSocialQuery: this.leftSocialQuery.trim(),
-      rightSocialQuery: this.rightSocialQuery.trim()
-    });
+    const filterKey = this.gameFilterKey();
     return `${this.activeUserId()}|${this.selectedHomeMode()}|${filterKey}`;
   }
 
@@ -2730,17 +1363,12 @@ export class HomeComponent implements OnDestroy {
       : HomeComponent.GAME_STACK_PAGE_SIZE_SINGLE;
   }
 
-  private hasMoreRoundsForCurrentMode(): boolean {
-    return this.gameStackCardsLoaded < this.totalRoundsForCurrentMode();
-  }
-
   private resetGameStackPaginationState(loadFirstPageImmediately = true): void {
-    this.cancelGameStackPaginationLoad();
+    this.paginationLoad = null;
     this.gameStackPaginationKey = this.gameStackPaginationStateKey();
     this.gameStackExhausted = false;
-    const totalRounds = this.totalRoundsForCurrentMode();
     this.gameStackCardsLoaded = loadFirstPageImmediately
-      ? Math.min(totalRounds, this.gameStackPageSizeForCurrentMode())
+      ? Math.min(this.totalRoundsForCurrentMode(), this.gameStackPageSizeForCurrentMode())
       : 0;
     this.cardIndex = Math.min(this.cardIndex, this.gameStackCardsLoaded);
     this.cdr.markForCheck();
@@ -2751,11 +1379,9 @@ export class HomeComponent implements OnDestroy {
     socialCards: UserGameSocialCard[];
     nextCursor: string | null;
   }): void {
-    this.cancelGameStackPaginationLoad();
+    this.paginationLoad = null;
     this.gameStackPaginationKey = this.gameStackPaginationStateKey();
-    const loadedCount = this.isPairMode || this.isFriendsInCommonMode
-      ? this.loadedServiceRowsCount(serviceStack)
-      : serviceStack.cardUserIds.length;
+    const loadedCount = this.loadedServiceRowsCount(serviceStack);
     this.gameStackCardsLoaded = loadedCount;
     this.gameStackExhausted = loadedCount <= 0 && serviceStack.nextCursor === null;
     this.cardIndex = Math.min(this.cardIndex, this.gameStackCardsLoaded);
@@ -2767,144 +1393,65 @@ export class HomeComponent implements OnDestroy {
     if (stateKey !== this.gameStackPaginationKey) {
       this.resetGameStackPaginationState();
     }
-    if (this.gameStackPaginating) {
-      return;
-    }
-    if (!this.canAttemptGameStackLoad()) {
+    if (this.paginationLoad || this.gameStackExhausted
+      || this.gameStackCardsLoaded - this.cardIndex - 1 > HomeComponent.GAME_STACK_PRELOAD_THRESHOLD) return;
+    if (!this.hasFilteredCandidates) {
       this.gameStackExhausted = true;
       return;
     }
-    const remainingCards = Math.max(0, this.gameStackCardsLoaded - (this.cardIndex + 1));
-    if (remainingCards > HomeComponent.GAME_STACK_PRELOAD_THRESHOLD) {
-      return;
-    }
-    if (this.gameStackExhausted) {
-      return;
-    }
-    if (
-      !this.hasMoreRoundsForCurrentMode()
-      && !this.gameService.shouldUseUserGameCardsStack(this.activeUserId())
-    ) {
-      this.gameStackExhausted = true;
-      return;
-    }
-    this.startGameStackPaginationLoad();
-  }
-
-  private startGameStackPaginationLoad(): void {
     if (this.gameService.shouldUseUserGameCardsStack(this.activeUserId())) {
       this.startServiceCardPaginationLoad();
       return;
     }
-    if (this.gameStackPaginating) {
-      return;
-    }
-    if (!this.canAttemptGameStackLoad()) {
+    const total = this.totalRoundsForCurrentMode();
+    if (this.gameStackCardsLoaded >= total) {
       this.gameStackExhausted = true;
       return;
     }
-    if (!this.hasMoreRoundsForCurrentMode()) {
-      this.gameStackExhausted = true;
-      return;
-    }
-    this.gameStackPaginating = true;
-    const finalizePaginationLoad = () => {
-      const totalRounds = this.totalRoundsForCurrentMode();
-      const previousLoaded = this.gameStackCardsLoaded;
-      this.gameStackCardsLoaded = Math.min(totalRounds, this.gameStackCardsLoaded + this.gameStackPageSizeForCurrentMode());
-      const loadedMoreCards = this.gameStackCardsLoaded > previousLoaded;
-      this.gameStackExhausted = !loadedMoreCards;
-      this.gameStackPaginating = false;
-      this.preloadGameImageWindow();
-      this.beginCandidateImageLoadingForCurrentSelection(true);
-      this.cdr.markForCheck();
-    };
-    finalizePaginationLoad();
+    this.gameStackCardsLoaded = Math.min(total, this.gameStackCardsLoaded + this.gameStackPageSizeForCurrentMode());
+    this.preloadGameImageWindow();
+    this.cdr.markForCheck();
   }
 
   private startServiceCardPaginationLoad(): void {
-    if (this.gameStackPaginating || this.gameService.isUserGameCardsStackRequestInFlight(this.activeUserId())) {
-      return;
-    }
     const smartList = this.homeSmartList;
-    if (!smartList) {
-      return;
-    }
+    if (!smartList || this.gameService.isUserGameCardsStackRequestInFlight(this.activeUserId())) return;
 
-    this.gameStackPaginating = true;
-    void smartList.preloadNextListPage({ force: true }).then(loadedMoreCards => {
-      const serviceStack = this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId());
+    const load = smartList.preloadNextListPage({ force: true });
+    this.paginationLoad = load;
+    void load.then(loadedMoreCards => {
+      if (this.paginationLoad !== load) return;
+      const stack = this.gameService.peekUserGameCardsStackSnapshot(this.activeUserId());
       this.gameStackCardsLoaded = smartList.visibleItemCount();
-      this.gameStackExhausted = !loadedMoreCards && serviceStack.nextCursor === null
-        && !this.hasUnloadedRemainingServiceRows(serviceStack);
+      this.gameStackExhausted = !loadedMoreCards && stack.nextCursor === null
+        && !this.hasUnloadedRemainingServiceRows(stack);
       this.preloadGameImageWindow();
-      this.beginCandidateImageLoadingForCurrentSelection(true);
     }).catch(() => {
-      this.gameStackExhausted = true;
+      if (this.paginationLoad === load) this.gameStackExhausted = true;
     }).finally(() => {
-      this.gameStackPaginating = false;
+      if (this.paginationLoad !== load) return;
+      this.paginationLoad = null;
       this.cdr.markForCheck();
     });
   }
 
-  private cancelGameStackPaginationLoad(): void {
-    this.gameStackPaginating = false;
-  }
-
-  private canAttemptGameStackLoad(): boolean {
-    if (this.isPairMode) {
-      return this.pairModeCycleSize() > 0;
-    }
-    return this.candidatePool.length > 0;
-  }
-
   private preloadGameImageWindow(): void {
-    const totalRounds = this.totalRoundsForCurrentMode();
-    if (totalRounds === 0) {
-      return;
-    }
-    let preloadedCount = 0;
-    for (let roundIndex = this.cardIndex; roundIndex < totalRounds; roundIndex += 1) {
-      const roundCandidates = this.gameCandidatesForRound(roundIndex);
-      for (const candidate of roundCandidates) {
-        const stack = this.imageStackForCandidate(candidate);
-        for (const url of stack) {
-          if (!url || this.failedCandidateImageUrls.has(url)) {
-            continue;
-          }
-          if (this.isGameImagePreloaded(url)) {
-            continue;
-          }
+    const total = this.totalRoundsForCurrentMode();
+    if (this.cardIndex < 0 || this.cardIndex >= total) return;
+    const rows = this.isPairMode ? this.socialPairRows() : this.candidatePool;
+    const end = Math.min(total, rows.length);
+    let remaining = HomeComponent.GAME_STACK_PHOTO_PRELOAD_TARGET;
+    for (let index = this.cardIndex; index < end; index++) {
+      const row = rows[index];
+      const candidates = 'round' in row ? [row.round.woman, row.round.man] : [row];
+      for (const candidate of candidates) {
+        for (const url of this.imageStackForCandidate(candidate)) {
+          if (this.preloadedGameImageUrls.has(url)) continue;
           this.preloadGameImageUrl(url);
-          preloadedCount += 1;
-          if (preloadedCount >= HomeComponent.GAME_STACK_PHOTO_PRELOAD_TARGET) {
-            return;
-          }
+          if (--remaining === 0) return;
         }
       }
     }
-  }
-
-  private gameCandidatesForRound(roundIndex: number): UserDto[] {
-    if (roundIndex < 0) {
-      return [];
-    }
-    if (this.isPairMode) {
-      const round = this.pairModeRoundAt(roundIndex);
-      if (!round) {
-        return [];
-      }
-      const candidates: UserDto[] = [];
-      if (round.woman) {
-        candidates.push(round.woman);
-      }
-      if (round.man) {
-        candidates.push(round.man);
-      }
-      return candidates;
-    }
-    const candidate = this.candidatePool[roundIndex] ?? null;
-    return candidate ? [candidate] : [];
   }
 
   private preloadGameImageUrl(url: string): void {
@@ -2924,25 +1471,16 @@ export class HomeComponent implements OnDestroy {
   }
 
   private markGameImagePreloaded(url: string): void {
-    if (!url) {
-      return;
-    }
     this.pendingGameImageUrls.delete(url);
     this.preloadedGameImageUrls.add(url);
   }
 
-  private isGameImagePreloaded(url: string | null): boolean {
-    return !!url && this.preloadedGameImageUrls.has(url);
-  }
-
   private upsertHomeUser(user: UserDto): void {
     const nextUser = this.toHomeUser(user);
-    const existingIndex = this.users().findIndex(item => item.id === nextUser.id);
-    if (existingIndex >= 0) {
-      this.users.set(this.users().map((item, index) => index === existingIndex ? nextUser : item));
-      return;
-    }
-    this.users.set([nextUser, ...this.users()]);
+    const current = this.usersById();
+    this.usersById.set(current.has(nextUser.id)
+      ? new Map(current).set(nextUser.id, nextUser)
+      : new Map([[nextUser.id, nextUser] as const, ...current]));
   }
 
   private mergeGameStackUsersIntoHomeUsers(): void {
@@ -2952,11 +1490,11 @@ export class HomeComponent implements OnDestroy {
       return;
     }
 
-    const byId = new Map(this.users().map(user => [user.id, user] as const));
+    const byId = new Map(this.usersById());
     for (const user of snapshotUsers) {
       byId.set(user.id, user);
     }
-    this.users.set(Array.from(byId.values()));
+    this.usersById.set(byId);
   }
 
   private toHomeUser(user: UserDto): UserDto {
@@ -2970,95 +1508,5 @@ export class HomeComponent implements OnDestroy {
         adminMetrics: user.activities?.adminMetrics ?? 0
       }
     };
-  }
-
-  private createFallbackActiveUser(): UserDto {
-    return {
-      id: this.activeUserId() || this.userProfileStore.activeUserId().trim(),
-      name: '',
-      age: 30,
-      birthday: '',
-      city: '',
-      height: '',
-      physique: '',
-      languages: [],
-      horoscope: '',
-      initials: '',
-      gender: 'woman',
-      statusText: '',
-      hostTier: '',
-      traitLabel: '',
-      completion: 0,
-      headline: '',
-      about: '',
-      affinity: 0,
-      locationCoordinates: undefined,
-      images: [],
-      impressions: undefined,
-      profileStatus: 'public',
-      activities: {
-        game: 0,
-        chats: 0,
-        invitations: 0,
-        events: 0,
-        hosting: 0,
-        cars: 0,
-        accommodation: 0,
-        supplies: 0,
-        tickets: 0,
-        contacts: 0,
-        feedback: 0,
-        adminJobs: 0,
-        adminMetrics: 0
-      }
-    };
-  }
-
-  private mergeActiveUserFromContext(localUser: UserDto, contextUser: UserDto): UserDto {
-    return {
-      ...localUser,
-      name: contextUser.name,
-      age: contextUser.age,
-      birthday: contextUser.birthday,
-      city: contextUser.city,
-      height: contextUser.height,
-      physique: contextUser.physique,
-      languages: [...(contextUser.languages ?? localUser.languages)],
-      horoscope: contextUser.horoscope,
-      initials: contextUser.initials,
-      gender: contextUser.gender,
-      statusText: contextUser.statusText,
-      hostTier: contextUser.hostTier,
-      traitLabel: contextUser.traitLabel,
-      completion: contextUser.completion,
-      headline: contextUser.headline,
-      about: contextUser.about,
-      images: [...(contextUser.images ?? localUser.images ?? [])],
-      gameSettings: contextUser.gameSettings,
-      profileStatus: contextUser.profileStatus,
-      activities: {
-        game: contextUser.activities?.game ?? localUser.activities.game,
-        chats: contextUser.activities?.chats ?? localUser.activities.chats,
-        invitations: contextUser.activities?.invitations ?? localUser.activities.invitations,
-        events: contextUser.activities?.events ?? localUser.activities.events,
-        hosting: contextUser.activities?.hosting ?? localUser.activities.hosting,
-        cars: contextUser.activities?.cars ?? localUser.activities.cars ?? 0,
-        accommodation: contextUser.activities?.accommodation ?? localUser.activities.accommodation ?? 0,
-        supplies: contextUser.activities?.supplies ?? localUser.activities.supplies ?? 0,
-        tickets: contextUser.activities?.tickets ?? localUser.activities.tickets ?? 0,
-        contacts: contextUser.activities?.contacts ?? localUser.activities.contacts ?? 0,
-        feedback: contextUser.activities?.feedback ?? localUser.activities.feedback ?? 0,
-        adminJobs: contextUser.activities?.adminJobs ?? localUser.activities.adminJobs ?? 0,
-        adminMetrics: contextUser.activities?.adminMetrics ?? localUser.activities.adminMetrics ?? 0
-      }
-    };
-  }
-
-  private hashText(value: string): number {
-    let hash = 0;
-    for (let index = 0; index < value.length; index += 1) {
-      hash = (hash * 31 + value.charCodeAt(index)) % 104729;
-    }
-    return Math.abs(hash);
   }
 }

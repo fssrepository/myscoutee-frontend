@@ -1,48 +1,40 @@
-import type { ImageCardData } from '@fssrepository/myscoutee-components';
+// Use a single paint for the score bar and its card. A second edit replaces
+// only its own pulse, so the first timeout cannot clear the new score.
+export class ActivitiesRateBlink {
+  private readonly pulses = new Map<string, { timer?: ReturnType<typeof setTimeout> }>();
+  private latestId = '';
 
-export function isActivitiesRateBlinking(
-  row: ImageCardData,
-  blinkUntilByRowId: Record<string, number>
-): boolean {
-  const until = blinkUntilByRowId[row.id] ?? 0;
-  return until > Date.now();
-}
+  constructor(
+    private readonly afterPaint: (task: () => void) => void,
+    private readonly refresh: (id: string) => void
+  ) {}
 
-export function triggerActivitiesRateBlink(
-  rowId: string,
-  blinkUntilByRowId: Record<string, number>,
-  blinkTimeoutByRowId: Record<string, ReturnType<typeof setTimeout> | null>,
-  markForCheck: () => void,
-  onStart?: () => void
-): void {
-  const durationMs = 420;
-  const existingTimer = blinkTimeoutByRowId[rowId];
-  if (existingTimer) {
-    clearTimeout(existingTimer);
+  get barActive(): boolean {
+    return this.active(this.latestId);
   }
-  delete blinkUntilByRowId[rowId];
-  markForCheck();
 
-  const startBlink = () => {
-    blinkUntilByRowId[rowId] = Date.now() + durationMs;
-    onStart?.();
-    markForCheck();
-    blinkTimeoutByRowId[rowId] = setTimeout(() => {
-      if ((blinkUntilByRowId[rowId] ?? 0) <= Date.now()) {
-        delete blinkUntilByRowId[rowId];
-      }
-      const timer = blinkTimeoutByRowId[rowId];
-      if (timer) {
-        clearTimeout(timer);
-      }
-      delete blinkTimeoutByRowId[rowId];
-      markForCheck();
-    }, durationMs + 32);
-  };
-
-  if (typeof globalThis.requestAnimationFrame === 'function') {
-    globalThis.requestAnimationFrame(() => startBlink());
-    return;
+  active(id: string): boolean {
+    return this.pulses.get(id)?.timer !== undefined;
   }
-  setTimeout(() => startBlink(), 0);
+
+  trigger(id: string): void {
+    clearTimeout(this.pulses.get(id)?.timer);
+    const pulse: { timer?: ReturnType<typeof setTimeout> } = {};
+    this.latestId = id;
+    this.pulses.set(id, pulse);
+    this.refresh(id);
+    this.afterPaint(() => {
+      if (this.pulses.get(id) !== pulse) return;
+      pulse.timer = setTimeout(() => {
+        this.pulses.delete(id);
+        this.refresh(id);
+      }, 420);
+      this.refresh(id);
+    });
+  }
+
+  destroy(): void {
+    this.pulses.forEach(pulse => clearTimeout(pulse.timer));
+    this.pulses.clear();
+  }
 }

@@ -8,6 +8,9 @@ function inputs(context: FormFlowControlContext) {
 export const MYSCOUTEE_FORM_FLOW_CONTROLS: FormFlowControls = {
   providers: [FormFlowPopupStore],
   renderers: {
+    'game-type': {
+      load: () => import('../../../../../../home/components/game-type-input/game-type-input.component').then(m => m.GameTypeInputComponent)
+    },
     pricing: {
       load: () => import('../inputs/pricing-editor').then(m => m.PricingEditorInputComponent),
       inputs
@@ -15,7 +18,8 @@ export const MYSCOUTEE_FORM_FLOW_CONTROLS: FormFlowControls = {
     policies: {
       load: () => import('../inputs/policies-input').then(m => m.PoliciesInputComponent),
       inputs: context => ({...inputs(context), enabled: context.enabled}),
-      outputs: {enabledChange: (context, value) => context.changeEnabled(value === true)}
+      // The dynamic renderer subscribes to the model property on the component instance.
+      outputs: {enabled: (context, value) => context.changeEnabled(value === true)}
     }
   }
 };

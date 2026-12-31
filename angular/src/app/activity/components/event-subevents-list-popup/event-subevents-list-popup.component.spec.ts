@@ -1,7 +1,8 @@
+import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { DialogStore } from '@fssrepository/myscoutee-components';
+import { DialogStore, SmartListComponent, UI_TRANSLATIONS } from '@fssrepository/myscoutee-components';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventsService, I18nService } from '../../../shared/core';
@@ -31,7 +32,7 @@ function deferred() {
   return { promise, finish };
 }
 
-function popup() {
+function popup(renderTemplate = false) {
   const profile = signal<{ id: string } | null>({ id: 'alice' });
   const api = { loadSubEventsById: vi.fn().mockResolvedValue(result('first')), applyStageAction: vi.fn() };
   const navigation = vi.fn();
@@ -54,8 +55,9 @@ function popup() {
   };
   TestBed.configureTestingModule({ providers: [
     { provide: EventsService, useValue: api },
+    { provide: UI_TRANSLATIONS, useExisting: I18nService },
     { provide: I18nService, useValue: { revision: signal(0), translate: (key: string) => key, translateParams: (key: string) => key } },
-    { provide: ExplanationGuideService, useValue: { registerContext: register } },
+    { provide: ExplanationGuideService, useValue: { registerContext: register, popupOpen: () => false } },
     { provide: DialogStore, useValue: { open: confirm } },
     { provide: WorkspaceUserProfileStore, useValue: { activeUserProfile: profile, activeUserId: () => profile()?.id ?? '', getActiveUserId: () => '' } },
     { provide: ActivityStore, useValue: activity },
@@ -64,7 +66,7 @@ function popup() {
     { provide: MingleStore, useValue: mingle },
     { provide: SubEventResourcePopupStore, useValue: resources }
   ] });
-  TestBed.overrideComponent(EventSubeventsListPopupComponent, { set: { imports: [], template: '' } });
+  if (!renderTemplate) TestBed.overrideComponent(EventSubeventsListPopupComponent, { set: { imports: [], template: '' } });
   const fixture = TestBed.createComponent(EventSubeventsListPopupComponent);
   const view = fixture.componentInstance as any;
   const store = TestBed.inject(EventSubeventsPopupStore);
@@ -86,6 +88,12 @@ afterEach(() => {
 });
 
 describe('subevent list requests', () => {
+  it('does not mount an inner list before the popup opens', () => {
+    const { fixture } = popup(true);
+    window.dispatchEvent(new Event('resize'));
+    expect(fixture.nativeElement.querySelector('app-smart-list')).toBeNull();
+  });
+
   it('scopes the guide and the runtime subscription to the open popup', async () => {
     const { fixture, view, open, register, load, tick, unregister, mingle, api } = popup();
     expect(view.isOpen()).toBe(false);
@@ -215,6 +223,25 @@ describe('parallel subevent pages', () => {
     expect(await previous).toMatchObject({ items: [{ id: 'previous' }] });
     expect(recent.items[0].id).toBe('first');
     expect(view.slotSections()[0].id).toBe('first');
+  });
+
+  it('keeps the stage of a preloaded month after the visible month replaces its index', async () => {
+    const { open, load, api, view } = popup();
+    open();
+    const stage = { ...hike, stageStatus: 'F', optional: false, tournamentLeaderboardType: 'Score' };
+    const previous = deferred();
+    api.loadSubEventsById.mockReturnValueOnce(previous.promise).mockResolvedValueOnce({
+      mode: 'Tournament', slots: [slot('later')]
+    });
+    const first = load({ view: 'month', anchorDate: '2030-07-01' });
+    await load({ view: 'month', anchorDate: '2030-08-01' });
+    previous.finish({ mode: 'Tournament', slots: [{
+      ...slot('earlier'), subEventItems: [{ ...hike, id: 'optional', optional: true }, stage],
+      currentStage: { ...hike, stageNumber: 1, totalStages: 1 }
+    }] });
+    const [section] = (await first).items;
+    expect(view.smartListConfig.calendar.badgeColors.resolveKey(section)).toBe('stage-finalized');
+    expect(view.slotSections()[0].id).toBe('later');
   });
 
   it('keeps the active page loading when another request finishes first', async () => {
@@ -444,6 +471,37 @@ describe('subevent actions', () => {
     expect(mingle.applyAction).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('keeps the activity stage scoped to the parent event (generated slot %s)', async generated => {
+    const { api, load, open, view, confirm, activity } = popup();
+    const stage = { ...hike, stageStatus: 'RS', optional: false, tournamentLeaderboardType: 'Score',
+      startAt: '2021-01-01T10:00:00', endAt: '2021-01-01T11:00:00' };
+    const slots = generated
+      ? [slot('am', [stage]), slot('pm', [{ ...stage }])]
+      : [{ id: 'trip', parentEventId: 'trip', subEventItems: [stage] }];
+    api.loadSubEventsById.mockResolvedValue({ mode: 'Tournament', slots, canAccessResources: true });
+    api.applyStageAction.mockResolvedValue({ stageStatus: 'A', subEventId: 'walk' });
+    open({ mode: 'Tournament', canEdit: true });
+    await load();
+    const target = generated ? 1 : 0;
+    const command = view.subEventMenuItems(view.items()[target])
+      .find((entry: any) => entry.context?.action === 'start-tournament');
+    view.onSubEventMenuSelect({ context: command.context, sourceEvent: new Event('click') });
+    await confirm.mock.lastCall![0].onConfirm();
+    const current = view.slotSections()[target].slot.currentStage;
+    expect(current).toMatchObject({ status: 'A', totalStages: 1 });
+    expect(activity.emitActivityEventRuntimeSync.mock.lastCall![0].currentStage)
+      .toEqual(generated ? undefined : current);
+  });
+
+  it('uses the server stage id for a missing selection id and ignores a missing result id', async () => {
+    const { view, activity } = await runtime();
+    const context = { sourceId: 'morning', subEventId: null, subEventIndex: 0, nextStatus: 'A' };
+    view.patchSubEventStageActionResult(context, {});
+    expect(activity.emitActivityEventRuntimeSync).not.toHaveBeenCalled();
+    view.patchSubEventStageActionResult(context, { subEventId: 'walk' });
+    expect(view.items()[0].stageStatus).toBe('A');
+  });
+
   it('updates stage metadata, header and runtime counters only for the confirmed event', async () => {
     const { confirmation, api, item, activity, view, section } = await runtime();
     api.applyStageAction.mockResolvedValue({
@@ -455,10 +513,12 @@ describe('subevent actions', () => {
       userId: 'alice', sourceId: 'trip', slotSourceId: 'morning', subEventId: 'walk',
       subEventIndex: 0, action: 'start-tournament', reason: 'tournament-started'
     });
-    expect(item).toMatchObject({ stageStatus: 'A', stageStatusReason: 'started', stageResultRevision: 4, stageStatusUpdatedAt: start });
+    expect(item.stageStatus).toBe('RS');
+    expect(view.items()[0]).toMatchObject({ stageStatus: 'A', stageStatusReason: 'started', stageResultRevision: 4, stageStatusUpdatedAt: start });
     expect(view.event().autoInviter).toBe(true);
     expect(view.slotSections()).not.toBe(before);
     expect(section.items[0]).toBe(item);
+    expect(view.slotSections()[0].items[0]).toBe(view.items()[0]);
     expect(activity.emitActivityEventRuntimeSync).toHaveBeenCalledWith(expect.objectContaining({
       eventId: 'trip', subEventId: 'walk', activityDelta: 0, source: 'stage'
     }));
@@ -559,10 +619,15 @@ async function slots() {
   ui.open();
   await ui.load();
   const sections = ui.view.slotSections();
-  const parent = { syncVisibleItems: vi.fn(), reload: vi.fn() };
-  const children = sections.map(() => ({ syncVisibleItems: vi.fn() }));
+  const parent = {
+    syncVisibleItems: vi.fn(), reload: vi.fn(), patchVisibleItem: vi.fn(),
+    sourceItemSnapshot: vi.fn((id: string) => id === 'am' ? sections[0] : sections[1])
+  };
+  const children = sections.map((section: any) => ({
+    syncVisibleItems: vi.fn(), patchVisibleItem: vi.fn(), sourceItemSnapshot: vi.fn(() => section.items[0])
+  }));
   ui.view.subeventsSmartList = parent;
-  ui.view.slotSectionSmartLists = { toArray: () => children };
+  ui.view.slotSectionSmartLists = { get: (index: number) => children[index], toArray: () => children };
   const eventSync = ui.activity.emitActivityEventRuntimeSync;
   const patch = (change: object, revision = 1) => {
     ui.resources.subEventResourceMetricsUpdate.set({ ownerId: 'am', subEventId: 'walk', revision, ...change });
@@ -572,6 +637,57 @@ async function slots() {
 }
 
 describe('subevent list synchronization', () => {
+  it.each([
+    [{ stageStatus: 'RS' }, true], [{ stageStatus: 'A' }, true],
+    [{ stageStatus: 'A', stageStatusUpdatedAt: start }, false],
+    [{ stageStatus: 'A', stageFinalizedAt: end }, false],
+    [{ stageStatus: 'F' }, false], [{ stageStatus: 'S' }, false], [{}, true]
+  ] as const)('checks later stages in chronological order for %o', async (later, allowed) => {
+    const { api, load, open, view } = popup();
+    const first = { ...hike, stageStatus: 'F' };
+    const second = { ...hike, id: 'later', startAt: end, ...later };
+    api.loadSubEventsById.mockResolvedValue({
+      mode: 'Tournament', slots: [slot('am', [second, first])], canAccessResources: true
+    });
+    open({ mode: 'Tournament', canEdit: true });
+    await load();
+    const card = new RowViewPipe().transform(first, view.subEventRow, null) as () => { menuIds: string };
+    expect(card().menuIds.includes('reopen-scores')).toBe(allowed);
+    const changed = allowed ? 'S' : 'RS';
+    view.patchSubEventStageActionResult({
+      sourceId: 'am', subEventId: 'later', subEventIndex: 1, nextStatus: changed
+    }, { subEventId: 'later' });
+    expect(card().menuIds.includes('reopen-scores')).toBe(!allowed);
+  });
+
+  it('patches the loaded reference when a direct page has no converted source', async () => {
+    const { parent, children, activity, tick, item, sections } = await slots();
+    parent.sourceItemSnapshot.mockReturnValue(undefined);
+    children[0].sourceItemSnapshot.mockReturnValue(undefined);
+    activity.activityMembersSync.set({ id: 'am:walk', updatedMs: 1, acceptedMembers: 8, pendingMembers: 0 });
+    tick();
+    const [match, patch] = children[0].patchVisibleItem.mock.calls[0];
+    expect(parent.patchVisibleItem.mock.calls[0][0](sections[0])).toBe(true);
+    expect(match(item)).toBe(true);
+    expect(match(sections[1].items[0])).toBe(false);
+    expect(patch(item)).toMatchObject({ membersAccepted: 8, membersPending: 0 });
+  });
+
+  it('keeps projected rows and chronological menu positions when only one counter changes', async () => {
+    const { view, activity, tick, sibling, sections } = await slots();
+    const pipe = new RowViewPipe();
+    const sameSlot = pipe.transform(sibling, view.subEventRow, null);
+    const otherSlot = pipe.transform(sections[1].items[0], view.subEventRow, null);
+    const before = [sameSlot(), otherSlot()];
+    activity.activityMembersSync.set({ id: 'am:walk', updatedMs: 1, acceptedMembers: 5, pendingMembers: 3 });
+    tick();
+    const updated = view.slotSections()[0].items[0];
+    expect(view.subEventMenuItems(updated).at(-1).context.subEventIndex).toBe(0);
+    expect(view.subEventMenuItems(sibling).at(-1).context.subEventIndex).toBe(1);
+    expect(sameSlot()).toBe(before[0]);
+    expect(otherSlot()).toBe(before[1]);
+  });
+
   it('updates only the selected member list, sharing untouched sections and sibling cards', async () => {
     const { view, activity, tick, item, sibling, sections, parent, children, eventSync } = await slots();
     activity.activityMembersSync.set({ id: 'am:walk', updatedMs: 1, acceptedMembers: 5, pendingMembers: 1 });
@@ -583,10 +699,29 @@ describe('subevent list synchronization', () => {
     expect(changed.slot.subEventItems).toBe(changed.items);
     expect(view.items()[0]).toBe(changed.items[0]);
     expect(eventSync).toHaveBeenCalledWith({ eventId: 'trip', subEventId: 'walk', activityDelta: -1, source: 'members' });
-    expect(parent.syncVisibleItems).toHaveBeenCalledOnce();
-    expect(children[0].syncVisibleItems).toHaveBeenCalledOnce();
-    expect(children[1].syncVisibleItems).not.toHaveBeenCalled();
+    expect(parent.sourceItemSnapshot).toHaveBeenCalledWith('am');
+    expect(parent.patchVisibleItem).toHaveBeenCalledOnce();
+    expect(children[0].sourceItemSnapshot).toHaveBeenCalledWith('am:walk');
+    expect(children[0].patchVisibleItem).toHaveBeenCalledOnce();
+    expect(children[1].sourceItemSnapshot).not.toHaveBeenCalled();
+    expect(children[1].patchVisibleItem).not.toHaveBeenCalled();
     expect(untouched).toBe(sections[1]);
+  });
+
+  it('forwards a single keyed update to each SmartList without invoking predicate lookup', async () => {
+    const { activity, view, sections, tick } = await slots();
+    const parent = { patchVisibleItemByKey: vi.fn() };
+    const child = { patchVisibleItemByKey: vi.fn() };
+    view.subeventsSmartList = parent;
+    view.slotSectionSmartLists = { get: vi.fn((index: number) => index === 1 ? child : null) };
+    activity.activityMembersSync.set({ id: 'pm:walk', updatedMs: 1, acceptedMembers: 8, pendingMembers: 2 });
+    tick();
+    expect(parent.patchVisibleItemByKey).toHaveBeenCalledExactlyOnceWith('pm', expect.any(Function));
+    expect(child.patchVisibleItemByKey).toHaveBeenCalledExactlyOnceWith('pm:walk', expect.any(Function));
+    expect(parent.patchVisibleItemByKey.mock.calls[0][1]()).toBe(view.slotSections()[1]);
+    expect(child.patchVisibleItemByKey.mock.calls[0][1]()).toBe(view.items()[2]);
+    expect(view.slotSections()[0]).toBe(sections[0]);
+    expect(view.items()[2].membersAccepted).toBe(8);
   });
 
   it('keeps list identities and suppresses redundant member updates', async () => {
@@ -597,6 +732,7 @@ describe('subevent list synchronization', () => {
     }
     expect(view.slotSections()).toBe(sections);
     expect(parent.syncVisibleItems).not.toHaveBeenCalled();
+    expect(parent.patchVisibleItem).not.toHaveBeenCalled();
     expect(eventSync).not.toHaveBeenCalled();
   });
 
@@ -668,6 +804,30 @@ describe('subevent list synchronization', () => {
     expect(view.slotSections()).toBe(sections);
   });
 
+  it('starts a new transport counter at zero and consumes a zero delta without forwarding it', async () => {
+    const { activity, eventSync, patch, tick, view, item } = await slots();
+    patch({ activityDelta: 0, subEvent: { ...item, carsPending: undefined } });
+    expect(eventSync).not.toHaveBeenCalled();
+    activity.activityResourceMemberDeltaSync.set({
+      ownerId: 'am', subEventId: 'walk', resourceType: 'Transport', pendingMemberDelta: 1, updatedMs: 1
+    });
+    tick();
+    expect(view.items()[0].carsPending).toBe(1);
+    expect(eventSync).toHaveBeenCalledExactlyOnceWith({
+      eventId: 'trip', subEventId: 'walk', activityDelta: 1, source: 'resources'
+    });
+  });
+
+  it('ignores an unknown resource type without changing either badge', async () => {
+    const { view, activity, tick, sections, eventSync } = await slots();
+    activity.activityResourceMemberDeltaSync.set({
+      ownerId: 'am', subEventId: 'walk', resourceType: 'unknown', pendingMemberDelta: 1, updatedMs: 1
+    });
+    tick();
+    expect(view.slotSections()).toBe(sections);
+    expect(eventSync).not.toHaveBeenCalled();
+  });
+
   it.each([['Transport', 'cars'], ['Accommodation', 'accommodation'], ['Supplies', 'supplies']])(
     'applies %s member deltas with nonnegative counts and stable unrelated slots', async (resourceType, field) => {
       const { view, activity, tick, sections, eventSync } = await slots();
@@ -709,11 +869,577 @@ describe('subevent list synchronization', () => {
 });
 
 it('preserves server pagination when live changes affect only a loaded subset of slots', async () => {
-  const { activity, tick, parent } = await slots();
+  const { activity, tick, parent, load, sections } = await slots();
+  const other = sections[1].items[0];
+  const readId = vi.fn(() => 'walk');
+  const readTime = vi.fn(() => start);
+  Object.defineProperties(other, {
+    id: { get: readId }, startAt: { get: readTime }
+  });
+  tick();
+  readId.mockClear();
+  readTime.mockClear();
   activity.activityMembersSync.set({ id: 'am:walk', updatedMs: 1, acceptedMembers: 6, pendingMembers: 0 });
   tick();
-  const [sections, options] = parent.syncVisibleItems.mock.calls[0];
-  expect(options).toMatchObject({ total: 24, nextCursor: 'second' });
-  expect(options.equals(sections[0], sections[0])).toBe(true);
-  expect(options.trackBy(1, sections[1])).toBe('pm');
+  expect(parent.syncVisibleItems).not.toHaveBeenCalled();
+  expect(parent.patchVisibleItem).toHaveBeenCalledOnce();
+  expect(readId).not.toHaveBeenCalled();
+  expect(readTime).not.toHaveBeenCalled();
+  expect(await load()).toMatchObject({ total: 24, nextCursor: 'second' });
+});
+
+describe('subevent actions and nested lists', () => {
+  it('routes the optional member menu to its slot with capacity including pending members', async () => {
+    const { choose, menu, ensureMembers, navigation, resources } = await runtime('Casual');
+    choose(menu().find((action: any) => action.id === 'members').context);
+    expect(ensureMembers).toHaveBeenCalledOnce();
+    expect(navigation).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'members', ownerId: 'morning:walk', ownerType: 'subEvent', parentOwnerId: 'morning',
+      eventId: 'morning', subEventId: 'walk', subtitle: 'Walk', canManage: true,
+      acceptedMembers: 4, pendingMembers: 2, capacityTotal: 6, metricIdentity: expect.stringContaining('morning:walk')
+    }));
+    expect(resources.requestSubEventResourcePopup).not.toHaveBeenCalled();
+  });
+
+  it('handles incomplete member routes without opening an ownerless list', async () => {
+    const { choose, context, navigation } = await runtime('Casual', {
+      membersAccepted: -1, membersPending: NaN, capacityMax: 3, name: ' '
+    });
+    const member = context('resource');
+    choose({ ...member, sourceId: null, item: {} });
+    expect(navigation).not.toHaveBeenCalled();
+    choose({ ...member, item: { id: 'walk' } });
+    expect(navigation).toHaveBeenCalledWith(expect.objectContaining({ subtitle: 'Weekend' }));
+    choose({ ...member, sourceId: null });
+    expect(navigation).toHaveBeenCalledWith(expect.objectContaining({
+      ownerId: 'walk', metricIdentity: '', acceptedMembers: 0, pendingMembers: 0, capacityTotal: 3, subtitle: 'Weekend'
+    }));
+  });
+
+  it.each(['Transport', 'Accommodation', 'Supplies'])('opens %s for the selected subevent only', async type => {
+    const { menu, choose, resources, item, navigation } = await runtime('Casual', { eventId: 'occurrence' });
+    const context = menu().find((action: any) => action.id === type.toLowerCase()).context;
+    choose({ ...context, sourceId: ' ' });
+    expect(resources.requestSubEventResourcePopup).not.toHaveBeenCalled();
+    choose(context);
+    expect(resources.requestSubEventResourcePopup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type, ownerId: 'morning', eventId: 'occurrence', subEventId: 'walk', subEventIndex: 0,
+      parentTitle: 'Weekend', popupHeader: expect.objectContaining({ title: expect.stringMatching(/Weekend.*Walk/), subtitle: expect.any(String) }),
+      subEventHeader: expect.objectContaining({ name: 'Walk', location: 'Park', startAt: item.startAt, endAt: item.endAt })
+    }));
+    expect(navigation).not.toHaveBeenCalled();
+  });
+
+  it('loads one resource host per opening, with nested dialogs gated by their own state', () => {
+    const { resources, open, view, tick } = popup();
+    resources.subEventResourcePopupRequest.set({ ownerId: 'am' });
+    resources.assetExplorePopupRef.set({});
+    resources.assetExploreOnlyRef.set(true);
+    resources.supplyPopupRef.set({});
+    tick();
+    expect(resources.ensureEventResourcePopupLoaded).not.toHaveBeenCalled();
+    open();
+    expect(resources.ensureEventResourcePopupLoaded).toHaveBeenCalledOnce();
+    expect(resources.ensureEventResourceAssetExploreLoaded).toHaveBeenCalledOnce();
+    expect(resources.ensureEventSupplyContributionsPopupLoaded).not.toHaveBeenCalled();
+    expect(view.shouldHostSupplyContributionsPopup()).toBe(false);
+    resources.popupContextRef.set({ origin: 'subEventResource' });
+    resources.subEventResourcePopupRequest.set(null);
+    resources.assetExploreOnlyRef.set(false);
+    tick();
+    expect(view.shouldHostSupplyContributionsPopup()).toBe(true);
+    expect(resources.ensureEventSupplyContributionsPopupLoaded).toHaveBeenCalledOnce();
+    expect(resources.ensureEventResourcePopupLoaded).toHaveBeenCalledOnce();
+    resources.popupContextRef.set({ origin: 'other' });
+    tick();
+    expect(view.shouldHostResourcePopup()).toBe(false);
+    resources.popupContextRef.set({ origin: 'subEventResource' });
+    tick();
+    expect(resources.ensureEventResourcePopupLoaded).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the parent event for resources when the activity has no explicit event id', async () => {
+    const { menu, choose, resources } = await runtime('Casual');
+    choose(menu().find((action: any) => action.id === 'supplies').context);
+    expect(resources.requestSubEventResourcePopup).toHaveBeenCalledWith(expect.objectContaining({
+      eventId: 'trip', ownerId: 'morning', subEventId: 'walk'
+    }));
+  });
+
+  it('opens a resource without an individual date or name using the event header', async () => {
+    const { menu, choose, resources } = await runtime('Casual', {
+      eventId: ' ', id: undefined, name: undefined, startAt: undefined, endAt: undefined
+    });
+    const target = menu().find((action: any) => action.id === 'supplies').context;
+    choose({ ...target, sourceId: null });
+    expect(resources.requestSubEventResourcePopup).not.toHaveBeenCalled();
+    choose(target);
+    expect(resources.requestSubEventResourcePopup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'Supplies', ownerId: 'morning', eventId: 'morning', subEventId: '',
+      popupHeader: { title: 'Weekend', subtitle: null }
+    }));
+  });
+
+  it('provides chronological dashboard defaults for unnamed and undated stages', async () => {
+    const { api, load, open, view, store } = popup();
+    const stage = { id: ' ', name: ' ', startAt: start };
+    api.loadSubEventsById.mockResolvedValue({
+      mode: 'Tournament', slots: [{ ...slot('am'), subEventItems: [{}, stage] }], canAccessResources: true
+    });
+    open({ canEdit: true });
+    await load();
+    view.ngDoCheck();
+    vi.spyOn(store, 'ensureEventTournamentGroupsPopupLoaded').mockResolvedValue();
+    const context = view.subEventMenuItems(stage).at(-1).context;
+    view.onSubEventMenuSelect({ context: { ...context, parentEventId: undefined }, sourceEvent: new Event('click') });
+    const dashboard = store.eventTournamentGroupsPopup();
+    expect(dashboard?.selectedStageId).toBeNull();
+    expect(dashboard?.stages).toMatchObject([
+      { subEventId: 'stage-1', title: 'Stage 1', startAt: start, endAt: '', advancePerGroup: 0 },
+      { subEventId: 'stage-2', title: 'Stage 2', description: '', location: '', startAt: '', endAt: '',
+        stageStatus: '', leaderboardType: 'Score', advancePerGroup: 0 }
+    ]);
+  });
+
+  it('passes the chosen tournament stage and its slot to the group dashboard', async () => {
+    const { store, tick, context, choose } = await runtime('Tournament', {
+      description: ' Opening ', tournamentAdvancePerGroup: 2.8, tournamentLeaderboardType: 'Fifa'
+    });
+    const ensure = vi.spyOn(store, 'ensureEventTournamentGroupsPopupLoaded').mockResolvedValue();
+    const dashboard = context('stage-dashboard');
+    choose({ ...dashboard, parentEventId: ' ' });
+    expect(store.eventTournamentGroupsPopup()).toBeNull();
+    choose({ ...dashboard, item: {} });
+    expect(store.eventTournamentGroupsPopup()?.stages).toEqual([]);
+    choose(dashboard);
+    tick();
+    expect(ensure).toHaveBeenCalledOnce();
+    expect(store.eventTournamentGroupsPopup()).toMatchObject({
+      eventId: 'trip', slotId: 'morning', title: 'Weekend', mode: 'Tournament', canManage: true, selectedStageId: 'walk',
+      stages: [{ subEventId: 'walk', title: 'Walk', stageNumber: 1, description: 'Opening', location: 'Park',
+        stageStatus: 'RS', leaderboardType: 'Fifa', advancePerGroup: 2, groups: [] }]
+    });
+  });
+
+  it('uses the same menu and slot identity for cards, cache keys and row actions', async () => {
+    const { view, section, item, menu } = await runtime('Casual');
+    const { config, toneClass, loadPage } = view.sectionView(section);
+    expect(view.sectionView(section).loadPage).toBe(loadPage);
+    expect(toneClass['event-subevents-slot-section--flat']).toBe(false);
+    expect(config.showGroupMarker()).toBe(false);
+    expect(config.emptyDescription()).toContain('upcoming');
+    expect(config.groupBy(item)).toContain(section.title);
+    expect(config.groupBy({})).toBe('Sub events');
+    expect(config.menuItems({})).toEqual([]);
+    expect(config.menuItems({ item })).toEqual(menu());
+    expect(config.trackBy(0, item)).toBe('morning:walk');
+    expect(config.cacheable.identity(item, 0)).toBe('morning:walk');
+    expect(view.trackBySubEventItem(2, {})).toBe('subevent-3');
+    const row = view.subEventRow(item, 'First');
+    expect(row.menuIds.split('\n')).toEqual(menu().map((entry: any) => entry.id));
+    expect(row.card).toMatchObject({ id: 'morning:walk', title: 'Walk', menuBadgeCount: 2 });
+  });
+
+  it('reads the latest cards through an existing paged section loader and drops closed slots', async () => {
+    const { view, sections, activity, tick, item, sibling } = await slots();
+    const loader = view.sectionView(sections[0]).loadPage;
+    const page = (query: object) => new Promise<any>((next, error) => loader(query).subscribe({ next, error }));
+    expect(await page({ pageSize: 1 })).toEqual({ items: [item], total: 2, nextCursor: '1' });
+    expect(await page({ pageSize: 1, page: 1 })).toEqual({ items: [sibling], total: 2, nextCursor: null });
+    activity.activityMembersSync.set({ id: 'am:walk', updatedMs: 1, acceptedMembers: 8, pendingMembers: 0 });
+    tick();
+    expect((await page({})).items[0].membersAccepted).toBe(8);
+    view.close();
+    tick();
+    expect(await page({})).toEqual(empty);
+    expect(view.sectionView(sections[0]).loadPage).toBeDefined();
+  });
+
+  it('resolves the current calendar stage by owner and id even with a preceding optional item', async () => {
+    const { api, load, open, view } = popup();
+    const stage = { ...hike, stageStatus: 'F', optional: false, tournamentLeaderboardType: 'Score' };
+    const source = (id: string, status: string) => ({
+      ...slot(id), currentStage: { ...hike, stageNumber: 1, totalStages: 1 },
+      subEventItems: [{ ...hike, optional: true, id: 'optional' }, { ...stage, stageStatus: status }]
+    });
+    api.loadSubEventsById.mockResolvedValue({
+      slots: [source('first', 'F'), source('second', 'S'), { ...source('third', 'F'), subEventItems: [] }],
+      mode: 'Tournament'
+    });
+    open();
+    const { items } = await load();
+    const key = view.smartListConfig.calendar.badgeColors.resolveKey;
+    expect(key(items[0])).toBe('stage-finalized');
+    expect(key(items[1])).toBe('stage-suspended');
+    expect(key(items[2])).toBe(items[2].tone);
+  });
+
+  it.each([true, false])('renders a flat list with a sticky header only for the current stage (%s)', async current => {
+    const { api, load, open, view } = popup();
+    api.loadSubEventsById.mockResolvedValue({
+      slots: [{ id: 'trip', parentEventId: 'trip', currentStage: current ? { ...hike, stageNumber: 1, totalStages: 1 } : null,
+        subEventItems: [hike] }], canAccessResources: false
+    });
+    open();
+    const { items: [section] } = await load();
+    const { config, toneClass } = view.sectionView(section);
+    expect(toneClass['event-subevents-slot-section--flat']).toBe(true);
+    expect(config.showStickyHeader).toBe(current);
+    if (current) expect(config.groupBy(hike)).toContain('Walk');
+    expect(config.showGroupMarker()).toBe(false);
+    expect(config.emptyDescription()).toContain('upcoming');
+    expect(config.menuItems({})).toEqual([]);
+    expect(config.menuItems({ item: hike })).toEqual([]);
+    expect(config.trackBy(0, hike)).toBe('trip:walk');
+    expect(config.cacheable.identity(hike, 0)).toBe('trip:walk');
+    expect(view.subEventRow(hike, null)).toMatchObject({ menuIds: '', card: { title: 'Walk', menuBadgeCount: null } });
+  });
+});
+
+describe('subevent editor preview', () => {
+  const definition = {
+    id: 'walk', name: ' Walk together ', description: ' Meet up ', location: 'Park', timing: 'During' as const,
+    durationMinutes: 45, offsetMinutes: 5, optional: true, capacityMin: 1, capacityMax: 10
+  };
+  const draft = { eventId: 'trip', mode: 'Casual' as const, startAtIso: start, endAtIso: end, definitions: [definition] };
+  const at = (minutes: number) => new Date(Date.parse(start) + minutes * 60_000).toISOString();
+
+  it('ignores a preview for a different event even when the editor is mounted', async () => {
+    const { view, sections, parent } = await slots();
+    view.applySubEventDefinitionsDraftPreview({ ...draft, action: 'preview', eventId: 'other' });
+    expect(view.slotSections()).toBe(sections);
+    expect(parent.syncVisibleItems).not.toHaveBeenCalled();
+  });
+
+  it('positions parallel and sequential activities and keeps the existing member counts', async () => {
+    const { store, tick, view, parent, children } = await slots();
+    store.emitEventSubeventsDefinitionDraftPreview({ ...draft, definitions: [
+      definition,
+      { ...definition, id: 'second', name: 'Parallel', offsetMinutes: 10, durationMinutes: 30 },
+      { ...definition, id: 'third', name: 'Next', timing: 'After', offsetMinutes: 15 }
+    ] });
+    tick();
+    expect(view.items()).toMatchObject([
+      { id: 'walk', name: 'Walk together', description: 'Meet up', startAt: at(5), endAt: at(50),
+        optional: true, membersAccepted: 4, membersPending: 2, groupsPending: 1, carsPending: 1 },
+      { id: 'second', startAt: at(15), endAt: at(45), membersAccepted: 0, membersPending: 0 },
+      { id: 'third', startAt: at(60), endAt: at(105), slotStartOffsetMinutes: 60, slotDurationMinutes: 45 }
+    ]);
+    expect(view.slotSections()).toHaveLength(1);
+    expect(view.slotSections()[0].items).toBe(view.items());
+    expect(parent.syncVisibleItems).toHaveBeenCalledWith(view.slotSections(), expect.objectContaining({ total: 1, nextCursor: null }));
+    const [sections, list] = parent.syncVisibleItems.mock.calls[0];
+    expect(list.trackBy(0, sections[0])).toBe('trip');
+    expect(list.equals(sections[0], view.slotSections()[0])).toBe(true);
+    const [items, options] = children[0].syncVisibleItems.mock.calls[0];
+    expect(options.total).toBe(3);
+    expect(options.trackBy(1, items[1])).toBe('trip:second');
+    expect(options.equals(items[0], items[1])).toBe(false);
+  });
+
+  it('keeps tournament stages required and retains existing status while initializing new stages', async () => {
+    const { store, view, tick } = await runtime('Tournament', { stageStatus: 'F', stageStatusReason: 'finalized' });
+    store.emitEventSubeventsDefinitionDraftPreview({ ...draft, mode: 'Tournament', definitions: [
+      definition, { ...definition, id: 'next', name: ' ', tournamentLeaderboardType: 'Fifa' }
+    ] });
+    tick();
+    expect(view.items()).toMatchObject([
+      { optional: false, stageStatus: 'F', stageStatusReason: 'finalized' },
+      { optional: false, name: 'Sub Event 2', stageStatus: 'RS', stageStatusReason: 'awaiting-tournament-start',
+        tournamentLeaderboardType: 'Fifa' }
+    ]);
+    store.emitEventSubeventsDefinitionDraftPreview(draft);
+    tick();
+    expect(view.items()[0]).toMatchObject({ optional: true, stageStatus: undefined, stageStatusReason: undefined });
+  });
+
+  it('ignores a foreign draft or generated slots and clears the section if all definitions are removed', async () => {
+    const { store, view, tick, sections, parent, load } = await slots();
+    for (const change of [{ eventId: 'other' }, { slotsEnabled: true }]) {
+      store.emitEventSubeventsDefinitionDraftPreview({ ...draft, ...change });
+      tick();
+      expect(view.slotSections()).toBe(sections);
+    }
+    store.emitEventSubeventsDefinitionDraftPreview({ ...draft, definitions: [] });
+    tick();
+    expect(view.items()).toEqual([]);
+    expect(view.slotSections()).toEqual([]);
+    expect(await load()).toEqual(empty);
+    expect(parent.syncVisibleItems).toHaveBeenCalledExactlyOnceWith([], expect.objectContaining({ total: 0, nextCursor: null }));
+  });
+
+  it('reapplies the preview to a late server response and recovers the saved list after discard', async () => {
+    const { store, view, api, open, load, tick } = popup();
+    const response = deferred();
+    api.loadSubEventsById.mockReturnValueOnce(response.promise);
+    open();
+    const page = load();
+    store.emitEventSubeventsDefinitionDraftPreview(draft);
+    tick();
+    expect(view.items()[0].name).toBe('Walk together');
+    response.finish(result('original'));
+    expect((await page).items[0].items[0].name).toBe('Walk together');
+    expect(view.items()[0].name).toBe('Walk together');
+    const before = view.query;
+    store.discardEventSubeventsDefinitionDraft('trip');
+    tick();
+    expect(view.query).not.toBe(before);
+    expect((await load()).items[0].items).toEqual([hike]);
+    expect(api.loadSubEventsById).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the previous flat section identity and existing dates when a draft has no usable anchor', async () => {
+    const { open, load, api, store, view, tick } = popup();
+    open({ startAtIso: null });
+    api.loadSubEventsById.mockResolvedValue({
+      slots: [{ id: 'original', parentEventId: 'trip', subEventItems: [hike] }]
+    });
+    await load();
+    store.emitEventSubeventsDefinitionDraftPreview({
+      ...draft, startAtIso: null, definitions: [definition, { ...definition, id: 'undated' }]
+    });
+    tick();
+    expect(view.slotSections()[0].id).toBe('original');
+    expect(view.items()).toMatchObject([
+      { startAt: at(0), endAt: at(45) }, { startAt: '', endAt: '' }
+    ]);
+  });
+
+  it('reloads only the saved event and clears its active preview even with an attached SmartList', async () => {
+    const { store, view, tick, parent, load } = await slots();
+    store.emitEventSubeventsDefinitionDraftPreview(draft);
+    tick();
+    store.requestEventSubeventsReload('other');
+    tick();
+    expect(parent.reload).not.toHaveBeenCalled();
+    store.requestEventSubeventsReload('trip');
+    tick();
+    expect(parent.reload).toHaveBeenCalledOnce();
+    await load();
+    expect(view.items()[0].name).toBe('Walk');
+    store.clearEventSubeventsDefinitionDraft('trip');
+    tick();
+    expect(parent.reload).toHaveBeenCalledOnce();
+  });
+
+  it('invalidates pending pages on a save without an attached SmartList', async () => {
+    const { store, open, api, tick, load, view } = popup();
+    open();
+    const response = deferred();
+    api.loadSubEventsById.mockReturnValueOnce(response.promise);
+    const page = load();
+    const before = view.query;
+    store.requestEventSubeventsReload('trip');
+    tick();
+    expect(view.query).not.toBe(before);
+    response.finish(result('stale'));
+    expect(await page).toEqual(empty);
+    expect((await load()).items[0].id).toBe('first');
+  });
+});
+
+describe('subevent list transitions', () => {
+  it('keeps the active preview through editor permission updates without syncing the list again', async () => {
+    const { store, tick, parent, view } = await slots();
+    store.emitEventSubeventsDefinitionDraftPreview({ eventId: 'trip', mode: 'Casual', definitions: [] });
+    tick();
+    store.updateEventSubeventsEditorAction('trip', 'manage');
+    tick();
+    expect(view.items()).toEqual([]);
+    expect(parent.syncVisibleItems).toHaveBeenCalledOnce();
+  });
+
+  it('removes tournament actions as soon as the owner profile disappears', async () => {
+    const { open, load, api, view, profile } = popup();
+    const stage = { ...hike, startAt: '2021-01-01', stageStatus: 'RS' };
+    api.loadSubEventsById.mockResolvedValue({
+      mode: 'Tournament', slots: [slot('am', [stage])], canAccessResources: true
+    });
+    open({ resourceOwnerUserId: 'alice' });
+    await load();
+    const row = () => view.subEventRow(stage, null);
+    expect(row().menuIds).toContain('start-tournament');
+    profile.set(null);
+    expect(row().menuIds).not.toContain('start-tournament');
+  });
+
+  it('applies an index-only stage response when it matches the selected stage', async () => {
+    const { confirmation, api, view, activity } = await runtime();
+    api.applyStageAction.mockResolvedValue({
+      stageStatus: 'A', subEventId: null, subEventIndex: 0, stageFinalizedAt: end, stageFinalizedByUserId: 'alice'
+    });
+    await confirmation()();
+    expect(view.items()[0]).toMatchObject({
+      stageStatus: 'A', stageFinalizedAt: end, stageFinalizedByUserId: 'alice', stageResultRevision: 0
+    });
+    expect(activity.emitActivityEventRuntimeSync).toHaveBeenCalledWith(expect.objectContaining({ subEventId: 'walk' }));
+  });
+
+  it('publishes the new stage to the parent and nested SmartList without mutating their previous snapshots', async () => {
+    const { api, view, section, confirmation } = await runtime('Tournament', {
+      optional: false, tournamentLeaderboardType: 'Score'
+    });
+    const parent = TestBed.createComponent(SmartListComponent<typeof section>);
+    const child = TestBed.createComponent(SmartListComponent<typeof hike>);
+    parent.componentRef.setInput('config', view.smartListConfig);
+    child.componentRef.setInput('config', view.sectionView(section).config);
+    parent.detectChanges();
+    child.detectChanges();
+    const outer = parent.componentInstance;
+    const inner = child.componentInstance;
+    outer.replaceVisibleItems([section]);
+    inner.replaceVisibleItems(section.items);
+    view.subeventsSmartList = outer;
+    view.slotSectionSmartLists = { get: () => inner };
+    const previous = inner.itemsSnapshot();
+    const outerChange = vi.fn();
+    const innerChange = vi.fn();
+    outer.stateChange.subscribe(outerChange);
+    inner.stateChange.subscribe(innerChange);
+    api.applyStageAction.mockResolvedValue({ stageStatus: 'A', subEventId: 'walk' });
+    await confirmation()();
+    expect(outerChange).toHaveBeenCalledOnce();
+    expect(innerChange).toHaveBeenCalledOnce();
+    expect(outer.sourceItemSnapshot('morning')).toBe(view.slotSections()[0]);
+    expect(inner.sourceItemSnapshot('morning:walk')).toBe(view.items()[0]);
+    expect(inner.itemsSnapshot()[0]).toMatchObject({ stageStatus: 'A' });
+    expect(previous[0]).toMatchObject({ stageStatus: 'RS' });
+    expect(outer.itemsSnapshot()[0].slot.currentStage.status).toBe('A');
+  });
+
+  it('updates the visible stage after a group update replaces the pending card', async () => {
+    const { store, tick, api, view, confirmation, item } = await runtime();
+    const response = deferred();
+    api.applyStageAction.mockReturnValue(response.promise);
+    const pending = confirmation()();
+    store.emitEventTournamentGroupsUpdate({
+      eventId: 'trip', slotId: 'morning', stageId: 'walk', groupsCount: 6, groupsPending: 2, groupsPendingDelta: 2
+    });
+    tick();
+    expect(view.items()[0]).not.toBe(item);
+    response.finish({ stageStatus: 'A', subEventId: 'walk', stageStatusUpdatedAt: start, stageResultRevision: 3 });
+    await pending;
+    const updated = view.items()[0];
+    expect(updated).toMatchObject({ stageStatus: 'A', stageResultRevision: 3, groupsCount: 6, groupsPending: 2 });
+    expect(view.slotSections()[0].items[0]).toBe(updated);
+    expect(item.stageStatus).toBe('RS');
+  });
+
+  it('does not apply an old stage confirmation to the same stage ID in a different slot', async () => {
+    const { store, api, tick, load, view, confirmation, item, activity } = await runtime();
+    const response = deferred();
+    api.applyStageAction.mockReturnValue(response.promise);
+    const pending = confirmation()();
+    store.requestEventSubeventsReload('trip');
+    tick();
+    api.loadSubEventsById.mockResolvedValue({
+      mode: 'Tournament', slots: [slot('evening', [{ ...item }])], canAccessResources: true
+    });
+    await load();
+    response.finish({ stageStatus: 'A', subEventId: 'walk', autoInviter: true });
+    await pending;
+    expect(view.items()[0].stageStatus).toBe('RS');
+    expect(item.stageStatus).toBe('RS');
+    expect(view.event().autoInviter).not.toBe(true);
+    expect(activity.emitActivityEventRuntimeSync).not.toHaveBeenCalled();
+  });
+
+  it('changes the stage badge and available actions at the start and end times', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const now = new Date(start).getTime();
+      vi.setSystemTime(now - 1);
+      const { view, item, tick } = await runtime('Tournament', { stageStatus: 'A', startAt: start, endAt: end });
+      const row = () => view.subEventRow(item, null);
+      expect(row().card.mediaEnd.tone).toBe('stage-scheduled');
+      vi.setSystemTime(now);
+      tick();
+      expect(row().card.mediaEnd.tone).toBe('stage-active');
+      expect(row().menuIds).not.toContain('close-stage');
+      vi.setSystemTime(new Date(end));
+      tick();
+      expect(row().card.mediaEnd.tone).toBe('stage-blocked');
+      view.ngDoCheck();
+      vi.setSystemTime(Date.parse(end) + 1);
+      tick();
+      expect(row().menuIds).toContain('close-stage');
+      view.ngDoCheck();
+      vi.setSystemTime(Date.parse(end) + 1);
+      tick();
+      expect(row().menuIds).toContain('close-stage');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides both menu labels only on small screens and preserves menu choices on resize', () => {
+    const { view, open, select } = popup();
+    open();
+    select({ menu: 'view', view: 'month' });
+    select({ menu: 'order', order: 'past' });
+    try {
+      for (const width of [393, 393, 1320]) {
+        vi.stubGlobal('innerWidth', width);
+        window.dispatchEvent(new Event('resize'));
+        expect(view.viewTrigger()).toMatchObject({ label: 'month', hideLabel: width === 393 });
+        expect(view.orderTrigger()).toMatchObject({ label: 'past', hideLabel: width === 393 });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not route missing or unrelated menu events, or old actions after access is removed', async () => {
+    const { choose, context, open, navigation, confirm, resources } = await runtime('Casual');
+    const member = context('resource');
+    choose(null);
+    choose({ scope: 'unknown' });
+    open({ eventId: 'other' });
+    choose(member);
+    expect(navigation).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(resources.requestSubEventResourcePopup).not.toHaveBeenCalled();
+  });
+
+  it('rejects incomplete stage actions before making a request', async () => {
+    const { choose, context, api, confirm } = await runtime();
+    const action = context('stage-status', 'start-tournament');
+    for (const overrides of [{ action: null }, { parentEventId: ' ' }]) {
+      choose({ ...action, ...overrides, destructive: true });
+      const dialog = confirm.mock.lastCall![0];
+      expect(dialog.confirmTone).toBe('danger');
+      await expect(dialog.onConfirm()).rejects.toThrow('Missing stage action target.');
+    }
+    expect(api.applyStageAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps event counts and empty list defaults when the request lacks optional metadata', async () => {
+    const { api, load, open, view, activity, navigation, select } = popup();
+    open({ title: null, startAtIso: null, endAtIso: null, pendingMembers: 0, acceptedMembers: 0, capacityTotal: 0 });
+    expect(view.eventPendingMembersCount()).toBe(0);
+    activity.activityMembersSyncByOwnerId.set({ trip: { pendingMembers: NaN } });
+    expect(view.eventPendingMembersCount()).toBe(0);
+    select({ menu: 'context', action: 'members' });
+    expect(navigation).toHaveBeenCalledWith(expect.objectContaining({
+      subtitle: '', acceptedMembers: 0, pendingMembers: 0, capacityTotal: 0
+    }));
+    api.loadSubEventsById.mockResolvedValue(null);
+    expect(await load({ view: undefined, page: undefined, pageSize: undefined })).toEqual(empty);
+    expect(api.loadSubEventsById.mock.lastCall![2].view).toBe('day');
+  });
+
+  it('uses chronological indices for actions but keeps card numbering and keys in display order', async () => {
+    const { api, open, load, view } = popup();
+    const items = [
+      { ...hike, id: 'later', startAt: end }, { ...hike }, { ...hike, id: 'undated', startAt: null, endAt: null }
+    ];
+    api.loadSubEventsById.mockResolvedValue({
+      mode: 'Casual', slots: [{ id: 'single', parentEventId: 'trip', subEventItems: items }], canAccessResources: true
+    });
+    open();
+    await load();
+    expect(items.map(item => view.subEventMenuItems(item).at(-1).context.subEventIndex)).toEqual([1, 0, 2]);
+    expect(items.map(item => view.subEventRow(item, null).card.id)).toEqual(['single:later', 'single:walk', 'single:undated']);
+    expect(view.subEventRow({ ...hike }, null).card.id).toBe('walk');
+  });
 });

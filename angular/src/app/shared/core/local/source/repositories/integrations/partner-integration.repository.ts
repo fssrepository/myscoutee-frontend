@@ -7,8 +7,24 @@ import type { IntegrationSettingsDto } from '../../../../contracts/integrations/
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { type WorkspaceUserRecord } from '../../entity/accounts/workspace-user.entity';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
-import type { PricingCancellationPolicy } from '../../../../contracts/payments/pricing.interface';
-import type { PaymentRefundPreviewDto } from '../../../../contracts/payments/payment-method.interface';
+import { cancellationRefund, type PricingCancellationPolicy } from '../../../../contracts/payments/pricing.interface';
+import { isValidCashReceipt, type CashReceiptRequestDto, type PaymentHistoryItemDto, type PaymentRefundPreviewDto } from '../../../../contracts/payments/payment-method.interface';
+
+interface PaymentEntry {
+  payerId: string;
+  id: string;
+  payment: NonNullable<WorkspaceUserRecord['affiliatePayments']>[string];
+}
+
+export interface LocalPaymentRow {
+  entry: PaymentEntry;
+  id: string;
+  direction: 'expense' | 'income';
+  status: string;
+  amount: number;
+  createdAtIso: string;
+  refundRequestStatus?: 'approved' | 'pending';
+}
 
 @Injectable({ providedIn: 'root' })
 export class PartnerIntegrationRepository extends IntegrationRepository<WorkspaceUserRecord, WorkspaceMemorySchema> {
@@ -65,7 +81,8 @@ export class PartnerIntegrationRepository extends IntegrationRepository<Workspac
     this.memoryDb.write(state => {
       const table = state[USERS_TABLE_NAME];
       const user = table.byId[userId];
-      const owner = table.ids.map(id => table.byId[id]).find(item => item.affiliateCode === code && !item.deletedAtIso);
+      const ownerId = table.ids.find(id => table.byId[id].affiliateCode === code && !table.byId[id].deletedAtIso);
+      const owner = ownerId && table.byId[ownerId];
       if (!user || !owner || owner.id === userId || user.affiliateReferrerUserId) return state;
       const registrations = owner.affiliateRegistrations ?? [];
       return { ...state, [USERS_TABLE_NAME]: { ...table, byId: { ...table.byId,
@@ -133,13 +150,9 @@ export class PartnerIntegrationRepository extends IntegrationRepository<Workspac
     });
   }
 
-  recordCashReceipt(recipientId: string, request: import('../../../../contracts/payments/payment-method.interface').CashReceiptRequestDto): import('../../../../contracts/payments/payment-method.interface').PaymentHistoryItemDto {
-    if (!/^[a-f0-9-]{36}$/i.test(request.requestId) || !Number.isFinite(request.amount) || request.amount <= 0
-      || request.amount > 1_000_000_000 || Math.abs(request.amount * 100 - Math.round(request.amount * 100)) > 0.000001
-      || !/^[A-Z]{3}$/.test(request.currency) || request.note.length > 1000 || request.payerUserId === recipientId) {
-      throw new Error('Invalid cash receipt');
-    }
-    const method=request.method??'cash';if(!['cash','bank-transfer'].includes(method))throw new Error('Invalid receipt method');
+  recordCashReceipt(recipientId: string, request: CashReceiptRequestDto): PaymentHistoryItemDto {
+    if (!isValidCashReceipt(recipientId, request)) throw new Error('Invalid cash receipt');
+    const method = request.method ?? 'cash';
     const users = this.memoryDb.read()[USERS_TABLE_NAME];
     const payer = users.byId[request.payerUserId];
     const recipient = users.byId[recipientId];
@@ -147,7 +160,7 @@ export class PartnerIntegrationRepository extends IntegrationRepository<Workspac
       || (payer.workspaceGroupId ?? null) !== (recipient.workspaceGroupId ?? null)) throw new Error('Member unavailable');
     const id = `cash:${recipientId}:${request.requestId}`;
     const note = request.note.trim();
-    const previousPayer = users.ids.find(userId => users.byId[userId].affiliatePayments?.[id]);
+    const previousPayer = this.ledger(users).byId.get(id)?.payerId;
     if (previousPayer && previousPayer !== payer.id) throw new Error('Receipt request already used');
     const previous = payer.affiliatePayments?.[id];
     if (previous?.manualCashDeleted) throw new Error('Receipt was deleted');
@@ -166,14 +179,18 @@ export class PartnerIntegrationRepository extends IntegrationRepository<Workspac
         } } } };
       });
     }
-    return this.paymentHistory(recipientId).find(item => item.id === id)!;
+    return this.receipt(recipientId, id);
   }
 
-  deleteCashReceipt(recipientId: string, paymentId: string): import('../../../../contracts/payments/payment-method.interface').PaymentHistoryItemDto {
-    const users = this.memoryDb.read()[USERS_TABLE_NAME];
-    const payerId = users.ids.find(id => users.byId[id].affiliatePayments?.[paymentId]);
-    const payment = payerId ? users.byId[payerId].affiliatePayments?.[paymentId] : null;
-    if (!payerId || !payment?.manualCash || payment.recipientUserId !== recipientId) throw new Error('Receipt unavailable');
+  private receipt(recipientId: string, id: string): PaymentHistoryItemDto {
+    const history = this.historyFor(recipientId);
+    return history.project(history.byId.get(id)!);
+  }
+
+  deleteCashReceipt(recipientId: string, paymentId: string): PaymentHistoryItemDto {
+    const entry = this.ledger().byId.get(paymentId);
+    if (!entry?.payment.manualCash || entry.payment.recipientUserId !== recipientId) throw new Error('Receipt unavailable');
+    const { payerId } = entry;
     this.memoryDb.write(state => {
       const table = state[USERS_TABLE_NAME];
       const payer = table.byId[payerId];
@@ -181,47 +198,143 @@ export class PartnerIntegrationRepository extends IntegrationRepository<Workspac
         ...payer, affiliatePayments: { ...payer.affiliatePayments, [paymentId]: { ...payer.affiliatePayments![paymentId], manualCashDeleted: true } }
       } } } };
     });
-    return this.paymentHistory(recipientId).find(item => item.id === paymentId)!;
+    return this.receipt(recipientId, paymentId);
   }
 
-  paymentHistory(userId: string): import('../../../../contracts/payments/payment-method.interface').PaymentHistoryItemDto[] {
-    const users = this.memoryDb.read()[USERS_TABLE_NAME];
-    return users.ids.flatMap(payerId => Object.entries(users.byId[payerId].affiliatePayments ?? {}).flatMap(([id, payment]) => {
-      if (!payment.sourceId || (payerId !== userId && payment.recipientUserId !== userId)) return [];
-      const direction = payerId === userId ? 'expense' as const : 'income' as const;
-      const base = { counterpartyUserId:payerId===userId?payment.recipientUserId:payerId, note: payment.receiptNote, counterpartyName: payerId === userId ? payment.receiptRecipientName : payment.receiptPayerName,
-        serviceContext:payment.manualCash?null:payment.fulfillmentKind==='client'?'asset' as const:'event' as const,contextEventId:payment.manualCash||payment.fulfillmentKind==='client'?null:payment.sourceId,contextAssetId:payment.fulfillmentKind==='client'?payment.sourceId:null,
-        fulfillmentKind: payment.manualCash ? 'cash-receipt' : payment.fulfillmentKind ?? null, sourceId: payment.sourceId, paymentMethodId:payment.paymentMethodId, checkoutSessionId: payment.checkoutSessionId??id, provider: payment.provider ?? 'dummy', currency: payment.currency,
-        recipientUserId: payment.recipientUserId, bookingStatus: payment.refunded >= payment.gross ? 'cancelled' : payment.bookingStatus??'joined',
-        canRequestRefund: false, canApproveRefund: false };
-      const refundPreview = this.refundPreview(payment);
-      return [{ ...base, id, direction, amount: payment.gross, status: payment.manualCashDeleted ? 'deleted' : payment.paymentStatus??'approved', auditKind: 'payment',
-          fulfillmentKind: payment.manualCash ? 'cash-receipt' : payment.fulfillmentKind ?? null,
-          note: payment.receiptNote, counterpartyName: direction === 'income' ? payment.receiptPayerName : payment.receiptRecipientName,
-          refundPreview, canRequestRefund: payerId === userId && !payment.refundRequest
-            && payment.refunded === 0 && (refundPreview?.refundableAmount ?? 0) > 0,
-          createdAtIso: payment.createdAtIso ?? '' },
-        ...(payment.refundOperations ?? []).map(refund => ({ ...base, id: refund.id,
-          direction: direction === 'expense' ? 'income' as const : 'expense' as const,
-          amount: refund.amount, status: 'refunded', auditKind: 'refund', refundRequestStatus: 'approved' as const, createdAtIso: refund.createdAtIso })),
-        ...(payment.refundRequest?.status === 'pending' ? [{ ...base, id: payment.refundRequest.id,
-          direction: direction === 'expense' ? 'income' as const : 'expense' as const,
-          amount: payment.refundRequest.amount, status: 'refund_requested', auditKind: 'refund',
-          refundRequestStatus: 'pending' as const, canApproveRefund: payment.recipientUserId === userId,
-          createdAtIso: payment.refundRequest.requestedAtIso }] : [])];
-    }));
+  // User table snapshots are replaced on writes. Keep one set of payment keys per snapshot.
+  private readonly ledgers = new WeakMap<WorkspaceMemorySchema[typeof USERS_TABLE_NAME], ReturnType<PartnerIntegrationRepository['indexPayments']>>();
+
+  private ledger(users = this.memoryDb.read()[USERS_TABLE_NAME]) {
+    let ledger = this.ledgers.get(users);
+    if (!ledger) {
+      ledger = this.indexPayments(users);
+      this.ledgers.set(users, ledger);
+    }
+    return ledger;
+  }
+
+  private indexPayments(users: WorkspaceMemorySchema[typeof USERS_TABLE_NAME]) {
+    const byId = new Map<string, PaymentEntry>();
+    const byRefund = new Map<string, PaymentEntry>();
+    const bySource = new Map<string, PaymentEntry[]>();
+    const byParticipant = new Map<string, PaymentEntry[]>();
+    const histories = new Map<string, ReturnType<PartnerIntegrationRepository['buildHistory']>>();
+    const append = (index: Map<string, PaymentEntry[]>, key: string, entry: PaymentEntry) => {
+      const bucket = index.get(key);
+      if (bucket) bucket.push(entry);
+      else index.set(key, [entry]);
+    };
+    users.ids.forEach(payerId => {
+      const payments = users.byId[payerId].affiliatePayments;
+      if (!payments) return;
+      Object.entries(payments).forEach(([id, payment]) => {
+        const entry = { payerId, id, payment };
+        if (!byId.has(id)) byId.set(id, entry);
+        const refund = payment.refundRequest;
+        if (refund && !byRefund.has(refund.id)) byRefund.set(refund.id, entry);
+        if (!payment.sourceId) return;
+        append(bySource, payment.sourceId, entry);
+        append(byParticipant, payerId, entry);
+        if (payment.recipientUserId && payment.recipientUserId !== payerId) {
+          append(byParticipant, payment.recipientUserId, entry);
+        }
+      });
+    });
+    return { byId, byRefund, bySource, byParticipant, histories };
+  }
+
+  paymentHistory(userId: string): PaymentHistoryItemDto[] {
+    const history = this.historyFor(userId);
+    return history.items.map(history.project);
+  }
+
+  historyFor(userId: string) {
+    const { histories, byParticipant } = this.ledger();
+    let history = histories.get(userId);
+    if (!history) {
+      history = this.buildHistory(userId, byParticipant.get(userId) ?? []);
+      histories.set(userId, history);
+    }
+    return history;
+  }
+
+  private buildHistory(userId: string, entries: readonly PaymentEntry[]) {
+    const byId = new Map<string, LocalPaymentRow>();
+    const bySession = new Map<string, LocalPaymentRow | LocalPaymentRow[]>();
+    const items: LocalPaymentRow[] = [];
+    const sessionId = ({ entry }: LocalPaymentRow) => entry.payment.checkoutSessionId ?? entry.id;
+    const append = (row: LocalPaymentRow) => {
+      items.push(row);
+      if (!byId.has(row.id)) byId.set(row.id, row);
+      const session = sessionId(row);
+      const bucket = bySession.get(session);
+      if (Array.isArray(bucket)) bucket.push(row);
+      else bySession.set(session, bucket ? [bucket, row] : row);
+    };
+    const sessionRows = (row: LocalPaymentRow) => {
+      const bucket = bySession.get(sessionId(row));
+      return Array.isArray(bucket) ? bucket : [row];
+    };
+    entries.forEach(entry => {
+      const { id, payerId, payment } = entry;
+      const expense = payerId === userId;
+      append({
+        entry, id, direction: expense ? 'expense' : 'income', amount: payment.gross,
+        status: payment.manualCashDeleted ? 'deleted' : payment.paymentStatus ?? 'approved',
+        createdAtIso: payment.createdAtIso ?? ''
+      });
+      const direction = expense ? 'income' : 'expense';
+      payment.refundOperations?.forEach(refund => append({
+        entry, id: refund.id, direction, amount: refund.amount, status: 'refunded',
+        refundRequestStatus: 'approved', createdAtIso: refund.createdAtIso
+      }));
+      const pending = payment.refundRequest;
+      if (pending?.status === 'pending') append({
+        entry, id: pending.id, direction, amount: pending.amount, status: 'refund_requested',
+        refundRequestStatus: 'pending', createdAtIso: pending.requestedAtIso
+      });
+    });
+    // Eligibility depends on the clock, so evaluate it only when a row leaves the repository.
+    const project = (row: LocalPaymentRow): PaymentHistoryItemDto => {
+      const { entry, ...fields } = row;
+      const { payment, payerId } = entry;
+      const expense = payerId === userId;
+      const item: PaymentHistoryItemDto = {
+        ...fields, auditKind: row.refundRequestStatus ? 'refund' : 'payment',
+        counterpartyUserId: expense ? payment.recipientUserId : payerId,
+        note: payment.receiptNote,
+        counterpartyName: expense ? payment.receiptRecipientName : payment.receiptPayerName,
+        serviceContext: payment.manualCash ? null : payment.fulfillmentKind === 'client' ? 'asset' : 'event',
+        contextEventId: payment.manualCash || payment.fulfillmentKind === 'client' ? null : payment.sourceId,
+        contextAssetId: payment.fulfillmentKind === 'client' ? payment.sourceId : null,
+        fulfillmentKind: payment.manualCash ? 'cash-receipt' : payment.fulfillmentKind ?? null,
+        sourceId: payment.sourceId!, paymentMethodId: payment.paymentMethodId,
+        checkoutSessionId: sessionId(row), provider: payment.provider ?? 'dummy', currency: payment.currency,
+        recipientUserId: payment.recipientUserId,
+        bookingStatus: payment.refunded >= payment.gross ? 'cancelled' : payment.bookingStatus ?? 'joined',
+        canRequestRefund: false,
+        canApproveRefund: row.refundRequestStatus === 'pending' && payment.recipientUserId === userId
+      };
+      if (!row.refundRequestStatus) {
+        item.refundPreview = this.refundPreview(payment);
+        item.canRequestRefund = expense && !payment.refundRequest
+          && payment.refunded === 0 && item.refundPreview.refundableAmount > 0;
+      }
+      return item;
+    };
+    return { items, byId, sessionRows, project };
   }
 
   requestPolicyRefund(userId: string, paymentId: string): boolean {
     const payment = this.memoryDb.read()[USERS_TABLE_NAME].byId[userId]?.affiliatePayments?.[paymentId];
     if (!payment) return false;
     if (payment.manualCashDeleted) throw new Error('Receipt was deleted');
-    if(payment.refundRequest)return true;
+    if (payment.refundRequest) return true;
     const preview = this.refundPreview(payment);
-    if (payment.refundRequest || payment.refunded > 0 || preview.refundableAmount <= 0) {
+    if (payment.refunded > 0 || preview.refundableAmount <= 0) {
       throw new Error('This payment can no longer be refunded.');
     }
-    this.requestPaymentRefund(userId, paymentId, preview.refundableAmount);
+    this.requestPaymentRefunds(userId, [{ id: paymentId, target: preview.refundableAmount }]);
     return true;
   }
 
@@ -233,29 +346,10 @@ export class PartnerIntegrationRepository extends IntegrationRepository<Workspac
       return { paidAmount: paid, refundableAmount: remaining, retainedAmount: paid - remaining,
         currency: payment.currency, status: remaining > 0 ? 'full' : 'not_eligible', ruleId: 'cash-receipt', refundKind: 'full', refundValue: 100 };
     }
-    const startText = payment.bookingStartAtIso ?? '';
-    const start = new Date(/(?:Z|[+-]\d{2}:\d{2})$/.test(startText) ? startText : `${startText}Z`);
-    const eligible = (payment.cancellationPolicy?.enabled ? payment.cancellationPolicy.rules : [])
-      .map(rule => {
-        const deadline = new Date(start.getTime());
-        const offset = Math.max(0, Math.trunc(Number(rule.offsetValue) || 0));
-        if (rule.offsetUnit === 'months') {
-          const day = deadline.getUTCDate();
-          deadline.setUTCDate(1);
-          deadline.setUTCMonth(deadline.getUTCMonth() - offset);
-          const lastDay = new Date(Date.UTC(deadline.getUTCFullYear(), deadline.getUTCMonth() + 1, 0)).getUTCDate();
-          deadline.setUTCDate(Math.min(day, lastDay));
-        } else if (rule.offsetUnit === 'hours') deadline.setUTCHours(deadline.getUTCHours() - offset);
-        else deadline.setUTCDate(deadline.getUTCDate() - offset * (rule.offsetUnit === 'weeks' ? 7 : 1));
-        return { rule, deadline: deadline.getTime() };
-      }).filter(item => Number.isFinite(item.deadline) && Date.now() <= item.deadline)
-      .sort((left, right) => left.deadline - right.deadline)[0]?.rule;
-    const value = Math.max(0, Number(eligible?.refundValue) || 0);
-    const amount = !eligible || eligible.refundKind === 'none' ? 0
-      : eligible.refundKind === 'full' ? paid
-      : eligible.refundKind === 'fixed_amount' ? Math.min(paid, value)
-      : paid * Math.min(100, value) / 100;
-    const refundableAmount = Math.round(amount * 100) / 100;
+    const { rule: eligible, amount: refundableAmount } = cancellationRefund(
+      payment.cancellationPolicy?.enabled ? payment.cancellationPolicy.rules : [],
+      payment.bookingStartAtIso ?? '', paid
+    );
     return { paidAmount: paid, refundableAmount, retainedAmount: Math.round((paid - refundableAmount) * 100) / 100,
       currency: payment.currency, status: refundableAmount <= 0 ? 'not_eligible' : refundableAmount >= paid ? 'full' : 'partial',
       ruleId: eligible?.id, ruleOffsetUnit: eligible?.offsetUnit, ruleOffsetValue: eligible?.offsetValue,
@@ -266,86 +360,87 @@ export class PartnerIntegrationRepository extends IntegrationRepository<Workspac
     const affected: string[] = [];
     this.memoryDb.write(state => {
       const table = state[USERS_TABLE_NAME];
+      const entries = this.ledger(table).bySource.get(sourceId);
+      if (!entries) return state;
       const byId = { ...table.byId };
-      for (const id of table.ids) {
-        const user = byId[id];
-        const payments = { ...user.affiliatePayments };
-        let changed = false;
-        for (const [key, payment] of Object.entries(payments)) {
-          if (payment.sourceId !== sourceId || payment.refunded >= payment.gross) continue;
-          payments[key] = { ...payment, eventRefundEligible: true };
-          changed = true;
+      entries.forEach(({ payerId, id, payment }) => {
+        if (payment.refunded >= payment.gross) return;
+        const user = table.byId[payerId];
+        if (byId[payerId] === user) {
+          affected.push(payerId);
+          byId[payerId] = { ...user, affiliatePayments: { ...user.affiliatePayments } };
         }
-        if (changed) { affected.push(id); byId[id] = { ...user, affiliatePayments: payments }; }
-      }
+        byId[payerId].affiliatePayments![id] = { ...payment, eventRefundEligible: true };
+      });
       return { ...state, [USERS_TABLE_NAME]: { ...table, byId } };
     });
     return affected;
   }
 
-  cancelEventPayments(sourceId: string, userId?: string, adminRemoval = false): void {
-    const table = this.memoryDb.read()[USERS_TABLE_NAME];
-    const affected = table.ids.filter(id => !userId || id === userId).flatMap(id =>
-      Object.entries(table.byId[id].affiliatePayments ?? {})
-        .filter(([, payment]) => payment.sourceId === sourceId && (!userId || adminRemoval || payment.eventRefundEligible))
-        .map(([paymentId]) => paymentId));
-    if (userId && !adminRemoval && affected.length === 0) throw new Error('No changed-terms cancellation is available.');
-    for (const paymentId of affected) {
-      if (userId && !adminRemoval) this.requestChangedTermsRefund(userId, paymentId);
-      else this.refundPayment(paymentId);
+  cancelEventPayments(sourceId: string, userId?: string, adminRemoval = false) {
+    const entries = this.ledger().bySource.get(sourceId);
+    if (userId && !adminRemoval) {
+      const requests: { id: string; target: number }[] = [];
+      entries?.forEach(({ id, payerId, payment }) => {
+        if (payerId === userId && payment.eventRefundEligible) requests.push({ id, target: payment.gross });
+      });
+      if (!requests.length) throw new Error('No changed-terms cancellation is available.');
+      return this.requestPaymentRefunds(userId, requests);
     }
+    entries?.forEach(({ id, payerId, payment }) => {
+      if (!userId || userId === payerId) {
+        this.recordPayment(payerId, id, payment.currency, payment.gross, payment.gross, payment.eventBooking);
+      }
+    });
+    return [];
   }
 
-  private requestChangedTermsRefund(userId: string, paymentId: string): void {
-    const payment = this.memoryDb.read()[USERS_TABLE_NAME].byId[userId]?.affiliatePayments?.[paymentId];
-    if (!payment?.eventRefundEligible || payment.refunded >= payment.gross) throw new Error('No changed-terms cancellation is available.');
-    this.requestPaymentRefund(userId, paymentId, payment.gross);
-  }
-
-  private requestPaymentRefund(userId: string, paymentId: string, target: number): void {
+  private requestPaymentRefunds(userId: string, requests: readonly { id: string; target: number }[]) {
+    const created: { id: string; recipientUserId: string; createdAtIso: string }[] = [];
     this.memoryDb.write(state => {
       const table = state[USERS_TABLE_NAME];
       const payer = table.byId[userId];
-      const payment = payer?.affiliatePayments?.[paymentId];
-      if (!payment || payment.refunded >= target) throw new Error('This payment can no longer be refunded.');
-      if (payment.refundRequest?.status === 'pending' && payment.refundRequest.target === target) return state;
-      const recipient = table.byId[payment.recipientUserId ?? ''];
-      if (!recipient || recipient.id === userId) throw new Error('This payment has no separate recipient.');
-      const refundRequest = { id: `refund:${paymentId}:${Math.round(target * 100)}`,
-        amount: Math.round((target - payment.refunded) * 100) / 100, target,
-        status: 'pending' as const, requestedAtIso: new Date().toISOString() };
-      return { ...state, [USERS_TABLE_NAME]: { ...table, byId: { ...table.byId,
-        [userId]: { ...payer, affiliatePayments: { ...payer.affiliatePayments, [paymentId]: { ...payment, refundRequest } } },
-        [recipient.id]: { ...recipient, activities: { ...recipient.activities,
+      const payments = { ...payer.affiliatePayments };
+      const byId = { ...table.byId };
+      requests.forEach(({ id, target }) => {
+        const payment = payments[id];
+        if (payment.refunded >= target) throw new Error('This payment can no longer be refunded.');
+        if (payment.refundRequest?.status === 'pending' && payment.refundRequest.target === target) return;
+        const recipient = byId[payment.recipientUserId ?? ''];
+        if (!recipient || recipient.id === userId) throw new Error('This payment has no separate recipient.');
+        const refundRequest = {
+          id: `refund:${id}:${Math.round(target * 100)}`, amount: Math.round((target - payment.refunded) * 100) / 100,
+          target, status: 'pending' as const, requestedAtIso: new Date().toISOString()
+        };
+        payments[id] = { ...payment, refundRequest };
+        byId[recipient.id] = { ...recipient, activities: { ...recipient.activities,
           paymentRefundsPending: (recipient.activities.paymentRefundsPending ?? 0)
-            + Number(payment.refundRequest?.status !== 'pending') } }
-      } } };
+            + Number(payment.refundRequest?.status !== 'pending') } };
+        created.push({ id: refundRequest.id, recipientUserId: recipient.id, createdAtIso: refundRequest.requestedAtIso });
+      });
+      if (!created.length) return state;
+      byId[userId] = { ...payer, affiliatePayments: payments };
+      return { ...state, [USERS_TABLE_NAME]: { ...table, byId } };
     });
+    return created;
   }
 
   approveChangedTermsRefund(userId: string, refundId: string): string | null {
-    const users = this.memoryDb.read()[USERS_TABLE_NAME];
-    for (const payerId of users.ids) {
-      for (const [paymentId, payment] of Object.entries(users.byId[payerId].affiliatePayments ?? {})) {
-        if (payment.refundRequest?.id !== refundId) continue;
-        if (payment.recipientUserId !== userId) throw new Error('Only the recipient can approve this refund.');
-        if (payment.refundRequest.status === 'pending') {
-          this.recordPayment(payerId, paymentId, payment.currency, payment.gross, payment.refundRequest.target, payment.eventBooking);
-        }
-        return payerId;
-      }
+    const entry = this.ledger().byRefund.get(refundId);
+    if (!entry) return null;
+    const { payerId, id, payment } = entry;
+    if (payment.recipientUserId !== userId) throw new Error('Only the recipient can approve this refund.');
+    if (payment.refundRequest?.status === 'pending') {
+      this.recordPayment(payerId, id, payment.currency, payment.gross, payment.refundRequest.target, payment.eventBooking);
     }
-    return null;
+    return payerId;
   }
 
   refundPayment(paymentId: string): void {
-    const users = this.memoryDb.read()[USERS_TABLE_NAME];
-    for (const id of users.ids) {
-      const payment = users.byId[id].affiliatePayments?.[paymentId];
-      if (payment) {
-        this.recordPayment(id, paymentId, payment.currency, payment.gross, payment.gross, payment.eventBooking);
-        return;
-      }
+    const entry = this.ledger().byId.get(paymentId);
+    if (entry) {
+      const { payerId, payment } = entry;
+      this.recordPayment(payerId, paymentId, payment.currency, payment.gross, payment.gross, payment.eventBooking);
     }
   }
 }

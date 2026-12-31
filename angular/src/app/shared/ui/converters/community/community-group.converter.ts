@@ -42,7 +42,8 @@ export class CommunityGroupConverter {
     const main = baseType ? groupTypeTrigger(baseType) : null;
     const title = main ? translate(main.label) : group.name;
     const membersVisible = canPreviewGroupMembers(group);
-    const menuCounter = appMenuAlertCounter(this.menu(group));
+    const menu = this.menu(group);
+    const menuCounter = appMenuAlertCounter(menu);
     const menuBadgeCount = Number(appMenuResolveLiveValue(
       menuCounter && typeof menuCounter === 'object' ? menuCounter.value : menuCounter
     )) || 0;
@@ -64,7 +65,7 @@ export class CommunityGroupConverter {
         tone: membersVisible ? 'default' : 'inactive',
         leadingAccessory: { icon: membersVisible ? 'groups' : 'visibility_off', tone: membersVisible ? 'positive' : 'negative' },
         pendingCount: membersVisible ? group.membersActivity ?? group.pendingMembers : 0 },
-      hasMenuOptions: this.menu(group).length > 0, menuBadgeCount, clickable: false, state: 'default', eagerDetail: communityGroupSummary(group) };
+      hasMenuOptions: menu.length > 0, menuBadgeCount, clickable: false, state: 'default', eagerDetail: communityGroupSummary(group) };
   }
   private static statusBadge(group: CommunityGroupSummary): InfoCardOverlayAction {
     if (group.lifecycleStatus === 'deleted' || group.membershipStatus === 'deleted')

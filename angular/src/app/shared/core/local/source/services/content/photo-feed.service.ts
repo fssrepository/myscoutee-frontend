@@ -10,45 +10,46 @@ import type { ListQuery } from '@fssrepository/myscoutee-components';
 export class LocalPhotoFeedService extends LocalRouteDelayService implements IPhotoFeedService {
   private readonly repository = inject(LocalPhotoFeedRepository);
   private readonly eventRepository = inject(LocalEventsRepository);
-  private coordinates(userId: string) {
-    const point = this.repository.user(userId)?.locationCoordinates;
+  private feedUser(userId: string) {
+    const user = this.repository.user(userId);
+    const point = user?.locationCoordinates;
     if (!point || !Number.isFinite(point.latitude) || !Number.isFinite(point.longitude)
       || Math.abs(point.latitude) > 90 || Math.abs(point.longitude) > 180) throw new Error('feed.locationRequired');
-    return point;
+    return { user, point };
   }
   async page(userId: string, query: ListQuery<PhotoFeedFilters>, signal?: AbortSignal, seenPostIds?: string[]) {
-    signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay('/activities/feed', signal),
-      (async () => {
-        await this.repository.whenReady();
-        if (seenPostIds?.length) {
-          if (query.filters?.status !== 'public' || seenPostIds.length > 5000
-            || seenPostIds.some(id => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) throw new Error('Invalid seen posts.');
-          await this.repository.markSeen(userId, seenPostIds);
-        }
-        return this.repository.page(userId, this.coordinates(userId), query, new Set(await this.repository.seenIds(userId)));
-      })()
-    ]);
+    const response = await this.withRouteDelay('/activities/feed', async () => {
+      await this.repository.whenReady();
+      signal?.throwIfAborted();
+      const { point } = this.feedUser(userId);
+      const status = query.filters?.status ?? 'public';
+      if (seenPostIds?.length) {
+        if (query.filters?.status !== 'public' || seenPostIds.length > 5000
+          || seenPostIds.some(id => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))) throw new Error('Invalid seen posts.');
+        await this.repository.markSeen(userId, seenPostIds);
+      }
+      const seen = status === 'public' || status === 'seen' ? new Set(await this.repository.seenIds(userId)) : undefined;
+      return this.repository.page(userId, point, query, seen);
+    }, signal);
     signal?.throwIfAborted();
     return response;
   }
   async create(request: CreatePhotoFeedPost) {
     await this.waitForRouteDelay('/activities/feed');
     await this.repository.whenReady();
-    const user = this.repository.user(request.userId);
-    const point = this.coordinates(request.userId);
+    const { user, point } = this.feedUser(request.userId);
     const existing = this.repository.find(request.id);
     if (existing) {
       if (existing.deleted || existing.creatorUserId !== request.userId) throw new Error('Invalid feed owner.');
       return { ...LocalPhotoFeedMapper.toDto(existing, point), feedCounters: this.repository.counters(request.userId) };
     }
-    if (!user || request.imageUrls.length < 1 || request.imageUrls.length > 5 || new Set(request.imageUrls).size !== request.imageUrls.length) throw new Error('Invalid feed images.');
+    if (request.imageUrls.length < 1 || request.imageUrls.length > 5 || new Set(request.imageUrls).size !== request.imageUrls.length) throw new Error('Invalid feed images.');
     const imageDetails = normalizeImageDetails(request.imageDetails, request.imageUrls);
-    const options = new Map(this.eventRepository.queryFeedEventOptions(request.userId).map(option => [option.event.id, option.event]));
+    const options = this.eventRepository.feedEventReferences(request.userId,
+      request.imageUrls.map(url => imageDetails[url]?.event?.id ?? ''));
     for (const url of request.imageUrls) {
       const detail = imageDetails[url];
-      const event = options.get(detail?.event?.id ?? '');
+      const event = detail?.event && options.get(detail.event.id);
       if (!event) throw new Error('feed.eventRequired');
       imageDetails[url] = { location: event.location, caption: detail.caption, event };
     }
@@ -69,20 +70,9 @@ export class LocalPhotoFeedService extends LocalRouteDelayService implements IPh
     return this.repository.markSeen(userId, postIds);
   }
   async events(userId: string, query: ListQuery) {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay('/activities/feed'),
-      (async () => {
-        await this.repository.whenReady();
-        const options = this.eventRepository.queryFeedEventOptions(userId);
-        const index = query.cursor ? options.findIndex(option => option.event.id === query.cursor) : -1;
-        if (query.cursor && index < 0) throw new Error('Invalid event cursor.');
-        const start = index + 1;
-        const size = Math.max(1, Math.min(50, query.pageSize || 10));
-        const items = options.slice(start, start + size);
-        return { items, total: options.length,
-          nextCursor: start + items.length < options.length ? items.at(-1)!.event.id : null };
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay('/activities/feed', async () => {
+      await this.repository.whenReady();
+      return this.eventRepository.queryFeedEventPage(userId, query);
+    });
   }
 }

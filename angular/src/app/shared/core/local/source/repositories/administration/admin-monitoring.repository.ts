@@ -21,12 +21,4 @@ export class LocalAdminMonitoringRepository {
     const { baseGroups: _baseGroups, ...baseStore } = store;
     return baseStore as T;
   }
-
-  async writeStore<T>(store: T): Promise<void> {
-    await this.memoryDb.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.adminMonitoring, store);
-  }
-
-  async clearStore(): Promise<void> {
-    await this.memoryDb.deleteIndexedDbTableEntry(APP_INDEXED_DB_KEYS.adminMonitoring);
-  }
 }

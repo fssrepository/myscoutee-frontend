@@ -6,7 +6,7 @@ import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app
 import { HttpChatsService, type HttpChatDto, type HttpChatMessageDto, type HttpChatMessageAttachmentDto } from '@fssrepository/myscoutee-base/app/shared/core/http/services/chat/chats.service';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import type * as ContractTypes from '../../../contracts';
-import type { ChatMetricsDTO, ChatServiceEnsureInput } from '../../../contracts/chat/event-chat.interface';
+import { cloneChatMetrics, type ChatMetricsDTO, type ChatServiceEnsureInput } from '../../../contracts/chat/event-chat.interface';
 import type * as ActivityContracts from '../../../contracts/common/activity.interface';
 import { isAssetType, type AssetType } from '../../../common/workspace-constants';
 
@@ -56,26 +56,6 @@ export class EventHttpChatsService extends HttpChatsService implements ActivityC
       { params: this.activeUserParams().set('kind', kind) }
     ).toPromise();
     return (response ?? []).map((message, index) => this.mapChatMessage(message, chat.id, index));
-  }
-
-  async queryChatMembers(chatId: string): Promise<ActivityContracts.ActivityMemberDTO[]> {
-    const normalizedChatId = `${chatId ?? ''}`.trim();
-    if (!normalizedChatId) {
-      return [];
-    }
-    try {
-      const response = await this.http
-        .get<HttpChatMemberDto[] | null>(
-          `${this.apiBaseUrl}/activities/chats/${encodeURIComponent(normalizedChatId)}/members`,
-          { params: this.activeUserParams() }
-        )
-        .toPromise();
-      return Array.isArray(response)
-        ? response.map((member, index) => this.mapChatMember(member, normalizedChatId, index))
-        : [];
-    } catch {
-      return [];
-    }
   }
 
   async queryChatMembersPage(
@@ -186,7 +166,7 @@ export class EventHttpChatsService extends HttpChatsService implements ActivityC
   private eventFields(item: Pick<ChatDTO, 'metrics' | 'navigationContext' | 'canLeave'>) {
     return {
       canLeave: item.canLeave === true,
-      metrics: this.cloneMetrics(item.metrics),
+      metrics: cloneChatMetrics(item.metrics) ?? null,
       navigationContext: this.cloneNavigationContext(item.navigationContext)
     };
   }
@@ -216,19 +196,6 @@ export class EventHttpChatsService extends HttpChatsService implements ActivityC
       subEvent: context.subEvent ? { ...context.subEvent } : context.subEvent,
       group: context.group ? { ...context.group } : context.group
     };
-  }
-
-  private cloneMetrics(metrics: ChatMetricsDTO | null | undefined): ChatMetricsDTO | null {
-    return metrics
-      ? {
-          members: metrics.members ? { ...metrics.members } : null,
-          transport: metrics.transport ? { ...metrics.transport } : null,
-          accommodation: metrics.accommodation ? { ...metrics.accommodation } : null,
-          supplies: metrics.supplies ? { ...metrics.supplies } : null,
-          groupsCount: metrics.groupsCount ?? null,
-          pendingTotal: Math.max(0, Math.trunc(Number(metrics.pendingTotal) || 0))
-        }
-      : null;
   }
 
   private mapChatMember(

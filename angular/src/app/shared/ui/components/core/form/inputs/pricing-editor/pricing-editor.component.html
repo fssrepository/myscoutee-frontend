@@ -127,7 +127,7 @@
             step="0.01"
             [ngModel]="workingPricing.basePrice"
             (ngModelChange)="onBasePriceChange($event)"
-            [disabled]="readOnly"
+            [disabled]="locked"
             />
           <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
         </div>
@@ -139,7 +139,7 @@
           <mat-select [attr.aria-label]="'currency' | i18n"
             [(ngModel)]="workingPricing.currency"
             (ngModelChange)="onStringFieldChange()"
-            [disabled]="readOnly"
+            [disabled]="locked"
             [panelWidth]="null"
             disableOptionCentering
             panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -157,7 +157,7 @@
           <mat-select [attr.aria-label]="'tax' | i18n"
             [(ngModel)]="workingPricing.taxMode"
             (ngModelChange)="onStringFieldChange()"
-            [disabled]="readOnly"
+            [disabled]="locked"
             [panelWidth]="null"
             disableOptionCentering
             panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -175,7 +175,7 @@
           <mat-select [attr.aria-label]="fields.chargeTypeFieldLabel | i18n"
             [(ngModel)]="workingPricing.chargeType"
             (ngModelChange)="onStringFieldChange()"
-            [disabled]="readOnly"
+            [disabled]="locked"
             [panelWidth]="null"
             disableOptionCentering
             panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -198,7 +198,7 @@
             [ngModel]="workingPricing.minPrice ?? ''"
             (ngModelChange)="onNullableMoneyFieldChange('minPrice', $event)"
             (blur)="onPriceBoundsBlur()"
-            [disabled]="readOnly"
+            [disabled]="locked"
             [placeholder]="'pricing.no.minimum' | i18n"
             />
           <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
@@ -218,7 +218,7 @@
             (blur)="onPriceBoundsBlur()"
             #pricingMaximumInput
             [attr.aria-invalid]="priceBoundsInvalid ? true : null"
-            [disabled]="readOnly"
+            [disabled]="locked"
             [placeholder]="'pricing.no.maximum' | i18n"
             />
           <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
@@ -234,7 +234,7 @@
           <mat-select [attr.aria-label]="'pricing.rounding' | i18n"
             [(ngModel)]="workingPricing.rounding"
             (ngModelChange)="onStringFieldChange()"
-            [disabled]="readOnly"
+            [disabled]="locked"
             [panelWidth]="null"
             disableOptionCentering
             panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -257,7 +257,7 @@
           type="button"
           class="pricing-editor__toggle"
           [class.is-on]="workingPricing.quantityRulesEnabled"
-          [disabled]="readOnly"
+          [disabled]="locked"
           (click)="toggleQuantityRulesEnabled()"
           >
           <mat-icon>{{ workingPricing.quantityRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
@@ -285,7 +285,7 @@
                     step="1"
                     [ngModel]="rule.minQuantity"
                     (ngModelChange)="onQuantityRuleMinChange(rule, $event)"
-                    [disabled]="readOnly"
+                    [disabled]="locked"
                     />
                 </label>
                 <ng-container [ngTemplateOutlet]="pricingRuleAction" [ngTemplateOutletContext]="{ rule: rule, timeRule: false }" />
@@ -293,7 +293,7 @@
               <button
                 type="button"
                 class="pricing-editor__rule-remove"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 (click)="removeQuantityRule($index)"
                 [attr.aria-label]="'pricing.quantity.rule.remove.aria' | i18n"
                 >
@@ -302,7 +302,7 @@
             </article>
           }
         </div>
-        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addQuantityRule()">
+        <button type="button" class="pricing-editor__add-btn" [disabled]="locked" (click)="addQuantityRule()">
           <mat-icon>add</mat-icon>
           <span>{{ 'pricing.quantity.rule.add' | i18n }}</span>
         </button>
@@ -321,7 +321,7 @@
           type="button"
           class="pricing-editor__toggle"
           [class.is-on]="workingPricing.demandRulesEnabled"
-          [disabled]="readOnly"
+          [disabled]="locked"
           (click)="toggleDemandRulesEnabled()"
           >
           <mat-icon>{{ workingPricing.demandRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
@@ -343,7 +343,7 @@
                     <mat-select [attr.aria-label]="'if' | i18n"
                       [(ngModel)]="rule.operator"
                       (ngModelChange)="emitPricing()"
-                      [disabled]="readOnly"
+                      [disabled]="locked"
                       [panelWidth]="null"
                       disableOptionCentering
                       panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -364,7 +364,7 @@
                     step="1"
                     [ngModel]="rule.capacityFilledPercent"
                     (ngModelChange)="onDemandRuleThresholdChange(rule, $event)"
-                    [disabled]="readOnly"
+                    [disabled]="locked"
                     />
                 </label>
                 <ng-container [ngTemplateOutlet]="pricingRuleAction" [ngTemplateOutletContext]="{ rule: rule, timeRule: false }" />
@@ -375,7 +375,7 @@
                       [menuId]="demandMenus[$index].id"
                       [title]="demandMenus[$index].title"
                       [trigger]="demandMenus[$index].trigger"
-                      [items]="demandMenus[$index].items"
+                      [context]="demandMenus[$index].context"
                       [closeOnSelect]="false"
                     ></app-menu-trigger>
                   </div>
@@ -384,7 +384,7 @@
               <button
                 type="button"
                 class="pricing-editor__rule-remove"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 (click)="removeDemandRule($index)"
                 [attr.aria-label]="'pricing.demand.rule.remove.aria' | i18n"
                 >
@@ -393,7 +393,7 @@
             </article>
           }
         </div>
-        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addDemandRule()">
+        <button type="button" class="pricing-editor__add-btn" [disabled]="locked" (click)="addDemandRule()">
           <mat-icon>add</mat-icon>
           <span>{{ 'pricing.demand.rule.add' | i18n }}</span>
         </button>
@@ -412,7 +412,7 @@
           type="button"
           class="pricing-editor__toggle"
           [class.is-on]="workingPricing.timeRulesEnabled"
-          [disabled]="readOnly"
+          [disabled]="locked"
           (click)="toggleTimeRulesEnabled()"
           >
           <mat-icon>{{ workingPricing.timeRulesEnabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
@@ -436,7 +436,7 @@
                     <mat-select [attr.aria-label]="'if' | i18n"
                       [(ngModel)]="rule.trigger"
                       (ngModelChange)="emitPricing()"
-                      [disabled]="readOnly"
+                      [disabled]="locked"
                       [panelWidth]="null"
                       disableOptionCentering
                       panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -456,14 +456,14 @@
                           matStartDate
                           [value]="timeRows[$index].start"
                           (dateChange)="onTimeRuleRangeStartChange(rule, $event.value)"
-                          [disabled]="readOnly"
+                          [disabled]="locked"
                           [placeholder]="'start.date' | i18n"
                           />
                         <input
                           matEndDate
                           [value]="timeRows[$index].end"
                           (dateChange)="onTimeRuleRangeEndChange(rule, $event.value)"
-                          [disabled]="readOnly"
+                          [disabled]="locked"
                           [placeholder]="'end.date' | i18n"
                           />
                       </mat-date-range-input>
@@ -481,7 +481,7 @@
                       step="1"
                       [ngModel]="rule.offsetValue ?? ''"
                       (ngModelChange)="onTimeRuleOffsetChange(rule, $event)"
-                      [disabled]="readOnly"
+                      [disabled]="locked"
                       />
                   </label>
                 }
@@ -493,7 +493,7 @@
                       [menuId]="timeRows[$index].menu.id"
                       [title]="timeRows[$index].menu.title"
                       [trigger]="timeRows[$index].menu.trigger"
-                      [items]="timeRows[$index].menu.items"
+                      [context]="timeRows[$index].menu.context"
                       [closeOnSelect]="false"
                     ></app-menu-trigger>
                   </div>
@@ -502,7 +502,7 @@
               <button
                 type="button"
                 class="pricing-editor__rule-remove"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 (click)="removeTimeRule($index)"
                 [attr.aria-label]="'pricing.time.rule.remove.aria' | i18n"
                 >
@@ -511,7 +511,7 @@
             </article>
           }
         </div>
-        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addTimeRule()">
+        <button type="button" class="pricing-editor__add-btn" [disabled]="locked" (click)="addTimeRule()">
           <mat-icon>add</mat-icon>
           <span>{{ 'pricing.time.rule.add' | i18n }}</span>
         </button>
@@ -530,7 +530,7 @@
           type="button"
           class="pricing-editor__toggle"
           [class.is-on]="workingPricing.cancellationPolicy.enabled"
-          [disabled]="readOnly"
+          [disabled]="locked"
           (click)="toggleCancellationPolicyEnabled()"
           >
           <mat-icon>{{ workingPricing.cancellationPolicy.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
@@ -549,7 +549,7 @@
                     <mat-select [attr.aria-label]="'pricing.notice.window' | i18n"
                       [(ngModel)]="rule.offsetUnit"
                       (ngModelChange)="emitPricing()"
-                      [disabled]="readOnly"
+                      [disabled]="locked"
                       [panelWidth]="null"
                       disableOptionCentering
                       panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -569,7 +569,7 @@
                     step="1"
                     [ngModel]="rule.offsetValue ?? ''"
                     (ngModelChange)="onCancellationRuleOffsetChange(rule, $event)"
-                    [disabled]="readOnly"
+                    [disabled]="locked"
                     />
                 </label>
                 <div class="pricing-editor__field">
@@ -578,7 +578,7 @@
                     <mat-select [attr.aria-label]="'refund' | i18n"
                       [ngModel]="rule.refundKind"
                       (ngModelChange)="onCancellationRuleRefundKindChange(rule, $event)"
-                      [disabled]="readOnly"
+                      [disabled]="locked"
                       [panelWidth]="null"
                       disableOptionCentering
                       panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -599,7 +599,7 @@
                       [step]="rule.refundKind === 'percent' ? '1' : '0.01'"
                       [ngModel]="rule.refundValue ?? ''"
                       (ngModelChange)="onCancellationRuleRefundValueChange(rule, $event)"
-                      [disabled]="readOnly"
+                      [disabled]="locked"
                       />
                   } @else {
                     <input
@@ -613,7 +613,7 @@
               <button
                 type="button"
                 class="pricing-editor__rule-remove"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 (click)="removeCancellationRule($index)"
                 [attr.aria-label]="'pricing.cancellation.rule.remove.aria' | i18n"
                 >
@@ -622,7 +622,7 @@
             </article>
           }
         </div>
-        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addCancellationRule()">
+        <button type="button" class="pricing-editor__add-btn" [disabled]="locked" (click)="addCancellationRule()">
           <mat-icon>add</mat-icon>
           <span>{{ 'pricing.cancellation.rule.add' | i18n }}</span>
         </button>
@@ -640,7 +640,7 @@
       (overridesChange)="onSlotOverridesChange($event)"
       [slotCatalog]="resolvedConfig.slotCatalog"
       [currency]="workingPricing.currency"
-      [readOnly]="readOnly"
+      [readOnly]="locked"
     ></app-pricing-slot-panel>
   }
 
@@ -653,7 +653,7 @@
           type="button"
           class="pricing-editor__toggle"
           [class.is-on]="workingPricing.audience.enabled"
-          [disabled]="readOnly"
+          [disabled]="locked"
           (click)="toggleAudienceEnabled()"
           >
           <mat-icon>{{ workingPricing.audience.enabled ? 'toggle_on' : 'toggle_off' }}</mat-icon>
@@ -673,7 +673,7 @@
                 step="0.01"
                 [ngModel]="workingPricing.audience.memberPrice ?? ''"
                 (ngModelChange)="onAudienceMoneyFieldChange('memberPrice', $event)"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 />
               <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
             </div>
@@ -689,7 +689,7 @@
                 step="0.01"
                 [ngModel]="workingPricing.audience.vipPrice ?? ''"
                 (ngModelChange)="onAudienceMoneyFieldChange('vipPrice', $event)"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 />
               <span class="pricing-editor__money-code">{{ workingPricing.currency }}</span>
             </div>
@@ -705,7 +705,7 @@
               step="1"
               [ngModel]="workingPricing.audience.inviteOnlyDiscountPercent ?? ''"
               (ngModelChange)="onAudienceDiscountChange($event)"
-              [disabled]="readOnly"
+              [disabled]="locked"
               />
           </label>
 
@@ -715,7 +715,7 @@
               <mat-select [attr.aria-label]="'pricing.sold.out.label' | i18n"
                 [(ngModel)]="workingPricing.audience.soldOutLabel"
                 (ngModelChange)="onStringFieldChange()"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 [panelWidth]="null"
                 disableOptionCentering
                 panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -737,7 +737,7 @@
                   type="text"
                   [ngModel]="promo.code"
                   (ngModelChange)="onPromoCodeTextChange(promo, $event)"
-                  [disabled]="readOnly"
+                  [disabled]="locked"
                   [attr.placeholder]="'pricing.discount.code.placeholder' | i18n"
                   />
               </label>
@@ -747,7 +747,7 @@
                   <mat-select [attr.aria-label]="'pricing.effect' | i18n"
                     [(ngModel)]="promo.action.kind"
                     (ngModelChange)="emitPricing()"
-                    [disabled]="readOnly"
+                    [disabled]="locked"
                     [panelWidth]="null"
                     disableOptionCentering
                     panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -767,13 +767,13 @@
                   step="0.01"
                   [ngModel]="promo.action.value"
                   (ngModelChange)="onPromoCodeActionValueChange(promo, $event)"
-                  [disabled]="readOnly"
+                  [disabled]="locked"
                   />
               </label>
               <button
                 type="button"
                 class="pricing-editor__rule-remove"
-                [disabled]="readOnly"
+                [disabled]="locked"
                 (click)="removePromoCode($index)"
                 [attr.aria-label]="'pricing.promo.remove.aria' | i18n"
                 >
@@ -782,7 +782,7 @@
             </article>
           }
         </div>
-        <button type="button" class="pricing-editor__add-btn" [disabled]="readOnly" (click)="addPromoCode()">
+        <button type="button" class="pricing-editor__add-btn" [disabled]="locked" (click)="addPromoCode()">
           <mat-icon>add</mat-icon>
           <span>{{ 'pricing.promo.add' | i18n }}</span>
         </button>
@@ -902,7 +902,7 @@
                     <mat-select [attr.aria-label]="'then' | i18n"
                       [(ngModel)]="rule.action.kind"
                       (ngModelChange)="emitPricing()"
-                      [disabled]="readOnly"
+                      [disabled]="locked"
                       [panelWidth]="null"
                       disableOptionCentering
                       panelClass="selector-options-panel profile-bottom-sheet-panel"
@@ -922,7 +922,7 @@
                     step="0.01"
                     [ngModel]="rule.action.value"
                     (ngModelChange)="onRuleActionValueChange(rule, $event)"
-                    [disabled]="readOnly"
+                    [disabled]="locked"
                     />
                 </label>
 </ng-template>

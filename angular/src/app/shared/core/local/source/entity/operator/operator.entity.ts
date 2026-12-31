@@ -73,7 +73,6 @@ export interface OperatorRegistryAuditEventRecord {
 export interface OperatorRegistryStateRecord extends OperatorDeploymentStateRecord {
   seedVersion: string;
   status: OperatorRegistryStatusDto;
-  inspectionToken: string | null;
   ledger: OperatorLedgerNodeRecord[];
   groupLinks: OperatorNodeGroupLinkRecord[];
   claimIdentity: OperatorClaimIdentityRecord;

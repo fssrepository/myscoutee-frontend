@@ -1,7 +1,7 @@
 import { LocalFeedbackService } from '../feedback/feedback.service';
 import { LocalServiceOfferingsRepository } from '../../repositories/community/service-offerings.repository';
 import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chats.repository';
-import { caseChatParticipantIds, activeCaseParticipantIds, notifiedCaseParticipantIds, caseMembershipStatus, canTakeOverCase } from '../../entity/community/community-case.entity';
+import { indexCaseMembers, activeCaseParticipantIds, notifiedCaseParticipantIds, caseMembershipStatus, canTakeOverCase } from '../../entity/community/community-case.entity';
 import { Injectable, inject } from '@angular/core';
 import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/platform/route-delay.service';
 import { LocalCommunityCasesRepository } from '../../repositories/community/community-cases.repository';
@@ -18,9 +18,12 @@ import type { ListQuery, PageResult } from '@fssrepository/myscoutee-components'
 @Injectable({ providedIn: 'root' })
 export class LocalCommunityCasesService extends LocalRouteDelayService implements ICommunityCasesService {
   private requestFeedback(c:CommunityCaseRecord):void {
-    const active=activeCaseParticipantIds(c);
-    c.feedbackWork={reviewers:active.filter(id=>!c.support.some(s=>s.accountId===id)||c.audienceAccountIds.includes(id)||id===c.ownerAccountId),
-      providers:c.support.filter(s=>s.status==='accepted'&&active.includes(s.accountId)),createdAtIso:c.updatedAtIso,caseTitle:c.title};
+    const { active, reviewer } = indexCaseMembers(c);
+    c.feedbackWork = {
+      reviewers: c.participantAccountIds.filter(reviewer),
+      providers: c.support.filter(item => item.status === 'accepted' && active(item.accountId)),
+      createdAtIso: c.updatedAtIso, caseTitle: c.title
+    };
   }
   private readonly feedback=inject(LocalFeedbackService);
   private readonly offerings = inject(LocalServiceOfferingsRepository);
@@ -107,16 +110,17 @@ export class LocalCommunityCasesService extends LocalRouteDelayService implement
             if (!manager && (r.audienceAll || r.audienceAccountIds.some(id => id !== actor))) throw new Error('Forbidden');
             const audience = communityId ? this.access.audience(communityId, r.audienceAll, r.audienceAccountIds) : [actor];
             const admins = (communityId ? this.access.roster(communityId) : []).filter(m => m.role === 'Admin').map(m => m.userId);
+            const previousMembers = new Set(old?.participantAccountIds);
             const participants = [...new Set([...audience, ...admins, old?.ownerAccountId ?? actor,
               ...(old?.participantAccountIds ?? [])])].filter(id => old?.memberStates?.[id] !== 'removed');
             const now = new Date().toISOString();
             const c: CommunityCaseRecord = { id: old?.id ?? crypto.randomUUID(), baseGroupId: COMMUNITY_BASE_GROUP_ID, communityId,
               ownerAccountId: old?.ownerAccountId ?? actor, title: r.title.trim(), description: r.description.trim(), caseType: r.caseType,
               status: old?.status ?? 'open', audienceAll: r.audienceAll, audienceAccountIds: audience, participantAccountIds: participants,
-              memberStates: { ...(old?.memberStates ?? {}), ...Object.fromEntries(participants.filter(id => !old?.participantAccountIds.includes(id)).map(id => [id, id === actor ? 'accepted' as const : 'invited' as const])) },
+              memberStates: { ...(old?.memberStates ?? {}), ...Object.fromEntries(participants.filter(id => !previousMembers.has(id)).map(id => [id, id === actor ? 'accepted' as const : 'invited' as const])) },
               feedbackWork:structuredClone(old?.feedbackWork??null),
               boardTasks: structuredClone(old?.boardTasks ?? []), chatAccountIds: [...(old?.chatAccountIds ?? [])],
-              attentionAccountIds: participants.filter(id => id !== actor), support: structuredClone(old?.support ?? []),
+              attentionAccountIds: [], support: structuredClone(old?.support ?? []),
               recommendations: structuredClone(old?.recommendations ?? []), offers: structuredClone(old?.offers ?? []),
               scheduledTaskId: old?.scheduledTaskId ?? null, dueAtIso: old?.dueAtIso ?? null,
               createdAtIso: old?.createdAtIso ?? now, updatedAtIso: now, version: (old?.version ?? -1) + 1 };
@@ -155,20 +159,27 @@ export class LocalCommunityCasesService extends LocalRouteDelayService implement
               }
               case 'invite-members': case 'remove-member': {
                 if (!manager || c.status === 'trash' || !r.memberAccountIds?.length || r.memberAccountIds.length > 100) throw new Error('Forbidden');
-                for (const member of new Set(r.memberAccountIds)) {
+                const { statuses } = indexCaseMembers(c);
+                const selected = new Set(r.memberAccountIds);
+                for (const member of selected) {
                   if (r.action === 'invite-members') {
                     this.access.requireBaseMember(member);
-                    if (caseMembershipStatus(c, member) !== 'accepted') c.memberStates[member] = 'invited';
-                    if (!c.participantAccountIds.includes(member)) c.participantAccountIds.push(member);
+                    if (statuses.get(member) !== 'accepted') c.memberStates[member] = 'invited';
+                    if (!statuses.has(member)) c.participantAccountIds.push(member);
                   } else {
-                    if (!c.participantAccountIds.includes(member) || member === actor) throw new Error('Invalid member');
-                    c.memberStates[member] = 'removed'; c.participantAccountIds = c.participantAccountIds.filter(id => id !== member);
+                    if (!statuses.has(member) || member === actor) throw new Error('Invalid member');
+                    c.memberStates[member] = 'removed';
                   }
-                } break;
+                }
+                if (r.action === 'remove-member') {
+                  c.participantAccountIds = c.participantAccountIds.filter(id => !selected.has(id));
+                }
+                break;
               }
               case 'invite-chat': {
+                const participants = new Set(c.participantAccountIds);
                 if (!manager || c.status === 'trash' || !r.memberAccountIds?.length || r.memberAccountIds.length > 100
-                  || r.memberAccountIds.some(id => !c.participantAccountIds.includes(id))) throw new Error('Forbidden');
+                  || r.memberAccountIds.some(id => !participants.has(id))) throw new Error('Forbidden');
                 c.chatAccountIds = [...new Set([...(c.chatAccountIds ?? []), ...r.memberAccountIds])];
                 break;
               }
@@ -182,20 +193,27 @@ export class LocalCommunityCasesService extends LocalRouteDelayService implement
                   const task = r.task;
                   if (!task || !task.id?.trim() || task.id.length > 100 || !task.title?.trim() || task.title.length > 120 || task.description == null || task.description.length > 4000
                     || !['todo','in-progress','done','deleted'].includes(task.status) || !Array.isArray(task.assigneeAccountIds) || !Array.isArray(task.dependsOnIds) || task.assigneeAccountIds.length > 100 || task.dependsOnIds.length > 200) throw new Error('Invalid task');
-                  if ((task.offerIds?.length ?? 0) > 100 || task.offerIds?.some(id => !c.offers.some(o => o.id === id && o.status === 'accepted')) || new Set(task.offerIds ?? []).size !== (task.offerIds?.length ?? 0)) throw new Error('Invalid task quotation');
-                  const previous = c.boardTasks.find(t => t.id === task.id);
-                  if (task.assigneeAccountIds.some(id => !activeCaseParticipantIds(c).includes(id) && !previous?.assigneeAccountIds.includes(id))) throw new Error('Invalid assignee');
+                  const acceptedOffers = new Set(c.offers.filter(offer => offer.status === 'accepted').map(offer => offer.id));
+                  if ((task.offerIds?.length ?? 0) > 100 || task.offerIds?.some(id => !acceptedOffers.has(id)) || new Set(task.offerIds ?? []).size !== (task.offerIds?.length ?? 0)) throw new Error('Invalid task quotation');
+                  const byId = new Map(c.boardTasks.map(item => [item.id, item]));
+                  const previous = byId.get(task.id);
+                  const assignees = new Set([...activeCaseParticipantIds(c), ...(previous?.assigneeAccountIds ?? [])]);
+                  if (task.assigneeAccountIds.some(id => !assignees.has(id))) throw new Error('Invalid assignee');
                   const start = task.startAtIso == null ? null : Date.parse(task.startAtIso), end = task.endAtIso == null ? null : Date.parse(task.endAtIso);
                   if (start !== null && !Number.isFinite(start) || end !== null && (!Number.isFinite(end) || start === null || end <= start)) throw new Error('Invalid time');
-                  c.boardTasks = [...c.boardTasks.filter(t => t.id !== task.id), structuredClone(task)];
-                  if (c.boardTasks.length > 200) throw new Error('Too many tasks');
-                  const byId = new Map(c.boardTasks.map(t => [t.id,t])), done = new Set<string>();
+                  // An edited task stays last, as in the original board order.
+                  byId.delete(task.id);
+                  byId.set(task.id, structuredClone(task));
+                  if (byId.size > 200) throw new Error('Too many tasks');
+                  const done = new Set<string>();
                   const visit = (id: string, path = new Set<string>()) => {
                     if (done.has(id)) return;
-                    if (!byId.has(id) || path.has(id)) throw new Error('case.task.dependencies.cycle');
-                    path.add(id); byId.get(id)!.dependsOnIds.forEach(id => visit(id,path)); path.delete(id); done.add(id);
+                    const current = byId.get(id);
+                    if (!current || path.has(id)) throw new Error('case.task.dependencies.cycle');
+                    path.add(id); current.dependsOnIds.forEach(id => visit(id,path)); path.delete(id); done.add(id);
                   };
-                  c.boardTasks.forEach(t => visit(t.id));
+                  byId.forEach(t => visit(t.id));
+                  c.boardTasks = Array.from(byId.values());
                 } break;
               }
 

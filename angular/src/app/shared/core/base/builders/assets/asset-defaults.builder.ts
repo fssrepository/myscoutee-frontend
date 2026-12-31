@@ -2,10 +2,6 @@ import { ASSET_TYPE_LABELS, ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE } from '../..
 
 import * as AppConstants from '../../../common/workspace-constants';
 export class AssetDefaultsBuilder {
-  private static readonly transportCategories: readonly string[] = AppConstants.TRANSPORT_ASSET_CATEGORIES;
-  private static readonly accommodationCategories: readonly string[] = AppConstants.ACCOMMODATION_ASSET_CATEGORIES;
-  private static readonly suppliesCategories: readonly string[] = AppConstants.SUPPLIES_ASSET_CATEGORIES;
-
   static assetTypeLabel(type: AppConstants.AssetFilterType): string {
     return ASSET_TYPE_LABELS[type];
   }
@@ -39,28 +35,6 @@ export class AssetDefaultsBuilder {
     return 'asset-filter-transport';
   }
 
-  static eventVisibilityClass(option: AppConstants.EventVisibility): string {
-    switch (option) {
-      case 'Public':
-        return 'event-visibility-public';
-      case 'Friends only':
-        return 'event-visibility-friends';
-      default:
-        return 'event-visibility-invitation';
-    }
-  }
-
-  static visibilityIcon(option: AppConstants.EventVisibility): string {
-    switch (option) {
-      case 'Friends only':
-        return 'groups';
-      case 'Invitation only':
-        return 'mail_lock';
-      default:
-        return 'public';
-    }
-  }
-
   static assetCategoryOptions(type: AppConstants.AssetType): AppConstants.AssetCategory[] {
     return [...(ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE[type] ?? [])];
   }
@@ -69,99 +43,64 @@ export class AssetDefaultsBuilder {
     return `${category ?? ''}`.trim();
   }
 
+  private static readonly categories = new Map(
+    AppConstants.ASSET_TYPES.flatMap(type =>
+      ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE[type].map(name => [name.toLowerCase(), { type, name }] as const)
+    )
+  );
+
+  private static readonly icons: Readonly<Record<string, string>> = {
+    Sedan: 'directions_car',
+    SUV: 'directions_car',
+    Van: 'airport_shuttle',
+    Shuttle: 'airport_shuttle',
+    Bus: 'directions_bus',
+    Truck: 'local_shipping',
+    Motorcycle: 'two_wheeler',
+    Bicycle: 'pedal_bike',
+    Boat: 'directions_boat',
+    Flight: 'flight',
+    Hotel: 'hotel',
+    Apartment: 'apartment',
+    House: 'home',
+    Room: 'meeting_room',
+    Venue: 'stadium',
+    Campsite: 'cabin',
+    Storage: 'warehouse',
+    Workspace: 'business_center',
+    Camping: 'forest',
+    Cooking: 'restaurant',
+    Games: 'sports_esports',
+    Audio: 'speaker',
+    Sports: 'sports_basketball',
+    Safety: 'health_and_safety',
+    Decor: 'celebration',
+    Tech: 'memory'
+  };
+
   static assetCategoryIcon(
     category: AppConstants.AssetCategory | null | undefined,
-    fallbackType: AppConstants.AssetType = this.assetCategoryType(category)
+    fallbackType: AppConstants.AssetType = AppConstants.ASSET_TYPE_SUPPLIES
   ): string {
-    const labels: Record<string, string> = {
-      sedan: 'directions_car',
-      suv: 'directions_car',
-      van: 'airport_shuttle',
-      shuttle: 'airport_shuttle',
-      bus: 'directions_bus',
-      truck: 'local_shipping',
-      motorcycle: 'two_wheeler',
-      bicycle: 'pedal_bike',
-      boat: 'directions_boat',
-      flight: 'flight',
-      hotel: 'hotel',
-      apartment: 'apartment',
-      house: 'home',
-      room: 'meeting_room',
-      venue: 'stadium',
-      campsite: 'cabin',
-      storage: 'warehouse',
-      workspace: 'business_center',
-      camping: 'forest',
-      cooking: 'restaurant',
-      games: 'sports_esports',
-      audio: 'speaker',
-      sports: 'sports_basketball',
-      safety: 'health_and_safety',
-      decor: 'celebration',
-      tech: 'memory'
-    };
-    return labels[`${category ?? ''}`.trim().toLowerCase()] ?? this.assetTypeIcon(fallbackType);
+    const entry = this.categories.get(this.assetCategoryLabel(category).toLowerCase());
+    return entry ? this.icons[entry.name] : this.assetTypeIcon(fallbackType);
   }
 
-  static assetCategoryClass(
-    category: AppConstants.AssetCategory | null | undefined,
-    fallbackType: AppConstants.AssetType = this.assetCategoryType(category)
-  ): string {
-    switch (`${category ?? ''}`.trim().toLowerCase()) {
-      case 'camping':
-        return 'asset-category-camping';
-      case 'cooking':
-        return 'asset-category-cooking';
-      case 'games':
-        return 'asset-category-games';
-      case 'audio':
-        return 'asset-category-audio';
-      case 'sports':
-        return 'asset-category-sports';
-      case 'safety':
-        return 'asset-category-safety';
-      case 'decor':
-        return 'asset-category-decor';
-      case 'tech':
-        return 'asset-category-tech';
-      default:
-        return this.assetTypeClass(fallbackType);
-    }
-  }
-
-  static assetCategoryType(category: AppConstants.AssetCategory | null | undefined): AppConstants.AssetType {
-    const normalized = this.normalizedCategory(category);
-    if (this.includesCategory(this.transportCategories, normalized)) {
-      return AppConstants.ASSET_TYPE_TRANSPORT;
-    }
-    if (this.includesCategory(this.accommodationCategories, normalized)) {
-      return AppConstants.ASSET_TYPE_ACCOMMODATION;
-    }
-    if (this.includesCategory(this.suppliesCategories, normalized)) {
-      return AppConstants.ASSET_TYPE_SUPPLIES;
-    }
-    return AppConstants.ASSET_TYPE_SUPPLIES;
+  static assetCategoryClass(category: AppConstants.AssetCategory | null | undefined): string {
+    const key = this.assetCategoryLabel(category).toLowerCase();
+    const entry = this.categories.get(key);
+    return entry?.type === AppConstants.ASSET_TYPE_SUPPLIES
+      ? `asset-category-${key}`
+      : this.assetTypeClass(entry?.type ?? AppConstants.ASSET_TYPE_SUPPLIES);
   }
 
   static defaultCategory(type: AppConstants.AssetType): AppConstants.AssetCategory {
-    return this.assetCategoryOptions(type)[0] ?? '';
+    return ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE[type]?.[0] ?? '';
   }
 
   static normalizeCategory(type: AppConstants.AssetType, value: unknown): AppConstants.AssetCategory {
-    const normalized = `${value ?? ''}`.trim();
-    const options = this.assetCategoryOptions(type);
-    if (options.some(option => option === normalized)) {
-      return normalized;
-    }
-    return this.defaultCategory(type);
-  }
-
-  private static normalizedCategory(category: AppConstants.AssetCategory | null | undefined): string {
-    return `${category ?? ''}`.trim().toLowerCase();
-  }
-
-  private static includesCategory(options: readonly string[], normalizedCategory: string): boolean {
-    return options.some(option => option.toLowerCase() === normalizedCategory);
+    const name = `${value ?? ''}`.trim();
+    const entry = this.categories.get(name.toLowerCase());
+    return entry && entry.type === type && entry.name === name ? name : this.defaultCategory(type);
   }
 }

@@ -191,102 +191,6 @@
   color: #236d51;
 }
 
-.activities-rate-social-badge-toggle,
-:host ::ng-deep .activities-rate-social-badge-toggle {
-  appearance: none;
-  -webkit-appearance: none;
-  border: 1px solid rgba(82, 106, 143, 0.28);
-  border-radius: 999px;
-  background: linear-gradient(180deg, #f8fbff 0%, #eef3fb 100%);
-  color: #355178;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.12rem;
-  min-height: 24px;
-  padding: 0.16rem 0.44rem;
-  font: inherit;
-  font-size: 0.64rem;
-  font-weight: 800;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.7),
-    0 1px 2px rgba(24, 42, 68, 0.08);
-  transition:
-    background 0.18s ease,
-    border-color 0.18s ease,
-    color 0.18s ease,
-    box-shadow 0.18s ease,
-    transform 0.14s ease;
-  text-transform: none;
-  letter-spacing: 0;
-}
-
-.activities-rate-social-badge-toggle .mat-icon,
-:host ::ng-deep .activities-rate-social-badge-toggle .mat-icon {
-  width: 13px;
-  height: 13px;
-  font-size: 13px;
-  line-height: 13px;
-  flex: 0 0 13px;
-  margin-right: 0px;
-}
-
-.activities-rate-social-badge-toggle > span,
-:host ::ng-deep .activities-rate-social-badge-toggle > span {
-  display: inline-flex;
-  align-items: center;
-  font-size: inherit;
-  font-weight: inherit;
-  line-height: 1;
-  letter-spacing: 0;
-  text-transform: none;
-  white-space: nowrap;
-}
-
-.activities-rate-social-badge-toggle-inline,
-:host ::ng-deep .activities-rate-social-badge-toggle-inline {
-  min-height: 22px;
-  padding: 0.1rem 0.38rem;
-  font-size: 0.6rem;
-  margin-left: auto;
-  flex: 0 0 auto;
-}
-
-.activities-rate-social-badge-toggle-mobile {
-  flex: 0 0 auto;
-  margin-top: 0.28rem;
-}
-
-.activities-rate-social-badge-toggle.is-active,
-:host ::ng-deep .activities-rate-social-badge-toggle.is-active {
-  border-color: rgba(42, 101, 177, 0.52);
-  background: linear-gradient(180deg, #dfedff 0%, #d1e4ff 100%);
-  color: #174b84;
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.78),
-    0 0 0 1px rgba(52, 108, 180, 0.16),
-    0 5px 12px rgba(45, 92, 154, 0.16);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .activities-rate-social-badge-toggle:hover,
-  :host ::ng-deep .activities-rate-social-badge-toggle:hover {
-    border-color: rgba(63, 94, 138, 0.4);
-    transform: translateY(-1px);
-  }
-  .activities-rate-social-badge-toggle.is-active:hover,
-  :host ::ng-deep .activities-rate-social-badge-toggle.is-active:hover {
-    border-color: rgba(38, 94, 165, 0.6);
-  }
-}
-
-.activities-rate-social-badge-toggle:active,
-:host ::ng-deep .activities-rate-social-badge-toggle:active {
-  transform: translateY(0);
-}
 // ─── Popup Surface ───────────────────────────────────────────────────────
 .activities-popup {
   --smart-list-retained-fullscreen-background: linear-gradient(180deg, #f9fbff 0%, #eef4ff 58%, #eaf1ff 100%);
@@ -1057,9 +961,6 @@
 :host ::ng-deep .mat-mdc-option.status-option.rate-filter-group-option .mdc-list-item__primary-text {
   width: 100%;
   opacity: 1;
-}
-:host ::ng-deep .mat-mdc-option.status-option.rate-filter-group-option .activities-rate-social-badge-toggle {
-  pointer-events: auto;
 }
 :host ::ng-deep .mat-mdc-option.status-option.rate-filter-item-individual-given {
   background: linear-gradient(0deg, #ffffff, #fff1f3);

@@ -39,8 +39,7 @@ export function tournamentGroupCountForIncoming(input: TournamentGroupCountInput
     return 0;
   }
 
-  const divisor = Math.max(1, groupCapacityMax > 0 ? groupCapacityMax : groupCapacityMin);
-  const groupsNeededForMaximum = Math.ceil(effectiveCapacityMax / divisor);
+  const groupsNeededForMaximum = Math.ceil(effectiveCapacityMax / groupCapacityMax);
   const groupsAllowedByMinimum = groupCapacityMin > 0
     ? Math.max(1, Math.floor(effectiveCapacityMax / groupCapacityMin))
     : groupsNeededForMaximum;

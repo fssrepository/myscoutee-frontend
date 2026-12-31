@@ -17,26 +17,16 @@ export class LocalAssetTicketsService extends LocalRouteDelayService {
   }
 
   async queryTicketPage(query: AssetContracts.AssetTicketPageQueryDTO): Promise<AssetContracts.AssetTicketPageResultDTO> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalAssetTicketsService.ASSET_TICKETS_ROUTE),
-      (async (): Promise<AssetContracts.AssetTicketPageResultDTO> => {
-        return this.assetTicketsRepository.queryTicketPage(query);
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay(LocalAssetTicketsService.ASSET_TICKETS_ROUTE, () =>
+      this.assetTicketsRepository.queryTicketPage(query));
   }
 
   async syncTickets(
     request: AssetContracts.AssetTicketSyncRequestDTO,
     signal?: AbortSignal
   ): Promise<AssetContracts.AssetTicketSyncResultDTO> {
-    signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalAssetTicketsService.ASSET_TICKETS_ROUTE, signal),
-      (async (): Promise<AssetContracts.AssetTicketSyncResultDTO> => {
-        return this.assetTicketsRepository.syncTickets(request);
-      })()
-    ]);
+    const response = await this.withRouteDelay(LocalAssetTicketsService.ASSET_TICKETS_ROUTE, async () =>
+      this.assetTicketsRepository.syncTickets(request), signal);
     signal?.throwIfAborted();
     return response;
   }

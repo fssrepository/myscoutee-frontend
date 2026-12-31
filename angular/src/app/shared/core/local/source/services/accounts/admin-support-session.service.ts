@@ -1,11 +1,10 @@
-import type { ChatRecord, ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
+import type { ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import { Injectable, inject } from '@angular/core';
 
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
-import type { ChatMessageMutation, ChatMessageDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
+import type { ChatMessageDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 
 import { WorkspaceChatsRepository } from '../../repositories/chat/workspace-chats.repository';
-import { LocalShareTokensRepository } from '../../repositories/content/share-tokens.repository';
 import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
 import { WorkspaceUsersMapper } from '../../mappers';
 
@@ -15,7 +14,6 @@ import { WorkspaceUsersMapper } from '../../mappers';
 export class LocalAdminSupportSessionService {
   private readonly usersRepository = inject(WorkspaceUsersRepository);
   private readonly chatsRepository = inject(WorkspaceChatsRepository);
-  private readonly shareTokensRepository = inject(LocalShareTokensRepository);
 
   findUser(userId: string): UserDto | null {
     const user = this.usersRepository.queryUserById(userId);
@@ -46,22 +44,6 @@ export class LocalAdminSupportSessionService {
     return message?.senderAvatar?.userId === target ? { chat, message } : null;
   }
 
-  async appendChatMessage(chat: ChatRecord, message: ChatMessageDto): Promise<ChatMessageDto | null> {
-    const saved = this.chatsRepository.appendChatMessage(chat, message);
-    await this.chatsRepository.flushToIndexedDb();
-    return saved;
-  }
-
-  async updateChatMessage(
-    chat: ChatRecord,
-    messageId: string,
-    mutation: ChatMessageMutation
-  ): Promise<ChatMessageDto | null> {
-    const saved = this.chatsRepository.updateChatMessage(chat, messageId, mutation);
-    await this.chatsRepository.flushToIndexedDb();
-    return saved;
-  }
-
   async upsertSupportChatMessage(
     chat: ChatThreadRecord,
     message: ChatMessageDto,
@@ -71,22 +53,13 @@ export class LocalAdminSupportSessionService {
     await this.chatsRepository.flushToIndexedDb();
   }
 
-  supportChatExists(adminId: string, userId: string): boolean {
-    return Boolean(this.findSupportChat(adminId, userId));
-  }
-
-  supportChatUnread(adminId: string, userId: string): number {
+  supportChatSummary(adminId: string, userId: string) {
     const chat = this.findSupportChat(adminId, userId);
-    return Math.max(0, Math.trunc(Number(chat?.unread) || 0));
-  }
-
-  ensureAdminHelpToken(request: {
-    adminId: string;
-    userId: string;
-    targetKey: string;
-    targetUrl: string;
-  }): string {
-    return this.shareTokensRepository.ensureAdminHelpToken(request);
+    return {
+      hasSupportChat: Boolean(chat),
+      supportChatUnread: Math.max(0, Math.trunc(Number(chat?.unread) || 0)),
+      supportChatId: chat?.id ?? null
+    };
   }
 
   private findSupportChat(adminId: string, userId: string): ChatThreadRecord | null {

@@ -152,4 +152,46 @@ describe('activity bucket count signal', () => {
       }
     });
   });
+  it('updates all, watchlist and trash without changing the active badge', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    store.signalUserEventBucketCount('user', 'all', 9, baseCounters);
+    store.signalUserEventBucketCount('user', 'watchlist', 3.5);
+    store.signalUserEventBucketCount('user', 'trash', 2);
+    expect(store.getUserCounterOverrides('user').event).toEqual({
+      ...baseCounters.event, all: 9, watchlist: 3, trash: 2
+    });
+  });
+
+  it('uses the latest support case counts for successive transitions and clamps underflows', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    store.signalUserSupportCaseStatusTransition('user', 'pending', 'picked');
+    store.signalUserSupportCaseStatusTransition('user', 'picked', 'solved');
+    const snapshot = store.counterOverridesByUserId();
+    store.signalUserSupportCaseStatusTransition('user', 'solved', 'solved');
+    store.signalUserSupportCaseStatusTransition('user', null, 'blocked');
+    store.signalUserSupportCaseStatusTransition('user', 'solved', null);
+    expect(store.counterOverridesByUserId()).toBe(snapshot);
+    expect(snapshot['user']?.chat?.supportCases).toMatchObject({ pending: 0, picked: 0, solved: 1 });
+  });
+
+  it('applies asset deltas to the current snapshot before base counts and excludes tickets from all', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    store.patchUserCounterDeltas('user', { tickets: 4, asset: { cars: 2, supplies: 3, tickets: 4 } });
+    store.patchUserCounterDeltas('user', { tickets: -1, asset: { cars: -3, tickets: -1, accommodation: 1 } }, { tickets: 20 });
+    expect(store.getUserCounterOverrides('user')).toMatchObject({
+      tickets: 3, asset: { all: 4, cars: 0, accommodation: 1, supplies: 3, tickets: 3 }
+    });
+  });
+
+  it('discards unscoped and incomplete bucket snapshots', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    store.signalUserEventBucketCount(' ', 'pending', 3);
+    store.signalUserEventCounterSnapshot('user', null);
+    store.signalUserChatCounterSnapshot('user', NaN, {});
+    store.signalUserChatCounterSnapshot('user', 3, undefined);
+    store.signalUserRateCounterSnapshot('user', null);
+    store.signalUserTicketBucketCount(' ', 4);
+    store.signalUserAssetBucketCount(' ', 'Supplies', 1);
+    expect(store.counterOverridesByUserId()).toEqual({});
+  });
 });

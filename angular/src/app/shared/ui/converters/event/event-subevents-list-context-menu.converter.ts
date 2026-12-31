@@ -1,4 +1,4 @@
-import { type AppMenuItem, type UiConverter } from '@fssrepository/myscoutee-components';
+import { type AppMenuItem } from '@fssrepository/myscoutee-components';
 
 export type EventSubeventsListContextAction =
   | 'participantFilter'
@@ -20,11 +20,7 @@ export interface EventSubeventsListContextMenuConverterInput {
   compactOnMobile?: boolean;
 }
 
-export class EventSubeventsListContextMenuConverter
-  implements UiConverter<
-    EventSubeventsListContextMenuConverterInput,
-    readonly AppMenuItem<string, EventSubeventsListContextMenuContext>[]
-  > {
+export class EventSubeventsListContextMenuConverter {
   static convert(
     input: EventSubeventsListContextMenuConverterInput
   ): readonly AppMenuItem<string, EventSubeventsListContextMenuContext>[] {
@@ -71,20 +67,8 @@ export class EventSubeventsListContextMenuConverter
     ];
   }
 
-  convert(
-    input: EventSubeventsListContextMenuConverterInput
-  ): readonly AppMenuItem<string, EventSubeventsListContextMenuContext>[] {
-    return EventSubeventsListContextMenuConverter.convert(input);
-  }
-
   private static nonNegativeInteger(value: unknown): number {
     const count = Number(value);
     return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
   }
 }
-
-export const eventSubeventsListContextMenuConverter =
-  EventSubeventsListContextMenuConverter satisfies UiConverter<
-    EventSubeventsListContextMenuConverterInput,
-    readonly AppMenuItem<string, EventSubeventsListContextMenuContext>[]
-  >;

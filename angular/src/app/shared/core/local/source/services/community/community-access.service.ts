@@ -28,7 +28,10 @@ export class LocalCommunityAccessService {
     return group;
   }
   roster(id: string) { return this.members.peekRecordsByOwner({ ownerType: 'community', ownerId: id }).filter(m => m.status === 'accepted'); }
-  member(groupId: string, accountId: string) { return this.roster(groupId).find(m => m.userId === accountId); }
+  member(groupId: string, accountId: string) {
+    const member = this.members.communityMembership(groupId, accountId);
+    return member?.status === 'accepted' ? member : undefined;
+  }
   admin(groupId: string | null, accountId: string): boolean { return !!groupId && this.member(groupId, accountId)?.role === 'Admin'; }
   requireMember(groupId: string, accountId: string) {
     const group = this.group(groupId); if (!this.member(groupId, accountId)) throw new Error('Forbidden'); return group;

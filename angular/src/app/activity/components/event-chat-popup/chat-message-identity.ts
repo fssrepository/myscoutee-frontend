@@ -37,25 +37,150 @@ function awaitingConfirmation(message: ChatMessageDto): boolean {
   return message.deliveryState === 'pending' || message.deliveryState === 'timed-out';
 }
 
-export function matchPendingMessageId(messages: readonly ChatMessageDto[], message: ChatMessageDto): string | null {
-  if (!message.mine) return null;
-  const clientId = trimmed(message.clientId);
-  if (clientId) {
-    const exact = messages.find(row => row.mine && awaitingConfirmation(row) && trimmed(row.clientId) === clientId);
-    if (exact) return exact.id;
+// Timestamp collisions are uncommon. Only those buckets need attachment keys.
+function contentKey(row: ChatMessageDto): string {
+  return JSON.stringify([trimmed(row.senderAvatar?.id), trimmed(row.text), attachmentIdentity(row)]);
+}
+
+export class ChatMessageIndex {
+  private readonly byId = new Map<string, number>();
+  private readonly byClient = new Map<string, number>();
+  private readonly byTime = new Map<string, number | Map<string, number>>();
+  private readonly pendingByClient = new Map<string, number>();
+  private readonly pendingByText = new Map<string, number[]>();
+  // Offsets from the end stay valid when a new message arrives at the front.
+  private readonly pendingOffsets: number[] = [];
+  private readonly pinnedOffsets: number[] = [];
+
+  constructor(public rows: readonly ChatMessageDto[]) {
+    rows.forEach((row, index) => this.indexRow(row, index - rows.length));
   }
-  // Old acknowledgements can lack a client ID. Prefer the closest send with the same text.
-  const sentAt = UiDateUtils.toSortableDate(message.sentAtIso);
-  let nearest: string | null = null;
-  let distance = Number.POSITIVE_INFINITY;
-  for (const row of messages) {
-    if (!row.mine || !awaitingConfirmation(row) || row.text !== message.text) continue;
-    const diff = Math.abs(UiDateUtils.toSortableDate(row.sentAtIso) - sentAt);
-    if (diff > pendingMatchWindowMs || diff >= distance) continue;
-    nearest = row.id;
-    distance = diff;
+
+  prepend(row: ChatMessageDto): ChatMessageDto[] {
+    const rows = [row, ...this.rows];
+    this.rows = rows;
+    this.indexRow(row, -rows.length, true);
+    return rows;
   }
-  return nearest;
+
+  // A single outstanding send normally keeps its position and client key.
+  // Leave reordering, collisions and overlapping sends to the full merge.
+  confirmPending(position: number, saved: ChatMessageDto): ChatMessageDto[] | null {
+    const offset = position - this.rows.length;
+    const pending = this.rows[position];
+    if (this.pendingOffsets.length !== 1 || this.pendingOffsets[0] !== offset
+      || pending.clientId !== saved.clientId || pending.pinnedAtIso || saved.pinnedAtIso
+      || this.byId.has(saved.id)) return null;
+
+    const time = trimmed(pending.sentAtIso);
+    const newTime = trimmed(saved.sentAtIso);
+    if (this.byTime.get(time) !== offset || (time !== newTime && this.byTime.has(newTime))) return null;
+    const sentAt = UiDateUtils.toSortableDate(saved.sentAtIso);
+    if ((position > 0 && sentAt > UiDateUtils.toSortableDate(this.rows[position - 1].sentAtIso))
+      || (position + 1 < this.rows.length && sentAt < UiDateUtils.toSortableDate(this.rows[position + 1].sentAtIso))) {
+      return null;
+    }
+
+    const rows = this.rows.slice();
+    rows[position] = saved;
+    this.rows = rows;
+    this.byId.delete(trimmed(pending.id));
+    this.byTime.delete(time);
+    this.pendingOffsets.length = 0;
+    this.pendingByClient.clear();
+    this.pendingByText.clear();
+    this.indexRow(saved, offset);
+    return rows;
+  }
+
+  private indexRow(row: ChatMessageDto, offset: number, prepend = false): void {
+    const id = trimmed(row.id);
+    const client = trimmed(row.clientId);
+    const time = trimmed(row.sentAtIso);
+    if (id && (prepend || !this.byId.has(id))) this.byId.set(id, offset);
+    if (client && (prepend || !this.byClient.has(client))) this.byClient.set(client, offset);
+    if (time) {
+      const previous = this.byTime.get(time);
+      if (previous === undefined) {
+        this.byTime.set(time, offset);
+      } else {
+        const bucket = typeof previous === 'number'
+          ? new Map([[contentKey(this.rows.at(previous)!), previous]]) : previous;
+        const key = contentKey(row);
+        if (prepend || !bucket.has(key)) bucket.set(key, offset);
+        this.byTime.set(time, bucket);
+      }
+    }
+    if (row.pinnedAtIso) {
+      if (prepend) this.pinnedOffsets.unshift(offset);
+      else this.pinnedOffsets.push(offset);
+    }
+    if (!awaitingConfirmation(row)) return;
+    if (prepend) this.pendingOffsets.unshift(offset);
+    else this.pendingOffsets.push(offset);
+    if (!row.mine) return;
+    if (client && (prepend || !this.pendingByClient.has(client))) this.pendingByClient.set(client, offset);
+    const sameText = this.pendingByText.get(row.text);
+    if (!sameText) this.pendingByText.set(row.text, [offset]);
+    else if (prepend) sameText.unshift(offset);
+    else sameText.push(offset);
+  }
+
+  get hasPins(): boolean {
+    return this.pinnedOffsets.length > 0;
+  }
+
+  pinnedMessages(): ChatMessageDto[] {
+    return this.pinnedOffsets.map(offset => this.rows.at(offset)!)
+      .sort((a, b) => UiDateUtils.toSortableDate(b.pinnedAtIso!) - UiDateUtils.toSortableDate(a.pinnedAtIso!));
+  }
+
+  forEachPending(visit: (row: ChatMessageDto) => void): void {
+    this.pendingOffsets.forEach(offset => visit(this.rows.at(offset)!));
+  }
+
+  position(id: string): number {
+    const offset = this.byId.get(trimmed(id));
+    return offset === undefined ? -1 : this.rows.length + offset;
+  }
+
+  get(id: string): ChatMessageDto | undefined {
+    return this.rows[this.position(id)];
+  }
+
+  match(message: ChatMessageDto): ChatMessageDto | undefined {
+    // Preserve first-match order even when legacy and client identifiers disagree.
+    const first = Math.min(this.byId.get(trimmed(message.id)) ?? Infinity,
+      this.byClient.get(trimmed(message.clientId)) ?? Infinity);
+    const time = this.byTime.get(trimmed(message.sentAtIso));
+    if (typeof time === 'number') {
+      if (time < first && isSameChatMessage(this.rows.at(time)!, message)) return this.rows.at(time);
+    } else if (time) {
+      return this.rows.at(Math.min(first, time.get(contentKey(message)) ?? Infinity));
+    }
+    return this.rows.at(first);
+  }
+
+  matchPending(message: ChatMessageDto): ChatMessageDto | undefined {
+    if (!message.mine) return undefined;
+    const exact = this.pendingByClient.get(trimmed(message.clientId));
+    if (exact !== undefined) return this.rows.at(exact);
+    // Older acknowledgements only carry text and time. Ignore unrelated history.
+    const candidates = this.pendingByText.get(message.text);
+    if (!candidates) return undefined;
+    const sentAt = UiDateUtils.toSortableDate(message.sentAtIso);
+    let nearest: ChatMessageDto | undefined;
+    let distance = Number.POSITIVE_INFINITY;
+    candidates.forEach(offset => {
+      const row = this.rows.at(offset)!;
+      const diff = Math.abs(UiDateUtils.toSortableDate(row.sentAtIso) - sentAt);
+      if (diff <= pendingMatchWindowMs && diff < distance) {
+        nearest = row;
+        distance = diff;
+      }
+    });
+    return nearest;
+  }
 }
 
 function mergeDuplicate(existing: ChatMessageDto, candidate: ChatMessageDto): ChatMessageDto {

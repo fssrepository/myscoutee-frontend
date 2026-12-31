@@ -98,7 +98,7 @@
           <span>{{ 'event.editor.pricing.current.review' | i18n }}</span>
           <mat-icon>price_check</mat-icon>
         </div>
-        @for (row of summaryRows; track row.key || row.label) {
+        @for (row of summaryRows; track $index) {
           <div data-guide-field="pricing-breakdown" class="event-basket-pricing-row">
             <span class="event-basket-pricing-label">
               <span>

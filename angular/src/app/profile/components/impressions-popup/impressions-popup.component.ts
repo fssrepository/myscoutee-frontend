@@ -1,5 +1,6 @@
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
-import { UserImpressionsBuilder } from '../../../shared/core/base/builders/accounts/user-impressions.builder';
+import { UserRealtimeUiConverter } from '../../../shared/ui/converters/profile/user-realtime-ui.converter';
+import { UserImpressionsBuilder, cloneImpressions } from '../../../shared/core/base/builders/accounts/user-impressions.builder';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
 import { clampNumber, PopupComponent, type PopupModel } from '@fssrepository/myscoutee-components';
 import {
@@ -13,6 +14,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
   ChangeDetectionStrategy
 } from '@angular/core';
 import {
@@ -27,7 +29,7 @@ import {
 import {
   AppUtils
 } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import { I18nService, type UserDto, type UserImpressionsDto, type UserImpressionsSectionDto } from '../../../shared/core';
+import { I18nService, type UserDto, type UserImpressionsSectionDto, type UserPersonalityTraitDto } from '../../../shared/core';
 
 import {
   resolveSideMenuPresentation,
@@ -88,7 +90,7 @@ interface ProfileImpressionsTraitCardViewModel {
   labelKey: string;
   icon: string;
   coreVibe: string;
-  highlights: string[];
+  highlights: readonly string[];
   percent: number;
   evidenceCount: number;
   lastRatedAtIso: string | null;
@@ -124,7 +126,6 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
   private readonly hostTraitIndexRef = signal(0);
   private readonly memberTraitIndexRef = signal(0);
   private readonly profilePhotoIndexRef = signal(0);
-  private lastPopupOpen = false;
   private lastTrackedUserId = '';
   private lastTrackedImpressions: UserDto['impressions'] | null = null;
   private readonly pulseTimers: Partial<
@@ -132,22 +133,31 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
   > = {};
 
   protected readonly popupOpen = this.profileStore.impressionsPopupOpen;
-  protected readonly viewModel = computed<ProfileImpressionsViewModel | null>(() => {
+  private readonly selectedId = computed(() =>
+    this.profileStore.impressionsPopupUserId().trim() || this.userProfileStore.activeUserId().trim()
+  );
+  private readonly selection = computed(() => {
+    const id = this.popupOpen() ? this.selectedId() : '';
+    if (!id) return null;
+    const user = this.userProfileStore.getUserProfile(id)
+      ?? (id === this.userProfileStore.activeUserId().trim() ? this.userProfileStore.activeUserProfile() : null);
+    const userId = user?.id.trim() ?? id;
+    const impressions = this.userProfileStore.getUserImpressions(userId)
+      ?? (user?.impressions ? cloneImpressions(user.impressions) : null);
+    return { user, userId, impressions };
+  });
+
+  private readonly details = computed(() => {
+    const selection = this.selection();
+    if (!selection?.user) return null;
     this.i18nService.revision();
-    const selectedUserId = this.profileStore.impressionsPopupUserId().trim() || this.userProfileStore.activeUserId().trim();
-    const user = selectedUserId
-      ? (this.userProfileStore.getUserProfile(selectedUserId) ?? (selectedUserId === this.userProfileStore.activeUserId().trim() ? this.userProfileStore.activeUserProfile() : null))
-      : null;
-    if (!user) {
-      return null;
-    }
-    const hasAvailableData = this.hasUserImpressionsData(user);
-    const hostTraitCards = hasAvailableData ? this.resolveTraitCards(user, 'host') : [];
-    const memberTraitCards = hasAvailableData ? this.resolveTraitCards(user, 'member') : [];
-    const hostTraitIndex = this.normalizeTraitIndex(this.hostTraitIndexRef(), hostTraitCards.length);
-    const memberTraitIndex = this.normalizeTraitIndex(this.memberTraitIndexRef(), memberTraitCards.length);
-    const profilePhotos = this.profilePhotos(user);
-    const profilePhotoIndex = this.normalizeTraitIndex(this.profilePhotoIndexRef(), profilePhotos.length);
+    const { user, impressions } = selection;
+    const host = impressions?.host;
+    const member = impressions?.member;
+    const hasAvailableData = UserImpressionsBuilder.hasImpressionsSectionData(host)
+      || UserImpressionsBuilder.hasImpressionsSectionData(member);
+    const hostTraitCards = hasAvailableData ? this.resolveTraitCards(host) : [];
+    const memberTraitCards = hasAvailableData ? this.resolveTraitCards(member) : [];
     const hostTierPresentation = resolveSideMenuPresentation('hostTier', user.hostTier);
     const traitPresentation = resolveSideMenuPresentation('trait', user.traitLabel ?? '');
     return {
@@ -155,35 +165,47 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
       title: this.displayTitle(user),
       initials: this.profileInitials(user),
       avatarClasses: this.profileAvatarClass(user),
-      profilePhotos,
-      activeProfilePhoto: profilePhotos[profilePhotoIndex] ?? '',
-      profilePhotoIndex,
+      profilePhotos: this.profilePhotos(user),
       hasAvailableData,
-      pulseFlags: this.pulseFlagsRef(),
       hostTierPresentation,
       traitPresentation,
-      memberImpressionTitle: traitPresentation.memberTitle ?? 'Attendee',
-      hostAverageRating: this.resolveHostAverageRating(user),
-      hostTotalEvents: this.resolveHostTotalEvents(user),
-      hostPeopleMet: this.resolveHostPeopleMet(user),
-      hostRepeatSummary: this.resolveHostRepeatSummary(user),
-      hostAttendanceNoShowSummary: this.resolveHostAttendanceNoShowSummary(user),
-      hostVibeBadgeItems: this.resolveHostVibeBadgeItems(user),
+      memberImpressionTitle: traitPresentation.memberTitle!,
+      hostAverageRating: (this.impressionSectionRating(host?.averageRating) ?? 0).toFixed(1),
+      hostTotalEvents: this.impressionSectionMetric(host?.totalEvents) ?? 0,
+      hostPeopleMet: this.impressionSectionMetric(host?.peopleMet) ?? 0,
+      hostRepeatSummary: String(this.impressionSectionMetric(host?.repeatCount) ?? 0),
+      hostAttendanceNoShowSummary: String(this.impressionSectionMetric(host?.noShowCount) ?? 0),
+      hostVibeBadgeItems: this.impressionSectionBadgeList(host?.vibeBadges),
       hostTraitCards,
+      hostPersonalityBadgeItems: this.personalityBadges(hostTraitCards, host),
+      hostCategoryBadgeItems: this.impressionSectionBadgeList(host?.categoryBadges),
+      memberTotalEvents: this.impressionSectionMetric(member?.totalEvents) ?? 0,
+      memberPeopleMet: this.impressionSectionMetric(member?.peopleMet) ?? 0,
+      memberReturneesSummary: String(this.impressionSectionMetric(member?.repeatCount) ?? 0),
+      memberNoShowCount: this.impressionSectionMetric(member?.noShowCount) ?? 0,
+      memberVibeBadgeItems: this.impressionSectionBadgeList(member?.vibeBadges),
+      memberTraitCards,
+      memberPersonalityBadgeItems: this.personalityBadges(memberTraitCards, member),
+      memberCategoryBadgeItems: this.impressionSectionBadgeList(member?.categoryBadges)
+    };
+  });
+
+  protected readonly viewModel = computed<ProfileImpressionsViewModel | null>(() => {
+    const details = this.details();
+    if (!details) return null;
+    const { hostTraitCards, memberTraitCards, profilePhotos } = details;
+    const hostTraitIndex = this.normalizeTraitIndex(this.hostTraitIndexRef(), hostTraitCards.length);
+    const memberTraitIndex = this.normalizeTraitIndex(this.memberTraitIndexRef(), memberTraitCards.length);
+    const profilePhotoIndex = this.normalizeTraitIndex(this.profilePhotoIndexRef(), profilePhotos.length);
+    return {
+      ...details,
+      activeProfilePhoto: profilePhotos[profilePhotoIndex] ?? '',
+      profilePhotoIndex,
+      pulseFlags: this.pulseFlagsRef(),
       hostTraitIndex,
       hostActiveTraitCard: hostTraitCards[hostTraitIndex] ?? null,
-      hostPersonalityBadgeItems: this.resolveHostPersonalityBadgeItems(user),
-      hostCategoryBadgeItems: this.resolveHostCategoryBadgeItems(user),
-      memberTotalEvents: this.resolveMemberTotalEvents(user),
-      memberPeopleMet: this.resolveMemberPeopleMet(user),
-      memberReturneesSummary: this.resolveMemberReturneesSummary(user),
-      memberNoShowCount: this.resolveMemberNoShowCount(user),
-      memberVibeBadgeItems: this.resolveMemberVibeBadgeItems(user),
-      memberTraitCards,
       memberTraitIndex,
-      memberActiveTraitCard: memberTraitCards[memberTraitIndex] ?? null,
-      memberPersonalityBadgeItems: this.resolveMemberPersonalityBadgeItems(user),
-      memberCategoryBadgeItems: this.resolveMemberCategoryBadgeItems(user)
+      memberActiveTraitCard: memberTraitCards[memberTraitIndex] ?? null
     };
   });
 
@@ -237,64 +259,47 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
 
   constructor() {
     effect(() => {
-      const isOpen = this.popupOpen();
-      const selectedUserId = this.profileStore.impressionsPopupUserId().trim() || this.userProfileStore.activeUserId().trim();
-      const user = selectedUserId
-        ? (this.userProfileStore.getUserProfile(selectedUserId) ?? (selectedUserId === this.userProfileStore.activeUserId().trim() ? this.userProfileStore.activeUserProfile() : null))
-        : null;
-      const userId = user?.id.trim() ?? selectedUserId;
-      const currentImpressions = userId
-        ? (this.userProfileStore.getUserImpressions(userId) ?? user?.impressions ?? null)
-        : null;
-
-      if (!isOpen || !userId) {
+      const selection = this.selection();
+      const userId = selection?.userId ?? '';
+      const currentImpressions = selection?.impressions ?? null;
+      if (userId !== this.lastTrackedUserId) {
+        if (this.lastTrackedUserId) {
+          untracked(() => this.finalizePopupSession(this.lastTrackedUserId));
+        }
+        this.lastTrackedUserId = userId;
+        this.lastTrackedImpressions = currentImpressions;
+        this.resetTraitCarouselIndices();
+        this.resetPulseFlags();
+      } else if (selection) {
+        this.updatePulses(currentImpressions);
+      }
+      if (selection) {
+        this.unregisterExplanationContext ??= this.explanationGuide.registerContext('profile.impressions');
+      } else {
         this.unregisterExplanationContext?.();
         this.unregisterExplanationContext = null;
-        if (this.lastPopupOpen && this.lastTrackedUserId) {
-          this.finalizePopupSession(this.lastTrackedUserId);
-        }
-        this.lastPopupOpen = false;
-        this.lastTrackedUserId = userId;
-        this.lastTrackedImpressions = this.cloneImpressions(currentImpressions);
-        this.resetTraitCarouselIndices();
-        this.resetPulseFlags();
-        return;
       }
-
-      this.unregisterExplanationContext ??= this.explanationGuide.registerContext('profile.impressions');
-
-      if (!this.lastPopupOpen || this.lastTrackedUserId !== userId) {
-        if (this.lastPopupOpen && this.lastTrackedUserId && this.lastTrackedUserId !== userId) {
-          this.finalizePopupSession(this.lastTrackedUserId);
-        }
-        this.lastPopupOpen = true;
-        this.lastTrackedUserId = userId;
-        this.lastTrackedImpressions = this.cloneImpressions(currentImpressions);
-        this.resetTraitCarouselIndices();
-        this.resetPulseFlags();
-        return;
-      }
-
-      const previous = this.lastTrackedImpressions;
-      const nextHost = currentImpressions?.host;
-      const nextMember = currentImpressions?.member;
-      if (this.hasImpressionsTopMetricsChanged(previous?.host, nextHost)) {
-        this.triggerPulse('hostTop');
-      }
-      if (this.hasImpressionsTopMetricsChanged(previous?.member, nextMember)) {
-        this.triggerPulse('memberTop');
-      }
-      if (this.hasImpressionsChipListsChanged(previous?.host, nextHost)) {
-        this.triggerPulse('hostChips');
-      }
-      if (this.hasImpressionsChipListsChanged(previous?.member, nextMember)) {
-        this.triggerPulse('memberChips');
-      }
-
-      this.lastPopupOpen = true;
-      this.lastTrackedUserId = userId;
-      this.lastTrackedImpressions = this.cloneImpressions(currentImpressions);
     });
+  }
+
+  private updatePulses(currentImpressions: UserDto['impressions'] | null): void {
+    const previous = this.lastTrackedImpressions;
+    const nextHost = currentImpressions?.host;
+    const nextMember = currentImpressions?.member;
+    if (this.hasImpressionsTopMetricsChanged(previous?.host, nextHost)) {
+      this.triggerPulse('hostTop');
+    }
+    if (this.hasImpressionsTopMetricsChanged(previous?.member, nextMember)) {
+      this.triggerPulse('memberTop');
+    }
+    if (this.hasImpressionsChipListsChanged(previous?.host, nextHost)) {
+      this.triggerPulse('hostChips');
+    }
+    if (this.hasImpressionsChipListsChanged(previous?.member, nextMember)) {
+      this.triggerPulse('memberChips');
+    }
+
+    this.lastTrackedImpressions = currentImpressions;
   }
 
   @HostListener('window:keydown.escape', ['$event'])
@@ -307,8 +312,7 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
   }
 
   protected closePopup(): void {
-    const userId = this.profileStore.impressionsPopupUserId().trim() || this.userProfileStore.activeUserId().trim();
-    this.userProfileStore.markUserRealtimeImpressionsClosed(userId);
+    this.userProfileStore.markUserRealtimeImpressionsClosed(this.selectedId());
     this.profileStore.closeImpressionsPopup();
   }
 
@@ -316,21 +320,6 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
     this.unregisterExplanationContext?.();
     this.unregisterExplanationContext = null;
     this.clearPulseTimers();
-  }
-
-  private hasUserImpressionsData(user: UserDto): boolean {
-    return this.hasImpressionsData(
-      this.userProfileStore.getUserImpressions(user.id) ?? user.impressions
-    );
-  }
-
-  private hasImpressionsData(impressions: UserImpressionsDto | undefined): boolean {
-    return this.hasImpressionsSectionData(impressions?.host)
-      || this.hasImpressionsSectionData(impressions?.member);
-  }
-
-  private hasImpressionsSectionData(section: UserImpressionsSectionDto | undefined): boolean {
-    return UserImpressionsBuilder.hasImpressionsSectionData(section);
   }
 
   protected selectHostTrait(index: number): void {
@@ -349,33 +338,11 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
     this.memberTraitIndexRef.set(index);
   }
 
-  private activeUserImpressionsSection(user: UserDto, kind: 'host' | 'member'): UserImpressionsSectionDto | null {
-    const impressions = this.userProfileStore.getUserImpressions(user.id) ?? user.impressions ?? null;
-    if (!impressions) {
-      return null;
-    }
-    return impressions[kind] ?? null;
-  }
-
   private finalizePopupSession(userId: string): void {
     this.userProfileStore.clearUserImpressionChangeFlags(userId);
     const current = this.userProfileStore.getUserImpressions(userId);
     if (current) {
-      this.userProfileStore.setUserImpressions(userId, {
-        ...current,
-        host: current.host
-          ? {
-              ...current.host,
-              unreadCount: 0
-            }
-          : undefined,
-        member: current.member
-          ? {
-              ...current.member,
-              unreadCount: 0
-            }
-          : undefined
-      });
+      this.userProfileStore.setUserImpressions(userId, UserRealtimeUiConverter.toSeenImpressions(current));
     }
   }
 
@@ -401,12 +368,8 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
   }
 
   private clearPulseTimers(): void {
-    for (const timer of Object.values(this.pulseTimers)) {
-      if (timer) {
-        clearTimeout(timer);
-      }
-    }
     for (const key of Object.keys(this.pulseTimers) as Array<keyof ProfileImpressionsPulseFlags>) {
+      clearTimeout(this.pulseTimers[key]);
       delete this.pulseTimers[key];
     }
   }
@@ -429,32 +392,6 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
     }, ProfileImpressionsPopupComponent.PULSE_DURATION_MS);
   }
 
-  private cloneImpressions(impressions: UserDto['impressions'] | null | undefined): UserDto['impressions'] | null {
-    if (!impressions) {
-      return null;
-    }
-    return {
-      host: impressions.host
-        ? {
-            ...impressions.host,
-            vibeBadges: [...(impressions.host.vibeBadges ?? [])],
-            personalityBadges: [...(impressions.host.personalityBadges ?? [])],
-            personalityTraits: (impressions.host.personalityTraits ?? []).map(trait => ({ ...trait })),
-            categoryBadges: [...(impressions.host.categoryBadges ?? [])]
-          }
-        : undefined,
-      member: impressions.member
-        ? {
-            ...impressions.member,
-            vibeBadges: [...(impressions.member.vibeBadges ?? [])],
-            personalityBadges: [...(impressions.member.personalityBadges ?? [])],
-            personalityTraits: (impressions.member.personalityTraits ?? []).map(trait => ({ ...trait })),
-            categoryBadges: [...(impressions.member.categoryBadges ?? [])]
-          }
-        : undefined
-    };
-  }
-
   private impressionSectionMetric(value: number | undefined): number | null {
     if (!Number.isFinite(value)) {
       return null;
@@ -469,17 +406,11 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
     return clampNumber(Number(value), 0, 5);
   }
 
-  private impressionSectionBadgeList(items: readonly string[] | undefined): string[] | null {
-    if (!Array.isArray(items)) {
-      return null;
-    }
-    const normalized = items
-      .map(item => item.trim())
-      .filter(item => item.length > 0);
-    return normalized.length > 0 ? normalized : null;
+  private impressionSectionBadgeList(items?: readonly string[]): string[] {
+    return this.sortImpressionsBadgeItems(items).filter(Boolean);
   }
 
-  private sortImpressionsBadgeItems(items: readonly string[]): string[] {
+  private sortImpressionsBadgeItems(items: readonly string[] = []): string[] {
     const parsed = items.map(item => this.parseImpressionsBadgeItem(item));
     parsed.sort((left, right) => {
       if (left.percent !== null && right.percent !== null && left.percent !== right.percent) {
@@ -520,22 +451,22 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
     return Math.max(0, Math.min(length - 1, Math.trunc(Number(index) || 0)));
   }
 
-  private resolveTraitCards(
-    user: UserDto,
-    kind: 'host' | 'member'
-  ): ProfileImpressionsTraitCardViewModel[] {
-    const section = this.activeUserImpressionsSection(user, kind);
+  private resolveTraitCards(section?: UserImpressionsSectionDto): ProfileImpressionsTraitCardViewModel[] {
     const cardsById = new Map<string, ProfileImpressionsTraitCardViewModel>();
     for (const trait of section?.personalityTraits ?? []) {
-      const card = this.resolveTraitCard(trait.id ?? trait.label ?? '', trait.label ?? '');
+      const card = this.matchTrait(trait);
       if (!card) {
         continue;
       }
       const nextCard: ProfileImpressionsTraitCardViewModel = {
-        ...card,
-        percent: Math.max(0, Math.trunc(Number(trait.percent) || 0)),
-        evidenceCount: Math.max(0, Math.trunc(Number(trait.evidenceCount) || 0)),
-        lastRatedAtIso: trait.lastRatedAtIso?.trim() || null
+        id: card.id,
+        label: card.label,
+        labelKey: card.labelKey,
+        icon: card.icon,
+        coreVibe: card.coreVibeKey,
+        highlights: card.highlightKeys,
+        toneClass: card.toneClass,
+        ...this.traitMetrics(trait)
       };
       const existing = cardsById.get(nextCard.id);
       if (!existing || this.sortResolvedTraitCards(nextCard, existing) < 0) {
@@ -547,161 +478,29 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
       .slice(0, 3);
   }
 
-  private resolveTraitCard(
-    traitKey: string,
-    fallbackLabel: string
-  ): ProfileImpressionsTraitCardViewModel | null {
-    const normalizedKey = `${traitKey ?? ''}`.trim().toLowerCase();
-    const normalizedLabel = `${fallbackLabel ?? ''}`.trim().toLowerCase();
-    const match = this.personalityTraitCatalog.find(trait =>
+  private traitMetrics(trait: UserPersonalityTraitDto) {
+    return {
+      percent: Math.max(0, Math.trunc(Number(trait.percent) || 0)),
+      evidenceCount: Math.max(0, Math.trunc(Number(trait.evidenceCount) || 0)),
+      lastRatedAtIso: trait.lastRatedAtIso?.trim() || null
+    };
+  }
+
+  private matchTrait(value: UserPersonalityTraitDto) {
+    const normalizedLabel = (value.label ?? '').trim().toLowerCase();
+    const normalizedKey = value.id?.trim().toLowerCase() ?? normalizedLabel;
+    return this.personalityTraitCatalog.find(trait =>
       trait.id === normalizedKey
       || trait.label.toLowerCase() === normalizedKey
       || trait.label.toLowerCase() === normalizedLabel
       || trait.aliases.some(alias => alias.toLowerCase() === normalizedKey || alias.toLowerCase() === normalizedLabel)
     );
-    if (!match) {
-      return null;
-    }
-    return {
-      id: match.id,
-      label: match.label,
-      labelKey: match.labelKey,
-      icon: match.icon,
-      coreVibe: match.coreVibeKey,
-      highlights: [...match.highlightKeys],
-      percent: 0,
-      evidenceCount: 0,
-      lastRatedAtIso: null,
-      toneClass: match.toneClass
-    };
   }
 
-  private resolveHostAverageRating(user: UserDto): string {
-    const loaded = this.impressionSectionRating(this.activeUserImpressionsSection(user, 'host')?.averageRating);
-    if (loaded !== null) {
-      return loaded.toFixed(1);
-    }
-    return '0.0';
-  }
-
-  private resolveHostTotalEvents(user: UserDto): number {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'host')?.totalEvents);
-    if (loaded !== null) {
-      return loaded;
-    }
-    return 0;
-  }
-
-  private resolveHostAttendanceNoShowSummary(user: UserDto): string {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'host')?.noShowCount);
-    if (loaded !== null) {
-      return `${loaded}`;
-    }
-    return '0';
-  }
-
-  private resolveHostRepeatSummary(user: UserDto): string {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'host')?.repeatCount);
-    if (loaded !== null) {
-      return `${loaded}`;
-    }
-    return '0';
-  }
-
-  private resolveHostPeopleMet(user: UserDto): number {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'host')?.peopleMet);
-    if (loaded !== null) {
-      return loaded;
-    }
-    return 0;
-  }
-
-  private resolveHostVibeBadgeItems(user: UserDto): string[] {
-    const loaded = this.impressionSectionBadgeList(this.activeUserImpressionsSection(user, 'host')?.vibeBadges);
-    if (loaded) {
-      return this.sortImpressionsBadgeItems(loaded);
-    }
-    return [];
-  }
-
-  private resolveHostPersonalityBadgeItems(user: UserDto): string[] {
-    const traitCards = this.resolveTraitCards(user, 'host');
-    if (traitCards.length > 0) {
-      return traitCards.map(trait => `${this.i18nService.translate(trait.labelKey)} ${trait.percent}%`);
-    }
-    const loaded = this.impressionSectionBadgeList(this.activeUserImpressionsSection(user, 'host')?.personalityBadges);
-    if (loaded) {
-      return this.sortImpressionsBadgeItems(loaded);
-    }
-    return [];
-  }
-
-  private resolveHostCategoryBadgeItems(user: UserDto): string[] {
-    const loaded = this.impressionSectionBadgeList(this.activeUserImpressionsSection(user, 'host')?.categoryBadges);
-    if (loaded) {
-      return this.sortImpressionsBadgeItems(loaded);
-    }
-    return [];
-  }
-
-  private resolveMemberTotalEvents(user: UserDto): number {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'member')?.totalEvents);
-    if (loaded !== null) {
-      return loaded;
-    }
-    return 0;
-  }
-
-  private resolveMemberNoShowCount(user: UserDto): number {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'member')?.noShowCount);
-    if (loaded !== null) {
-      return loaded;
-    }
-    return 0;
-  }
-
-  private resolveMemberPeopleMet(user: UserDto): number {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'member')?.peopleMet);
-    if (loaded !== null) {
-      return loaded;
-    }
-    return 0;
-  }
-
-  private resolveMemberReturneesSummary(user: UserDto): string {
-    const loaded = this.impressionSectionMetric(this.activeUserImpressionsSection(user, 'member')?.repeatCount);
-    if (loaded !== null) {
-      return `${loaded}`;
-    }
-    return '0';
-  }
-
-  private resolveMemberVibeBadgeItems(user: UserDto): string[] {
-    const loaded = this.impressionSectionBadgeList(this.activeUserImpressionsSection(user, 'member')?.vibeBadges);
-    if (loaded) {
-      return this.sortImpressionsBadgeItems(loaded);
-    }
-    return [];
-  }
-
-  private resolveMemberPersonalityBadgeItems(user: UserDto): string[] {
-    const traitCards = this.resolveTraitCards(user, 'member');
-    if (traitCards.length > 0) {
-      return traitCards.map(trait => `${this.i18nService.translate(trait.labelKey)} ${trait.percent}%`);
-    }
-    const loaded = this.impressionSectionBadgeList(this.activeUserImpressionsSection(user, 'member')?.personalityBadges);
-    if (loaded) {
-      return this.sortImpressionsBadgeItems(loaded);
-    }
-    return [];
-  }
-
-  private resolveMemberCategoryBadgeItems(user: UserDto): string[] {
-    const loaded = this.impressionSectionBadgeList(this.activeUserImpressionsSection(user, 'member')?.categoryBadges);
-    if (loaded) {
-      return this.sortImpressionsBadgeItems(loaded);
-    }
-    return [];
+  private personalityBadges(cards: ProfileImpressionsTraitCardViewModel[], section?: UserImpressionsSectionDto): string[] {
+    return cards.length
+      ? cards.map(trait => `${this.i18nService.translate(trait.labelKey)} ${trait.percent}%`)
+      : this.impressionSectionBadgeList(section?.personalityBadges);
   }
 
   private hasImpressionsTopMetricsChanged(
@@ -715,11 +514,11 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
       return true;
     }
     return (
-      (this.impressionSectionRating(previous.averageRating) ?? -1) !== (this.impressionSectionRating(next.averageRating) ?? -1)
-      || (this.impressionSectionMetric(previous.peopleMet) ?? -1) !== (this.impressionSectionMetric(next.peopleMet) ?? -1)
-      || (this.impressionSectionMetric(previous.totalEvents) ?? -1) !== (this.impressionSectionMetric(next.totalEvents) ?? -1)
-      || (this.impressionSectionMetric(previous.repeatCount) ?? -1) !== (this.impressionSectionMetric(next.repeatCount) ?? -1)
-      || (this.impressionSectionMetric(previous.noShowCount) ?? -1) !== (this.impressionSectionMetric(next.noShowCount) ?? -1)
+      this.impressionSectionRating(previous.averageRating) !== this.impressionSectionRating(next.averageRating)
+      || this.impressionSectionMetric(previous.peopleMet) !== this.impressionSectionMetric(next.peopleMet)
+      || this.impressionSectionMetric(previous.totalEvents) !== this.impressionSectionMetric(next.totalEvents)
+      || this.impressionSectionMetric(previous.repeatCount) !== this.impressionSectionMetric(next.repeatCount)
+      || this.impressionSectionMetric(previous.noShowCount) !== this.impressionSectionMetric(next.noShowCount)
     );
   }
 
@@ -734,48 +533,23 @@ export class ProfileImpressionsPopupComponent implements OnDestroy {
       return true;
     }
     return (
-      JSON.stringify(this.sortImpressionsBadgeItems(previous.vibeBadges ?? []))
-      !== JSON.stringify(this.sortImpressionsBadgeItems(next.vibeBadges ?? []))
+      JSON.stringify(this.sortImpressionsBadgeItems(previous.vibeBadges))
+      !== JSON.stringify(this.sortImpressionsBadgeItems(next.vibeBadges))
       || JSON.stringify(this.normalizeImpressionTraits(previous.personalityTraits))
       !== JSON.stringify(this.normalizeImpressionTraits(next.personalityTraits))
-      || JSON.stringify(this.sortImpressionsBadgeItems(previous.personalityBadges ?? []))
-      !== JSON.stringify(this.sortImpressionsBadgeItems(next.personalityBadges ?? []))
-      || JSON.stringify(this.sortImpressionsBadgeItems(previous.categoryBadges ?? []))
-      !== JSON.stringify(this.sortImpressionsBadgeItems(next.categoryBadges ?? []))
+      || JSON.stringify(this.sortImpressionsBadgeItems(previous.personalityBadges))
+      !== JSON.stringify(this.sortImpressionsBadgeItems(next.personalityBadges))
+      || JSON.stringify(this.sortImpressionsBadgeItems(previous.categoryBadges))
+      !== JSON.stringify(this.sortImpressionsBadgeItems(next.categoryBadges))
     );
   }
 
-  private normalizeImpressionTraits(
-    traits: UserImpressionsSectionDto['personalityTraits'] | undefined
-  ): Array<{ id: string; percent: number; evidenceCount: number; lastRatedAtIso: string | null }> {
-    return [...(traits ?? [])]
-      .map(trait => ({
-        id: this.resolveTraitIdentity(trait.id ?? '', trait.label ?? ''),
-        percent: Math.max(0, Math.trunc(Number(trait.percent) || 0)),
-        evidenceCount: Math.max(0, Math.trunc(Number(trait.evidenceCount) || 0)),
-        lastRatedAtIso: trait.lastRatedAtIso?.trim() || null
-      }))
-      .filter(trait => trait.id.length > 0)
-      .sort((left, right) =>
-        this.sortResolvedTraitCards(
-          {
-            label: left.id,
-            percent: left.percent,
-            evidenceCount: left.evidenceCount,
-            lastRatedAtIso: left.lastRatedAtIso
-          },
-          {
-            label: right.id,
-            percent: right.percent,
-            evidenceCount: right.evidenceCount,
-            lastRatedAtIso: right.lastRatedAtIso
-          }
-        )
-      );
-  }
-
-  private resolveTraitIdentity(traitId: string, traitLabel: string): string {
-    return this.resolveTraitCard(traitId, traitLabel)?.id ?? `${traitId ?? traitLabel ?? ''}`.trim();
+  private normalizeImpressionTraits(traits: UserPersonalityTraitDto[] = []) {
+    return traits.map(trait => ({
+      label: this.matchTrait(trait)?.id ?? (trait.id ?? '').trim(),
+      ...this.traitMetrics(trait)
+    })).filter(trait => trait.label.length > 0)
+      .sort((left, right) => this.sortResolvedTraitCards(left, right));
   }
 
   private sortResolvedTraitCards(

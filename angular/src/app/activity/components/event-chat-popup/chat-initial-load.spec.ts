@@ -55,7 +55,7 @@ describe('Shared chat lazy initial load', () => {
   });
 
   it('opens the room’s Met picker without loading an address book or private approvals', async () => {
-    view.activeUserId = () => 'actor';
+    view.userProfileStore = { activeUserId: () => 'actor' };
     view.session = () => ({ openedAtIso: 'opened', item: {
       ...chat, title: 'create.contact', channelType: 'contact', memberIds: ['actor', 'member']
     } });

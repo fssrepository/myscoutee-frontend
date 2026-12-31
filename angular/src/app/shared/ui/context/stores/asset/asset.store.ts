@@ -1,11 +1,12 @@
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { ErrorHandler, Injectable, computed, inject, signal } from '@angular/core';
 
 import { AssetDto } from '../../../../core/contracts';
-import { PricingBuilder } from '../../../../core/base/builders';
+import { ActivityResourceBuilder, AssetCardBuilder, PricingBuilder } from '../../../../core/base/builders';
 import { GroupWorkspaceContextService } from '../../../../core/base/services/groups/group-workspace-context.service';
 import * as AppConstants from '../../../../core/common/workspace-constants';
 import type * as AppDTOs from '../../../../core/contracts';
+import type { AssetsService } from '../../../../core/base/services/assets/assets.service';
 import { type AppMenuItem, type DateInputModel, type DateInputRangeValue } from '@fssrepository/myscoutee-components';
 
 import type {
@@ -13,6 +14,20 @@ import type {
 } from '../../../components/core/form/inputs/pricing-editor';
 import type { SavedPaymentMethodDto } from '../../../../core/contracts/payments/payment-method.interface';
 import type { EventPaymentStatusTone } from '../event/event-editor-popup.store';
+
+type AssetWriteOptions = { reloadList?: boolean; mutation?: boolean };
+
+interface AssetCardChange {
+  position: number;
+  previous: AppDTOs.AssetDTO;
+  card: AppDTOs.AssetDTO;
+}
+
+interface AssetPositions {
+  byId: Map<string, number[]>;
+  byType: Map<AppConstants.AssetType, Map<string, number[]>>;
+  manual: Set<number>;
+}
 
 export interface AssetVisibleListState {
   items: readonly AppDTOs.AssetDTO[];
@@ -100,6 +115,7 @@ export interface AssetEditorCheckoutState {
 })
 export class AssetStore {
   private readonly i18n = inject(I18nService);
+  private readonly actionErrors = inject(ErrorHandler);
   readonly deleteDialogText = computed(() => {
     this.i18n.revision();
     const id = this.pendingAssetDeleteCardIdRef();
@@ -113,8 +129,10 @@ export class AssetStore {
   private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly assetCardsRef = signal<AppDTOs.AssetDTO[]>([]);
   private assetMutationVersion = 0;
+  private catalogLoad?: { owner: string; version: number; result: Promise<boolean> };
   private visibleListContextKey = '';
-  private visibleListSignature = '';
+  private visibleListSource?: readonly AppDTOs.AssetDTO[];
+  private visibleUpdate?: AppDTOs.AssetDTO;
   private visibleListCardCount = 0;
   private visibleListReady = false;
   private visibleListRenderedCount = 0;
@@ -160,6 +178,25 @@ export class AssetStore {
   readonly deletedAssetEventRef = signal<AssetDeletedEvent | null>(null);
 
   readonly assetCards = this.assetCardsRef.asReadonly();
+  private positions?: AssetPositions;
+
+  private assetIndex(): AssetPositions {
+    if (this.positions) return this.positions;
+    const index: AssetPositions = { byId: new Map(), byType: new Map(), manual: new Set() };
+    this.assetCards().forEach((card, position) => {
+      const typed = index.byType.get(card.type) ?? new Map<string, number[]>();
+      index.byType.set(card.type, typed);
+      [index.byId, typed].forEach(map => {
+        const positions = map.get(card.id) ?? [];
+        positions.push(position);
+        map.set(card.id, positions);
+      });
+      if (card.requests.some(request => request.requestKind === 'manual')) index.manual.add(position);
+    });
+    this.positions = index;
+    return index;
+  }
+
   readonly assetCount = computed(() => this.assetCardsRef().length);
   readonly assetFilter = this.assetFilterRef.asReadonly();
   readonly activePopupFilter = this.activePopupFilterRef.asReadonly();
@@ -193,17 +230,25 @@ export class AssetStore {
   readonly ticketPopup = computed(() => this.popupOpen() && this.assetFilterRef() === AppConstants.ASSET_FILTER_TICKET);
 
   setAssetCards(cards: readonly AppDTOs.AssetDTO[]): void {
+    this.positions = undefined;
+    this.visibleUpdate = undefined;
     this.assetCardsRef.set(AssetDto.cloneList(cards));
   }
 
   applyAssetCards(
     cards: readonly (AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO)[],
-    options: { reloadList?: boolean; mutation?: boolean } = {}
+    options: AssetWriteOptions = {}
   ): boolean {
     const nextCards = AssetDto.cloneList(cards);
     if (AssetDto.listEquals(this.assetCardsRef(), nextCards)) {
       return false;
     }
+    return this.publishCards(nextCards, options);
+  }
+
+  private publishCards(nextCards: AppDTOs.AssetDTO[], options: AssetWriteOptions): true {
+    this.positions = undefined;
+    this.visibleUpdate = undefined;
     if (options.mutation === true) {
       this.markAssetMutation();
     }
@@ -214,24 +259,139 @@ export class AssetStore {
 
   replaceAssetCard(
     card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO,
-    options: { reloadList?: boolean; mutation?: boolean } = {}
+    options: AssetWriteOptions = {}
   ): boolean {
     const normalizedCard = AssetDto.clone(card);
-    const nextCards = this.assetCardsRef().some(item => item.id === normalizedCard.id)
-      ? this.assetCardsRef().map(item => item.id === normalizedCard.id ? normalizedCard : item)
-      : [normalizedCard, ...this.assetCardsRef()];
-    return this.applyAssetCards(nextCards, options);
+    const positions = this.assetIndex().byId.get(normalizedCard.id);
+    if (!positions) return this.publishCards([normalizedCard, ...this.assetCards()], options);
+    return this.patchCards(positions, () => normalizedCard, options).length > 0;
   }
 
-  removeAssetCard(cardId: string, options: { reloadList?: boolean; mutation?: boolean } = {}): boolean {
-    const normalizedCardId = cardId.trim();
-    if (!normalizedCardId) {
-      return false;
+  removeAssetCard(cardId: string, options: AssetWriteOptions = {}): boolean {
+    const id = cardId.trim();
+    const positions = id && this.assetIndex().byId.get(id);
+    if (!positions) return false;
+    const next = this.assetCards().slice();
+    positions.slice().reverse().forEach(position => next.splice(position, 1));
+    return this.publishCards(next, options);
+  }
+
+  retireScopedAssetRequests(assetId: string, ownerId: string, subEventId: string): void {
+    const positions = this.assetIndex().byId.get(assetId.trim());
+    if (!positions) return;
+    this.patchCards(positions, card => {
+      const requests = card.requests.filter(request =>
+        !ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId, ownerId));
+      return requests.length === card.requests.length ? null : { ...card, requests };
+    }, { mutation: true, reloadList: false });
+  }
+
+  syncManualAssetRequests(
+    subEventId: string,
+    settingsFor: (type: AppConstants.AssetType) => Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO>,
+    build: (
+      card: AppDTOs.AssetDTO,
+      settings: AppDTOs.SubEventAssignedAssetSettingsDTO,
+      previous: AppDTOs.AssetMemberRequestDTO | null
+    ) => AppDTOs.AssetMemberRequestDTO | null,
+    options: AssetWriteOptions & {
+      persist?: { ownerUserId: string; service: Pick<AssetsService, 'saveOwnedAssetRequests' | 'saveOwnedAssetRequestBatch'> }
     }
-    return this.applyAssetCards(
-      this.assetCardsRef().filter(card => card.id !== normalizedCardId),
-      options
-    );
+  ): AppDTOs.AssetDTO[] {
+    const index = this.assetIndex();
+    // Include previous reservations so removing the last assignment also clears its request.
+    const candidates = new Set(index.manual);
+    const assigned = new Map<number, AppDTOs.SubEventAssignedAssetSettingsDTO>();
+    index.byType.forEach((positions, type) => {
+      const settings = settingsFor(type);
+      Object.keys(settings).forEach(id => positions.get(id)?.forEach(position => {
+        candidates.add(position);
+        assigned.set(position, settings[id]);
+      }));
+    });
+    const matches = (request: AppDTOs.AssetMemberRequestDTO) =>
+      ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEventId);
+    const changes: AssetCardChange[] = [];
+    const dirty = this.patchCards(candidates, (card, position) => {
+      const settings = assigned.get(position);
+      const previous = card.requests.filter(matches);
+      const request = settings ? build(card, settings, previous[0] ?? null) : null;
+      if (!request && !previous.length) return null;
+      if (request && previous.length === 1 && previous[0] === card.requests[0]
+          && ActivityResourceBuilder.assetRequestSyncSignature(request)
+            === ActivityResourceBuilder.assetRequestSyncSignature(previous[0])) return null;
+      const requests = card.requests.filter(item => !matches(item));
+      if (request) requests.unshift(request);
+      return { ...card, requests };
+    }, options, options.persist ? changes : undefined);
+    if (changes.length && options.persist?.ownerUserId) {
+      void this.persistManualRequests(changes, options.persist.ownerUserId, options.persist.service);
+    }
+    return dirty;
+  }
+
+  private async persistManualRequests(
+    changes: AssetCardChange[],
+    ownerUserId: string,
+    service: Pick<AssetsService, 'saveOwnedAssetRequests' | 'saveOwnedAssetRequestBatch'>
+  ): Promise<void> {
+    // Assignment publication stays synchronous. Restore a failed reservation so the
+    // next save can retry it, without overwriting subsequent edits or a new owner.
+    let results: PromiseSettledResult<AppDTOs.AssetDTO>[];
+    try {
+      const first = changes[0].card;
+      results = changes.length === 1
+        ? [{ status: 'fulfilled', value: await service.saveOwnedAssetRequests(ownerUserId, first.id, first.requests) }]
+        : await service.saveOwnedAssetRequestBatch(ownerUserId, changes.map(change => change.card));
+    } catch (error) {
+      this.actionErrors.handleError(error);
+      results = [];
+    }
+    if (!this.isActiveOwnerUser(ownerUserId)) return;
+    const replacements = new Map<number, AppDTOs.AssetDTO>();
+    const current = this.assetCards();
+    changes.forEach(({ position, card, previous }, i) => {
+      const result = results[i];
+      if (result?.status === 'rejected') this.actionErrors.handleError(result.reason);
+      if (current[position] === card) replacements.set(position, result?.status === 'fulfilled' ? result.value : previous);
+    });
+    this.patchCards([...replacements.keys()], (_, position) => replacements.get(position)!, { reloadList: false });
+  }
+
+  private patchCards(
+    positions: number[] | Set<number>,
+    update: (card: AppDTOs.AssetDTO, position: number) => AppDTOs.AssetDTO | null,
+    options: AssetWriteOptions,
+    changes?: AssetCardChange[]
+  ): AppDTOs.AssetDTO[] {
+    const current = this.assetCards();
+    const dirty: AppDTOs.AssetDTO[] = [];
+    let next: AppDTOs.AssetDTO[] | undefined;
+    const index = this.assetIndex();
+    let layoutChanged = false;
+    let stableRow: AppDTOs.AssetDTO | undefined;
+    positions.forEach(position => {
+      const card = current[position];
+      const changed = update(card, position);
+      if (!changed || AssetDto.equals(card, changed)) return;
+      next ??= current.slice();
+      next[position] = AssetDto.clone(changed);
+      dirty.push(next[position]);
+      changes?.push({ position, previous: card, card: next[position] });
+      layoutChanged ||= card.type !== changed.type;
+      if (card.title === changed.title) stableRow = next[position];
+      if (changed.requests.some(request => request.requestKind === 'manual')) index.manual.add(position);
+      else index.manual.delete(position);
+    });
+    if (next) {
+      this.publishCards(next, options);
+      if (!layoutChanged) {
+        this.positions = index;
+        // A second mutation before the view refreshes needs a fresh projection.
+        if (dirty.length === 1 && current === this.visibleListSource) this.visibleUpdate = stableRow;
+      }
+    }
+    return dirty;
   }
 
   markAssetMutation(): number {
@@ -248,12 +408,36 @@ export class AssetStore {
     if (normalizedUserId === this.activeOwnerUserIdRef()) {
       return false;
     }
+    this.catalogLoad = undefined;
     this.activeOwnerUserIdRef.set(normalizedUserId);
     return true;
   }
 
   isActiveOwnerUser(userId: string): boolean {
     return this.activeOwnerUserIdRef() === this.workspace.accountId(userId.trim());
+  }
+
+  refreshOwnedAssets(
+    owner: string,
+    service: Pick<AssetsService, 'queryOwnedAssetsByUser'>,
+    currentViewer: () => string
+  ): Promise<boolean> {
+    const version = this.assetMutationVersion;
+    if (this.catalogLoad?.owner === owner && this.catalogLoad.version === version) {
+      return this.catalogLoad.result;
+    }
+    const result = service.queryOwnedAssetsByUser(owner)
+      .then(cards => {
+        if (this.catalogLoad?.result !== result || this.assetMutationVersion !== version
+          || !this.isActiveOwnerUser(owner) || !this.isActiveOwnerUser(currentViewer())) return false;
+        this.applyAssetCards(cards, { reloadList: false });
+        return true;
+      }, () => false) // The cached catalog remains usable and a later open can retry.
+      .finally(() => {
+        if (this.catalogLoad?.result === result) this.catalogLoad = undefined;
+      });
+    this.catalogLoad = { owner, version, result };
+    return result;
   }
 
   openAssetPopup(filter: AppConstants.AssetFilterType): void {
@@ -452,18 +636,11 @@ export class AssetStore {
       && this.editingAssetIdRef() === assetId;
   }
 
-  setAssetEditorVisibility(option: AppConstants.EventVisibility): void {
+  setAssetEditorForm(form: AssetFormState, visibility: AppConstants.EventVisibility = this.assetFormVisibilityRef()): void {
     if (this.assetFormReadOnlyRef() || this.assetFormLoadingRef() || this.assetFormSavePendingRef()) {
       return;
     }
-    this.assetFormVisibilityRef.set(option);
-    this.touchUiState();
-  }
-
-  setAssetEditorForm(form: AssetFormState): void {
-    if (this.assetFormReadOnlyRef() || this.assetFormLoadingRef() || this.assetFormSavePendingRef()) {
-      return;
-    }
+    this.assetFormVisibilityRef.set(visibility);
     this.assetFormRef.set(this.cloneAssetForm(form));
     this.touchUiState();
   }
@@ -497,10 +674,10 @@ export class AssetStore {
     }
     const quantityMax = state.quantityMax === undefined
       ? current.quantityMax
-      : this.normalizeRuntimeQuantityMax(state.quantityMax);
+      : AssetCardBuilder.positiveQuantity(state.quantityMax);
     const quantity = state.quantity === undefined
-      ? this.normalizeRuntimeQuantity(current.quantity, quantityMax, current.quantity)
-      : this.normalizeRuntimeQuantity(state.quantity, quantityMax, current.quantity);
+      ? AssetCardBuilder.runtimeQuantity(current.quantity, quantityMax, current.quantity)
+      : AssetCardBuilder.runtimeQuantity(state.quantity, quantityMax, current.quantity);
     this.assetFormRuntimeAssignmentRef.set({
       ...current,
       quantity,
@@ -533,7 +710,7 @@ export class AssetStore {
     if (this.assetFormReadOnlyRef() || this.assetFormLoadingRef() || this.assetFormSavePendingRef()) {
       return;
     }
-    this.assetFormRef().imageUrl = imageUrl.trim();
+    this.assetFormRef.update(form => ({ ...form, imageUrl: imageUrl.trim() }));
     this.touchUiState();
   }
 
@@ -561,42 +738,14 @@ export class AssetStore {
     return true;
   }
 
-  completeAssetEditorSave(): void {
-    this.assetFormSavePendingRef.set(false);
-    this.closeAssetEditor();
+  completeAssetEditorSave(generation: number): void {
+    if (this.assetFormLoadGeneration() === generation) this.closeAssetEditor();
   }
 
-  failAssetEditorSave(): void {
+  failAssetEditorSave(generation: number): void {
+    if (this.assetFormLoadGeneration() !== generation) return;
     this.assetFormSavePendingRef.set(false);
     this.touchUiState();
-  }
-
-  completeAssetEditorRuntimeAssignmentSave(state: {
-    quantity: number;
-    routeEnabled: boolean;
-    routes: readonly string[];
-  }): void {
-    const currentAssignment = this.assetFormRuntimeAssignmentRef();
-    if (currentAssignment) {
-      const nextAssignment = this.cloneRuntimeAssignment({
-        ...currentAssignment,
-        quantity: state.quantity
-      });
-      this.assetFormRuntimeAssignmentRef.set(nextAssignment);
-      this.assetFormSavedRuntimeAssignmentRef.set(this.cloneRuntimeAssignment(nextAssignment));
-    }
-    const currentRoute = this.assetFormRuntimeRouteRef();
-    if (currentRoute) {
-      const next = this.cloneRuntimeRoute({
-        ...currentRoute,
-        routeEnabled: state.routeEnabled === true,
-        routes: this.cloneStringList(state.routes)
-      });
-      this.assetFormRuntimeRouteRef.set(next);
-      this.assetFormSavedRuntimeRouteRef.set(this.cloneRuntimeRoute(next));
-    }
-    this.assetFormSavePendingRef.set(false);
-    this.closeAssetEditor();
   }
 
   private bumpAssetEditorGeneration(): number {
@@ -631,11 +780,11 @@ export class AssetStore {
     if (!state) {
       return null;
     }
-    const quantityMax = this.normalizeRuntimeQuantityMax(state.quantityMax);
+    const quantityMax = AssetCardBuilder.positiveQuantity(state.quantityMax);
     return {
       ...state,
       quantityMax,
-      quantity: this.normalizeRuntimeQuantity(state.quantity, quantityMax),
+      quantity: AssetCardBuilder.runtimeQuantity(state.quantity, quantityMax),
       editable: state.editable === true
     };
   }
@@ -678,9 +827,7 @@ export class AssetStore {
         ...state.pricingPreview,
         rows: (state.pricingPreview.rows ?? []).map(row => ({ ...row }))
       },
-      acceptedPolicyIds: [...new Set(state.acceptedPolicyIds)]
-        .map(policyId => policyId.trim())
-        .filter(Boolean),
+      acceptedPolicyIds: [...new Set(state.acceptedPolicyIds.map(policyId => policyId.trim()).filter(Boolean))],
       footerItems: (state.footerItems ?? []).map(item => ({ ...item })),
       pendingFooterItemId: `${state.pendingFooterItemId ?? ''}`.trim() || null,
       pendingFooterLabel: `${state.pendingFooterLabel ?? ''}`.trim() || null,
@@ -688,21 +835,6 @@ export class AssetStore {
       busy: state.busy === true,
       error: `${state.error ?? ''}`.trim() || null
     };
-  }
-
-  private normalizeRuntimeQuantityMax(value: unknown): number {
-    const parsed = Math.trunc(Number(value));
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-  }
-
-  private normalizeRuntimeQuantity(value: unknown, max: unknown, fallback = 1): number {
-    const limit = this.normalizeRuntimeQuantityMax(max);
-    const parsed = Math.trunc(Number(value));
-    const fallbackValue = Math.trunc(Number(fallback));
-    const resolved = Number.isFinite(parsed) && parsed > 0
-      ? parsed
-      : (Number.isFinite(fallbackValue) && fallbackValue > 0 ? fallbackValue : 1);
-    return Math.min(limit, Math.max(1, resolved));
   }
 
   private cloneAssetForm(form: AssetFormState): AssetFormState {
@@ -723,8 +855,18 @@ export class AssetStore {
     return this.assetCardsRef().filter(card => card.type === type);
   }
 
-  orderedCardsByType(type: AppConstants.AssetType, selectedAssetIds: ReadonlySet<string> | null = null): AppDTOs.AssetDTO[] {
-    return this.cardsByType(type).sort((left, right) => {
+  orderedCardsByType(
+    type: AppConstants.AssetType,
+    selectedAssetIds: ReadonlySet<string> | null = null,
+    onlyIds?: ReadonlySet<string>
+  ): AppDTOs.AssetDTO[] {
+    const cards: AppDTOs.AssetDTO[] = [];
+    if (onlyIds) {
+      const current = this.assetCards();
+      const positions = this.assetIndex().byType.get(type);
+      onlyIds.forEach(id => positions?.get(id)?.forEach(position => cards.push(current[position])));
+    }
+    return (onlyIds ? cards : this.cardsByType(type)).sort((left, right) => {
       if (selectedAssetIds) {
         const selectedDelta = Number(selectedAssetIds.has(right.id)) - Number(selectedAssetIds.has(left.id));
         if (selectedDelta !== 0) {
@@ -740,10 +882,10 @@ export class AssetStore {
     if (!normalizedAssetId) {
       return null;
     }
-    return this.assetCardsRef().find(card => (
-      card.id === normalizedAssetId
-      && (type === undefined || card.type === type)
-    )) ?? null;
+    const cards = this.assetCards();
+    const index = this.assetIndex();
+    const position = (type === undefined ? index.byId : index.byType.get(type))?.get(normalizedAssetId)?.[0];
+    return position === undefined ? null : cards[position];
   }
 
   hasAsset(assetId: string, type?: AppConstants.AssetType): boolean {
@@ -752,7 +894,8 @@ export class AssetStore {
 
   resetVisibleAssetListSync(): void {
     this.visibleListContextKey = '';
-    this.visibleListSignature = '';
+    this.visibleListSource = undefined;
+    this.visibleUpdate = undefined;
     this.visibleListCardCount = 0;
     this.visibleListReady = false;
     this.visibleListRenderedCount = 0;
@@ -760,44 +903,42 @@ export class AssetStore {
 
   trackVisibleAssetListState(
     state: AssetVisibleListState,
-    cards: readonly AppDTOs.AssetDTO[]
+    cards: () => readonly AppDTOs.AssetDTO[]
   ): AssetVisibleListPatch | null {
     this.visibleListRenderedCount = state.items.length;
     this.visibleListReady = !state.initialLoading;
-    if (!this.visibleListReady || state.total === cards.length) {
-      return null;
-    }
-    return this.createVisibleAssetListPatch(cards, state.total, state.items.length);
+    if (!this.visibleListReady || state.total === this.visibleListCardCount) return null;
+    const current = cards();
+    return state.total === current.length ? null : this.createVisibleAssetListPatch(current, state.total, state.items.length);
   }
 
-  syncVisibleAssetList(
-    options: {
-      active: boolean;
-      contextKey: string;
-      cards: readonly AppDTOs.AssetDTO[];
-      renderedCount: number;
-    }
-  ): AssetVisibleListPatch | null {
-    if (!options.active) {
-      this.resetVisibleAssetListSync();
-      return null;
-    }
-    const signature = this.visibleAssetListSignature(options.contextKey, options.cards);
+  syncVisibleAssetList(options: {
+    contextKey: string;
+    type: AppConstants.AssetType;
+    pendingOnly: boolean;
+    cards: () => readonly AppDTOs.AssetDTO[];
+    renderedCount: number;
+  }): AssetVisibleListPatch | { card: AppDTOs.AssetDTO } | null {
+    const source = this.assetCards();
+    const update = this.visibleUpdate;
+    this.visibleUpdate = undefined;
     if (options.contextKey !== this.visibleListContextKey) {
       this.visibleListContextKey = options.contextKey;
-      this.visibleListSignature = signature;
-      this.visibleListCardCount = options.cards.length;
+      this.visibleListSource = source;
+      this.visibleListCardCount = options.cards().length;
       this.visibleListReady = false;
       this.visibleListRenderedCount = 0;
       return null;
     }
-    if (signature === this.visibleListSignature) {
-      return null;
+    if (source === this.visibleListSource) return null;
+    this.visibleListSource = source;
+    if (update && !options.pendingOnly) {
+      return this.visibleListReady && update.type === options.type ? { card: update } : null;
     }
     const previousCardCount = this.visibleListCardCount;
-    this.visibleListSignature = signature;
-    this.visibleListCardCount = options.cards.length;
-    return this.createVisibleAssetListPatch(options.cards, previousCardCount, options.renderedCount);
+    const cards = options.cards();
+    this.visibleListCardCount = cards.length;
+    return this.createVisibleAssetListPatch(cards, previousCardCount, options.renderedCount);
   }
 
   private createVisibleAssetListPatch(
@@ -820,36 +961,5 @@ export class AssetStore {
       items: cards.slice(0, nextVisibleCount),
       total: cards.length
     };
-  }
-
-  private visibleAssetListSignature(contextKey: string, cards: readonly AppDTOs.AssetDTO[]): string {
-    return `${contextKey}:${cards.map(card => [
-      card.id,
-      card.type,
-      card.title,
-      card.subtitle,
-      card.city,
-      card.capacityTotal,
-      card.quantity,
-      card.description,
-      card.imageUrl,
-      card.locationLabel ?? '',
-      card.priceLabel ?? '',
-      card.policyCount ?? 0,
-      card.visibility ?? '',
-      card.status ?? '',
-      card.ownerUserId ?? '',
-      card.ownerName ?? '',
-      (card.menuActions ?? []).join(','),
-      card.requests.map(request => [
-        request.id,
-        request.status,
-        request.note,
-        request.requestKind ?? '',
-        request.booking?.quantity ?? '',
-        request.booking?.inventoryApplied ?? '',
-        (request.menuActions ?? []).join(',')
-      ].join('/')).join(',')
-    ].join(':')).join('|')}`;
   }
 }

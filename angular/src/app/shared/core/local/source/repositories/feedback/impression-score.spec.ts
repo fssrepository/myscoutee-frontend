@@ -19,3 +19,17 @@ it('scores a finished event once and averages feedback without counting self-rat
   a.answersByCardId.host.primaryValue = 'mixed';
   expect(scores()['host']).toBe(3);
 });
+
+it('ignores orphan records and missing or unknown ratings on a host-only event', () => {
+  const state = {
+    [EVENTS_TABLE_NAME]: { ids: ['e', 'missing'], byId: { e: {
+      id: 'e', creatorUserId: 'host', endAtIso: '2026-12-28T10:00:00Z'
+    } } },
+    [FEEDBACK_STATES_TABLE_NAME]: { ids: ['missing', 'a'], byId: { a: {
+      userId: 'a', eventId: 'e', answersByCardId: {
+        unknown: { targetUserId: 'host', primaryValue: 'invalid' }, empty: { targetUserId: 'host' }
+      }
+    } } }
+  } as unknown as WorkspaceMemorySchema;
+  expect(impressionScores(state, ['host'], Date.parse('2026-12-28T12:00:00Z')).get('host')).toBe(2);
+});

@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
 import { NEVER, of, throwError } from 'rxjs';
 import { vi } from 'vitest';
+import { environment } from '../../../../../../environments/environment';
 import { HttpRatesService } from './rates.service';
 import { RateOutboxRepository } from '../../../base/repositories/affinity/rate-outbox.repository';
 import { BaseUserRatesMapper } from '../../../base/mappers/affinity/rate.mapper';
@@ -11,10 +12,10 @@ describe('HTTP campaign rating context', () => {
   afterEach(() => TestBed.resetTestingModule());
   it('uses only page requests and falls back to loaded rows only on a failed request', async () => {
     const row = { mode: 'individual', direction: 'given', happenedAt: '2026-10-01', scoreGiven: 7 };
-    const rateCounters = { regular: { 'individual-given': 2 }, social: {} };
+    const rateCounters = { regular: { 'individual-given': 1 }, social: { 'individual-given': 1 } };
     const get = vi.fn()
       .mockReturnValueOnce(of({ items: [{ ...row, id: 'a' }], total: 2, nextCursor: 'a', rateCounters }))
-      .mockReturnValueOnce(of({ items: [{ ...row, id: 'b' }], total: 2 }))
+      .mockReturnValueOnce(of({ items: [{ ...row, id: 'b', socialContext: 'friends-in-common', bridgeUserId: 'peer' }], total: 2 }))
       .mockReturnValueOnce(throwError(() => new Error('offline')))
       .mockReturnValueOnce(of({ items: [], total: 0 }));
     TestBed.configureTestingModule({ providers: [
@@ -24,10 +25,13 @@ describe('HTTP campaign rating context', () => {
     const rates = TestBed.inject(HttpRatesService);
     const first = await rates.queryActivitiesRatePage('owner', { page: 0, pageSize: 1 });
     expect(first.rateCounters).toEqual(rateCounters);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][1].params.has('socialBadgeEnabled')).toBe(false);
     await rates.queryActivitiesRatePage('owner', { page: 1, pageSize: 1, cursor: first.nextCursor });
     expect(get.mock.calls[1][1].params.get('cursor')).toBe('a');
     const offline = await rates.queryActivitiesRatePage('owner', { page: 0, pageSize: 10 });
     expect(offline.items.map(item => item.id).sort()).toEqual(['a', 'b']);
+    expect(offline.items).toContainEqual(expect.objectContaining({ id: 'b', bridgeUserId: 'peer' }));
     expect((await rates.queryActivitiesRatePage('owner', { page: 0, pageSize: 10 })).items).toEqual([]);
     expect(rates.peekRateItemsByUser('owner')).toEqual([]);
     expect(get).toHaveBeenCalledTimes(4);
@@ -75,6 +79,7 @@ describe('received pair outbox', () => {
     TestBed.configureTestingModule({ providers: [
       { provide: HttpClient, useValue: { get: () => of({ items: [pair], total: 1 }), post } },
       { provide: RateOutboxRepository, useValue: {
+        peekPendingRate: (id: string) => pending && id === vote.id ? vote : undefined,
         queryPendingUserRatesOutbox: () => pending ? [{ payload: vote }] : [],
         queryPendingUserRateRecords: () => pending ? [vote] : [],
         applyUserRatesSyncResult: () => { pending = false; }
@@ -82,9 +87,14 @@ describe('received pair outbox', () => {
     ] });
     const rates = TestBed.inject(HttpRatesService);
     await rates.queryActivitiesRatePage('a', { page: 0, pageSize: 10, filters: { rateFilter: 'pair-received' } });
+    expect(rates.peekRateCounters('a').regular).toEqual({ 'pair-received': 1 });
+    expect(rates.peekRateItem('a', pair.id, null, 'b')).toEqual(pair);
     pending = true;
     const expected = [expect.objectContaining({ id: 'game-card:a:b', mode: 'individual', direction: 'given',
       scoreGiven: 9, scoreReceived: 0 })];
+    expect(rates.peekRateCounters('a').regular['individual-given']).toBe(1);
+    expect(rates.peekRateCounters('a').regular['pair-received'] ?? 0).toBe(0);
+    expect(rates.peekRateItem('a', pair.id, null, 'b')).toEqual(expected[0]);
     expect(rates.peekRateItemsByUser('a')).toEqual(expected);
     expect(post).not.toHaveBeenCalled();
     await rates.flushPendingUserRatesOutboxBatch();
@@ -92,6 +102,9 @@ describe('received pair outbox', () => {
     expect(post).toHaveBeenCalledWith(expect.stringContaining('/user-rates/sync'), {
       rates: [expect.objectContaining({ id: 'game-card:a:b', mode: 'single', fromUserId: 'a', toUserId: 'b' })]
     });
+    expect(rates.peekRateCounters('a').regular['individual-given']).toBe(1);
+    expect(rates.peekRateCounters('a').regular['pair-received'] ?? 0).toBe(0);
+    expect(rates.peekRateItem('a', pair.id, null, 'b')).toEqual(expected[0]);
     expect(rates.peekRateItemsByUser('a')).toEqual(expected);
   });
 });
@@ -104,6 +117,7 @@ describe('HTTP rating recovery', () => {
   function setup() {
     const get = vi.fn(), post = vi.fn();
     const outbox = {
+      peekPendingRate: vi.fn(),
       queryPendingUserRatesOutbox: vi.fn().mockReturnValue([]),
       queryPendingUserRateRecords: vi.fn().mockReturnValue([]),
       applyUserRatesSyncResult: vi.fn()
@@ -116,6 +130,32 @@ describe('HTTP rating recovery', () => {
   }
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('counts cached tabs and applies only pending changes to the matching scope', async () => {
+    const { rates, get, outbox } = setup();
+    expect(rates.peekRateCounters(' ')).toEqual({ regular: {}, social: {} });
+    get.mockReturnValueOnce(of([row, { ...row, id: 'two' }]));
+    await rates.queryRateItemsByUser('owner');
+    const changed = { ...vote, socialContext: 'friends-in-common' };
+    outbox.queryPendingUserRateRecords.mockReturnValue([changed, { ...changed, id: 'three', displayId: 'three' }]);
+    expect(rates.peekRateCounters('other').regular).toEqual({});
+    expect(rates.peekRateCounters('owner')).toEqual({ regular: { 'individual-given': 1 }, social: { 'individual-given': 2 } });
+  });
+
+  it('overlays a pending edit by key only within its owner and campaign', async () => {
+    const { rates, get, outbox } = setup();
+    get.mockReturnValueOnce(of([row]));
+    await rates.queryRateItemsByUser('owner');
+    outbox.queryPendingUserRateRecords.mockClear();
+    expect(rates.peekRateItem(' ', 'one')).toBeNull();
+    rates.peekRateItem('owner', 'one')!.scoreGiven = 1;
+    expect(rates.peekRateItem('owner', 'one')).toEqual(row);
+    outbox.peekPendingRate.mockReturnValue({ ...vote, scoreGiven: 9 });
+    expect(rates.peekRateItem(' owner ', 'one')?.scoreGiven).toBe(9);
+    expect(rates.peekRateItem('owner', 'one', 'other', 'peer')).toBeNull();
+    expect(rates.peekRateItem('other', 'one')).toBeNull();
+    expect(outbox.queryPendingUserRateRecords).not.toHaveBeenCalled();
+  });
 
   it('keeps cached results separate from edits and replaces only the current viewer’s pending votes', async () => {
     const { rates, get, outbox } = setup();
@@ -147,16 +187,112 @@ describe('HTTP rating recovery', () => {
     const query = { page: 0, pageSize: 1, rangeStart: '2026-02-01', rangeEnd: '2026-02-02',
       filters: { rateSocialBadgeEnabled: true } };
     const first = await rates.queryActivitiesRatePage('owner', query);
-    expect(first).toMatchObject({ items: [items[2]], nextCursor: 'item-2', total: 2 });
+    expect(first).toMatchObject({ items: [items[2]], nextCursor: JSON.stringify({ id: 'item-2' }), total: 2 });
     const params = get.mock.calls[1][1].params;
     expect(params.get('rangeStartIso')).toBe(query.rangeStart);
     expect(params.get('rangeEndIso')).toBe(query.rangeEnd);
     expect(params.get('socialBadgeEnabled')).toBe('true');
-    for (const cursor of [first.nextCursor, JSON.stringify({ id: ' item-2 ' })]) {
+    for (const cursor of ['item-2', first.nextCursor, JSON.stringify({ id: ' item-2 ' })]) {
       const last = await rates.queryActivitiesRatePage('owner', { ...query, cursor });
       expect(last).toMatchObject({ items: [items[1]], nextCursor: null, total: 2 });
     }
-    expect((await rates.queryActivitiesRatePage('owner', { ...query, filters: {} })).items).toEqual([row]);
+    const combined = await rates.queryActivitiesRatePage('owner', { ...query, filters: {} });
+    expect(combined).toMatchObject({ total: 3, items: [items[2]] });
+    const regular = await rates.queryActivitiesRatePage('owner', { ...query, filters: { rateSocialBadgeEnabled: false } });
+    expect(regular.items).toEqual([row]);
+    expect(get.mock.calls.at(-1)?.[1].params.get('socialBadgeEnabled')).toBe('false');
+    const empty = await rates.queryActivitiesRatePage('other', { ...query, filters: {} });
+    expect(empty).toMatchObject({ total: 0, items: [] });
+  });
+
+  it('resumes online after an offline page and includes the last UTC evening', async () => {
+    const { rates, get } = setup();
+    const last = { ...row, id: 'evening', happenedAt: '2026-02-01T23:59:59.999Z' };
+    const next = { ...row, id: 'tomorrow', happenedAt: '2026-02-02T00:00:00Z' };
+    get.mockReturnValueOnce(of([row, last, next])).mockReturnValueOnce(throwError(() => new Error('offline')))
+      .mockReturnValueOnce(of({ items: [row], total: 2 }));
+    await rates.queryRateItemsByUser('owner');
+    const query = { page: 0, pageSize: 1, rangeEnd: '2026-02-01' };
+    const first = await rates.queryActivitiesRatePage('owner', query);
+    expect(first).toMatchObject({ total: 2, items: [last] });
+    const online = await rates.queryActivitiesRatePage('owner', { ...query, cursor: first.nextCursor });
+    expect(JSON.parse(get.mock.calls[2][1].params.get('cursor'))).toEqual({ id: 'evening' });
+    expect(online.items).toEqual([row]);
+  });
+
+  it('moves a row between tabs without dropping the new copy on refresh of the old tab', async () => {
+    const { rates, get, outbox } = setup();
+    const moved = { ...row, direction: 'mutual', scoreReceived: 9 };
+    const social = { ...row, id: 'social', socialContext: 'friends-in-common' };
+    get.mockReturnValueOnce(of([row, social])).mockReturnValueOnce(of({ items: [moved] }))
+      .mockReturnValueOnce(of({ items: [] })).mockReturnValue(throwError(() => new Error('offline')));
+    await rates.queryRateItemsByUser('owner');
+    const query = { page: 0, pageSize: 10, filters: { rateSocialBadgeEnabled: false } };
+    await rates.queryActivitiesRatePage('owner', { ...query, filters: { rateFilter: 'individual-mutual' } });
+    await rates.queryActivitiesRatePage('owner', query);
+    expect(rates.peekRateItemsByUser('owner')).toEqual([moved, social]);
+    outbox.queryPendingUserRateRecords.mockReturnValue([vote]);
+    expect((await rates.queryActivitiesRatePage('owner', { ...query, filters: { rateFilter: 'individual-mutual' } })).items)
+      .toEqual([]);
+    expect((await rates.queryActivitiesRatePage('owner', query)).items).toMatchObject([{ id: vote.id }]);
+    expect((await rates.queryActivitiesRatePage('owner', { ...query, filters: { rateSocialBadgeEnabled: true } })).items)
+      .toEqual([social]);
+  });
+
+  it('keeps campaign IDs distinct from viewer IDs with the same text', async () => {
+    const { rates, get } = setup();
+    get.mockReturnValueOnce(of([row])).mockReturnValueOnce(of([]));
+    await rates.queryRateItemsByUser('owner', 'special');
+    expect(get.mock.calls[0][1].params.get('campaignId')).toBe('special');
+    await rates.queryRateItemsByUser('owner:campaign:special');
+    expect(rates.peekRateItemsByUser('owner', 'special')).toEqual([row]);
+    expect(rates.peekRateItemsByUser('owner:campaign:special')).toEqual([]);
+    expect(rates.peekRateItemsByUser('other')).toEqual([]);
+  });
+
+  it('defaults to the standard API and separates cached social pair votes from pending regular ones', async () => {
+    const original = environment.apiBaseUrl;
+    try {
+      Reflect.deleteProperty(environment, 'apiBaseUrl');
+      const { rates, get, outbox } = setup();
+      const pair = { ...row, id: 'pair', mode: 'pair', secondaryUserId: 'other', socialContext: 'separated-friends' };
+      get.mockReturnValueOnce(of({ items: [pair, { ...row, id: ' ' }] }))
+        .mockReturnValue(throwError(() => new Error('offline')));
+      const query = { page: 0, pageSize: 0, filters: { rateSocialBadgeEnabled: true, rateFilter: 'pair-given' as const } };
+      await rates.queryActivitiesRatePage('owner', query);
+      expect(get.mock.calls[0][0]).toBe('/api/activities/rates/page');
+      expect(get.mock.calls[0][1].params.get('limit')).toBe('10');
+      outbox.queryPendingUserRateRecords.mockReturnValue([BaseUserRatesMapper.toRecord({
+        kind: 'game-card-pair', raterUserId: 'owner', firstRatedUserId: 'x', secondRatedUserId: 'y', rating: 7
+      })]);
+      expect(rates.peekRateCounters('owner')).toEqual({ regular: { 'pair-given': 1 }, social: { 'pair-given': 1 } });
+      expect((await rates.queryActivitiesRatePage('owner', query)).items).toEqual([pair]);
+      expect((await rates.queryActivitiesRatePage('owner', {
+        ...query, filters: { rateFilter: 'pair-given', rateSocialBadgeEnabled: false }
+      })).items).toMatchObject([{ userId: 'x', secondaryUserId: 'y' }]);
+    } finally {
+      environment.apiBaseUrl = original;
+    }
+  });
+
+  it('ignores malformed acknowledgements and preserves unrated meetings in the cached editor', async () => {
+    const { rates, get, post, outbox } = setup();
+    get.mockReturnValue(of({ items: [row] }));
+    await rates.queryActivitiesRatePage('owner', { page: 0, pageSize: 10 });
+    const batch = [
+      { payload: { ...vote, id: 'broken', displayDirection: undefined } },
+      { payload: { ...vote, id: 'met', displayId: 'met', displayDirection: 'met', scoreGiven: 0, met: true } },
+      { rateId: 'missing', payload: null },
+      { payload: { ...vote, id: '' } }
+    ];
+    outbox.queryPendingUserRatesOutbox.mockReturnValue(batch);
+    post.mockReturnValueOnce(of({})).mockReturnValueOnce(of({ syncedRateIds: ['broken', 'met', null, 'met'] }));
+    await rates.flushPendingUserRatesOutboxBatch();
+    expect(outbox.applyUserRatesSyncResult).toHaveBeenLastCalledWith(batch, {
+      syncedRateIds: [], failedRateIds: ['missing'], error: null
+    });
+    await rates.flushPendingUserRatesOutboxBatch();
+    expect(rates.peekRateItemsByUser('owner').map(item => item.id)).toEqual(['met', 'one']);
   });
 
   it('normalizes counters and clones users without sharing the transport response', async () => {

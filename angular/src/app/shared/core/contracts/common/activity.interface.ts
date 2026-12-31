@@ -1,4 +1,6 @@
+import type { CampaignCategory, CampaignKind } from '../campaigns/campaign.interface';
 import {
+  UiDateUtils,
   normalizeScheduleFrequency,
   normalizeSlotTemplates,
   type RatingSnapshot,
@@ -14,6 +16,7 @@ import type * as ChatContracts from '@fssrepository/myscoutee-base/app/shared/co
 
 import type * as EventContracts from '../events/event.interface';
 
+import { clonePricingConfig } from '../payments/pricing.interface';
 import type * as PricingContracts from '../payments/pricing.interface';
 import type * as UserContracts from '../accounts/workspace-user.interface';
 
@@ -205,14 +208,20 @@ export interface ActivitiesFeedFilters extends ChatContracts.ChatFeedFilters {
 
 export interface EventExploreFilterPreferences {
   followedOnly?: boolean;
+  followedOrganizerIds?: string[];
   friendsOnly: boolean;
   openSpotsOnly: boolean;
   topic: string;
   mode: EventContracts.EventMode | '';
 }
 
+export interface EventExploreFilterDraft extends Omit<EventExploreFilterPreferences, 'followedOrganizerIds'> {
+  followedOrganizers?: readonly ActivityMemberDTO[];
+}
+
 export interface EventExploreFeedFilters {
   followedOnly?: boolean;
+  followedOrganizerIds?: string[];
   userId: string;
   order: EventExploreOrder;
   view: EventExploreView;
@@ -225,7 +234,6 @@ export interface EventExploreFeedFilters {
 
 export type ActivityEventScopeFilter = ActivitiesEventScope;
 export type ActivityEventRepositoryItemType = 'events' | 'hosting' | 'invitations';
-export type ActivityEventActivitiesSort = 'date' | 'distance' | 'relevance';
 export type ActivityEventStatus =
   | 'A'
   | 'DR'
@@ -670,27 +678,21 @@ export interface MingleConfigurationDTO {
 
 export class ActivityEventDetailDTO {
 
-  static checkoutBasketResultState(basket: Pick<EventCheckoutBasket, 'items'> | null | undefined): EventCheckoutResultState | null {
-    const resultStates = (basket?.items ?? []).map(item => item.resultState ?? 'pending');
-    if (resultStates.length === 0) {
-      return null;
-    }
-    if (resultStates.some(resultState => resultState === 'failed')) {
-      return 'failed';
-    }
-    if (resultStates.every(resultState => resultState === 'deleted')) {
-      return 'deleted';
-    }
-    if (resultStates.every(resultState => resultState === 'deleted' || resultState === 'succeeded')) {
-      return 'succeeded';
-    }
-    return 'pending';
+  static checkoutBasketResultState(
+    basket: { items: readonly Pick<EventCheckoutBasketItem, 'resultState'>[] } | null | undefined
+  ): EventCheckoutResultState | null {
+    if (!basket?.items?.length) return null;
+    return basket.items.reduce<EventCheckoutResultState>((state, item) => {
+      if (state === 'failed' || item.resultState === 'failed') return 'failed';
+      if (item.resultState === 'deleted') return state;
+      return state === 'pending' || item.resultState !== 'succeeded' ? 'pending' : 'succeeded';
+    }, 'deleted');
   }
 
   static formatTimeframeLabel(start: Date, end: Date, frequency: string): string {
-    const dateLabel = start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const startTime = start.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    const endTime = end.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const dateLabel = UiDateUtils.shortMonthDayLabel(start);
+    const startTime = UiDateUtils.clockTimeLabel(start);
+    const endTime = UiDateUtils.clockTimeLabel(end);
     const normalizedFrequency = normalizeScheduleFrequency(frequency);
     if (normalizedFrequency === 'One-time') {
       return `${dateLabel} · ${startTime} - ${endTime}`;
@@ -721,34 +723,85 @@ export class ActivityEventDetailDTO {
     });
   }
 
-  static matchesSlotFrequency(date: Date, templateStart: Date, frequency: string): boolean {
-    if (frequency === 'daily') {
-      return true;
-    }
-    if (frequency === 'weekly') {
-      return date.getDay() === templateStart.getDay();
-    }
-    if (frequency === 'bi-weekly' || frequency === 'biweekly') {
-      if (date.getDay() !== templateStart.getDay()) {
-        return false;
-      }
-      const diffDays = Math.floor((date.getTime() - templateStart.getTime()) / (24 * 60 * 60 * 1000));
-      const diffWeeks = Math.floor(diffDays / 7);
-      return diffWeeks >= 0 && diffWeeks % 2 === 0;
-    }
-    if (frequency === 'monthly') {
-      const lastDayOfMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-      return date.getDate() === Math.min(templateStart.getDate(), lastDayOfMonth);
-    }
-    if (frequency === 'yearly' || frequency === 'annual' || frequency === 'annually') {
-      if (date.getMonth() !== templateStart.getMonth()) {
-        return false;
-      }
-      const lastDayOfMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-      return date.getDate() === Math.min(templateStart.getDate(), lastDayOfMonth);
-    }
-    return false;
+  // Compare calendar dates independently of the template's clock time and
+  // local daylight-saving offsets. Only emitted occurrences get a time of day.
+  private static calendarDay(date: Date, utc: boolean): number {
+    return utc
+      ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+      : Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
   }
+
+  private static visitSlotDays(
+    start: number, end: number, anchor: number, frequency: string, emit: (day: number) => boolean
+  ): void {
+    const yearly = frequency === 'yearly' || frequency === 'annual' || frequency === 'annually';
+    if (yearly || frequency === 'monthly') {
+      const first = new Date(start);
+      const template = new Date(anchor);
+      const year = first.getUTCFullYear();
+      let month = yearly ? template.getUTCMonth() : first.getUTCMonth();
+      while (Date.UTC(year, month, 1) <= end) {
+        const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        const day = Date.UTC(year, month, Math.min(last, template.getUTCDate()));
+        if (day >= start && day <= end && !emit(day)) return;
+        month += yearly ? 12 : 1;
+      }
+      return;
+    }
+
+    const dayMs = 86_400_000;
+    let next = start;
+    let step = dayMs;
+    if (frequency === 'weekly') {
+      step *= 7;
+      next = anchor + Math.ceil((start - anchor) / step) * step;
+    } else if (frequency === 'bi-weekly' || frequency === 'biweekly') {
+      step *= 14;
+      next = anchor + Math.max(0, Math.ceil((start - anchor) / step)) * step;
+    } else if (frequency !== 'daily') {
+      return;
+    }
+    while (next <= end) {
+      if (!emit(next)) return;
+      next += step;
+    }
+  }
+
+  static matchesSlotFrequency(date: Date, templateStart: Date, frequency: string): boolean {
+    const day = this.calendarDay(date, false);
+    let matches = false;
+    this.visitSlotDays(day, day, this.calendarDay(templateStart, false), frequency, () => { matches = true; return false; });
+    return matches;
+  }
+
+  static generateSlotOccurrenceStarts(
+    frequency: string, templateStart: Date, horizonStart: Date, horizonEnd: Date, utc = false, limit = Infinity
+  ): Date[] {
+    if (limit <= 0) return [];
+    const pattern = `${frequency ?? ''}`.trim().toLowerCase();
+    const from = horizonStart.getTime();
+    const to = horizonEnd.getTime();
+    const anchor = templateStart.getTime();
+    if (!pattern || pattern === 'one-time' || pattern === 'custom') {
+      return anchor >= from && anchor <= to ? [new Date(anchor)] : [];
+    }
+    const start = this.calendarDay(horizonStart, utc);
+    const end = this.calendarDay(horizonEnd, utc);
+    const base = this.calendarDay(templateStart, utc);
+    const starts: Date[] = [];
+    this.visitSlotDays(start, end, base, pattern, day => {
+      const next = new Date(anchor);
+      if (utc) {
+        next.setTime(day + (anchor - base));
+      } else {
+        next.setDate(templateStart.getDate() + (day - base) / 86_400_000);
+      }
+      if (next.getTime() >= from && next.getTime() <= to) starts.push(next);
+      return starts.length < limit;
+    });
+    return starts;
+  }
+
 
   campaignId: string | null = null;
   id = '';
@@ -915,10 +968,21 @@ export class ActivityEventDetailDTO {
     return this;
   }
 
-  static cloneCheckoutBasket(value: EventCheckoutBasket | null | undefined): EventCheckoutBasket | null {
+  static cloneCheckoutBasket(value: EventCheckoutBasket | null | undefined): Required<EventCheckoutBasket> | null {
     if (!value) {
       return null;
     }
+    const items: EventCheckoutBasketItem[] = [];
+    const pricingSummaryRows = ActivityEventDetailDTO.cloneCheckoutPricingSummaryRows(value.pricingSummaryRows, value.currency);
+    const deriveSummary = !pricingSummaryRows.length;
+    value.items?.forEach(item => {
+      const copy = ActivityEventDetailDTO.cloneCheckoutBasketItem(item);
+      if (!copy) return;
+      items.push(copy);
+      if (deriveSummary) {
+        ActivityEventDetailDTO.cloneCheckoutPricingSummaryRows(item.pricingSummaryRows, value.currency, pricingSummaryRows);
+      }
+    });
     return {
       userId: `${value.userId ?? ''}`.trim(),
       sourceId: `${value.sourceId ?? ''}`.trim(),
@@ -928,13 +992,8 @@ export class ActivityEventDetailDTO {
       checkoutSessionId: value.checkoutSessionId?.trim() || null,
       expiresAtIso: value.expiresAtIso?.trim() || null,
       appliedPromoCodes: ActivityEventDetailDTO.normalizeAppliedPromoCodes(value.appliedPromoCodes),
-      items: (value.items ?? []).map(item => ActivityEventDetailDTO.cloneCheckoutBasketItem(item)).filter(Boolean) as EventCheckoutBasketItem[],
-      pricingSummaryRows: ActivityEventDetailDTO.cloneCheckoutPricingSummaryRows(
-        (value.pricingSummaryRows ?? []).length > 0
-          ? value.pricingSummaryRows
-          : (value.items ?? []).flatMap(item => item.pricingSummaryRows ?? []),
-        value.currency
-      ),
+      items,
+      pricingSummaryRows,
       lineItems: (value.lineItems ?? []).map(item => ({
         id: item.id?.trim() ?? '',
         kind: item.kind,
@@ -949,57 +1008,53 @@ export class ActivityEventDetailDTO {
   }
 
   static cloneCheckoutBasketItem(value: EventCheckoutBasketItem | null | undefined): EventCheckoutBasketItem | null {
-    const id = value?.id?.trim() ?? '';
-    const sourceId = value?.sourceId?.trim() ?? '';
-    const label = value?.label?.trim() ?? '';
+    if (!value) return null;
+    const id = value.id?.trim() ?? '';
+    const sourceId = value.sourceId?.trim() ?? '';
+    const label = value.label?.trim() ?? '';
     if (!id || !sourceId || !label) {
       return null;
     }
-    const currency = value?.currency?.trim() || 'USD';
+    const currency = value.currency?.trim() || 'USD';
     return {
       id,
-      kind: value?.kind === 'sub_event' || value?.kind === 'resource' ? value.kind : 'event',
+      kind: value.kind === 'sub_event' || value.kind === 'resource' ? value.kind : 'event',
       sourceId,
-      slotSourceId: value?.slotSourceId?.trim() || null,
-      slotTemplateId: value?.slotTemplateId?.trim() || null,
-      selectedDateKey: value?.selectedDateKey?.trim() || null,
-      subEventId: value?.subEventId?.trim() || null,
-      resourceType: value?.resourceType ?? null,
+      slotSourceId: value.slotSourceId?.trim() || null,
+      slotTemplateId: value.slotTemplateId?.trim() || null,
+      selectedDateKey: value.selectedDateKey?.trim() || null,
+      subEventId: value.subEventId?.trim() || null,
+      resourceType: value.resourceType ?? null,
       label,
-      detail: value?.detail?.trim() || '',
-      amount: Number(value?.amount) || 0,
+      detail: value.detail?.trim() || '',
+      amount: Number(value.amount) || 0,
       currency,
-      quantity: Math.max(1, Math.trunc(Number(value?.quantity) || 1)),
-      status: ActivityEventDetailDTO.normalizeCheckoutState(value?.status),
-      resultState: ActivityEventDetailDTO.normalizeCheckoutResultState(value?.resultState),
-      pricingSummaryRows: (value?.pricingSummaryRows ?? []).map(row => ({
-        key: row.key?.trim() || row.label?.trim() || 'pricing',
-        label: row.label?.trim() || 'Pricing',
-        detail: row.detail?.trim() || null,
-        amount: Number.isFinite(row.amount) ? Number(row.amount) : null,
-        currency: row.currency?.trim() || currency,
-        multiplier: Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : null
-      })).filter(row => row.label),
-      checkoutSessionId: value?.checkoutSessionId?.trim() || null,
-      createdAtIso: value?.createdAtIso?.trim() || null,
-      updatedAtIso: value?.updatedAtIso?.trim() || null,
-      expiresAtIso: value?.expiresAtIso?.trim() || null
+      quantity: Math.max(1, Math.trunc(Number(value.quantity) || 1)),
+      status: ActivityEventDetailDTO.normalizeCheckoutState(value.status),
+      resultState: ActivityEventDetailDTO.normalizeCheckoutResultState(value.resultState),
+      pricingSummaryRows: ActivityEventDetailDTO.cloneCheckoutPricingSummaryRows(value.pricingSummaryRows, currency),
+      checkoutSessionId: value.checkoutSessionId?.trim() || null,
+      createdAtIso: value.createdAtIso?.trim() || null,
+      updatedAtIso: value.updatedAtIso?.trim() || null,
+      expiresAtIso: value.expiresAtIso?.trim() || null
     };
   }
 
   private static cloneCheckoutPricingSummaryRows(
     value: readonly EventCheckoutPricingSummaryRow[] | null | undefined,
-    fallbackCurrency?: string | null
+    fallbackCurrency: string | null | undefined,
+    rows: EventCheckoutPricingSummaryRow[] = []
   ): EventCheckoutPricingSummaryRow[] {
     const currency = fallbackCurrency?.trim() || 'USD';
-    return (value ?? []).map(row => ({
+    value?.forEach(row => rows.push({
       key: row.key?.trim() || row.label?.trim() || 'pricing',
       label: row.label?.trim() || 'Pricing',
       detail: row.detail?.trim() || null,
       amount: Number.isFinite(row.amount) ? Number(row.amount) : null,
       currency: row.currency?.trim() || currency,
       multiplier: Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : null
-    })).filter(row => row.label);
+    }));
+    return rows;
   }
 
   private static normalizeAppliedPromoCodes(value: readonly string[] | null | undefined): string[] {
@@ -1079,18 +1134,16 @@ export class ActivityEventDetailDTO {
     return { min, max };
   }
 
-  syncFirstSubEventLocation(location: string): this {
-    if (this.subEvents.length === 0) {
-      return this;
-    }
-    const first = ActivityEventDetailDTO.firstSubEventByOrder(this.subEvents);
-    if (!first?.id) {
-      return this;
-    }
-    const normalizedLocation = ActivityEventDetailDTO.normalizeLocation(location);
-    this.subEvents = this.subEvents.map(item => item.id === first.id
-      ? { ...item, location: normalizedLocation }
-      : { ...item });
+  syncFirstSubEventLocation(location: string, positions = ActivityEventDetailDTO.subEventRoute(this.subEvents).first): this {
+    const normalized = ActivityEventDetailDTO.normalizeLocation(location);
+    let next = this.subEvents;
+    positions.forEach(index => {
+      const current = this.subEvents[index];
+      if (current.location === normalized) return;
+      if (next === this.subEvents) next = this.subEvents.slice();
+      next[index] = { ...current, location: normalized };
+    });
+    this.subEvents = next;
     return this;
   }
 
@@ -1106,7 +1159,7 @@ export class ActivityEventDetailDTO {
       title: `${item.title ?? ''}`.trim() || `Policy ${index + 1}`,
       description: `${item.description ?? ''}`.trim(),
       required: item.required !== false
-    })).filter(item => item.id || item.title || item.description);
+    }));
   }
 
   static normalizeSlotTemplates(items: readonly EventContracts.EventSlotTemplateDTO[]): EventContracts.EventSlotTemplateDTO[] {
@@ -1184,6 +1237,7 @@ export class ActivityEventDetailDTO {
         tournamentLeaderboardType: item.tournamentLeaderboardType === 'Fifa' ? 'Fifa' : 'Score',
         tournamentAdvancePerGroup: ActivityEventDetailDTO.optionalNonNegativeInteger(item.tournamentAdvancePerGroup),
         groupsCount: ActivityEventDetailDTO.optionalNonNegativeInteger(item.groupsCount),
+        groupsPending: ActivityEventDetailDTO.optionalNonNegativeInteger(item.groupsPending),
         membersAccepted: ActivityEventDetailDTO.nonNegativeInteger(item.membersAccepted),
         membersPending: ActivityEventDetailDTO.nonNegativeInteger(item.membersPending),
         carsPending: ActivityEventDetailDTO.nonNegativeInteger(item.carsPending),
@@ -1210,15 +1264,22 @@ export class ActivityEventDetailDTO {
     });
   }
 
-  static sortSubEventsByStartAsc<T extends Pick<EventContracts.SubEventDTO, 'startAt'>>(items: readonly T[]): T[] {
-    return [...items]
-      .map((item, index) => ({ item, index, startMs: ActivityEventDetailDTO.parseDate(item.startAt)?.getTime() ?? Number.POSITIVE_INFINITY }))
-      .sort((left, right) => left.startMs - right.startMs || left.index - right.index)
-      .map(entry => entry.item);
-  }
-
-  static firstSubEventByOrder<T extends Pick<EventContracts.SubEventDTO, 'startAt'>>(items: readonly T[]): T | null {
-    return ActivityEventDetailDTO.sortSubEventsByStartAsc(items)[0] ?? null;
+  static subEventRoute(items: readonly EventContracts.SubEventDTO[]) {
+    const ordered = items
+      .map((item, index) => ({ index, startMs: UiDateUtils.parseDate(item.startAt)?.getTime() ?? Infinity }))
+      .sort((left, right) => left.startMs - right.startMs || left.index - right.index);
+    const firstId = items[ordered[0]?.index]?.id;
+    const first: number[] = [];
+    const stops = new Set<string>();
+    const following = new Set<string>();
+    ordered.forEach(({ index }) => {
+      const item = items[index];
+      const location = ActivityEventDetailDTO.normalizeLocation(item.location);
+      if (location) stops.add(location);
+      if (firstId && item.id === firstId) first.push(index);
+      else if (location) following.add(location);
+    });
+    return { first, stops: Array.from(stops), following: Array.from(following) };
   }
 
   static normalizeVisibility(value: unknown): AppConstants.EventVisibility {
@@ -1280,8 +1341,8 @@ export class ActivityEventDetailDTO {
   }
 
   static buildTimeframeLabel(startAt: string, endAt: string, frequency: string): string {
-    const start = ActivityEventDetailDTO.parseDate(startAt);
-    const end = ActivityEventDetailDTO.parseDate(endAt);
+    const start = UiDateUtils.parseDate(startAt);
+    const end = UiDateUtils.parseDate(endAt);
     if (!start || !end) {
       return startAt || endAt || '';
     }
@@ -1289,23 +1350,7 @@ export class ActivityEventDetailDTO {
   }
 
   static clonePricingConfig(value: PricingContracts.PricingConfig | null | undefined): PricingContracts.PricingConfig | null {
-    if (!value) {
-      return null;
-    }
-    return {
-      ...value,
-      demandRules: (value.demandRules ?? []).map(rule => ({ ...rule, action: { ...rule.action }, slotIds: [...(rule.slotIds ?? [])] })),
-      timeRules: (value.timeRules ?? []).map(rule => ({ ...rule, action: { ...rule.action }, slotIds: [...(rule.slotIds ?? [])] })),
-      cancellationPolicy: {
-        ...value.cancellationPolicy,
-        rules: (value.cancellationPolicy?.rules ?? []).map(rule => ({ ...rule }))
-      },
-      slotOverrides: (value.slotOverrides ?? []).map(slot => ({ ...slot })),
-      audience: {
-        ...value.audience,
-        promoCodes: (value.audience?.promoCodes ?? []).map(code => ({ ...code, action: { ...code.action } }))
-      }
-    };
+    return value ? clonePricingConfig(value) : null;
   }
 
   private static nonNegativeInteger(value: unknown): number {
@@ -1324,41 +1369,8 @@ export class ActivityEventDetailDTO {
     return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : null;
   }
 
-  private static parseDate(value: unknown): Date | null {
-    if (value instanceof Date) {
-      return Number.isNaN(value.getTime()) ? null : new Date(value);
-    }
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      const parsedNumber = new Date(value);
-      return Number.isNaN(parsedNumber.getTime()) ? null : parsedNumber;
-    }
-    const raw = `${value ?? ''}`.trim();
-    if (!raw) {
-      return null;
-    }
-    const parsed = new Date(raw.replace(/\//g, '-'));
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  private static parseDateOnly(value: unknown): Date | null {
-    const parsed = ActivityEventDetailDTO.parseDate(value);
-    return parsed ? new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()) : null;
-  }
-
-  private static toIsoDate(value: Date): string {
-    const year = value.getFullYear();
-    const month = `${value.getMonth() + 1}`.padStart(2, '0');
-    const day = `${value.getDate()}`.padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
   static toIsoDateTimeLocal(value: Date): string {
-    const year = value.getFullYear();
-    const month = `${value.getMonth() + 1}`.padStart(2, '0');
-    const day = `${value.getDate()}`.padStart(2, '0');
-    const hours = `${value.getHours()}`.padStart(2, '0');
-    const minutes = `${value.getMinutes()}`.padStart(2, '0');
-    return `${year}-${month}-${day}T${hours}:${minutes}`;
+    return UiDateUtils.toIsoDateTimeLocal(value);
   }
 
   private static toIsoInstant(value: unknown): string {
@@ -1366,7 +1378,7 @@ export class ActivityEventDetailDTO {
     if (!normalized) {
       return '';
     }
-    const parsed = ActivityEventDetailDTO.parseDate(normalized);
+    const parsed = UiDateUtils.parseDate(normalized);
     return parsed ? parsed.toISOString() : normalized;
   }
 }
@@ -1378,18 +1390,9 @@ export interface ActivityEventPageResultDTO {
   eventCounters?: UserContracts.UserEventCountersDto | null;
 }
 
-export interface ActivityEventExploreQuery {
-  followedOnly?: boolean;
-  userId: string;
-  order: EventExploreOrder;
-  view: EventExploreView;
-  friendsOnly: boolean;
-  openSpotsOnly: boolean;
-  topic: string;
+export interface ActivityEventExploreQuery extends EventExploreFeedFilters {
   limit: number;
   cursor?: string | null;
-  excludedSourceIds?: string[];
-  mode?: EventContracts.EventMode | '';
 }
 
 export interface ActivityEventExploreQueryResult {
@@ -1493,12 +1496,13 @@ export interface ActivityMembersPageResultDTO {
   nextCursor?: string | null;
 }
 
-export interface ActivityMembersSummaryDto {
-  ownerType: AppConstants.ActivityMemberOwnerType;
-  ownerId: string;
+export interface ActivityMemberCounts extends ActivityMemberOwnerRef {
   acceptedMembers: number;
   pendingMembers: number;
   capacityTotal: number;
+}
+
+export interface ActivityMembersSummaryDto extends ActivityMemberCounts {
   acceptedMemberUserIds: string[];
   pendingMemberUserIds: string[];
 }
@@ -1564,6 +1568,8 @@ export interface UserGameSocialCard {
 }
 
 export interface UserGameFilterPreferencesDto {
+  campaignKind?: CampaignKind;
+  campaignCategory?: CampaignCategory | 'all';
   ageMin?: number;
   ageMax?: number;
   heightMinCm?: number;
@@ -1616,6 +1622,7 @@ export function defaultUserGameFilterPreferences(gender?: AppConstants.UserGende
 export interface UserGameCardsQueryRequest {
   userId: string;
   mode?: UserGameMode;
+  friendUserIds?: string[];
   leftQuery?: string | null;
   rightQuery?: string | null;
   filterPreferences?: UserGameFilterPreferencesDto | null;
@@ -1877,6 +1884,7 @@ export interface EventCheckoutSession {
 
 export interface UserGameDataService {
   queryGameCardsUsersSnapshot(): UserContracts.UserDto[];
+  queryGameCardUserById(userId: string): UserContracts.UserDto | null;
   queryUserGameCardsByFilter(
     request: UserGameCardsQueryRequest,
     requestTimeoutMs?: number

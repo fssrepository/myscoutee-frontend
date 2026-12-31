@@ -3,7 +3,6 @@ import { HelpCenterSeed } from '@fssrepository/myscoutee-base/app/shared/core/lo
 import type { HelpCenterDocumentKind } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import type { HelpCenterRevisionDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import { WorkspaceHelpContent } from '../../../../base/builders/help/workspace-help-center-content.builder';
-import SUPPORTED_CONTENT_LANGUAGES from '../../../../common/content-languages.json';
 import WORK_HELP from '../../data/work-help-center.json';
 import COMMUNITY_HELP from '../../data/community-help-center.json';
 import { HELP_CENTER_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/content/content.entity';
@@ -52,7 +51,7 @@ export class WorkspaceHelpSeedRepository extends HelpCenterSeed<WorkspaceMemoryS
       return result;
     };
     const root = refresh(current);
-    const groups = Object.entries(current.baseGroups ?? {});
+    const groups = Object.entries(current.baseGroups!);
     const baseGroups = Object.fromEntries(groups.map(([key, table]) => [key, refresh(table)]));
     if (root === current && groups.every(([key, table]) => baseGroups[key] === table)) return false;
     this.memoryDb.write(state => ({ ...state, [HELP_CENTER_TABLE_NAME]: { ...root, baseGroups } }));
@@ -71,45 +70,47 @@ export class WorkspaceHelpSeedRepository extends HelpCenterSeed<WorkspaceMemoryS
   private ensureBaseSeeded(baseId: string, sourceRows: typeof WORK_HELP, language?: string): boolean {
     const current = this.memoryDb.read()[HELP_CENTER_TABLE_NAME];
     const existing = current.baseGroups?.[baseId];
-    const revisions = sourceRows.filter(source => !language || source.lang === language).map(source => WorkspaceHelpMapper.toRecord({
-      isSystem: 'isSystem' in source && source.isSystem === true,
-      id: source._id, documentKind: source.documentType as HelpCenterDocumentKind,
-      contextKey: 'contextKey' in source ? String(source.contextKey) : null,
-      lang: source.lang, languageLabel: source.languageLabel, version: source.version,
-      title: source.title, summary: source.summary, description: source.description,
-      headerColor: source.headerColor,
-      presentation: 'presentation' in source && source.presentation === 'tour' ? 'tour' : 'document',
-      sections: source.sections, active: source.active,
-      createdAtIso: source.createdDate, createdByUserId: source.createdUser,
-      updatedAtIso: source.updatedDate, updatedByUserId: source.updatedUser
-    } as HelpCenterRevisionDto));
-    const table: HelpCenterTable = {
-      seeded: true, seededKinds: { help: true, privacy: true, terms: true, explanation: true },
-      activeRevisionId: revisions.find(row => row.documentKind === 'help' && row.lang === 'en')?.id ?? null,
-      activeRevisionIdsByKind: Object.fromEntries(revisions.map(row => [
-        this.activeRevisionKey(row.documentKind as HelpCenterDocumentKind, row.lang ?? 'en', row.contextKey), row.id])),
-      revisionsById: Object.fromEntries(revisions.map(row => [row.id, row])), revisionIds: revisions.map(row => row.id),
-      auditById: {}, auditIds: [], guideFieldsById: current.guideFieldsById, guideFieldIds: current.guideFieldIds,
-      privacyConsentsById: {}, privacyConsentIds: []
-    };
-    const missing = revisions.filter(row => !existing?.revisionsById[row.id]);
-    if (existing && !missing.length && existing.guideFieldsById === current.guideFieldsById) return false;
-    const merged = existing ? { ...existing,
-      revisionsById: { ...existing.revisionsById, ...Object.fromEntries(missing.map(row => [row.id, row])) },
-      revisionIds: [...existing.revisionIds, ...missing.map(row => row.id)],
-      activeRevisionIdsByKind: { ...table.activeRevisionIdsByKind, ...existing.activeRevisionIdsByKind },
+    const missing = sourceRows.filter(source =>
+      (!language || source.lang === language) && !existing?.revisionsById[source._id]);
+    const english = existing?.activeRevisionIdsByKind?.['help:en'];
+    if (existing && !missing.length && existing.guideFieldsById === current.guideFieldsById
+      && (!english || existing.activeRevisionId === english)) return false;
+
+    const merged: HelpCenterTable = {
+      ...(existing ?? {
+        seeded: true, seededKinds: { help: true, privacy: true, terms: true, explanation: true },
+        auditById: {}, auditIds: [], privacyConsentsById: {}, privacyConsentIds: []
+      }),
+      activeRevisionId: english ?? existing?.activeRevisionId ?? null,
+      activeRevisionIdsByKind: { ...existing?.activeRevisionIdsByKind },
+      revisionsById: { ...existing?.revisionsById },
+      revisionIds: [...(existing?.revisionIds ?? [])],
       guideFieldsById: current.guideFieldsById, guideFieldIds: current.guideFieldIds
-    } : table;
-    // Advance shipped guides without replacing a revision edited by an administrator.
-    if (existing) for (const row of missing) {
-      const key = this.activeRevisionKey(row.documentKind as HelpCenterDocumentKind, row.lang ?? 'en', row.contextKey);
-      const previousId = existing.activeRevisionIdsByKind?.[key];
-      const previous = previousId ? existing.revisionsById[previousId] : undefined;
+    };
+    for (const source of missing) {
+      const row = WorkspaceHelpMapper.toRecord({
+        isSystem: 'isSystem' in source && source.isSystem === true,
+        id: source._id, documentKind: source.documentType as HelpCenterDocumentKind,
+        contextKey: 'contextKey' in source ? String(source.contextKey) : null,
+        lang: source.lang, languageLabel: source.languageLabel, version: source.version,
+        title: source.title, summary: source.summary, description: source.description,
+        headerColor: source.headerColor,
+        presentation: 'presentation' in source && source.presentation === 'tour' ? 'tour' : 'document',
+        sections: source.sections, active: source.active,
+        createdAtIso: source.createdDate, createdByUserId: source.createdUser,
+        updatedAtIso: source.updatedDate, updatedByUserId: source.updatedUser
+      } as HelpCenterRevisionDto);
+      merged.revisionIds.push(row.id);
+      // Advance shipped guides without replacing a revision edited by an administrator.
+      const key = this.activeRevisionKey(source.documentType as HelpCenterDocumentKind, source.lang, row.contextKey);
+      const previousId = existing?.activeRevisionIdsByKind?.[key];
+      const previous = previousId ? merged.revisionsById[previousId] : undefined;
       const activate = !previous || previous.createdByUserId === 'system' && previous.updatedByUserId === 'system'
         && previous.version < row.version;
-      merged.revisionsById[row.id] = { ...row, active: activate };
+      merged.revisionsById[row.id] = activate ? row : { ...row, active: false };
       if (activate) {
         merged.activeRevisionIdsByKind![key] = row.id;
+        if (key === 'help:en') merged.activeRevisionId = row.id;
         if (previous) merged.revisionsById[previous.id] = { ...previous, active: false };
       }
     }

@@ -84,6 +84,7 @@ export interface OperatorRegistryErrorDto {
 }
 
 export interface OperatorRegistryStatusDto {
+  claimOverview?: OperatorClaimOverviewDto | null;
   mode: OperatorRegistryMode;
   lifecycle: OperatorRegistryLifecycle;
   enabled: boolean;
@@ -96,23 +97,6 @@ export interface OperatorRegistryStatusDto {
   enrollment: OperatorRegistryEnrollmentDto | null;
   audit: OperatorRegistryAuditDto;
   lastError: OperatorRegistryErrorDto | null;
-}
-
-export interface OperatorRegistryInspectRequestDto {
-  baseUrl: string;
-  expectedScope?: string;
-}
-
-export interface OperatorRegistryInspectionDto {
-  inspectionToken: string;
-  expiresAt: string | null;
-  baseUrl: string;
-  simulation: boolean;
-  registryIdentity: OperatorRegistryIdentityDto;
-}
-
-export interface OperatorRegistryConfirmRequestDto {
-  inspectionToken: string;
 }
 
 export interface OperatorRegistryRegisterRequestDto {
@@ -376,7 +360,6 @@ export interface OperatorPaymentConfigurationDto {
 }
 
 export interface OperatorConfigurationDto extends Shared.OperatorConfigurationDto {
-  enabledWorkspaceTypes?: readonly string[];
   payment: OperatorPaymentConfigurationDto;
 }
 
@@ -643,13 +626,10 @@ export interface OperatorCommunityStatusDto {
 }
 
 export interface OperatorRegistryServiceContract {
-  loadStatus(): Promise<OperatorRegistryStatusDto>;
-  inspect(request: OperatorRegistryInspectRequestDto): Promise<OperatorRegistryInspectionDto>;
-  confirm(inspectionToken: string): Promise<OperatorRegistryStatusDto>;
+  loadStatus(workspace?: boolean): Promise<OperatorRegistryStatusDto>;
   register(
     request: OperatorRegistryRegisterRequestDto
   ): Promise<OperatorRegistryMutationResultDto>;
-  retry(): Promise<OperatorRegistryStatusDto>;
   disconnect(): Promise<OperatorRegistryMutationResultDto>;
   synchronizeMeasurements(): Promise<OperatorMeasurementSyncDto>;
   measurementReportPage(
@@ -708,7 +688,4 @@ export interface OperatorRegistryServiceContract {
     signal?: AbortSignal
   ): Promise<OperatorSettlementPageDto>;
   loadCommunityStatus(): Promise<OperatorCommunityStatusDto>;
-  setCommunityAvailability(
-    availability: OperatorCommunityAvailability
-  ): Promise<OperatorCommunityStatusDto>;
 }

@@ -20,7 +20,6 @@ export interface UserRealtimeUiPatch {
   counterPatch: Partial<ActivityCounters>;
   impressions: UserImpressionsDto;
   changeFlags: UserImpressionChangeFlags | null;
-  clearChangeFlags: boolean;
   paymentTotals: UserPaymentTotalsDto | null;
 }
 
@@ -36,7 +35,6 @@ export class UserRealtimeUiConverter {
       changeFlags: input.suppressImpressionBadges
         ? null
         : this.toImpressionChangeFlags(input.snapshot, input.currentChangeFlags),
-      clearChangeFlags: input.suppressImpressionBadges,
       paymentTotals: input.snapshot.paymentTotals
         ? {
           outgoing: { ...(input.snapshot.paymentTotals.outgoing ?? {}) },
@@ -49,10 +47,10 @@ export class UserRealtimeUiConverter {
 
   static toCounterPatch(snapshot: Pick<UserRealtimeLongPollResponseDto, 'counters'>): Partial<ActivityCounters> {
     const { impressionsHostChanged: _hostChanged, impressionsMemberChanged: _memberChanged, ...counters } = snapshot.counters;
-    return { ...counters } as Partial<ActivityCounters>;
+    return counters as Partial<ActivityCounters>;
   }
 
-  private static toSeenImpressions(impressions: UserImpressionsDto): UserImpressionsDto {
+  static toSeenImpressions(impressions: UserImpressionsDto): UserImpressionsDto {
     return {
       score: impressions.score,
       host: impressions.host

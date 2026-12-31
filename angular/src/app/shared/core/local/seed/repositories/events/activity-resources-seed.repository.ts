@@ -1,5 +1,6 @@
 import { ActivityMembersBuilder } from '../../../../base/builders/events/activity-members.builder';
-import { normalizeOwnerCollection } from '../../../common/record-collection';
+import { eventIndex, isGeneratedSlotRecord } from '../../../source/repositories/events/event-record-index';
+import { AssetCardBuilder } from '../../../../base/builders/assets/asset-card.builder';
 import { ActivityResourceBuilder } from '../../../../base/builders/events/activity-resource.builder';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import {
@@ -18,10 +19,8 @@ import {
 import {
   ACTIVITY_RESOURCES_TABLE_NAME,
   type ActivityResourcesRecordCollection,
-  type ActivitySubEventAssetAssignmentIdsRecord,
   type ActivitySubEventAssetSettingsByTypeRecord,
-  type ActivitySubEventResourceRecord,
-  type ActivitySubEventSupplyContributionsByAssetIdRecord
+  type ActivitySubEventResourceRecord
 } from '../../../source/entity/common/activity.entity';
 import {
   ASSET_REQUESTS_TABLE_NAME,
@@ -67,8 +66,8 @@ export class SeedActivityResourcesRepository {
     const state = this.memoryDb.read();
     const eventsTable = state[EVENTS_TABLE_NAME];
     const activityMembersTable = state[ACTIVITY_MEMBERS_TABLE_NAME];
-    const currentTable = this.normalizeCollection(state[ACTIVITY_RESOURCES_TABLE_NAME]);
-    const currentAssetRequestsTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+    const currentTable = state[ACTIVITY_RESOURCES_TABLE_NAME];
+    const currentAssetRequestsTable = state[ASSET_REQUESTS_TABLE_NAME];
     const seedToken = [
       eventsTable.ids.length,
       currentTable.ids.length,
@@ -82,22 +81,20 @@ export class SeedActivityResourcesRepository {
 
     const ownedAssetsByUserId = assetsByUserId ?? this.readOwnedAssetsByUsers(
       normalizedUserIds,
-      this.normalizeAssetsCollection(state[ASSETS_TABLE_NAME])
+      state[ASSETS_TABLE_NAME]
     );
     const sourceRecords = this.mergeSourceRecordsByUserId(
       normalizedUserIds,
       sourceRecordsByUserId,
       this.collectSourceRecordsByUserId(normalizedUserIds, eventsTable)
     );
-    const acceptedMemberUserIdsByEventId = this.acceptedMemberUserIdsByEventId(activityMembersTable);
     const contributorUserIdsByEventId = new Map<string, string[]>();
     const generatedEventResourceRecords = normalizedUserIds.flatMap(userId =>
       this.buildSeededRecordsForUser(
         userId,
-        sourceRecords.get(userId),
-        ownedAssetsByUserId.get(userId),
+        sourceRecords.get(userId)!,
         contributorUserIdsByEventId,
-        acceptedMemberUserIdsByEventId
+        activityMembersTable
       )
     );
     const manualAssignmentResourceRecords = this.buildAssetRequestResourceRecords(
@@ -106,12 +103,10 @@ export class SeedActivityResourcesRepository {
       ownedAssetsByUserId
     );
     const assetJoinShowcaseRecords = this.buildAssetJoinShowcaseRecords(sourceRecords, ownedAssetsByUserId);
-    const desiredRecords = this.uniqueSeededResourceRecords([
-      ...generatedEventResourceRecords,
-      ...manualAssignmentResourceRecords,
-      ...assetJoinShowcaseRecords
-    ]);
-    const desiredRecordIds = new Set(desiredRecords.map(record => record.id));
+    const desired = new Map<string, ActivitySubEventResourceRecord>();
+    for (const record of [...generatedEventResourceRecords, ...manualAssignmentResourceRecords, ...assetJoinShowcaseRecords]) {
+      desired.set(record.id, record);
+    }
     const managedUserIds = new Set(normalizedUserIds);
     const nextRecords: ActivitySubEventResourceRecord[] = [];
     const retainedRecordIds = new Set<string>();
@@ -123,33 +118,26 @@ export class SeedActivityResourcesRepository {
         continue;
       }
       const belongsManagedUser = managedUserIds.has(record.assetOwnerUserId);
-      if (belongsManagedUser && !desiredRecordIds.has(record.id)) {
+      if (belongsManagedUser && !desired.has(record.id)) {
         changed = true;
         continue;
       }
-      nextRecords.push(this.cloneRecord(record));
+      nextRecords.push(record);
       retainedRecordIds.add(record.id);
+      desired.delete(record.id);
     }
 
-    for (const record of desiredRecords) {
-      if (retainedRecordIds.has(record.id)) {
-        continue;
-      }
-      nextRecords.push(this.cloneRecord(record));
-      retainedRecordIds.add(record.id);
-      changed = true;
-    }
-
-    if (!changed) {
+    if (!changed && !desired.size) {
       this.lastSeedToken = seedToken;
       return;
     }
 
+    for (const record of desired.values()) nextRecords.push(record);
     const nextTable = this.buildCollection(nextRecords);
     const nextAssetsTable = this.syncManualRequestsInAssetsTable(
-      this.normalizeAssetsCollection(state[ASSETS_TABLE_NAME]),
+      state[ASSETS_TABLE_NAME],
       nextRecords,
-      new Map(eventsTable.ids.map(id => [eventsTable.byId[id]?.id ?? id, eventsTable.byId[id]]))
+      eventsTable
     );
 
     this.memoryDb.write(currentState => ({
@@ -169,51 +157,31 @@ export class SeedActivityResourcesRepository {
 
   private buildSeededRecordsForUser(
     userId: string,
-    seedSourceRecords?: readonly ActivityEventRecord[],
-    _seedAssets?: readonly AssetRecord[],
-    contributorUserIdsByEventId?: Map<string, string[]>,
-    acceptedMemberUserIdsByEventId?: ReadonlyMap<string, readonly string[]>
+    sourceRecords: readonly ActivityEventRecord[],
+    contributorUserIdsByEventId: Map<string, string[]>,
+    members: ActivityMembersRecordCollection
   ): ActivitySubEventResourceRecord[] {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const sourceRecords = seedSourceRecords ?? [];
-    const seenRecordIds = new Set<string>();
     const nextRecords: ActivitySubEventResourceRecord[] = [];
     let createdMs = UiDateUtils.anchorDate(environment.bootstrapOffsetInDays).getTime();
 
     for (const record of sourceRecords) {
-      if (!this.shouldSeedResourcesForParticipant(
-        record,
-        normalizedUserId,
-        contributorUserIdsByEventId,
-        acceptedMemberUserIdsByEventId
-      )) {
-        continue;
+      let contributors = contributorUserIdsByEventId.get(record.id);
+      if (!contributors) {
+        const ids = members.idsByOwnerKey[`event:${record.id}`] ?? [];
+        const accepted = ids.map(id => members.byId[id])
+          .filter(row => row.status === 'accepted')
+          .map(row => row.userId?.trim());
+        contributors = this.resolveSeededResourceContributorUserIds(record, accepted);
+        contributorUserIdsByEventId.set(record.id, contributors);
       }
-      const subEventIds = this.resourceSeedSubEventIds(record);
-      if (!this.isGeneratedSlotRecord(record) || subEventIds.length === 0) {
-        continue;
-      }
-      for (const subEventId of subEventIds) {
-        const normalizedRef = this.normalizeRef({
-          ownerId: record.id,
-          subEventId,
-          assetOwnerUserId: normalizedUserId
-        });
-        if (!normalizedRef) {
-          continue;
-        }
-        const recordId = this.resourceRecordId(normalizedRef);
-        if (seenRecordIds.has(recordId)) {
-          continue;
-        }
-        seenRecordIds.add(recordId);
+      if (!contributors.includes(userId)) continue;
+      for (const subEventId of this.resourceSeedSubEventIds(record)) {
+        const normalizedRef = { ownerId: record.id.trim(), subEventId, assetOwnerUserId: userId };
+        const recordId = ActivityResourceBuilder.recordId(normalizedRef);
         const createdAtIso = new Date(createdMs).toISOString();
         nextRecords.push({
           id: recordId,
-          ownerKey: this.resourceOwnerKey(normalizedRef),
+          ownerKey: ActivityResourceBuilder.ownerKey(normalizedRef),
           ownerId: normalizedRef.ownerId,
           subEventId: normalizedRef.subEventId,
           assetOwnerUserId: normalizedRef.assetOwnerUserId,
@@ -248,21 +216,13 @@ export class SeedActivityResourcesRepository {
       return [];
     }
 
-    const ref = this.normalizeRef({
-      ownerId: event.id,
-      subEventId,
-      assetOwnerUserId: activeUserId
-    });
-    if (!ref) {
-      return [];
-    }
-
+    const ref = { ownerId: event.id, subEventId, assetOwnerUserId: activeUserId };
     const createdMs = UiDateUtils.anchorDate(environment.bootstrapOffsetInDays).getTime() + 50_000;
     const createdAtIso = new Date(createdMs).toISOString();
     return [{
-      id: this.resourceRecordId(ref),
+      id: ActivityResourceBuilder.recordId(ref),
       status: 'A',
-      ownerKey: this.resourceOwnerKey(ref),
+      ownerKey: ActivityResourceBuilder.ownerKey(ref),
       ownerId: ref.ownerId,
       subEventId: ref.subEventId,
       assetOwnerUserId: ref.assetOwnerUserId,
@@ -273,7 +233,7 @@ export class SeedActivityResourcesRepository {
         [AppConstants.ASSET_TYPE_TRANSPORT]: {
           [asset.id]: {
             capacityMin: 0,
-            capacityMax: Math.max(1, Math.trunc(Number(asset.capacityTotal) || 1)),
+            capacityMax: AssetCardBuilder.capacityValue(asset),
             quantity: 1,
             addedByUserId: assetManagerUserId,
             routeEnabled: (asset.routes ?? []).length > 0,
@@ -292,27 +252,6 @@ export class SeedActivityResourcesRepository {
     }];
   }
 
-  private shouldSeedResourcesForParticipant(
-    record: ActivityEventRecord,
-    userId: string,
-    contributorUserIdsByEventId?: Map<string, string[]>,
-    acceptedMemberUserIdsByEventId?: ReadonlyMap<string, readonly string[]>
-  ): boolean {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return false;
-    }
-    let contributorUserIds = contributorUserIdsByEventId?.get(record.id);
-    if (!contributorUserIds) {
-      contributorUserIds = this.resolveSeededResourceContributorUserIds(
-        record,
-        acceptedMemberUserIdsByEventId?.get(record.id) ?? []
-      );
-      contributorUserIdsByEventId?.set(record.id, contributorUserIds);
-    }
-    return contributorUserIds.includes(normalizedUserId);
-  }
-
   private resolveSeededResourceContributorUserIds(
     record: ActivityEventRecord,
     acceptedMemberUserIds: readonly string[]
@@ -321,7 +260,7 @@ export class SeedActivityResourcesRepository {
     const candidateUserIds = Array.from(new Set([
       creatorUserId,
       ...acceptedMemberUserIds
-    ].filter(userId => userId.length > 0)));
+    ].filter(Boolean)));
     if (candidateUserIds.length <= 1) {
       return candidateUserIds;
     }
@@ -329,25 +268,16 @@ export class SeedActivityResourcesRepository {
     if (targetCount >= candidateUserIds.length) {
       return candidateUserIds;
     }
-    return [...candidateUserIds]
-      .sort((left, right) => {
-        if (left === creatorUserId && right !== creatorUserId) {
-          return -1;
-        }
-        if (right === creatorUserId && left !== creatorUserId) {
-          return 1;
-        }
-        const leftWeight = AppUtils.hashText(`activity-resource:${record.id}:${left}`);
-        const rightWeight = AppUtils.hashText(`activity-resource:${record.id}:${right}`);
-        return leftWeight - rightWeight;
-      })
-      .slice(0, targetCount);
+    // Keep the creator first and compute each participant's weight only once.
+    const start = creatorUserId ? 1 : 0;
+    const ranked = candidateUserIds.slice(start).map(id => ({
+      id, weight: AppUtils.hashText(`activity-resource:${record.id}:${id}`)
+    }));
+    ranked.sort((a, b) => a.weight - b.weight);
+    return candidateUserIds.slice(0, start).concat(ranked.slice(0, targetCount - start).map(entry => entry.id));
   }
 
   private resolveSeededResourceContributorTarget(record: ActivityEventRecord, maxCount: number): number {
-    if (maxCount <= 1) {
-      return maxCount;
-    }
     const seed = AppUtils.hashText(`activity-resource-target:${record.id}:${record.creatorUserId}:${record.activity}`);
     const bucket = seed % 100;
     let target = 1 + (seed % 2);
@@ -364,61 +294,42 @@ export class SeedActivityResourcesRepository {
   private collectSourceRecordsByUserId(
     userIds: readonly string[],
     eventsTable: ActivityEventRecordCollection
-  ): Map<string, ActivityEventRecord[]> {
-    const recordsByUserId = new Map<string, ActivityEventRecord[]>();
-    for (const userId of userIds) {
-      const sourceRecordsByEventId = new Map<string, ActivityEventRecord>();
-      for (const id of eventsTable.ids) {
-        const record = eventsTable.byId[id];
-        if (
-          !record
-          || !record.id
-          || !this.isGeneratedSlotRecord(record)
-          || this.resourceSeedSubEventIds(record).length === 0
-          || record.status === 'T'
-          || !this.isEventAdminRecord(record, userId)
-        ) {
-          continue;
-        }
-        const current = sourceRecordsByEventId.get(record.id);
-        if (!current || this.shouldPreferParticipantSourceRecord(record, current)) {
-          sourceRecordsByEventId.set(record.id, record);
-        }
+  ): Map<string, Map<string, ActivityEventRecord>> {
+    const byUser = new Map(userIds.map(id => [id, new Map<string, ActivityEventRecord>()]));
+    for (const key of eventsTable.ids) {
+      const record = eventsTable.byId[key];
+      if (!record?.id?.trim() || !isGeneratedSlotRecord(record) || !record.subEventDefinitions?.length || record.status === 'T') continue;
+      const admins = ActivityMembersBuilder.normalizeUserIds([record.creatorUserId, ...(record.adminIds ?? [])]);
+      for (const id of admins) {
+        const byEvent = byUser.get(id);
+        if (!byEvent) continue;
+        const current = byEvent.get(record.id);
+        if (!current || this.shouldPreferParticipantSourceRecord(record, current)) byEvent.set(record.id, record);
       }
-      recordsByUserId.set(userId, [...sourceRecordsByEventId.values()]);
     }
-    return recordsByUserId;
+    return byUser;
   }
 
   private mergeSourceRecordsByUserId(
     userIds: readonly string[],
     sourceRecordsByUserId: ReadonlyMap<string, readonly ActivityEventRecord[]> | undefined,
-    generatedSlotRecordsByUserId: ReadonlyMap<string, readonly ActivityEventRecord[]>
+    generated: Map<string, Map<string, ActivityEventRecord>>
   ): Map<string, ActivityEventRecord[]> {
     const result = new Map<string, ActivityEventRecord[]>();
     for (const userId of userIds) {
       const byId = new Map<string, ActivityEventRecord>();
       for (const record of sourceRecordsByUserId?.get(userId) ?? []) {
-        if (this.isGeneratedSlotRecord(record) && this.resourceSeedSubEventIds(record).length > 0) {
-          byId.set(record.id, record);
-        }
+        if (record.id?.trim() && isGeneratedSlotRecord(record) && record.subEventDefinitions?.length) byId.set(record.id, record);
       }
-      for (const record of generatedSlotRecordsByUserId.get(userId) ?? []) {
-        byId.set(record.id, record);
-      }
+      for (const [id, record] of generated.get(userId)!) byId.set(id, record);
       result.set(userId, [...byId.values()]);
     }
     return result;
   }
 
-  private resourceSeedSubEventIds(record: ActivityEventRecord | null | undefined): string[] {
-    return (record?.subEventDefinitions ?? [])
-      .map((item, index) => `${item?.id ?? ''}`.trim() || `subevent-${index + 1}`)
-      .filter((item, index, items) => item.length > 0 && items.indexOf(item) === index);
-  }
-
-  private isGeneratedSlotRecord(record: ActivityEventRecord | null | undefined): boolean {
-    return Boolean(record?.generated) || record?.eventType === 'slot' || Boolean(record?.parentEventId);
+  private resourceSeedSubEventIds(record: ActivityEventRecord): string[] {
+    return Array.from(new Set((record.subEventDefinitions ?? [])
+      .map((item, index) => item?.id?.trim() || `subevent-${index + 1}`)));
   }
 
   private shouldPreferParticipantSourceRecord(next: ActivityEventRecord, current: ActivityEventRecord): boolean {
@@ -428,14 +339,6 @@ export class SeedActivityResourcesRepository {
       return nextPublished;
     }
     return next.activity >= current.activity;
-  }
-
-  private isEventAdminRecord(record: ActivityEventRecord, userId: string): boolean {
-    return ActivityMembersBuilder.isEventAdminRecord(record, userId);
-  }
-
-  private normalizeUserIds(userIds: readonly string[] | undefined): string[] {
-    return ActivityMembersBuilder.normalizeUserIds(userIds);
   }
 
   private isPublishedEventStatus(status: ActivityEventRecord['status'] | null | undefined): boolean {
@@ -458,69 +361,32 @@ export class SeedActivityResourcesRepository {
     return assetsByUserId;
   }
 
-  private acceptedMemberUserIdsByEventId(
-    table: ActivityMembersRecordCollection
-  ): Map<string, string[]> {
-    const result = new Map<string, string[]>();
-    for (const [ownerKey, memberIds] of Object.entries(table.idsByOwnerKey)) {
-      if (!ownerKey.startsWith('event:')) {
-        continue;
-      }
-      const eventId = ownerKey.slice('event:'.length).trim();
-      if (!eventId) {
-        continue;
-      }
-      result.set(eventId, Array.from(new Set(memberIds
-        .map(memberId => table.byId[memberId])
-        .filter(member => member?.status === 'accepted')
-        .map(member => `${member?.userId ?? ''}`.trim())
-        .filter(Boolean))));
-    }
-    return result;
-  }
-
   private buildAssetRequestResourceRecords(
     ownerUserIds: readonly string[],
     requestsTable: AssetRequestsRecordCollection,
     assetsByUserId: ReadonlyMap<string, readonly AssetRecord[]>
   ): ActivitySubEventResourceRecord[] {
-    const managedUserIds = new Set(ownerUserIds.map(userId => `${userId ?? ''}`.trim()).filter(Boolean));
+    const managedUserIds = new Set(ownerUserIds);
     const assetById = new Map<string, AssetRecord>();
-    for (const [userId, assets] of assetsByUserId.entries()) {
-      if (!managedUserIds.has(`${userId ?? ''}`.trim())) {
-        continue;
-      }
-      for (const asset of assets ?? []) {
-        const assetId = `${asset?.id ?? ''}`.trim();
-        if (assetId) {
-          assetById.set(assetId, asset);
-        }
-      }
+    for (const userId of ownerUserIds) {
+      for (const asset of assetsByUserId.get(userId) ?? []) assetById.set(asset.id.trim(), asset);
     }
 
     const recordsById = new Map<string, ActivitySubEventResourceRecord>();
-    for (const requestId of requestsTable.ids) {
+    for (const requestId of new Set(requestsTable.ids)) {
       const request = requestsTable.byId[requestId];
-      if (!this.isAcceptedManualBookedRequest(request)) {
-        continue;
-      }
-      const ownerUserId = `${request.ownerUserId ?? ''}`.trim();
-      if (!managedUserIds.has(ownerUserId)) {
-        continue;
-      }
-      const asset = assetById.get(`${request.assetId ?? ''}`.trim());
-      if (!asset || `${asset.ownerUserId ?? ''}`.trim() !== ownerUserId) {
-        continue;
-      }
-      const normalizedRef = this.normalizeRef({
-        ownerId: `${request.booking?.eventId ?? ''}`.trim(),
-        subEventId: `${request.booking?.subEventId ?? ''}`.trim(),
+      if (!request || request.recordStatus === 'D' || request.requestKind !== 'manual' || request.status !== 'accepted') continue;
+      const ownerUserId = request.ownerUserId?.trim();
+      if (!managedUserIds.has(ownerUserId) || !request.assetId?.trim()) continue;
+      const asset = assetById.get(request.assetId.trim());
+      if (!asset || asset.ownerUserId?.trim() !== ownerUserId) continue;
+      const normalizedRef = ActivityResourceBuilder.normalizeRef({
+        ownerId: request.booking?.eventId ?? '',
+        subEventId: request.booking?.subEventId ?? '',
         assetOwnerUserId: ownerUserId
       });
-      if (!normalizedRef) {
-        continue;
-      }
-      const recordId = this.resourceRecordId(normalizedRef);
+      if (!normalizedRef) continue;
+      const recordId = ActivityResourceBuilder.recordId(normalizedRef);
       const record = recordsById.get(recordId) ?? this.createAssetRequestResourceRecord(normalizedRef, request);
       this.applyAssetRequestAssignment(record, asset, request);
       recordsById.set(recordId, record);
@@ -529,26 +395,16 @@ export class SeedActivityResourcesRepository {
     return [...recordsById.values()];
   }
 
-  private uniqueSeededResourceRecords(
-    records: readonly ActivitySubEventResourceRecord[]
-  ): ActivitySubEventResourceRecord[] {
-    const byId = new Map<string, ActivitySubEventResourceRecord>();
-    for (const record of records) {
-      byId.set(record.id, this.cloneRecord(record));
-    }
-    return [...byId.values()];
-  }
-
   private createAssetRequestResourceRecord(
     ref: SeedActivityResourceRef,
     request: AssetRequestRecord
   ): ActivitySubEventResourceRecord {
-    const createdMs = this.assetRequestSeedMs(request);
+    const createdMs = this.requestTime(request.createdMs, request.createdAtIso, Date.now());
     const createdAtIso = request.createdAtIso || new Date(createdMs).toISOString();
     return {
-      id: this.resourceRecordId(ref),
+      id: ActivityResourceBuilder.recordId(ref),
       status: 'A',
-      ownerKey: this.resourceOwnerKey(ref),
+      ownerKey: ActivityResourceBuilder.ownerKey(ref),
       ownerId: ref.ownerId,
       subEventId: ref.subEventId,
       assetOwnerUserId: ref.assetOwnerUserId,
@@ -570,106 +426,39 @@ export class SeedActivityResourcesRepository {
   ): void {
     const type = asset.type;
     const assetId = asset.id.trim();
-    if (!assetId) {
-      return;
-    }
+    const settings = record.assetSettingsByType[type] ??= {};
+    if (!settings[assetId]) (record.assetAssignmentIds[type] ??= []).push(assetId);
 
-    const assignedIds = record.assetAssignmentIds[type] ?? [];
-    if (!assignedIds.includes(assetId)) {
-      record.assetAssignmentIds[type] = [...assignedIds, assetId];
-    }
-
+    const quantity = AssetCardBuilder.positiveQuantity(request.booking?.quantity);
     const routes = this.normalizeRoutes(asset.routes);
-    const settingsByAssetId = record.assetSettingsByType[type] ?? {};
-    record.assetSettingsByType[type] = {
-      ...settingsByAssetId,
-      [assetId]: {
-        capacityMin: 0,
-        capacityMax: this.assetRequestAssignmentCapacity(asset, request),
-        quantity: this.assetRequestQuantity(request),
-        addedByUserId: record.assetOwnerUserId,
-        routeEnabled: routes.length > 0,
-        routes
-      }
+    settings[assetId] = {
+      capacityMin: 0,
+      capacityMax: type === AppConstants.ASSET_TYPE_SUPPLIES ? quantity : AssetCardBuilder.capacityValue(asset),
+      quantity,
+      addedByUserId: record.assetOwnerUserId,
+      routeEnabled: routes.length > 0,
+      routes
     };
 
     if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      const quantity = this.assetRequestQuantity(request);
-      const entryId = `${request.id}:seed-supply`;
-      const existingEntries = record.supplyContributionEntriesByAssetId[assetId] ?? [];
-      if (!existingEntries.some(entry => entry.id === entryId)) {
-        record.supplyContributionEntriesByAssetId[assetId] = [
-          ...existingEntries,
-          {
-            id: entryId,
-            userId: record.assetOwnerUserId,
-            quantity,
-            addedAtIso: request.createdAtIso || record.createdAtIso
-          }
-        ];
-      }
+      const entries = record.supplyContributionEntriesByAssetId[assetId] ??= [];
+      entries.push({
+        id: `${request.id}:seed-supply`, userId: record.assetOwnerUserId, quantity,
+        addedAtIso: request.createdAtIso || record.createdAtIso
+      });
     }
 
-    const updatedMs = this.assetRequestUpdatedMs(request);
+    const updatedMs = this.requestTime(request.updatedMs, request.updatedAtIso, this.requestTime(request.createdMs, request.createdAtIso, record.createdMs));
     if (updatedMs >= record.updatedMs) {
       record.updatedMs = updatedMs;
       record.updatedAtIso = request.updatedAtIso || new Date(updatedMs).toISOString();
     }
   }
 
-  private isAcceptedManualBookedRequest(
-    request: AssetRequestRecord | null | undefined
-  ): request is AssetRequestRecord {
-    return Boolean(
-      request
-      && request.requestKind === 'manual'
-      && request.status === 'accepted'
-      && `${request.assetId ?? ''}`.trim()
-      && `${request.ownerUserId ?? ''}`.trim()
-      && `${request.booking?.eventId ?? ''}`.trim()
-      && `${request.booking?.subEventId ?? ''}`.trim()
-    );
-  }
-
-  private assetRequestAssignmentCapacity(asset: AssetRecord, request: AssetRequestRecord): number {
-    if (asset.type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return this.assetRequestQuantity(request);
-    }
-    const capacity = Math.trunc(Number(asset.capacityTotal));
-    if (Number.isFinite(capacity) && capacity > 0) {
-      return capacity;
-    }
-    return 1;
-  }
-
-  private assetRequestQuantity(request: AssetRequestRecord): number {
-    const quantity = Math.trunc(Number(request.booking?.quantity));
-    return Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
-  }
-
-  private assignmentRecordQuantity(
-    settings: { quantity?: unknown } | null | undefined
-  ): number {
-    const quantity = Math.trunc(Number(settings?.quantity));
-    return Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
-  }
-
-  private assetRequestSeedMs(request: AssetRequestRecord): number {
-    const createdMs = Math.trunc(Number(request.createdMs));
-    if (Number.isFinite(createdMs) && createdMs > 0) {
-      return createdMs;
-    }
-    const sortableCreatedAt = UiDateUtils.toSortableDate(request.createdAtIso);
-    return sortableCreatedAt > 0 ? sortableCreatedAt : Date.now();
-  }
-
-  private assetRequestUpdatedMs(request: AssetRequestRecord): number {
-    const updatedMs = Math.trunc(Number(request.updatedMs));
-    if (Number.isFinite(updatedMs) && updatedMs > 0) {
-      return updatedMs;
-    }
-    const sortableUpdatedAt = UiDateUtils.toSortableDate(request.updatedAtIso);
-    return sortableUpdatedAt > 0 ? sortableUpdatedAt : this.assetRequestSeedMs(request);
+  private requestTime(ms: number, iso: string, fallback: number): number {
+    const stored = Math.trunc(Number(ms));
+    if (Number.isFinite(stored) && stored > 0) return stored;
+    return UiDateUtils.dateTimeMs(iso) ?? fallback;
   }
 
   private buildCollection(records: readonly ActivitySubEventResourceRecord[]): ActivityResourcesRecordCollection {
@@ -686,36 +475,12 @@ export class SeedActivityResourcesRepository {
     return { byId, ids, idsByOwnerKey };
   }
 
-  private normalizeCollection(value: unknown): ActivityResourcesRecordCollection {
-    return normalizeOwnerCollection<ActivitySubEventResourceRecord>(value);
-  }
-
-  private normalizeAssetRequestsCollection(value: unknown): AssetRequestsRecordCollection {
-    const source = value as Partial<AssetRequestsRecordCollection> | null | undefined;
-    return {
-      byId: source?.byId && typeof source.byId === 'object'
-        ? { ...(source.byId as Record<string, AssetRequestRecord>) }
-        : {},
-      ids: Array.isArray(source?.ids)
-        ? source.ids.map(id => `${id}`).filter(Boolean)
-        : [],
-      idsByOwnerKey: source?.idsByOwnerKey && typeof source.idsByOwnerKey === 'object'
-        ? Object.fromEntries(
-            Object.entries(source.idsByOwnerKey).map(([ownerKey, requestIds]) => [
-              `${ownerKey ?? ''}`.trim(),
-              Array.isArray(requestIds) ? requestIds.map(id => `${id}`).filter(Boolean) : []
-            ]).filter(([ownerKey]) => ownerKey.length > 0)
-          )
-        : {}
-    };
-  }
-
   private cloneRecord(record: ActivitySubEventResourceRecord): ActivitySubEventResourceRecord {
     return {
       ...record,
-      assetAssignmentIds: this.cloneAssetAssignmentIds(record.assetAssignmentIds),
+      assetAssignmentIds: ActivityResourceBuilder.cloneAssetAssignmentIds(record.assetAssignmentIds),
       assetSettingsByType: this.cloneAssetSettingsByType(record.assetSettingsByType),
-      supplyContributionEntriesByAssetId: this.cloneSupplyContributionEntriesByAssetId(
+      supplyContributionEntriesByAssetId: ActivityResourceBuilder.cloneSupplyContributionEntriesByAssetId(
         record.supplyContributionEntriesByAssetId
       ),
       fallbackAssetCardsByType: this.cloneFallbackAssetCardsByType(
@@ -727,19 +492,30 @@ export class SeedActivityResourcesRepository {
   private syncManualRequestsInAssetsTable(
     table: AssetsRecordCollection,
     resourceRecords: readonly ActivitySubEventResourceRecord[],
-    eventsById: ReadonlyMap<string, ActivityEventRecord | undefined>
+    events: ActivityEventRecordCollection
   ): AssetsRecordCollection {
     const nextById = { ...table.byId };
-    const events = Array.from(eventsById.values())
-      .filter((event): event is ActivityEventRecord => Boolean(event?.id));
+    const { byEvent, order } = eventIndex(events);
+    const requestPositions = new Map<string, Map<string, number>>();
+    const bookingKey = (event: string, stage: string) => `${event.length}:${event}${stage}`;
     let changed = false;
     for (const record of resourceRecords) {
-      const event = eventsById.get(record.ownerId)
-        ?? events.find(candidate => record.ownerId.startsWith(`${candidate.id}:`));
-      const subEventId = this.resourceSeedSubEventIds(event).find(item => item === record.subEventId) ?? '';
-      if (!event || !subEventId) {
-        continue;
+      let key = byEvent.get(record.ownerId)?.at(-1);
+      if (!key) {
+        // Preserve the first parent in storage order for legacy composite owner IDs.
+        let first = Infinity;
+        for (let split = record.ownerId.indexOf(':'); split > 0; split = record.ownerId.indexOf(':', split + 1)) {
+          const parent = byEvent.get(record.ownerId.slice(0, split));
+          if (parent && order.get(parent[0])! < first) {
+            first = order.get(parent[0])!;
+            key = parent.at(-1);
+          }
+        }
       }
+      if (!key) continue;
+      const event = events.byId[key];
+      const subEventId = record.subEventId;
+      if (!this.resourceSeedSubEventIds(event).includes(subEventId)) continue;
       for (const type of AppConstants.ASSET_TYPES) {
         const assignedIds = record.assetAssignmentIds[type] ?? [];
         for (const assetId of assignedIds) {
@@ -747,32 +523,27 @@ export class SeedActivityResourcesRepository {
           if (!card) {
             continue;
           }
-          const existingRequestIndex = card.requests.findIndex(request => (
-            request.requestKind === 'manual'
-            && `${request.booking?.eventId ?? ''}`.trim() === record.ownerId
-            && `${request.booking?.subEventId ?? ''}`.trim() === subEventId
-          ));
-          const existingRequest = existingRequestIndex >= 0 ? card.requests[existingRequestIndex] : null;
+          let positions = requestPositions.get(assetId);
+          if (!positions) {
+            positions = new Map();
+            for (const [index, request] of card.requests.entries()) {
+              if (request.requestKind !== 'manual' || !request.booking) continue;
+              const { eventId, subEventId } = request.booking;
+              if (!eventId || !subEventId) continue;
+              const id = bookingKey(eventId.trim(), subEventId.trim());
+              if (!positions.has(id)) positions.set(id, index);
+            }
+            requestPositions.set(assetId, positions);
+          }
+          const id = bookingKey(record.ownerId, subEventId);
+          const existingRequestIndex = positions.get(id);
+          const existingRequest = existingRequestIndex === undefined ? undefined : card.requests[existingRequestIndex];
           const settings = record.assetSettingsByType[type]?.[assetId] ?? null;
           const quantity = type === AppConstants.ASSET_TYPE_SUPPLIES
             ? (record.supplyContributionEntriesByAssetId[assetId] ?? [])
                 .reduce((sum, entry) => sum + entry.quantity, 0)
-              || this.assignmentRecordQuantity(settings)
-            : this.assignmentRecordQuantity(settings);
-          if (type === AppConstants.ASSET_TYPE_SUPPLIES && quantity <= 0) {
-            if (existingRequestIndex >= 0) {
-              const nextRequests = [...card.requests];
-              nextRequests.splice(existingRequestIndex, 1);
-              nextById[assetId] = {
-                ...card,
-                requests: nextRequests,
-                updatedMs: record.updatedMs,
-                updatedAtIso: record.updatedAtIso
-              };
-              changed = true;
-            }
-            continue;
-          }
+              || AssetCardBuilder.positiveQuantity(settings?.quantity)
+            : AssetCardBuilder.positiveQuantity(settings?.quantity);
           const desiredRequest: AssetMemberRequestRecord = {
             id: existingRequest?.id ?? `manual:${record.ownerId}:${subEventId}:${card.id}`,
             userId: record.assetOwnerUserId,
@@ -798,12 +569,13 @@ export class SeedActivityResourcesRepository {
           };
           if (
             !existingRequest
-            || this.assetRequestSyncSignature(existingRequest) !== this.assetRequestSyncSignature(desiredRequest)
+            || ActivityResourceBuilder.assetRequestSyncSignature(existingRequest) !== ActivityResourceBuilder.assetRequestSyncSignature(desiredRequest)
           ) {
-            const nextRequests = [...card.requests];
-            if (existingRequestIndex >= 0) {
+            const nextRequests = card === table.byId[assetId] ? [...card.requests] : card.requests;
+            if (existingRequestIndex !== undefined) {
               nextRequests[existingRequestIndex] = desiredRequest;
             } else {
+              positions.set(id, nextRequests.length);
               nextRequests.push(desiredRequest);
             }
             nextById[assetId] = {
@@ -820,63 +592,18 @@ export class SeedActivityResourcesRepository {
     return changed ? { ...table, byId: nextById } : table;
   }
 
-  private normalizeAssetsCollection(value: unknown): AssetsRecordCollection {
-    const source = value as Partial<AssetsRecordCollection> | null | undefined;
-    return {
-      byId: source?.byId ? { ...source.byId } : {},
-      ids: Array.isArray(source?.ids) ? [...source.ids] : [],
-      idsByOwnerUserId: source?.idsByOwnerUserId ? { ...source.idsByOwnerUserId } : {}
-    };
-  }
-
-  private normalizeRef(
-    ref: SeedActivityResourceRef | null | undefined
-  ): SeedActivityResourceRef | null {
-    const ownerId = `${ref?.ownerId ?? ''}`.trim();
-    const subEventId = `${ref?.subEventId ?? ''}`.trim();
-    const assetOwnerUserId = `${ref?.assetOwnerUserId ?? ''}`.trim();
-    if (!ownerId || !subEventId || !assetOwnerUserId) {
-      return null;
-    }
-    return { ownerId, subEventId, assetOwnerUserId };
-  }
-
-  private resourceOwnerKey(ref: SeedActivityResourceRef): string {
-    return `${ref.assetOwnerUserId}:${ref.ownerId}`;
-  }
-
-  private resourceRecordId(ref: SeedActivityResourceRef): string {
-    return `${ref.assetOwnerUserId}:${ref.ownerId}:${ref.subEventId}`;
-  }
-
-  private cloneAssetAssignmentIds(
-    source: ActivitySubEventAssetAssignmentIdsRecord | null | undefined
-  ): ActivitySubEventAssetAssignmentIdsRecord {
-    const next: ActivitySubEventAssetAssignmentIdsRecord = {};
-    for (const type of this.assetTypes()) {
-      const ids = Array.isArray(source?.[type]) ? source?.[type] : [];
-      const normalizedIds = Array.from(new Set(ids
-        .map(id => `${id ?? ''}`.trim())
-        .filter(id => id.length > 0)));
-      if (normalizedIds.length > 0) {
-        next[type] = normalizedIds;
-      }
-    }
-    return next;
-  }
-
   private cloneAssetSettingsByType(
     source: ActivitySubEventAssetSettingsByTypeRecord | null | undefined
   ): ActivitySubEventAssetSettingsByTypeRecord {
     const next: ActivitySubEventAssetSettingsByTypeRecord = {};
-    for (const type of this.assetTypes()) {
+    for (const type of AppConstants.ASSET_TYPES) {
       const rawMap = source?.[type];
       if (!rawMap || typeof rawMap !== 'object') {
         continue;
       }
       const normalizedMap: NonNullable<ActivitySubEventAssetSettingsByTypeRecord[typeof type]> = {};
       for (const [assetId, settings] of Object.entries(rawMap)) {
-        const normalizedAssetId = `${assetId ?? ''}`.trim();
+        const normalizedAssetId = assetId.trim();
         if (!normalizedAssetId || !settings) {
           continue;
         }
@@ -884,7 +611,7 @@ export class SeedActivityResourcesRepository {
         normalizedMap[normalizedAssetId] = {
           capacityMin: Math.max(0, Math.trunc(Number(settings.capacityMin) || 0)),
           capacityMax: Math.max(0, Math.trunc(Number(settings.capacityMax) || 0)),
-          quantity: this.assignmentRecordQuantity(settings),
+          quantity: AssetCardBuilder.positiveQuantity(settings?.quantity),
           addedByUserId: `${settings.addedByUserId ?? ''}`.trim(),
           routeEnabled: settings.routeEnabled === true && routes.length > 0,
           routes
@@ -897,57 +624,27 @@ export class SeedActivityResourcesRepository {
     return next;
   }
 
-  private cloneSupplyContributionEntriesByAssetId(
-    source: ActivitySubEventSupplyContributionsByAssetIdRecord | null | undefined
-  ): ActivitySubEventSupplyContributionsByAssetIdRecord {
-    return ActivityResourceBuilder.cloneSupplyContributionEntriesByAssetId(source);
-  }
-
   private cloneFallbackAssetCardsByType(
     source: Partial<Record<AppConstants.AssetType, AssetSnapshotRecord[]>> | null | undefined
   ): Partial<Record<AppConstants.AssetType, AssetSnapshotRecord[]>> {
     const next: Partial<Record<AppConstants.AssetType, AssetSnapshotRecord[]>> = {};
-    for (const type of this.assetTypes()) {
+    for (const type of AppConstants.ASSET_TYPES) {
       const cards = source?.[type];
       if (!Array.isArray(cards) || cards.length === 0) {
         continue;
       }
       next[type] = cards.map(card => ({
         ...card,
-        requests: (card.requests ?? []).map(request => ({
-          ...request,
-          booking: request.booking
-            ? {
-                ...request.booking,
-                acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-              }
-            : null,
-          menuActions: [...(request.menuActions ?? [])]
-        })),
+        requests: (card.requests ?? []).map(request => AssetCardBuilder.cloneRequest(request)),
         menuActions: [...(card.menuActions ?? [])]
       }));
     }
     return next;
   }
 
-  private isSubEventManualAssignmentRequest(request: AssetMemberRequestRecord, subEventId: string): boolean {
-    const normalizedSubEventId = subEventId.trim();
-    return request.requestKind === 'manual'
-      && normalizedSubEventId.length > 0
-      && request.id.startsWith(`manual:${normalizedSubEventId}:`);
-  }
-
-  private assetRequestSyncSignature(request: AssetMemberRequestRecord): string {
-    return ActivityResourceBuilder.assetRequestSyncSignature(request);
-  }
-
   private normalizeRoutes(routes: readonly string[] | undefined | null): string[] {
     return Array.from(new Set((routes ?? [])
       .map(route => `${route ?? ''}`.trim())
       .filter(route => route.length > 0)));
-  }
-
-  private assetTypes(): readonly AppConstants.AssetType[] {
-    return AppConstants.ASSET_TYPES;
   }
 }

@@ -115,7 +115,9 @@
 }
 
 <app-menu-outlet (itemSelect)="onReportActionsMenuSelect($event)"></app-menu-outlet>
-<app-admin-chat-review-popup></app-admin-chat-review-popup>
+@if (admin.activePopup() === 'chat-review' || admin.activePopup() === 'warn-chat') {
+  <app-admin-chat-review-popup></app-admin-chat-review-popup>
+}
 <app-admin-item-preview-popup></app-admin-item-preview-popup>
 @defer (when admin.activePopup() === 'reports' && groups.editor()) {
   @if (admin.activePopup() === 'reports' && groups.editor(); as editor) {

@@ -21,6 +21,8 @@ export class SummaryCurrencyPopupComponent implements OnInit {
   @Output() closed = new EventEmitter<void>();
   private readonly payments = inject(PaymentMethodsService);
   private readonly profile = inject(WorkspaceUserProfileStore);
+  private readonly ownerId = this.profile.activeUserId();
+  private readonly isCurrentUser = () => this.ownerId === this.profile.activeUserId();
   protected readonly draft = signal('EUR');
   protected readonly saving = signal(false);
   protected readonly error = signal(false);
@@ -37,12 +39,12 @@ export class SummaryCurrencyPopupComponent implements OnInit {
       onClose: () => { if (!this.saving()) this.closed.emit(); }, onMenuSelect: () => void this.save() };
   });
   private async save(): Promise<void> {
-    if (this.saving()) return;
+    if (this.saving() || !this.isCurrentUser()) return;
     this.saving.set(true); this.error.set(false);
     try {
-      await this.payments.selectSummaryCurrency(this.profile.activeUserId(), this.draft());
-      this.closed.emit();
-    } catch { this.error.set(true); }
+      await this.payments.selectSummaryCurrency(this.ownerId, this.draft(), this.isCurrentUser);
+      if (this.isCurrentUser()) this.closed.emit();
+    } catch { if (this.isCurrentUser()) this.error.set(true); }
     finally { this.saving.set(false); }
   }
 }

@@ -25,7 +25,7 @@ export class MingleStore implements OnDestroy {
   private readonly runtimeViewEventId = signal('');
   private readonly now = signal(Date.now());
   private readonly clock = new UiTaskScheduler<string>({
-    intervalMs: () => this.liveViewEventId() ? 1_000 : 0,
+    intervalMs: () => 1_000,
     state: () => this.liveViewEventId(),
     task: async () => { this.now.set(Date.now()); }
   });
@@ -55,7 +55,7 @@ export class MingleStore implements OnDestroy {
     intervalMs: () => this.activeUserIdRef() && this.hasLiveState()
       && (typeof document === 'undefined' || !document.hidden) ? 5_000 : 0,
     state: () => this.activeUserIdRef(),
-    task: ({ state, signal }) => this.refresh(state, signal),
+    task: async ({ state, signal }) => { await this.refresh(state, signal); },
     pollCoordinator: this.pollCoordinator,
     pollPriority: 'notification'
   });
@@ -93,6 +93,7 @@ export class MingleStore implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.requestSequence++;
     this.scheduler.destroy();
     this.clock.destroy();
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onForeground);
@@ -103,7 +104,7 @@ export class MingleStore implements OnDestroy {
   }
 
   activate(userId: string): void {
-    const normalizedUserId = `${userId ?? ''}`.trim();
+    const normalizedUserId = userId.trim();
     if (this.activeUserIdRef() === normalizedUserId) {
       return;
     }
@@ -114,13 +115,7 @@ export class MingleStore implements OnDestroy {
     this.runtimeViewEventId.set('');
     this.scheduler.stop({ abort: true });
     this.requestSequence += 1;
-    if (!normalizedUserId) {
-      this.stateRef.set(null);
-      this.scheduler.stop({ abort: true });
-      return;
-    }
-    void this.refresh(normalizedUserId);
-    this.scheduler.restart();
+    if (normalizedUserId) void this.refresh(normalizedUserId);
   }
 
   observeRuntimeEvent(eventId: string | null): void {
@@ -134,26 +129,17 @@ export class MingleStore implements OnDestroy {
     const normalizedEventId = `${eventId ?? ''}`.trim();
     let state = this.stateRef();
     if (normalizedEventId && state?.eventId !== normalizedEventId) {
-      const activeUserId = this.activeUserIdRef();
-      if (!activeUserId) {
-        return false;
-      }
-      state = await this.eventsService.queryMingleState(activeUserId, normalizedEventId).catch(() => null);
-      if (this.activeUserIdRef() !== activeUserId) {
-        return false;
-      }
-      this.stateRef.set(state);
+      if (!await this.refresh(this.activeUserIdRef(), undefined, normalizedEventId)) return false;
+      state = this.stateRef();
     }
-    if (!state || !this.visible()) {
-      return false;
-    }
-    this.seenRevisionByEventId.update(seen => ({ ...seen, [state.eventId]: state.revision }));
+    if (!state || !this.visible() || (normalizedEventId && state.eventId !== normalizedEventId)) return false;
     const tableNumber = state.tableNumber;
     const table = state.tables.find(item => item.tableNumber === tableNumber);
     if (!table && !state.waitingForTable) return false;
     const subEventId = `${table?.subEventId ?? ''}`.trim();
-    const ownerId = table ? `${table.memberOwnerId ?? ''}`.trim() : state.eventId;
+    const ownerId = table ? table.memberOwnerId?.trim() : state.eventId;
     if (!ownerId || (table && !subEventId)) return false;
+    this.seenRevisionByEventId.update(seen => ({ ...seen, [state.eventId]: state.revision }));
     this.liveViewEventId.set(state.eventId);
     this.now.set(Date.now());
     this.clock.restart();
@@ -178,35 +164,32 @@ export class MingleStore implements OnDestroy {
 
   async applyAction(eventId: string, actorUserId: string, action: string, expectedRevision?: number): Promise<MingleStateDTO | null> {
     const next = await this.eventsService.applyMingleAction(eventId, actorUserId, action, expectedRevision);
-    if (next && this.activeUserIdRef() === `${actorUserId ?? ''}`.trim()) {
+    if (next && this.activeUserIdRef() === actorUserId.trim()) {
+      this.requestSequence++;
       this.stateRef.set(next);
-      this.scheduler.restart();
+      if (this.hasLiveState()) this.scheduler.restart();
+      else this.scheduler.stop();
     }
     return next;
   }
 
-  private async refresh(userId: string, signal?: AbortSignal): Promise<void> {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    if (!normalizedUserId || signal?.aborted) {
-      return;
-    }
+  private async refresh(userId: string, signal?: AbortSignal, target?: string): Promise<boolean> {
+    if (!userId || signal?.aborted) return false;
     const sequence = ++this.requestSequence;
     let state: MingleStateDTO | null;
     try {
-      state = await this.eventsService.queryMingleState(normalizedUserId, this.liveViewEventId() || this.runtimeViewEventId() || undefined);
+      const eventId = target || this.liveViewEventId() || this.runtimeViewEventId() || undefined;
+      state = await this.eventsService.queryMingleState(userId, eventId);
     } catch {
-      return;
+      return false;
     }
-    if (
-      signal?.aborted
-      || sequence !== this.requestSequence
-      || this.activeUserIdRef() !== normalizedUserId
-    ) {
-      return;
+    if (signal?.aborted || sequence !== this.requestSequence || (target && state?.eventId !== target)) {
+      return false;
     }
     const wasLive = this.hasLiveState();
     this.stateRef.set(state);
     if (!this.hasLiveState()) this.scheduler.stop();
     else if (!wasLive) this.scheduler.restart();
+    return true;
   }
 }

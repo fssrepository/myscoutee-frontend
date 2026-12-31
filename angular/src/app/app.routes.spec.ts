@@ -1,8 +1,9 @@
 import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter, Router, type Route } from '@angular/router';
+import { provideRouter, Router, type Route, type CanActivateFn, type ActivatedRouteSnapshot, type RouterStateSnapshot } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 
+import { AdminWorkspaceStore } from './shared/ui/context/stores/admin/admin-workspace.store';
 import { routes } from './app.routes';
 import { WorkspaceStaticContentSeed } from './shared/core/local/seed/services/platform/workspace-static-content.service';
 import { CURRENT_PROFILE_FORM_VERSION } from './shared/core/common/workspace-constants';
@@ -250,5 +251,82 @@ describe('startup authentication routing', () => {
     loadUserById.mockRejectedValue(new Error('Unavailable'));
     await RouterTestingHarness.create('/mcp/authorize');
     expect(TestBed.inject(Router).url).toBe('/entry?redirect=%2Fmcp%2Fauthorize');
+  });
+
+  it.each([
+    [{ admin: true }, '/admin'],
+    [{ operator: true }, '/operator'],
+    [{ profileStatus: 'onboarding' }, '/entry?redirect=%2Fgame'],
+    [{ profileStatus: 'deleted' }, '/game'],
+    [{ profileStatus: 'blocked' }, '/game'],
+    [null, '/game']
+  ] as const)('chooses the offline landing destination for %j', async (user, destination) => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      peekCachedUserById.mockReturnValue(user);
+      loadUserById.mockResolvedValue(user);
+      await RouterTestingHarness.create('/game');
+      expect(TestBed.inject(Router).url).toBe(destination);
+      expect(peekCachedUserById).toHaveBeenCalledExactlyOnceWith('user-1');
+      expect(loadUserById).not.toHaveBeenCalledWith(undefined, 8000);
+    } finally {
+      online.mockRestore();
+    }
+  });
+
+  it.each([{ operator: true }, { admin: true }])(
+    'keeps offline demo consent for %j on the requested route',
+    async role => {
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      try {
+        storedSession = { kind: 'demo', userId: 'demo' };
+        peekCachedUserById.mockReturnValue(role);
+        await RouterTestingHarness.create('/mcp/authorize');
+        expect(TestBed.inject(Router).url).toBe('/mcp/authorize');
+        expect(peekCachedUserById).toHaveBeenCalledExactlyOnceWith('demo');
+        expect(loadUserById).not.toHaveBeenCalled();
+      } finally {
+        online.mockRestore();
+      }
+    }
+  );
+
+  it.each(['known', 'admin-demo-one', 'unrelated'])(
+    'checks the stored local demo administrator for %s',
+    async id => {
+      storedSession = { kind: 'demo', userId: id };
+      TestBed.overrideProvider(WorkspaceUsersService, {
+        useValue: { localModeEnabled: true, loadUserById }
+      });
+      TestBed.overrideProvider(AdminWorkspaceStore, { useValue: { readStoredAdminId: () => 'known' } });
+      TestBed.overrideProvider(WorkspaceStaticContentSeed, { useValue: { ensureReady: async () => {} } });
+      await RouterTestingHarness.create('/admin');
+      expect(TestBed.inject(Router).url).toBe(id === 'unrelated' ? '/game' : '/admin');
+      expect(loadUserById).toHaveBeenCalledTimes(id === 'unrelated' ? 1 : 0);
+    }
+  );
+
+  it('keeps a signed-out role destination and redirects a demo to its verified role', async () => {
+    storedSession = null;
+    const harness = await RouterTestingHarness.create('/operator');
+    const router = TestBed.inject(Router);
+    expect(router.url).toBe('/entry?redirect=%2Foperator');
+    storedSession = { kind: 'demo', userId: 'demo' };
+    peekCachedUserById.mockReturnValue({ hostTier: ' Admin ' });
+    loadUserById.mockResolvedValue({ operator: true });
+    await harness.navigateByUrl('/');
+    expect(peekCachedUserById).toHaveBeenCalledWith('demo');
+    expect(router.url).toBe('/operator');
+    loadUserById.mockResolvedValue({ admin: true });
+    await harness.navigateByUrl('/entry');
+    await harness.navigateByUrl('/operator');
+    expect(router.url).toBe('/admin');
+  });
+
+  it('returns to Game after onboarding when a protected root has no explicit destination', async () => {
+    loadUserById.mockResolvedValue({ profileStatus: 'onboarding' });
+    const guard = routes.find(route => route.children)!.canActivate![0];
+    const redirect = await TestBed.runInInjectionContext(() => (guard as CanActivateFn)({ data: {} } as ActivatedRouteSnapshot, { url: '/' } as RouterStateSnapshot));
+    expect(redirect).toMatchObject({ queryParams: { redirect: '/game', onboarding: '1' } });
   });
 });

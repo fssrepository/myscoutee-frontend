@@ -23,8 +23,9 @@ export class WorkspaceHttpHelpService extends HttpHelpCenterService {
     adminUserId: string,
     kind: HelpCenterDocumentKind = 'help',
     lang = 'en',
-    contextKey?: string | null
-  ): Promise<HelpCenterStateDto> {
+    contextKey?: string | null,
+    includeExplanation = false
+  ): Promise<HelpCenterStateDto & { explanation?: HelpCenterStateDto }> {
     const documentKind = this.normalizeKind(kind);
     const params: Record<string, string> = { lang: this.content.normalizeLang(lang) };
     if (adminUserId.trim()) {
@@ -34,13 +35,17 @@ export class WorkspaceHttpHelpService extends HttpHelpCenterService {
     if (context) {
       params['contextKey'] = context;
     }
+    if (includeExplanation) params['view'] = 'editor';
     const route = `/admin/${documentKind}`;
     const response = await this.routeDelay.withRequestTimeout(route, this.http
-      .get<Partial<HelpCenterStateDto> | null>(`${this.apiBaseUrl}/admin/${documentKind}`, {
+      .get<(Partial<HelpCenterStateDto> & { explanation?: HelpCenterStateDto }) | null>(`${this.apiBaseUrl}/admin/${documentKind}`, {
         params
       })
       .toPromise(), 'Help center request timed out.');
-    return this.normalizeState(response, documentKind);
+    const state = this.normalizeState(response, documentKind);
+    if (!includeExplanation) return state;
+    if (!response?.explanation) throw new Error('Missing editor explanations.');
+    return { ...state, explanation: this.normalizeState(response.explanation, 'explanation') };
   }
 
   async saveRevision(request: HelpCenterRevisionSaveRequestDto, kind: HelpCenterDocumentKind = 'help'): Promise<HelpCenterStateDto> {

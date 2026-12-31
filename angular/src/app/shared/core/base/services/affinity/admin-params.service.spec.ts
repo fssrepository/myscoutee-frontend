@@ -29,19 +29,22 @@ function setup(mode: 'local' | 'http') {
     historyBySection: { matching: [{ ...section, active: true }] }
   };
   const readStore = vi.fn(async () => store);
-  const writeStore = vi.fn(async (next: AdminParamsDemoStore) => { store = next; });
+  const updateStore = vi.fn(async (_id: string, update: (value: AdminParamsDemoStore) => AdminParamsDemoStore) => {
+    store = update(store);
+    return store;
+  });
   const waitForRouteDelay = vi.fn().mockResolvedValue(undefined);
   const withRequestTimeout = vi.fn((_route: string, work: Promise<unknown>) => work);
   const get = vi.fn(), post = vi.fn();
   TestBed.configureTestingModule({ providers: [
     { provide: SessionService, useValue: {} },
-    { provide: LocalAdminParamsRepository, useValue: { whenReady: vi.fn(), readStore, writeStore } },
+    { provide: LocalAdminParamsRepository, useValue: { readStore, updateStore } },
     { provide: RouteDelayService, useValue: { waitForRouteDelay, withRequestTimeout } },
     { provide: HttpClient, useValue: { get, post } }
   ] });
   const service = TestBed.inject(AdminParamsService);
   service['resolveRouteMode'] = () => mode;
-  return { service, readStore, writeStore, waitForRouteDelay, withRequestTimeout, get, post };
+  return { service, readStore, updateStore, waitForRouteDelay, withRequestTimeout, get, post };
 }
 
 afterEach(() => {
@@ -51,7 +54,7 @@ afterEach(() => {
 
 describe('Local admin parameters', () => {
   it('versions across sections and restores a previous value as a new active version', async () => {
-    const { service, readStore, writeStore, waitForRouteDelay } = setup('local');
+    const { service, readStore, updateStore, waitForRouteDelay } = setup('local');
     const before = await service.loadParamsState('admin', skipDelay);
     const saved = await service.saveParamsSection(' matching ', [strategy], ' ', 'admin', skipDelay);
     expect(saved.sections[1]).toEqual(before.sections[1]);
@@ -64,7 +67,7 @@ describe('Local admin parameters', () => {
         strategyKey: 'admin.params.strategy.fast', readOnly: true }]
     });
     expect(readStore).toHaveBeenCalledWith('admin');
-    expect(writeStore).toHaveBeenCalledWith(expect.anything(), 'admin');
+    expect(updateStore).toHaveBeenCalledWith('admin', expect.any(Function));
     expect(waitForRouteDelay).not.toHaveBeenCalled();
     const restored = await service.revertParamsSection(' matching ', 2.8, 'admin');
     expect(waitForRouteDelay.mock.calls.map(([route]) => route)).toEqual(['/admin/params/revert']);
@@ -77,12 +80,21 @@ describe('Local admin parameters', () => {
       { version: 2, active: false, fields: [{ numberValue: 3 }] }
     ]);
     expect(await service.revertParamsSection('matching', 42, 'admin')).toEqual(restored);
-    expect(writeStore).toHaveBeenCalledTimes(2);
+    expect(updateStore).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not create an unknown section or invent a missing version', async () => {
+    const { service, waitForRouteDelay } = setup('local');
+    const before = await service.loadParamsState();
+    expect(await service.saveParamsSection('missing', [], 'unknown')).toEqual(before);
+    expect(await service.revertParamsSection('missing', 0)).toEqual(before);
+    waitForRouteDelay.mockRejectedValueOnce(new Error('interrupted'));
+    await expect(service.loadParamsState()).rejects.toThrow('interrupted');
   });
 
   it('starts history for a legacy store and uses the demo identity for anonymous edits', async () => {
-    const { service, readStore } = setup('local');
-    readStore.mockResolvedValueOnce({ ...state, historyBySection: {} });
+    const { service, updateStore } = setup('local');
+    updateStore.mockImplementationOnce(async (_id, update) => update({ ...state, historyBySection: {} }));
     const saved = await service.saveParamsSection('matching', [limit], ' Adjust limit ');
     expect(saved.sections[0]).toMatchObject({ changedBy: 'demo-admin', version: 3, summary: 'Adjust limit' });
     expect(await service.loadParamsHistory('missing')).toEqual({
@@ -91,11 +103,11 @@ describe('Local admin parameters', () => {
   });
 
   it('propagates a missing store after the simulated delay without writing defaults', async () => {
-    const { service, readStore, writeStore, waitForRouteDelay } = setup('local');
-    readStore.mockResolvedValueOnce({ ...state, sections: [], historyBySection: {} });
+    const { service, readStore, updateStore, waitForRouteDelay } = setup('local');
+    readStore.mockRejectedValueOnce(new Error('Demo params store is not bootstrapped.'));
     await expect(service.loadParamsState()).rejects.toThrow('Demo params store is not bootstrapped.');
     expect(waitForRouteDelay).toHaveBeenCalledOnce();
-    expect(writeStore).not.toHaveBeenCalled();
+    expect(updateStore).not.toHaveBeenCalled();
   });
 });
 
@@ -113,6 +125,17 @@ describe('HTTP admin parameters', () => {
     });
     expect(get).toHaveBeenCalledWith(expect.stringMatching(/\/admin\/params$/), { params: { adminUserId: 'admin' } });
     expect(await service.loadParamsState()).toEqual({ sections: [], updatedDate: date });
+  });
+
+  it('normalizes missing legacy section and history properties', async () => {
+    const { service, get } = setup('http');
+    get.mockReturnValueOnce(of({ sections: [{}, { summary: 'Updated legacy parameters.' }] }))
+      .mockReturnValueOnce(of({})).mockReturnValueOnce(of({ versions: [{}] }));
+    expect((await service.loadParamsState()).sections[0]).toMatchObject({
+      key: '', label: '', labelKey: 'admin.params.platform', fields: [], summaryKey: ''
+    });
+    expect(await service.loadParamsHistory('legacy')).toMatchObject({ sectionKey: '', label: '', versions: [] });
+    expect((await service.loadParamsHistory('legacy')).versions[0]).toMatchObject({ version: 1, active: false });
   });
 
   it('encodes the history and revert paths and sends normalized save and revert payloads', async () => {

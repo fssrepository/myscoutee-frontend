@@ -46,11 +46,12 @@ export class LocalLandingContentService {
   }
 
   private async readContent(groupId: string | null): Promise<LandingContentStateDto> {
+    // Keep the language used by the caller's cache key across asynchronous preparation.
+    const language = this.i18n.currentLanguage();
     // Match popup preparation: paint the loader before importing and preparing content.
     await new Promise<void>(resolve => { scheduleAfterPaint(resolve); });
     const { WorkspaceStaticContentSeed } = await import('../../../seed/services/platform/workspace-static-content.service');
     await this.injector.get(WorkspaceStaticContentSeed).ensureReady();
-    const language = this.i18n.currentLanguage();
     const [privacy, terms, ideaPreview, slides] = await Promise.all([
       this.helpCenter.readState('privacy', language, undefined, groupId),
       this.helpCenter.readState('terms', language, undefined, groupId),

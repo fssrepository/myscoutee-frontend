@@ -1140,11 +1140,11 @@
     "baseGroupId": "myscoutee-work"
   },
   {
-    "_id": "work:explanation-home.game-en-v7",
+    "_id": "work:explanation-home.game-en-v8",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 7,
+    "version": 8,
     "active": true,
     "title": "Home cards",
     "summary": "Rate cards, switch groups, and revisit ratings.",
@@ -1178,46 +1178,6 @@
         "title": "Game settings",
         "blurb": "",
         "contentHtml": "<p>Choose new people, people you’ve met, or both. For repeat meetings, you can limit the group to people you’ve met only once. Turn both group options off to pause the game.</p>"
-      },
-      {
-        "id": "guide-home-mode",
-        "guideStepId": "home-mode",
-        "icon": "help_outline",
-        "title": "Discovery mode",
-        "blurb": "",
-        "contentHtml": "<p>Choose how people are matched before you review cards. Changing this mode changes the suggestions and available search fields.</p>"
-      },
-      {
-        "id": "guide-home-mode-single",
-        "guideStepId": "home-mode:single",
-        "icon": "help_outline",
-        "title": "Individual profiles",
-        "blurb": "",
-        "contentHtml": "<p>Browse one profile at a time and compare it with your preferences. Use this when you want to decide separately for each person.</p>"
-      },
-      {
-        "id": "guide-home-mode-friends-in-common",
-        "guideStepId": "home-mode:friends-in-common",
-        "icon": "help_outline",
-        "title": "Friends in common",
-        "blurb": "",
-        "contentHtml": "<p>Find suggestions connected through mutual friends. The extra search fields help narrow the list to people in the same social circle.</p>"
-      },
-      {
-        "id": "guide-home-mode-separated-friends",
-        "guideStepId": "home-mode:separated-friends",
-        "icon": "help_outline",
-        "title": "Inside your network",
-        "blurb": "",
-        "contentHtml": "<p>Browse people connected to your existing network. This view helps you discover profiles through relationships you already share.</p>"
-      },
-      {
-        "id": "guide-home-mode-outside-network",
-        "guideStepId": "home-mode:outside-network",
-        "icon": "help_outline",
-        "title": "Outside your network",
-        "blurb": "",
-        "contentHtml": "<p>Explore profiles beyond your current connections. Use this view when you want to broaden the people you can discover.</p>"
       },
       {
         "id": "guide-home-filter",
@@ -1313,11 +1273,11 @@
     "baseGroupId": "myscoutee-work"
   },
   {
-    "_id": "work:explanation-home.game-hu-v7",
+    "_id": "work:explanation-home.game-hu-v8",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 7,
+    "version": 8,
     "active": true,
     "title": "Kezdőlap kártyái",
     "summary": "Értékelés, kártyacsoportok és előzmények.",
@@ -1351,46 +1311,6 @@
         "title": "Játékbeállítások",
         "blurb": "",
         "contentHtml": "<p>Találkozhatsz új emberekkel, korábbi résztvevőkkel vagy mindkét körrel. Az újratalálkozást azokra szűkítheted, akikkel eddig csak egyszer találkoztál. A játék szüneteltetéséhez kapcsold ki mindkét csoportot.</p>"
-      },
-      {
-        "id": "guide-home-mode",
-        "guideStepId": "home-mode",
-        "icon": "help_outline",
-        "title": "Felfedezési mód",
-        "blurb": "",
-        "contentHtml": "<p>Itt választhatod ki, milyen módon böngészed az embereket. A módváltás az ajánlásokat és az elérhető keresőmezőket is megváltoztatja.</p>"
-      },
-      {
-        "id": "guide-home-mode-single",
-        "guideStepId": "home-mode:single",
-        "icon": "help_outline",
-        "title": "Egyéni profilok",
-        "blurb": "",
-        "contentHtml": "<p>Egyszerre egy profilt böngészhetsz, és az érdeklődésed alapján értékelheted. Akkor használd, ha minden emberről külön szeretnél dönteni.</p>"
-      },
-      {
-        "id": "guide-home-mode-friends-in-common",
-        "guideStepId": "home-mode:friends-in-common",
-        "icon": "help_outline",
-        "title": "Közös ismerősök",
-        "blurb": "",
-        "contentHtml": "<p>Közös ismerősökön keresztül kapcsolódó ajánlásokat kereshetsz. A további keresőmezőkkel a közös társaságra szűkítheted a listát.</p>"
-      },
-      {
-        "id": "guide-home-mode-separated-friends",
-        "guideStepId": "home-mode:separated-friends",
-        "icon": "help_outline",
-        "title": "A hálózatodon belül",
-        "blurb": "",
-        "contentHtml": "<p>A meglévő kapcsolati hálódhoz tartozó embereket böngészheted. Így olyan profilokat fedezhetsz fel, akikhez már van közös kapcsolódásod.</p>"
-      },
-      {
-        "id": "guide-home-mode-outside-network",
-        "guideStepId": "home-mode:outside-network",
-        "icon": "help_outline",
-        "title": "A hálózatodon kívül",
-        "blurb": "",
-        "contentHtml": "<p>A jelenlegi kapcsolataidon kívüli profilokat fedezheted fel. Akkor válaszd ezt a nézetet, ha új emberek felé szeretnéd bővíteni a keresést.</p>"
       },
       {
         "id": "guide-home-filter",
@@ -13394,11 +13314,11 @@
     "baseGroupId": "myscoutee-work"
   },
   {
-    "_id": "work:explanation-home.filters-en-v5",
+    "_id": "work:explanation-home.filters-en-v6",
     "documentType": "explanation",
     "lang": "en",
     "languageLabel": "English",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Profile filters",
     "summary": "Tune who appears in discovery.",
@@ -13409,6 +13329,14 @@
     "updatedDate": "2026-10-07T00:00:00.000Z",
     "updatedUser": "system",
     "sections": [
+      {
+        "id": "guide-home-mode",
+        "guideStepId": "home-mode",
+        "icon": "help_outline",
+        "title": "Game type",
+        "blurb": "",
+        "contentHtml": "<p>Choose Single to rate one person or Pair to rate two together. Turn on Friends to see people with a mutual friend in Single or to pair your own friends in Pair. Use Choose to narrow the results to specific friends.</p>"
+      },
       {
         "id": "guide-home-filter-basics",
         "guideStepId": "home-filter-basics",
@@ -13583,11 +13511,11 @@
     "baseGroupId": "myscoutee-work"
   },
   {
-    "_id": "work:explanation-home.filters-hu-v5",
+    "_id": "work:explanation-home.filters-hu-v6",
     "documentType": "explanation",
     "lang": "hu",
     "languageLabel": "Magyar",
-    "version": 5,
+    "version": 6,
     "active": true,
     "title": "Profil szűrői",
     "summary": "Állítsd be, kik jelenjenek meg a felfedezésben.",
@@ -13598,6 +13526,14 @@
     "updatedDate": "2026-10-07T00:00:00.000Z",
     "updatedUser": "system",
     "sections": [
+      {
+        "id": "guide-home-mode",
+        "guideStepId": "home-mode",
+        "icon": "help_outline",
+        "title": "Játéktípus",
+        "blurb": "",
+        "contentHtml": "<p>Egyéni módban egy embert, páros módban két embert értékelhetsz együtt. Ha bekapcsolod a Barátok szűrőt, egyéni módban közös ismerősön keresztül kapsz ajánlásokat, páros módban saját ismerőseidet párosíthatod. A Választás gombbal konkrét személyekre is szűkíthetsz.</p>"
+      },
       {
         "id": "guide-home-filter-basics",
         "guideStepId": "home-filter-basics",
@@ -48371,13 +48307,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "work:explanation-home.game-de-v7",
+    "_id": "work:explanation-home.game-de-v8",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-work",
     "contextKey": "home.game",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 7,
+    "version": 8,
     "active": true,
     "presentation": "tour",
     "title": "Heimkarten",
@@ -48407,46 +48343,6 @@
         "title": "Spieleinstellungen",
         "blurb": "",
         "contentHtml": "<p>Wähle neue Leute, frühere Bekanntschaften oder beides. Für ein Wiedersehen kannst du die Auswahl auf Personen beschränken, die du erst einmal getroffen hast. Schalte beide Gruppenoptionen aus, um das Spiel zu pausieren.</p>"
-      },
-      {
-        "id": "guide-home-mode",
-        "guideStepId": "home-mode",
-        "icon": "help_outline",
-        "title": "Entdeckungsmodus",
-        "blurb": "",
-        "contentHtml": "<p>Wählen Sie aus, wie Personen zugeordnet werden, bevor Sie Karten überprüfen. Wenn Sie diesen Modus ändern, ändern sich die Vorschläge und verfügbaren Suchfelder.</p>"
-      },
-      {
-        "id": "guide-home-mode-single",
-        "guideStepId": "home-mode:single",
-        "icon": "help_outline",
-        "title": "Individuelle Profile",
-        "blurb": "",
-        "contentHtml": "<p>Durchsuchen Sie jeweils ein Profil und vergleichen Sie es mit Ihren Präferenzen. Nutzen Sie dies, wenn Sie für jede Person separat entscheiden möchten.</p>"
-      },
-      {
-        "id": "guide-home-mode-friends-in-common",
-        "guideStepId": "home-mode:friends-in-common",
-        "icon": "help_outline",
-        "title": "Gemeinsame Freunde",
-        "blurb": "",
-        "contentHtml": "<p>Finden Sie Vorschläge, die durch gemeinsame Freunde verbunden sind. Die zusätzlichen Suchfelder helfen dabei, die Liste auf Personen im selben sozialen Umfeld einzugrenzen.</p>"
-      },
-      {
-        "id": "guide-home-mode-separated-friends",
-        "guideStepId": "home-mode:separated-friends",
-        "icon": "help_outline",
-        "title": "Innerhalb Ihres Netzwerks",
-        "blurb": "",
-        "contentHtml": "<p>Durchsuchen Sie Personen, die mit Ihrem bestehenden Netzwerk verbunden sind. Diese Ansicht hilft Ihnen, Profile anhand von Beziehungen zu entdecken, die Sie bereits teilen.</p>"
-      },
-      {
-        "id": "guide-home-mode-outside-network",
-        "guideStepId": "home-mode:outside-network",
-        "icon": "help_outline",
-        "title": "Außerhalb Ihres Netzwerks",
-        "blurb": "",
-        "contentHtml": "<p>Entdecken Sie Profile, die über Ihre aktuellen Kontakte hinausgehen. Verwenden Sie diese Ansicht, wenn Sie die Personen, die Sie entdecken können, erweitern möchten.</p>"
       },
       {
         "id": "guide-home-filter",
@@ -48544,13 +48440,13 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "work:explanation-home.game-es-v7",
+    "_id": "work:explanation-home.game-es-v8",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-work",
     "contextKey": "home.game",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 7,
+    "version": 8,
     "active": true,
     "presentation": "tour",
     "title": "Tarjetas de inicio",
@@ -48580,46 +48476,6 @@
         "title": "Ajustes del juego",
         "blurb": "",
         "contentHtml": "<p>Elige gente nueva, personas que ya conoces o ambas opciones. Puedes limitar los reencuentros a personas que solo has visto una vez. Desactiva las dos opciones de grupo para pausar el juego.</p>"
-      },
-      {
-        "id": "guide-home-mode",
-        "guideStepId": "home-mode",
-        "icon": "help_outline",
-        "title": "modo de descubrimiento",
-        "blurb": "",
-        "contentHtml": "<p>elija cómo se relacionan las personas antes de revisar las tarjetas. Cambiar este modo cambia las sugerencias y los campos de búsqueda disponibles.</p>"
-      },
-      {
-        "id": "guide-home-mode-single",
-        "guideStepId": "home-mode:single",
-        "icon": "help_outline",
-        "title": "perfiles individuales",
-        "blurb": "",
-        "contentHtml": "<p>Explore un perfil a la vez y compárelo con sus preferencias. Utilízalo cuando quieras decidir por separado para cada persona.</p>"
-      },
-      {
-        "id": "guide-home-mode-friends-in-common",
-        "guideStepId": "home-mode:friends-in-common",
-        "icon": "help_outline",
-        "title": "Amigos en común",
-        "blurb": "",
-        "contentHtml": "<p>encuentre sugerencias conectadas a través de amigos en común. Los campos de búsqueda adicionales ayudan a limitar la lista a personas del mismo círculo social.</p>"
-      },
-      {
-        "id": "guide-home-mode-separated-friends",
-        "guideStepId": "home-mode:separated-friends",
-        "icon": "help_outline",
-        "title": "Dentro de tu red",
-        "blurb": "",
-        "contentHtml": "<p>busque personas conectadas a su red existente. Esta vista le ayuda a descubrir perfiles a través de relaciones que ya comparte.</p>"
-      },
-      {
-        "id": "guide-home-mode-outside-network",
-        "guideStepId": "home-mode:outside-network",
-        "icon": "help_outline",
-        "title": "Fuera de su red",
-        "blurb": "",
-        "contentHtml": "<p>Explore perfiles más allá de sus conexiones actuales. Utilice esta vista cuando desee ampliar las personas que puede descubrir.</p>"
       },
       {
         "id": "guide-home-filter",
@@ -60415,19 +60271,27 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "work:explanation-home.filters-de-v5",
+    "_id": "work:explanation-home.filters-de-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-work",
     "contextKey": "home.filters",
     "lang": "de",
     "languageLabel": "Deutsch",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Profilfilter",
     "summary": "Stellen Sie ein, wer in der Entdeckung erscheint.",
     "description": "Legen Sie anhand von Alter, Größe, Identität, Interessen, Werten und Lebensstilpräferenzen fest, wer bei der Entdeckung erscheinen darf. Durch Anwenden der Auswahl werden Vorschläge aktualisiert, ohne das Profil einer anderen Person zu ändern.",
     "sections": [
+      {
+        "id": "guide-home-mode",
+        "guideStepId": "home-mode",
+        "icon": "help_outline",
+        "title": "Spieltyp",
+        "blurb": "",
+        "contentHtml": "<p>Wähle Einzeln für eine Person oder Paar für zwei Personen. Aktiviere Freunde, um Personen mit gemeinsamen Freunden zu sehen oder zwei deiner Freunde als Paar zu bewerten. Mit Auswählen kannst du bestimmte Freunde auswählen.</p>"
+      },
       {
         "id": "guide-home-filter-basics",
         "guideStepId": "home-filter-basics",
@@ -60604,19 +60468,27 @@
     "isSystem": false,
     "createdDate": "2026-10-07T00:00:00.000Z",
     "createdUser": "system",
-    "_id": "work:explanation-home.filters-es-v5",
+    "_id": "work:explanation-home.filters-es-v6",
     "documentType": "explanation",
     "baseGroupId": "myscoutee-work",
     "contextKey": "home.filters",
     "lang": "es",
     "languageLabel": "Español",
-    "version": 5,
+    "version": 6,
     "active": true,
     "presentation": "tour",
     "title": "Filtros de perfil",
     "summary": "Sintoniza quién aparece en el descubrimiento.",
     "description": "establezca quién puede aparecer en el descubrimiento mediante edad, altura, identidad, intereses, valores y preferencias de estilo de vida. La aplicación de las opciones actualiza las sugerencias sin cambiar el perfil de nadie.",
     "sections": [
+      {
+        "id": "guide-home-mode",
+        "guideStepId": "home-mode",
+        "icon": "help_outline",
+        "title": "Tipo de juego",
+        "blurb": "",
+        "contentHtml": "<p>Elige Individual para valorar a una persona o Pareja para valorar a dos juntas. Activa Amigos para ver personas con amigos en común o formar parejas entre tus amigos. Pulsa Elegir para filtrar por personas concretas.</p>"
+      },
       {
         "id": "guide-home-filter-basics",
         "guideStepId": "home-filter-basics",

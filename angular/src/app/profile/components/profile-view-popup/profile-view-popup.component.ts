@@ -1,9 +1,10 @@
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, Component, HostListener, OnDestroy, computed, effect, inject, input, resource, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, HostListener, OnDestroy, computed, effect, inject, input, linkedSignal, resource } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 
 import { ActivityUtils } from '../../../shared/core/base/activity-utils';
+import { profileDetailValues } from '../../../shared/core/common/profile-detail-values';
 import { APP_STATIC_DATA } from '../../../shared/core/common/app-static-data';
 import {
   AppMenuComponent,
@@ -13,19 +14,17 @@ import {
   type PopupModel
 } from '@fssrepository/myscoutee-components';
 
-import { ContactsService, I18nService, type ExperienceEntry, type ProfileViewData, type ProfileDetailFormGroup, type ProfileDetailFormRow, type UserDto } from '../../../shared/core';
+import { ContactsService, I18nService, type ExperienceEntry, type ProfileViewData, type UserDto } from '../../../shared/core';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { WorkspaceProfileStore, type ProfileViewTarget } from '../../../shared/ui/context/stores/profile/workspace-profile.store';
+
+type DetailRow = Pick<ProfileViewRow, 'labelKey' | 'value'>;
 
 interface ProfileViewRow {
   label: string;
   labelKey: string;
   value: string;
   icon?: string;
-}
-
-interface ProfileViewDetailGroup extends ProfileDetailFormGroup {
-  titleKey: string;
 }
 
 @Component({
@@ -62,14 +61,7 @@ export class ProfileViewPopupComponent implements OnDestroy {
       user: null,
       experiences: []
     },
-    loader: async ({ params }) => {
-      const userId = `${params ?? ''}`.trim();
-      if (!userId) {
-        return {
-          user: null,
-          experiences: []
-        };
-      }
+    loader: async ({ params: userId }) => {
       try {
         return await this.contactsService.loadContactProfile(userId);
       } catch {
@@ -88,16 +80,10 @@ export class ProfileViewPopupComponent implements OnDestroy {
   protected readonly loadingUser = computed(() => Boolean(this.targetUserId()) && this.profileResource.isLoading());
   private readonly hiddenFields = computed(() => new Set(this.profileResource.value().hiddenFields ?? []));
   protected readonly experiences = computed(() => this.user() ? this.profileResource.value().experiences : []);
-  protected readonly loadingExperiences = computed(() => this.loadingUser() && Boolean(this.user()));
-  protected readonly activePhotoIndex = signal(0);
+  protected readonly activePhotoIndex = linkedSignal({ source: this.targetUserId, computation: () => 0 });
   protected readonly photos = computed(() => this.profilePhotos(this.user()));
   protected readonly activePhoto = computed(() => {
-    const photos = this.photos();
-    if (photos.length === 0) {
-      return '';
-    }
-    const index = Math.max(0, Math.min(this.activePhotoIndex(), photos.length - 1));
-    return photos[index] ?? photos[0] ?? '';
+    return this.photos()[this.activePhotoIndex()] ?? '';
   });
   protected readonly avatar = computed(() => ({
     initials: this.initials(this.user()), classes: this.avatarClass(this.user())
@@ -106,10 +92,11 @@ export class ProfileViewPopupComponent implements OnDestroy {
     this.i18nService.revision();
     return this.photos().map((_, index) => this.photoAriaLabel(index));
   });
+  private readonly details = computed(() => profileDetailValues(this.user()?.profileDetails));
   protected readonly basicsRows = computed(() => {
     this.i18nService.revision();
-    return this.buildBasicsRows(this.user()).map(row => ({
-      ...row, key: this.rowKey(row), badges: this.badgeParts(row.label, row.value)
+    return this.buildBasicsRows(this.user(), this.details().get('profile.profession')).map(row => ({
+      ...row, key: this.rowKey(row), badges: this.badgeParts(row.labelKey, row.value)
     }));
   });
   protected readonly aboutRows = computed(() => {
@@ -118,13 +105,22 @@ export class ProfileViewPopupComponent implements OnDestroy {
   });
   protected readonly detailGroups = computed(() => {
     this.i18nService.revision();
-    return this.buildDetailGroups(this.user()).map(group => ({
-      ...group, classes: this.detailGroupClass(group.title),
-      rows: group.rows.map(row => ({
-        ...row, key: this.rowKey(row), badges: this.badgeParts(row.labelKey, row.value),
-        displayValue: this.displayDetailValue(row)
-      }))
-    }));
+    const details = this.details();
+    if (!details.size) return [];
+    const hidden = this.hiddenFields();
+    return APP_STATIC_DATA.profileDetailGroupTemplates.map(group => {
+      const rows = group.rows.flatMap(({ labelKey }) => {
+        if (!labelKey.startsWith('profile.details.') || hidden.has(labelKey)) return [];
+        const value = details.get(labelKey.toLowerCase());
+        if (!value) return [];
+        const row = { labelKey, value };
+        return [{
+          ...row, key: this.rowKey(row), badges: this.badgeParts(labelKey, value),
+          displayValue: this.displayDetailValue(row)
+        }];
+      });
+      return { title: group.title, titleKey: group.titleKey, classes: this.detailGroupClass(group.title), rows };
+    }).filter(group => group.rows.length > 0);
   });
   protected readonly experienceRows = computed(() => {
     this.i18nService.revision();
@@ -180,7 +176,7 @@ export class ProfileViewPopupComponent implements OnDestroy {
     const user = this.user();
     const actor = this.viewer.activeUserId();
     if (!actor || !user || user.id === actor || this.embedded()) return null;
-    return { targetUserId: user.id, targetName: user.name.trim() || this.target()?.label || this.displayTitle(user),
+    return { targetUserId: user.id, targetName: user.name?.trim() || this.target()?.label || this.displayTitle(user),
       sourceType: 'profile', sourceId: user.id };
   });
 
@@ -259,33 +255,27 @@ export class ProfileViewPopupComponent implements OnDestroy {
     return this.i18nService.translateParams('profile.photo.show.aria', { index: index + 1 });
   }
 
-  private rowKey(row: ProfileViewRow | ProfileDetailFormRow): string {
+  private rowKey(row: ProfileViewRow | DetailRow): string {
     return `${'label' in row ? row.label : row.labelKey}:${row.value}`;
   }
 
   protected badgeParts(labelKey: string, value: string): string[] {
-    if (!this.isBadgeListKey(labelKey)) {
+    if (labelKey !== 'profile.languages' && labelKey !== 'profile.details.interest' && labelKey !== 'profile.details.values') {
       return [];
     }
-    return this.splitListValue(value).map(item => {
-      const key = APP_STATIC_DATA.profileOptionLabelKeys[item];
-      return key ? this.i18nService.translate(key) : item;
-    });
+    return value.split(',').map(item => item.trim()).filter(Boolean).map(item => this.profileOptionLabel(item));
   }
 
-  protected displayDetailValue(row: ProfileDetailFormRow): string {
-    const value = `${row.value ?? ''}`.trim();
+  protected displayDetailValue(row: DetailRow): string {
     if (row.labelKey === 'profile.details.children') {
-      const labelKey = APP_STATIC_DATA.childrenValueLabels[value.toLowerCase()];
-      return labelKey ? this.i18nService.translate(labelKey) : value || this.i18nService.translate('not.set');
+      const labelKey = APP_STATIC_DATA.childrenValueLabels[row.value.toLowerCase()];
+      return labelKey ? this.i18nService.translate(labelKey) : row.value;
     }
-    const labelKey = APP_STATIC_DATA.profileOptionLabelKeys[value];
-    return labelKey ? this.i18nService.translate(labelKey) : value || this.i18nService.translate('not.set');
+    return this.profileOptionLabel(row.value);
   }
 
-  protected detailGroupClass(title: string): string {
-    const normalized = ActivityUtils.normalizeText(title).replace(/\s+/g, '-');
-    return normalized ? `profile-view-section-${normalized}` : 'profile-view-section-default';
+  private detailGroupClass(title: string): string {
+    return `profile-view-section-${ActivityUtils.normalizeText(title).replace(/\s+/g, '-')}`;
   }
 
   protected formattedExperienceDates(item: ExperienceEntry): string {
@@ -323,7 +313,7 @@ export class ProfileViewPopupComponent implements OnDestroy {
     }
   }
 
-  protected readonly isExperienceEmpty = computed<boolean>(() => !this.loadingExperiences() && this.experiences().length === 0);
+  protected readonly isExperienceEmpty = computed<boolean>(() => this.experiences().length === 0);
 
   private profilePhotos(user: UserDto | null): string[] {
     return [...new Set(
@@ -333,7 +323,7 @@ export class ProfileViewPopupComponent implements OnDestroy {
     )];
   }
 
-  private buildBasicsRows(user: UserDto | null): ProfileViewRow[] {
+  private buildBasicsRows(user: UserDto | null, profession?: string): ProfileViewRow[] {
     if (!user) {
       return [];
     }
@@ -345,8 +335,7 @@ export class ProfileViewPopupComponent implements OnDestroy {
       { label: 'Physique', labelKey: 'profile.physique', value: this.profileOptionLabel(user.physique), icon: 'accessibility_new' },
       { label: 'profile.gender', labelKey: 'profile.gender', value: this.i18nService.translate(user.gender === 'woman' ? 'gender.woman' : 'gender.man'), icon: 'person' },
       { label: 'Languages', labelKey: 'profile.languages', value: this.listLabel(user.languages), icon: 'translate' },
-      { label: 'profile.profession', labelKey: 'profile.profession', value: this.valueOrNotSet(this.profileDetailGroupsForUser(user)
-        .flatMap(group => group.rows).find(row => row.labelKey === 'profile.profession')?.value), icon: 'work' },
+      { label: 'profile.profession', labelKey: 'profile.profession', value: this.valueOrNotSet(profession), icon: 'work' },
       { label: 'profile.experience.workplace', labelKey: 'profile.experience.workplace', value: this.experienceSummary('Workspace'), icon: 'business' },
       { label: 'profile.experience.school', labelKey: 'profile.experience.school', value: this.experienceSummary('School'), icon: 'school' },
       { label: 'Horoscope', labelKey: 'profile.horoscope', value: this.profileOptionLabel(user.horoscope), icon: 'auto_awesome' }
@@ -354,11 +343,11 @@ export class ProfileViewPopupComponent implements OnDestroy {
   }
 
   private experienceSummary(type: ExperienceEntry['type']): string {
-    return this.valueOrNotSet(this.experiences()
-      .filter(entry => entry.type === type)
-      .map(entry => entry.org || entry.title)
-      .filter((value, index, values) => values.indexOf(value) === index)
-      .join(', '));
+    const names = new Set<string>();
+    for (const entry of this.experiences()) {
+      if (entry.type === type) names.add(entry.org || entry.title);
+    }
+    return this.valueOrNotSet([...names].join(', '));
   }
 
   private buildAboutRows(user: UserDto | null): ProfileViewRow[] {
@@ -370,202 +359,6 @@ export class ProfileViewPopupComponent implements OnDestroy {
       { label: 'About', labelKey: 'about', value: this.valueOrNotSet(user.about), icon: 'notes' },
       { label: 'Status', labelKey: 'profile.status.label', value: this.valueOrNotSet(user.statusText), icon: 'campaign' }
     ];
-  }
-
-  private buildDetailGroups(user: UserDto | null): ProfileViewDetailGroup[] {
-    if (!user) {
-      return [];
-    }
-    const groups = this.profileDetailGroupsForUser(user);
-    const duplicatedBasics = new Set([
-      'profile.name',
-      'profile.city',
-      'profile.birthday',
-      'profile.height',
-      'profile.physique',
-      'profile.languages',
-      'profile.gender',
-      'profile.profession',
-      'profile.experience.workplace',
-      'profile.experience.school',
-      'profile.horoscope'
-    ]);
-    return groups
-      .map(group => ({
-        ...group,
-        rows: (group.rows ?? [])
-          .filter(row => !this.hiddenFields().has(row.labelKey))
-          .filter(row => !duplicatedBasics.has(ActivityUtils.normalizeText(row.labelKey)))
-          .filter(row => `${row.value ?? ''}`.trim().length > 0)
-      }))
-      .filter(group => group.rows.length > 0);
-  }
-
-  private profileDetailGroupsForUser(user: UserDto): ProfileViewDetailGroup[] {
-    const persisted = this.hydratePersistedProfileDetails(user);
-    if (persisted.length > 0) {
-      return persisted;
-    }
-    if (!this.hasProfileSeedBase(user)) {
-      return [];
-    }
-    return APP_STATIC_DATA.profileDetailGroupTemplates.map(group => ({
-      title: group.title,
-      titleKey: group.titleKey,
-      rows: group.rows.map(row => ({
-        labelKey: row.labelKey,
-        value: this.profileDetailSeedValue(user, row.labelKey, ''),
-        privacy: row.privacy,
-        options: this.profileDetailOptionsForKey(row.labelKey)
-      }))
-    }));
-  }
-
-  private hydratePersistedProfileDetails(user: UserDto): ProfileViewDetailGroup[] {
-    if (!Array.isArray(user.profileDetails) || user.profileDetails.length === 0) {
-      return [];
-    }
-    const rowByKey = new Map<string, ProfileDetailFormRow>();
-    for (const group of user.profileDetails) {
-      for (const row of group.rows ?? []) {
-        const normalizedKey = ActivityUtils.normalizeText(`${row.labelKey ?? ''}`.trim());
-        if (!normalizedKey) {
-          continue;
-        }
-        rowByKey.set(normalizedKey, {
-          labelKey: row.labelKey,
-          value: row.value,
-          privacy: row.privacy,
-          options: [...(row.options ?? [])]
-        });
-      }
-    }
-    return APP_STATIC_DATA.profileDetailGroupTemplates.map(group => ({
-      title: group.title,
-      titleKey: group.titleKey,
-      rows: group.rows.map(row => {
-        const persisted = rowByKey.get(ActivityUtils.normalizeText(row.labelKey));
-        return {
-          labelKey: row.labelKey,
-          value: persisted?.value ?? this.profileDetailSeedValue(user, row.labelKey, ''),
-          privacy: persisted?.privacy ?? row.privacy,
-          options: this.profileDetailOptionsForKey(row.labelKey, persisted?.options ?? [])
-        };
-      })
-    }));
-  }
-
-  private profileDetailOptionsForKey(labelKey: string, persistedOptions: readonly string[] = []): string[] {
-    const defaults = labelKey === 'profile.details.values'
-      ? this.beliefsValuesAllOptions()
-      : labelKey === 'profile.details.interest'
-        ? this.interestAllOptions()
-        : APP_STATIC_DATA.profileDetailValueOptions[labelKey] ?? [];
-    const merged = [...defaults];
-    for (const option of persistedOptions) {
-      const normalized = `${option ?? ''}`.trim();
-      if (normalized && !merged.includes(normalized)) {
-        merged.push(normalized);
-      }
-    }
-    return merged;
-  }
-
-  private profileDetailSeedValue(user: UserDto, labelKey: string, fallback: string): string {
-    switch (labelKey) {
-      case 'profile.name':
-        return user.name;
-      case 'profile.city':
-        return user.city;
-      case 'profile.birthday':
-        return this.formatDate(user.birthday) || fallback;
-      case 'profile.height':
-        return user.height;
-      case 'profile.physique':
-        return user.physique;
-      case 'profile.languages':
-        return user.languages.join(', ');
-      case 'profile.horoscope':
-        return user.horoscope;
-      case 'profile.gender':
-        return user.gender === 'woman' ? 'Woman' : 'Man';
-      case 'profile.details.interest':
-        return this.seededOptionsForUser(user, this.interestAllOptions(), 3, labelKey).join(', ');
-      case 'profile.details.values':
-        return this.seededOptionsForUser(user, this.beliefsValuesAllOptions(), 3, labelKey).join(', ');
-      default: {
-        const options = APP_STATIC_DATA.profileDetailValueOptions[labelKey] ?? [];
-        if (options.length === 0) {
-          return fallback;
-        }
-        return this.seededOptionForUser(user, options, labelKey);
-      }
-    }
-  }
-
-  private seededOptionForUser(user: UserDto, options: string[], context: string): string {
-    if (options.length === 0) {
-      return '';
-    }
-    const seed = ActivityUtils.hashText(`profile-detail:${user.id}:${context}`);
-    return options[seed % options.length] ?? options[0];
-  }
-
-  private seededOptionsForUser(user: UserDto, options: string[], count: number, context: string): string[] {
-    if (options.length === 0 || count <= 0) {
-      return [];
-    }
-    const start = ActivityUtils.hashText(`profile-detail-list:${user.id}:${context}`) % options.length;
-    const selected: string[] = [];
-    let index = start;
-    while (selected.length < Math.min(count, options.length)) {
-      const option = options[index % options.length];
-      if (!selected.includes(option)) {
-        selected.push(option);
-      }
-      index += 3;
-    }
-    return selected;
-  }
-
-  private beliefsValuesAllOptions(): string[] {
-    return APP_STATIC_DATA.beliefsValuesOptionGroups.flatMap(group => group.options);
-  }
-
-  private interestAllOptions(): string[] {
-    return APP_STATIC_DATA.interestOptionGroups.flatMap(group => group.options);
-  }
-
-  private hasProfileSeedBase(user: UserDto): boolean {
-    return [
-      user.name,
-      user.birthday,
-      user.city,
-      user.height,
-      user.physique,
-      user.horoscope,
-      user.headline,
-      user.about,
-      ...(user.languages ?? []),
-      ...(user.images ?? [])
-    ].some(value => `${value ?? ''}`.trim().length > 0);
-  }
-
-  private isBadgeListKey(labelKey: string): boolean {
-    const normalized = ActivityUtils.normalizeText(labelKey);
-    return labelKey === 'profile.languages'
-      || labelKey === 'profile.details.interest'
-      || labelKey === 'profile.details.values'
-      || normalized === 'languages'
-      || normalized === 'interest'
-      || normalized === 'values';
-  }
-
-  private splitListValue(value: string): string[] {
-    return `${value ?? ''}`
-      .split(',')
-      .map(item => item.trim())
-      .filter(Boolean);
   }
 
   private profileOptionLabel(value: string): string {

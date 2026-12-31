@@ -93,10 +93,10 @@
                       (itemSelect)="onTextFieldSelect($event)"
                     ></app-menu>
                   } @else {
-                    <input type="text" [(ngModel)]="field.textValue" [disabled]="field.readOnly === true" />
+                    <input type="text" [(ngModel)]="field.textValue" [disabled]="saving() || field.readOnly === true" />
                   }
                 } @else {
-                  <input type="number" [ngModel]="field.numberValue" (ngModelChange)="updateNumberField(field, $event)" [disabled]="field.readOnly === true" />
+                  <input type="number" [ngModel]="field.numberValue" (ngModelChange)="updateNumberField(field, $event)" [disabled]="saving() || field.readOnly === true" />
                 }
                 @if (field.unit) {
                   <em>{{ field.unit }}</em>

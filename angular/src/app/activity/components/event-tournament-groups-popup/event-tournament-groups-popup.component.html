@@ -20,14 +20,12 @@
         }
 
         <ng-template #groupAccordionItemTemplate let-item>
-          @if (accordions().get(item.id); as accordion) {
-            <app-accordion
-              class="event-tournament-groups-accordion"
-              [model]="accordion"
-              [itemTemplate]="groupBodyTemplate"
-              (itemToggle)="onAccordionToggle($event)"
-            ></app-accordion>
-          }
+          <app-accordion
+            class="event-tournament-groups-accordion"
+            [model]="item.accordion"
+            [itemTemplate]="groupBodyTemplate"
+            (itemToggle)="onAccordionToggle($event)"
+          ></app-accordion>
         </ng-template>
 
         <ng-template #groupBodyTemplate let-item>
@@ -231,11 +229,9 @@
       [open]="showGroupForm"
       [title]="groupFormTitle()"
       [stageTitle]="groupFormStageTitle()"
-      [model]="groupForm()"
+      [(model)]="groupForm"
       [canSave]="canSaveGroupForm()"
-      [invalidName]="groupFieldInvalid()"
       [saving]="isMutating()"
-      (modelChange)="onGroupFormModelChange($event)"
       (save)="saveGroupForm($event)"
       (cancelled)="closeGroupForm($event)"
     ></app-event-subevent-group-form-popup>

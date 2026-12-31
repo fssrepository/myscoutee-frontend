@@ -90,9 +90,10 @@ export class WorkspaceNotificationActions implements NotificationActions {
     }
     const workspaceId = `${notification.payload?.['workspaceGroupId'] ?? ''}`.trim() || null;
     if (!await this.groupWorkspaces.select(workspaceId)) return;
+    const profileId = this.profiles.activeUserId();
     if (actionId === 'openNotificationChat') {
       const chat = await this.chats.queryChatById(notification.payload!['chatId']);
-      if (!chat) return;
+      if (!chat || profileId !== this.profiles.activeUserId()) return;
       this.store.close();
       this.activitiesStore.openEventChat({
         ...eventChatPopupRequestFromChat(chat),
@@ -120,8 +121,10 @@ export class WorkspaceNotificationActions implements NotificationActions {
       else {
         const id = notification.payload?.['campaignId'];
         if (id) await this.campaigns.loadReference(id);
-        this.campaigns.activityCampaign.set(id ? this.campaigns.known()[id] ?? null : null);
+        if (profileId !== this.profiles.activeUserId()) return;
         await this.activitiesStore.ensureActivitiesPopupLoaded();
+        if (profileId !== this.profiles.activeUserId()) return;
+        this.campaigns.activityCampaign.set(id ? this.campaigns.known()[id] ?? null : null);
         this.activitiesStore.openActivities('rates');
       }
       await markRead();
@@ -145,6 +148,7 @@ export class WorkspaceNotificationActions implements NotificationActions {
     this.store.close();
     try {
       await this.activitiesStore.ensureActivitiesPopupLoaded();
+      if (profileId !== this.profiles.activeUserId()) return;
       this.activitiesStore.openActivities(
         'events',
         invitation ? 'invitations' : 'active-events'
@@ -177,6 +181,7 @@ export class WorkspaceNotificationActions implements NotificationActions {
         }
       });
     } catch (error) {
+      if (profileId !== this.profiles.activeUserId()) return;
       this.dialogStore.openInfo(
         error instanceof Error && error.message.trim()
           ? error.message

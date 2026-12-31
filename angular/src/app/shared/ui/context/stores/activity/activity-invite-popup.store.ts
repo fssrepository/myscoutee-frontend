@@ -12,7 +12,7 @@ export interface ActivityInvitePopupState {
   updatedMs: number;
   ownerId: string;
   purpose?:'payment';
-  ownerType?: ActivityMemberOwnerType;
+  ownerType: ActivityMemberOwnerType;
   parentOwner?: { ownerId: string; ownerType: ActivityMemberOwnerType } | null;
   title?: string;
   headerTitle?: string;
@@ -46,20 +46,8 @@ export class ActivityInvitePopupStore {
   readonly activityInvitePopup = this.activityInvitePopupRef.asReadonly();
   readonly assetMemberPickerPopupComponent = this.assetMemberPickerPopupComponentRef.asReadonly();
 
-  openActivityInvitePopup(payload: {
-    ownerId: string;
-    purpose?:'payment';
-  ownerType?: ActivityMemberOwnerType;
-    parentOwner?: { ownerId: string; ownerType: ActivityMemberOwnerType } | null;
-    title?: string;
-    headerTitle?: string;
-    initialCandidates?: readonly ActivityMemberDTO[];
-    selectionLimit?: number;
-    allowSelectAll?: boolean;
-    parentZIndex?: number;
-    initialSelection?: readonly ActivityMemberDTO[];
-    onApply?: (selectedCandidates: readonly ActivityMemberDTO[]) => ActivityMembersInviteResultDTO | void | Promise<ActivityMembersInviteResultDTO | void>;
-    closeOwnerPopupOnClose?: boolean;
+  openActivityInvitePopup(payload: Omit<ActivityInvitePopupState, 'updatedMs' | 'ownerType'> & {
+    ownerType?: ActivityMemberOwnerType;
   }): void {
     const normalizedOwnerId = payload.ownerId.trim();
     if (!normalizedOwnerId) {

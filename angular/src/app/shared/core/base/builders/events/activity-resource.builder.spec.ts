@@ -4,7 +4,8 @@ import { PricingBuilder } from '../payments/pricing.builder';
 import type {
   AssetDTO,
   AssetMemberRequestDTO,
-  ChatDTO
+  ChatDTO,
+  SubEventDTO
 } from '../../../contracts';
 import { ActivityResourceBuilder } from './activity-resource.builder';
 
@@ -13,6 +14,34 @@ describe('asset request timeframe', () => {
   const time = (value: Date) => value.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
   const start = new Date(2030, 0, 1, 9, 5);
   const end = new Date(2030, 0, 1, 12, 30);
+
+  it('formats the stage once per batch while keeping reservations independent', () => {
+    const format = vi.spyOn(ActivityResourceBuilder, 'assetRequestTimeframeLabel');
+    try {
+      const stage = { id: 'walk', name: 'Walk', startAt: ' 2030-01-01T09:05:00 ', endAt: '2030-01-01T12:30:00' } as SubEventDTO;
+      const event = { ownerId: 'trip', parentTitle: 'Trip' };
+      const user = { id: 'alice', name: 'Alice', initials: 'A', gender: 'woman' as const };
+      const manual = ActivityResourceBuilder.manualAssetRequests(stage, event, user, ' ');
+      expect(format).not.toHaveBeenCalled();
+      const requests = Array.from({ length: 300 }, (_, i) => manual(`r${i}`, '2029-12-01', i + 1));
+      expect(format).toHaveBeenCalledTimes(1);
+      expect(requests[299]).toMatchObject({
+        id: 'r299', userId: 'alice', status: 'accepted', requestKind: 'manual', requestedAtIso: '2029-12-01',
+        booking: {
+          eventId: 'trip', slotKey: 'walk', subEventId: 'walk', quantity: 300, totalAmount: null,
+          startAtIso: '2030-01-01T09:05:00', timeframe: `${date(start)} ${time(start)} - ${time(end)}`
+        }
+      });
+      expect(requests[0].booking?.quantity).toBe(1);
+      expect(requests[0].booking?.acceptedPolicyIds).not.toBe(requests[1].booking?.acceptedPolicyIds);
+      const undated = ActivityResourceBuilder.manualAssetRequests({ id: 'other' } as SubEventDTO, event, user);
+      expect(undated('new', undefined, 2).booking).toMatchObject({
+        subEventId: 'other', startAtIso: undefined, endAtIso: undefined, timeframe: ''
+      });
+    } finally {
+      format.mockRestore();
+    }
+  });
 
   it('uses the selected separator only for same-day bookings', () => {
     const label = (separator?: string) => ActivityResourceBuilder.assetRequestTimeframeLabel(
@@ -328,7 +357,6 @@ describe('resource state and capacity', () => {
     expect(builder.recordId(ref)).toBe('alice:trip:stage-1');
     expect(builder.scopeId(ref)).toBe('trip:stage-1:alice');
     expect(builder.subEventAssetAssignmentKey('stage-1', 'Transport')).toBe('stage-1:Transport');
-    expect(builder.subEventSupplyAssignmentKey('stage-1', 'water')).toBe('stage-1:water');
     expect(builder.authorizationEventId('  ')).toBe('');
     expect(builder.runtimeResourceTarget({ ownerId: null, subEventId: null, name: '' })).toBeNull();
     expect(builder.runtimeResourceTarget({ ...ref, runtimeKind: 'MAIN_EVENT', name: '' }))
@@ -392,22 +420,23 @@ describe('resource state and capacity', () => {
       const blank = target();
       const subEvent = { ...blank, [prefix + 'Accepted']: 2, [prefix + 'Pending']: 1,
         [prefix + 'CapacityMin']: 4, [prefix + 'CapacityMax']: 6 };
-      expect(builder.resourceAcceptedCount(subEvent, type, null, [])).toBe(2);
-      expect(builder.resourcePendingCount(subEvent, type, null, [])).toBe(1);
-      expect(builder.resourceCapacityBounds(subEvent, type, null, [], 2, 1)).toEqual({ capacityMin: 4, capacityMax: 6 });
-      expect(builder.resourceCapacityBounds(blank, type, null, [], 2, 1)).toEqual({ capacityMin: 0, capacityMax: 3 });
+      expect(builder.chatResourceMetrics(subEvent, type, null)).toEqual({
+        accepted: 2, pending: 1, capacityMin: 4, capacityMax: 6
+      });
+      expect(builder.chatResourceMetrics({ ...blank, [prefix + 'Accepted']: 2, [prefix + 'Pending']: 1 }, type, null))
+        .toMatchObject({ capacityMin: 0, capacityMax: 3 });
       const state = builder.createEmptyState(ref);
-      expect(builder.resourceAcceptedCount(subEvent, type, state, [])).toBe(0);
-      expect(builder.resourcePendingCount(subEvent, type, state, [])).toBe(0);
-      expect(builder.resourceCapacityBounds(subEvent, type, state, [], 2, 1)).toEqual({ capacityMin: 0, capacityMax: 0 });
+      expect(builder.chatResourceMetrics(subEvent, type, state))
+        .toMatchObject({ accepted: 0, pending: 0, capacityMin: 0, capacityMax: 0 });
       const pending = request('r1', 'a', 'trip');
       const card = asset({ id: 'item', type, capacityTotal: 7,
         requests: [pending, { ...pending, id: 'r2', status: 'accepted' }] });
       state.assetAssignmentIds[type] = ['item', 'missing'];
       state.supplyContributionEntriesByAssetId['item'] = [entry];
-      expect(builder.resourceAcceptedCount(subEvent, type, state, [card])).toBe(type === 'Supplies' ? 2 : 1);
-      expect(builder.resourcePendingCount(subEvent, type, state, [card])).toBe(type === 'Supplies' ? 0 : 1);
-      expect(builder.resourceCapacityBounds(subEvent, type, state, [card], 2, 1)).toEqual({ capacityMin: 0, capacityMax: 7 });
+      state.fallbackAssetCardsByType = { [type]: [{ ...card, details: '', sourceLink: '' }] };
+      expect(builder.chatResourceMetrics(subEvent, type, state)).toMatchObject({
+        accepted: type === 'Supplies' ? 2 : 1, pending: type === 'Supplies' ? 0 : 1, capacityMin: 0, capacityMax: 7
+      });
       state.resourceMetricsByType = { [type]: { accepted: 5.5, pending: -1, capacityMin: 1, capacityMax: 8 } };
       expect(builder.withPersistedResourceMetrics(subEvent, state)).toMatchObject({
         [prefix + 'Accepted']: 5, [prefix + 'Pending']: 0, [prefix + 'CapacityMin']: 1, [prefix + 'CapacityMax']: 8
@@ -475,6 +504,20 @@ describe('resource request snapshots', () => {
     expect(builder.hasResourceData(builder.createEmptyState(state))).toBe(false);
   });
 
+  it('only calculates missing metrics and preserves fields without a fallback', () => {
+    const event = builder.runtimeResourceTarget({ ownerId: 'trip', subEventId: 'hike', name: 'Walk' })!;
+    const state = builder.createEmptyState({ ownerId: 'trip', subEventId: 'hike', assetOwnerUserId: 'me' });
+    event.carsPending = 4;
+    state.resourceMetricsByType = { Supplies: { accepted: 5, pending: 0, capacityMin: 1, capacityMax: 10 } };
+    expect(builder.withPersistedResourceMetrics(event, state)).toMatchObject({ carsPending: 4, suppliesAccepted: 5 });
+    const derive = vi.fn(() => ({ joined: 1, pending: 2, capacityMin: 1, capacityMax: 4 }));
+    expect(builder.withPersistedResourceMetrics(event, state, derive)).toMatchObject({
+      carsPending: 2, accommodationAccepted: 1, suppliesAccepted: 5
+    });
+    expect(derive.mock.calls).toEqual([['Transport'], ['Accommodation']]);
+    expect(event.carsPending).toBe(4);
+  });
+
   it('detects an actual change in every capacity counter', () => {
     const subEvent = builder.runtimeResourceTarget({ ownerId: 'trip', subEventId: 'stage-1', name: 'Walk' })!;
     const metrics = { joined: 2, pending: 1, capacityMin: 1, capacityMax: 8 };
@@ -540,14 +583,13 @@ describe('partially populated resource records', () => {
   it('treats missing inventory and quantities as zero when evaluating unassigned capacity', () => {
     const subEvent = builder.runtimeResourceTarget({ ...ref, name: 'Trip' })!;
     for (const type of ['Transport', 'Accommodation', 'Supplies'] as const) {
-      expect(builder.resourceAcceptedCount(subEvent, type, undefined, [])).toBe(0);
-      expect(builder.resourcePendingCount(subEvent, type, undefined, [])).toBe(0);
+      expect(builder.chatResourceMetrics(subEvent, type, undefined)).toMatchObject({ accepted: 0, pending: 0 });
     }
     const card = asset({ type: 'Supplies', id: 'water' });
     const state = { ...blank, assetAssignmentIds: { Supplies: ['water'] },
       supplyContributionEntriesByAssetId: { water: [{ id: 'empty', quantity: 0, userId: 'alice', addedAtIso: '' }] } };
-    expect(builder.resourceAcceptedCount(subEvent, 'Supplies', state, [card])).toBe(0);
-    expect(builder.resourceCapacityBounds(subEvent, 'Supplies', state, [card], 0, 0).capacityMax).toBe(0);
+    const snapshot = { ...state, fallbackAssetCardsByType: { Supplies: [{ ...card, details: '', sourceLink: '' }] } };
+    expect(builder.chatResourceMetrics(subEvent, 'Supplies', snapshot)).toMatchObject({ accepted: 0, capacityMax: 0 });
     expect(builder.buildPersistedResourceMetrics(state, [card]).Supplies).toEqual({
       accepted: 0, pending: 0, capacityMin: 0, capacityMax: 0
     });
@@ -557,6 +599,15 @@ describe('partially populated resource records', () => {
     const booked = request('r', 'user', 'trip:slot:2026-07-12');
     expect(builder.isSubEventScopedAssetRequest(booked, 'stage-1', 'trip')).toBe(true);
     expect(builder.isSubEventScopedAssetRequest(booked, 'stage-1', 'other')).toBe(false);
+    const noStage = { ...booked, booking: { ...booked.booking, subEventId: '' } };
+    expect(builder.isSubEventScopedAssetRequest(noStage, '', 'trip')).toBe(true);
+    const group = request('r', 'user', 'trip:slot:2026-07-12:stage-1:group-A');
+    expect(builder.isSubEventScopedAssetRequest(group, 'stage-1', 'trip')).toBe(false);
+    expect(builder.isSubEventScopedAssetRequest(group, 'stage-1', 'trip:slot:2026-07-12:stage-1:group-B')).toBe(false);
+    const manual = { ...booked, requestKind: 'manual' as const, id: 'manual:stage-1:water', booking: null };
+    expect(builder.isSubEventManualAssignmentRequest({ requestKind: 'manual' } as AssetMemberRequestDTO, 'stage-1')).toBe(false);
+    expect(builder.isSubEventScopedAssetRequest(manual, 'stage-1', 'trip')).toBe(false);
+    expect(builder.isSubEventScopedAssetRequest(manual, 'stage-1')).toBe(true);
     const unbooked = { ...booked, userId: undefined, requestKind: undefined, booking: null };
     expect(builder.isSubEventScopedAssetRequest(unbooked, 'stage-1')).toBe(false);
     expect(builder.isSubEventScopedAssetRequest(booked, '', 'trip:slot:2026-07-12')).toBe(false);
@@ -572,6 +623,10 @@ describe('partially populated resource records', () => {
 describe('resource defaults and legacy payloads', () => {
   const builder = ActivityResourceBuilder;
   const ref = { ownerId: 'trip', subEventId: 'stage-1', assetOwnerUserId: 'alice' };
+
+  it('rejects a stage reference without its asset owner', () => {
+    expect(builder.normalizeRef({ ...ref, assetOwnerUserId: null })).toBeNull();
+  });
 
   it('uses the supplied times as-is, with a two hour default when missing or invalid', () => {
     const startAt = '2030-07-12T12:00';
@@ -619,5 +674,27 @@ describe('resource defaults and legacy payloads', () => {
     expect(builder.buildPersistedResourceMetrics(legacy, []).Supplies?.accepted).toBe(0);
     expect(builder.cloneAssetSettingsByType({ Transport: {} })).toEqual({});
     expect(builder.normalizeAssetRoutes('Transport', legacy.routes)).toEqual(['']);
+    expect(builder.normalizeAssetRoutes('Transport', undefined)).toEqual(['']);
+    expect(builder.normalizeAssetRoutes('Accommodation', [...legacy.routes, ' One ', 'Two'])).toEqual(['One']);
+  });
+
+  it('resolves chat source aliases without counting duplicate assignments or hiding a real card', () => {
+    const supply = (id: string, sourceAssetId: string | null) => ({
+      ...asset({ type: 'Supplies', id, capacityTotal: 7 }), details: '', sourceLink: '', sourceAssetId
+    });
+    const first = supply('one', ' shared ');
+    const second = supply('two', 'shared');
+    const actual = supply('shared', null);
+    const cards = [first, second];
+    const state = { ...builder.createEmptyState(ref), assetAssignmentIds: { Supplies: ['one', 'shared'] },
+      fallbackAssetCardsByType: { Supplies: cards } };
+    const subEvent = builder.runtimeResourceTarget({ ...ref, name: 'Trip' })!;
+    const aliases = builder.chatResourceMetrics(subEvent, 'Supplies', state);
+    expect(aliases.cards?.get('shared')).toBe(first);
+    expect(aliases).toMatchObject({ accepted: 0, pending: 0, capacityMax: 7 });
+    cards.push(actual);
+    const resolved = builder.chatResourceMetrics(subEvent, 'Supplies', state);
+    expect(resolved.cards?.get('shared')).toBe(actual);
+    expect(resolved.capacityMax).toBe(14);
   });
 });

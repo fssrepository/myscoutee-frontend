@@ -1,8 +1,9 @@
+import { DEMO_MEMBERS_BY_ID } from '../accounts/demo-members';
 import workGroup from '../../data/work-group.json';
 import communityGroup from '../../data/community-group.json';
 import communityWorkspaces from '../../data/community-workspaces.json';
 import { WORK_BASE_GROUP_ID, isBaseGroupId, type GroupType } from '../../../../contracts/groups/group-type';
-import type { CommunityGroupRecord } from '../../../source/entity/groups/community-group.entity';
+import { communityMemberId, groupProfileId, type CommunityGroupRecord } from '../../../source/entity/groups/community-group.entity';
 import type { ActivityMemberRecord } from '../../../source/entity/common/activity.entity';
 import type { WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
 
@@ -15,6 +16,8 @@ interface SeedDefinition {
   hideMembers: boolean; requiredFields: readonly string[]; imageSlot: number | null; members: readonly SeedMember[];
 }
 
+const WORK_MEMBERS = new Set(workGroup.memberNames);
+const COMMUNITY_MEMBERS = new Set(communityGroup.memberNames);
 const COMMUNITY_GROUP_SEED_DATE = '2026-09-20T12:00:00.000Z';
 const COMMUNITY_GROUP_SEEDS: readonly SeedDefinition[] = [
   {
@@ -90,8 +93,25 @@ const COMMUNITY_GROUP_SEEDS: readonly SeedDefinition[] = [
 ];
 
 export class SeedCommunityGroupsBuilder {
-  static build(users: readonly WorkspaceUserRecord[]): { groups: CommunityGroupRecord[]; members: ActivityMemberRecord[]; profiles: WorkspaceUserRecord[] } {
-    const byName = new Map(users.filter(user => !user.workspaceGroupId).map(user => [user.name, user]));
+  static build(
+    users: readonly WorkspaceUserRecord[],
+    existing: Readonly<Record<string, CommunityGroupRecord>>
+  ): { groups: CommunityGroupRecord[]; members: ActivityMemberRecord[]; profiles: WorkspaceUserRecord[] } {
+    const byName = new Map<string, WorkspaceUserRecord>();
+    const workMembers: SeedMember[] = [];
+    const communityMembers: SeedMember[] = [];
+    for (const user of users) {
+      if (user.workspaceGroupId) continue;
+      const name = DEMO_MEMBERS_BY_ID.get(user.id)?.name ?? user.id;
+      byName.set(name, user);
+      const member: SeedMember = { name, status: 'accepted', role: user.admin ? 'Admin' : 'Member' };
+      if (name !== workGroup.owner && (WORK_MEMBERS.has(name) || workGroup.adminIds.includes(user.id))) {
+        workMembers.push(member);
+      }
+      if (name !== communityGroup.owner && (COMMUNITY_MEMBERS.has(name) || communityGroup.adminIds.includes(user.id))) {
+        communityMembers.push(member);
+      }
+    }
     const groups: CommunityGroupRecord[] = [];
     const members: ActivityMemberRecord[] = [];
     const profiles: WorkspaceUserRecord[] = [];
@@ -102,23 +122,20 @@ export class SeedCommunityGroupsBuilder {
       if (!user) throw new Error(`Missing community seed account: ${name}`);
       return user;
     };
-    const workMembers = users.filter(user => !user.workspaceGroupId && user.name !== 'Alex Turner'
-      && (workGroup.memberNames.includes(user.name) || workGroup.adminIds.includes(user.id)));
     const work: SeedDefinition = {
       id: WORK_BASE_GROUP_ID, groupType: 'work', owner: workGroup.owner, name: workGroup.name,
       description: workGroup.description,
       category: 'work', visibility: 'public', hideMembers: false, requiredFields: [], imageSlot: null,
-      members: workMembers.map(user => ({ name: user.name, status: 'accepted', role: user.admin ? 'Admin' : 'Member' }))
+      members: workMembers
     };
     const community: SeedDefinition = {
       id: communityGroup.id, groupType: 'community', owner: communityGroup.owner, name: communityGroup.name,
       description: communityGroup.description, category: 'neighbourhood', visibility: 'public', hideMembers: false,
       requiredFields: [], imageSlot: null,
-      members: users.filter(user => !user.workspaceGroupId && user.name !== communityGroup.owner
-        && (communityGroup.memberNames.includes(user.name) || communityGroup.adminIds.includes(user.id)))
-        .map(user => ({ name: user.name, status: 'accepted', role: user.admin ? 'Admin' : 'Member' }))
+      members: communityMembers
     };
     for (const definition of [...COMMUNITY_GROUP_SEEDS, work, community, ...communityWorkspaces as SeedDefinition[]]) {
+      if (existing[definition.id]) continue;
       const owner = account(definition.owner);
       const group: CommunityGroupRecord = {
         id: definition.id, groupType: definition.groupType ?? 'dating', ownerUserId: owner.id, name: definition.name, description: definition.description,
@@ -135,7 +152,7 @@ export class SeedCommunityGroupsBuilder {
         const user = account(entry.name);
         const ownerKey = `community:${group.id}`;
         members.push({
-          id: `${ownerKey}:${user.id}`, ownerKey, ownerType: 'community', ownerId: group.id, userId: user.id,
+          id: communityMemberId(group.id, user.id), ownerKey, ownerType: 'community', ownerId: group.id, userId: user.id,
           name: user.name, initials: user.initials, gender: user.gender, city: user.city, statusText: '',
           role: entry.role ?? 'Member', status: entry.status, votingEligible: entry.votingEligible === true, requestKind: entry.requestKind ?? null,
           pendingSource: entry.requestKind ? entry.requestKind === 'invite' ? 'admin' : 'member' : null,
@@ -144,19 +161,20 @@ export class SeedCommunityGroupsBuilder {
           createdMs: milliseconds, updatedMs: milliseconds, createdAtIso: date, updatedAtIso: date
         });
         if (entry.status !== 'accepted') continue;
+        const profileDetails = structuredClone(user.profileDetails ?? []);
         const profile: WorkspaceUserRecord = {
           admin: isBaseGroupId(group.id) && user.admin === true,
-          id: `group:${group.id}:${user.id}`, workspaceGroupId: group.id, accountUserId: user.id,
+          id: groupProfileId(group.id, user.id), workspaceGroupId: group.id, accountUserId: user.id,
           name: user.name, initials: user.initials, age: user.age, birthday: user.birthday, gender: user.gender,
           city: user.city, height: user.height, physique: user.physique, languages: [...user.languages],
           horoscope: user.horoscope, headline: user.headline, about: user.about, images: [...(user.images ?? [])],
           locationCoordinates: user.locationCoordinates ? { ...user.locationCoordinates } : undefined,
-          partitionKey: user.partitionKey, profileDetails: structuredClone(user.profileDetails ?? []),
+          partitionKey: user.partitionKey, profileDetails,
           profileStatus: user.profileStatus, status: user.status, statusText: user.statusText,
           completion: user.completion, profileFormVersion: user.profileFormVersion, hostTier: '', traitLabel: '',
           activities: { game: 0, chats: 0, invitations: 0, events: 0, hosting: 0 }
         };
-        for (const section of profile.profileDetails ?? []) for (const row of section.rows) {
+        for (const section of profileDetails) for (const row of section.rows) {
           if (definition.requiredFields.includes(row.labelKey)) row.privacy = 'Public';
         }
         profiles.push(profile);

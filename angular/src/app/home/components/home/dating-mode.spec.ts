@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { activityPrimaryMenu } from '../../../shared/ui/converters/activity/activity-primary-menu.converter';
 import { ActivitiesPopupComponent } from '../../../activity/components/activities-popup/activities-popup.component';
 import { EventChatPopupComponent } from '../../../activity/components/event-chat-popup/event-chat-popup.component';
 import { WorkspaceUsersService } from '../../../shared/core/base/services/accounts/workspace-users.service';
@@ -106,32 +107,47 @@ describe('Dating interface mode', () => {
     const popup = Object.assign(Object.create(ActivitiesPopupComponent.prototype), {
       workspace, userProfileStore: profile, i18nService: { translate: (key: string) => key },
       currentRateCounters: () => ({ regular: {}, social: {} }),
-      activitiesRateFilter: store.activitiesRateFilter,
-      activitiesIndividualRateSocialBadgeEnabled: store.activitiesIndividualRateSocialBadgeEnabled,
-      activitiesPairRateSocialBadgeEnabled: store.activitiesPairRateSocialBadgeEnabled
+      activitiesRateFilter: store.activitiesRateFilter
     });
-    const primary = () => popup.activitiesPrimaryFilters().map((option: { key: string }) => option.key);
+    const primary = () => activityPrimaryMenu(store.activitiesPrimaryFilter(), profile.datingLite(), profile.activityMenuCounts())
+      .items!.map(item => item.context!.value);
     for (const forced of [false, true]) {
       workspace.interfaceModeSwitchEnabled.set(!forced);
       if (forced) profile.patchProfilePreference(member.id, { interfaceMode: 'advanced' });
-      store.openActivities('rates', undefined, 'pair-received', true);
+      store.openActivities('rates', undefined, 'pair-received');
       expect(store.activitiesRateFilter()).toBe('individual-given');
-      expect(store.activitiesRateSocialBadgeEnabled()).toBe(false);
       expect(primary()).toEqual(['rates', 'chats']);
       const menu = popup.activitiesRateMenuModel();
-      expect(menu.headerActions).toEqual([]);
+      expect(menu.headerActions).toBeUndefined();
       expect(menu.groups).toHaveLength(1);
       expect(menu.groups[0].items.map((item: { id: string }) => item.id)).toEqual([
         'rate:individual-given', 'rate:individual-received', 'rate:individual-mutual', 'rate:individual-met'
       ]);
     }
     workspace.interfaceModeSwitchEnabled.set(true);
-    store.openActivities('rates', undefined, 'pair-received', true);
+    store.openActivities('rates', undefined, 'pair-received');
     expect(store.activitiesRateFilter()).toBe('pair-received');
-    expect(store.activitiesRateSocialBadgeEnabled()).toBe(true);
     expect(primary()).toContain('events');
     expect(popup.activitiesRateMenuModel().groups).toHaveLength(2);
-    expect(popup.activitiesRateMenuModel().headerActions[0].id).toBe('rate-social');
+    expect(popup.activitiesRateMenuModel().headerActions).toBeUndefined();
+  });
+
+  it('counts only Dating memberships in the Advanced badge, including after a refresh', () => {
+    const workspace = TestBed.inject(GroupWorkspaceContextService);
+    const activity = TestBed.inject(ActivityStore);
+    activity.patchUserCounterOverrides(member.id, {
+      menuCounters: { datingAdvanced: 12, groups_hosting: 6, groups_participation: 2 }
+    });
+    workspace.membershipTotals.update(counts => ({ ...counts, hosting: 1, participation: 1 }));
+    expect(profile.advancedBadgeCount()).toBe(6);
+    workspace.membershipTotals.update(counts => ({ ...counts, hosting: 0 }));
+    expect(profile.advancedBadgeCount()).toBe(5);
+    workspace.active.set({ groupType: 'work' } as GroupWorkspace);
+    expect(profile.advancedBadgeCount()).toBe(0);
+    expect(workspace.accountId('someone-else')).toBe('someone-else');
+    workspace.accountUserId.set('account');
+    workspace.active.set({ groupType: 'work', profileId: member.id } as GroupWorkspace);
+    expect(workspace.accountId(member.id)).toBe('account');
   });
 
   it('uses the server total, updates both profile views immediately and rolls back a failed save', async () => {
@@ -171,7 +187,7 @@ describe('Dating interface mode', () => {
     });
     Object.assign(home, {
       workspace: { isCommunity: () => false }, resolvedActiveProfileStatus: () => visibility,
-      gameDraft: signal({}), draftMode: signal('single'), selectedHomeMode: () => 'single',
+      gameDraft: signal({}),
       savingGame: signal(false), gameSaveError: signal(false), activeUserId: () => member.id,
       usersService: { saveGameSettings: vi.fn() }, reloadHomeSmartListAfterProfileSave: vi.fn(),
       closeLocalPopup: () => { home.localPopup = null; }
@@ -237,8 +253,7 @@ describe('Dating interface mode', () => {
       canOpenHistory: true, openHistory: vi.fn(),
       avatarLoadedUser: { activities: { contactRequestsPending: 4 } },
       memberActionsAvailable: true, isBlockedUser: false, homeHeaderControlsReady: true,
-      selectedHomeMode: () => 'single', homeSmartListQueryReady: () => true, isGameVisibilityPaused: false, isAvatarProfileSettled: true,
-      selectedHomeModeIcon: () => '', selectedHomeModeLabel: () => '', homeModePalette: () => '', homeModeOptions: []
+      homeSmartListQueryReady: () => true, isGameVisibilityPaused: false, isAvatarProfileSettled: true
     };
     const header = HomeComponent.prototype as any;
     const items = header.homeHeaderMenuItems.call(home);
@@ -275,9 +290,10 @@ describe('Dating interface mode', () => {
       userProfileStore: profile, workspace: { isWork: () => false, isCommunity: () => false },
       activitiesPrimaryFilter: () => 'chats',
       activityStore, activitiesStore,
-      activitiesChats: { activityChatContextFilterKey: (item: { key: string }) => item.key }
+      profileCounters: () => ({ overrides: activityStore.getUserCounterOverrides(member.id) })
     });
-    const primary = () => popup.activitiesPrimaryFilters().map((filter: {key: string}) => filter.key);
+    const primary = () => activityPrimaryMenu(activitiesStore.activitiesPrimaryFilter(), profile.datingLite(), profile.activityMenuCounts())
+      .items!.map(item => item.context!.value);
     expect(primary()).toEqual(['rates', 'chats']);
     for (const key of ['all', 'contacts', 'appSupport'] as const) {
       expect(popup.isChatContextAvailable(key)).toBe(true);
@@ -288,7 +304,6 @@ describe('Dating interface mode', () => {
       expect(popup.isChatContextAvailable(key)).toBe(false);
     }
     expect(popup.activitiesChatContextFilterCount('all')).toBe(3);
-    expect(popup.chatBadge).toBe(3);
     expect(popup.activitiesChatContextFilterCount('event')).toBe(0);
     popup.activitiesChatContextFilter = () => activitiesStore.activitiesChatContextFilter();
     const chatMenu = () => popup.activitiesChatContextMenuItems();
@@ -297,9 +312,9 @@ describe('Dating interface mode', () => {
     expect(popup.activitiesChatContextFilterCount('service')).toBe(0);
     activitiesStore.setActivitiesChatContextFilter('all');
     expect(popup.chatPageContextFilter()).toEqual(['contacts', 'appSupport']);
-    expect(popup.doesChatMatchActiveContextFilter({ key: 'event' })).toBe(false);
-    expect(popup.doesChatMatchActiveContextFilter({ key: 'contacts' })).toBe(true);
-    expect(popup.doesChatMatchActiveContextFilter({ key: 'appSupport' })).toBe(true);
+    expect(popup.doesChatMatchActiveContextFilter({ channelType: 'mainEvent' })).toBe(false);
+    expect(popup.doesChatMatchActiveContextFilter({ channelType: 'contact' })).toBe(true);
+    expect(popup.doesChatMatchActiveContextFilter({ channelType: 'appSupport' })).toBe(true);
     const chat = Object.assign(Object.create(EventChatPopupComponent.prototype), {
       userProfileStore: profile, session: () => null, isAdminRoleActive: () => false, isAppSupportChat: () => false
     });
@@ -314,7 +329,7 @@ describe('Dating interface mode', () => {
     }
     expect(popup.activitiesChatContextFilterCount('all')).toBe(12);
     expect(popup.chatPageContextFilter()).toBe('all');
-    expect(popup.doesChatMatchActiveContextFilter({ key: 'event' })).toBe(true);
+    expect(popup.doesChatMatchActiveContextFilter({ channelType: 'mainEvent' })).toBe(true);
     expect(chatMenu().slice(0, 3).map((item: {label: string}) => item.label)).toEqual(['all', 'private', 'event']);
     expect(popup.activitiesChatContextFilterCount('event')).toBe(3);
     expect(popup.activitiesChatContextFilterCount('service')).toBe(6);
@@ -348,9 +363,8 @@ describe('Dating interface mode', () => {
     const counters = http.buildInitialMenuCounterOverrides(member, {
       asset: { all: 6, cars: 1, accommodation: 2, supplies: 3, tickets: 4 }
     });
-    const users = Object.create(WorkspaceUsersService.prototype);
     const activity = TestBed.inject(ActivityStore);
-    activity.patchUserCounterOverrides(member.id, users.normalizeCounterOverrides(counters, member.activities));
+    activity.patchUserCounterOverrides(member.id, counters);
     expect(profile.activityMenuCounts().assets).toBe(6);
     activity.signalUserAssetBucketCount(member.id, 'Supplies', 1);
     expect(profile.activityMenuCounts().assets).toBe(4);
@@ -359,11 +373,9 @@ describe('Dating interface mode', () => {
   });
 
   it('counts assets, tickets and events once without Home shortcuts in the local adapter', () => {
-    const counters = (WorkspaceLocalUsersService.prototype as any).buildInitialMenuCounterOverrides.call({
-      usersRepository: { queryUserById: () => member }
-    }, { id: member.id, activities: {
+    const counters = (WorkspaceLocalUsersService.prototype as any).buildInitialMenuCounterOverrides({ id: member.id, activities: {
       cars: 1, accommodation: 2, supplies: 3, tickets: 4, game: 2, chats: 5, chat: { event: 4 }, event: { all: 3 }, invitations: 2, notifications: 9, contactRequestsPending: 3
-    } });
+    } }, null);
     expect(counters.asset.all).toBe(6);
     expect(counters.menuCounters.datingAdvanced).toBe(13);
     expect(counters.chat.event).toBe(4);

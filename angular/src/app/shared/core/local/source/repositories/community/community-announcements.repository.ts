@@ -19,9 +19,9 @@ export class LocalCommunityAnnouncementsRepository {
     const open = active && record.voting && record.status === 'published' && !record.closedAtIso && !!record.deadlineIso && Date.parse(record.deadlineIso) > now;
     const owners = new Set<string>(), listOwners: Record<string, string> = {};
     const bucket = `announcement_${record.status}_${record.voting ? 'votes' : 'notices'}`;
-    if (active) for (const memberId of members.ids) {
+    if (active) for (const memberId of members.idsByOwnerKey[`community:${record.communityId}`] ?? []) {
       const m = members.byId[memberId], profileId = `group:${record.communityId}:${m.userId}`;
-      if (m.ownerType !== 'community' || m.ownerId !== record.communityId || m.status !== 'accepted' || !state.users.byId[profileId]) continue;
+      if (m.status !== 'accepted' || !state.users.byId[profileId]) continue;
       if (record.status === 'published' || m.role === 'Admin') listOwners[profileId] = bucket;
       if (open && m.votingEligible && !voted.has(m.userId)) owners.add(profileId);
     }
@@ -31,9 +31,9 @@ export class LocalCommunityAnnouncementsRepository {
       const delta = Number(owners.has(id)) - Number(before.has(id));
       const user = byId[id]; if (!user || !delta && oldList[id] === listOwners[id]) continue;
       const counts = { ...user.menuCounters };
-      if (delta) counts['votes'] = (counts['votes'] ?? 0) + delta;
+      if (delta) counts['votes'] = Math.max(0, (counts['votes'] ?? 0) + delta);
       if (oldList[id] !== listOwners[id]) {
-        if (oldList[id]) counts[oldList[id]] = (counts[oldList[id]] ?? 0) - 1;
+        if (oldList[id]) counts[oldList[id]] = Math.max(0, (counts[oldList[id]] ?? 0) - 1);
         if (listOwners[id]) counts[listOwners[id]] = (counts[listOwners[id]] ?? 0) + 1;
       }
       byId[id] = { ...user, menuCounters: counts };

@@ -1,4 +1,5 @@
-import { activityPrimaryFilters, activityPrimaryMenu, type ActivityPrimarySelection } from '../../../shared/ui/converters/activity/activity-primary-menu.converter';
+import type { KeyedSmartList } from '../../../shared/ui/smart-list-row';
+import { activityPrimaryMenu, type ActivityPrimarySelection } from '../../../shared/ui/converters/activity/activity-primary-menu.converter';
 import { ASSET_TYPE_TRANSPORT } from '../../../shared/core/common/workspace-constants';
 import { BlockedContactsPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/blocked-contacts-popup/blocked-contacts-popup.component';
 import { ChatRequestsPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/chat-requests-popup/chat-requests-popup.component';
@@ -29,7 +30,6 @@ import {
   type CardMenuActionEvent,
   type ListQuery,
   type PageResult,
-  type SmartListConfig,
   type SmartListItemSelectEvent,
   type SmartListLocalSortKey,
   type SmartListLoadContext,
@@ -38,13 +38,11 @@ import {
   type SmartListPresentation,
   type SmartListStateChange,
   type UiListConverter,
-  UiPollCoordinator,
   DialogStore
 } from '@fssrepository/myscoutee-components';
 
 import { CampaignsStore } from '../../../shared/ui/context/stores/activity/campaigns.store';
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
-import { matchesActivitiesRateFilter } from './templates/rate/activities-rate-state.presenter';
 import { ActivityInvitePopupStore } from '../../../shared/ui/context/stores/activity/activity-invite-popup.store';
 import { FollowingStore } from '../../../shared/ui/context/stores/activity/following.store';
 import {
@@ -77,12 +75,11 @@ import {
 } from '../../../shared/core/common/app-static-data';
 import { CHAT_REQUEST_MESSAGE_MAX_LENGTH } from '@fssrepository/myscoutee-base/app/shared/core/contracts/accounts/contact.interface';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
-import { chatMemberOwnerType } from '../../../shared/core/contracts/chat/event-chat.interface';
+import { chatMemberOwnerType, cloneChatMetrics } from '../../../shared/core/contracts/chat/event-chat.interface';
 import {
   type ActivityEventDTO,
   type EventCheckoutBasket,
-  type EventCheckoutResultState,
-  type ActivityMembersSummaryDto
+  type EventCheckoutResultState
 } from '../../../shared/core/contracts/common/activity.interface';
 import type {
   ActivityRateDTO,
@@ -93,12 +90,12 @@ import {
   ActivityUtils
 } from '../../../shared/core/base/activity-utils';
 import {
-  type ActivityCounterKey,
-  type ActivityCounters,
   type ActivityMembersSyncState
 } from '../../../shared/ui';
 import {
   ActivitiesPopupStore,
+  eventChatPopupRequestFromChat,
+  eventChatHeaderStateFromChat,
   type ActivityEventSyncMessage,
   type EventChatRowPatch
 } from '../../../shared/ui/context/stores/activity/activities-popup.store';
@@ -139,8 +136,7 @@ import {
   EventCheckoutPopupComponent
 } from '../event-checkout-popup';
 import {
-  ActivitiesChatTemplateComponent,
-  ActivitiesChatsController
+  ActivitiesChatTemplateComponent
 } from './templates/chat/activities-chat-template.component';
 import {
   ActivitiesEventTemplateComponent,
@@ -154,13 +150,12 @@ import {
 import { shouldApplyActivitiesEventBucketLoad } from './activities-event-bucket-state-policy';
 import { POPUP_ADAPTERS, POPUP_WARMUP } from '../../../shared/ui/context/popup-adapter-loaders';
 
-import { ActivitiesService, ActivityInviteCandidatesService, ActivityMembersService, ActivityResourcesService, EventChatsService, EventsService, RatesService, WorkspaceUsersService } from '../../../shared/core';
+import { ActivitiesService, ActivityInviteCandidatesService, ActivityMembersService, EventChatsService, EventsService, RatesService, WorkspaceUsersService } from '../../../shared/core';
 import {
   I18nService
 } from '../../../shared/core';
 import type * as ActivityContracts from '../../../shared/core/contracts/common/activity.interface';
 
-import type * as AppDTOs from '../../../shared/core/contracts';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 import {
@@ -172,8 +167,6 @@ import { EventSubeventsPopupStore } from '../../../shared/ui/context/stores/even
 // ---------------------------------------------------------------------------
 
 type ActivitiesSmartListFilters = ActivitiesFeedFilters & { viewerId?: string };
-type ActivityEventCounterKey = keyof NonNullable<ActivityCounters['event']>;
-type ActivitiesChatContextUnreadCounts = Partial<Record<ContractTypes.ActivitiesChatContextFilter, number>>;
 type ActivityEventListType = ActivityContracts.ActivityEventRepositoryItemType;
 type ActivityRateListItem = ImageCardData;
 type ActivityChatListItem = ActivityChatSingleRowData;
@@ -194,7 +187,6 @@ type ActivitiesPopupMenuContext =
   | { menu: 'event-scope'; value: ContractTypes.ActivitiesEventScope }
   | { menu: 'chat-context'; value: ContractTypes.ActivitiesChatContextFilter }
   | { menu: 'rate'; value: ContractTypes.RateFilterKey }
-  | { menu: 'rate-social'; value: string }
   | { menu: 'secondary'; value: ContractTypes.ActivitiesSecondaryFilter }
   | { menu: 'view'; value: ContractTypes.ActivitiesView }
   | { menu: 'support-case'; value: ContractTypes.SupportCaseFilter }
@@ -237,9 +229,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   protected readonly eventEditorStore = inject(EventEditorPopupStore);
   protected readonly ratesService = inject(RatesService);
   protected readonly activityMembersService = inject(ActivityMembersService);
-  protected readonly activityResourcesService = inject(ActivityResourcesService);
   private readonly chatsService = inject(EventChatsService);
-  private readonly pollCoordinator = inject(UiPollCoordinator);
   protected readonly eventsService = inject(EventsService);
   protected readonly usersService = inject(WorkspaceUsersService);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
@@ -265,50 +255,29 @@ export class ActivitiesPopupComponent implements OnDestroy {
     },
     getActiveUserGender: () => this.activeUser.gender,
     getActivitiesPrimaryFilter: () => this.activitiesPrimaryFilter(),
-    getActivitiesRateSocialBadgeEnabled: () => this.activitiesRateSocialBadgeEnabled(),
-    getActivitiesRateSocialBadgeEnabledForFilter: filter => filter.startsWith('pair')
-      ? this.activitiesPairRateSocialBadgeEnabled()
-      : this.activitiesIndividualRateSocialBadgeEnabled(),
-    getFilteredActivityRows: () => this.filteredActivityRows,
-    getRateItems: () => this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id),
+    preferencesOnly: () => this.ratePreferencesOnly,
+    getRateRowById: id => this.activitiesSmartList?.visibleItemByKey?.(`rates:${id}`) ?? null,
+    getRateItem: (id, peer) => this.ratesService.peekRateItem(this.activeUser.id, id, this.campaigns.activityCampaign()?.id, peer),
     getSmartListCursorItem: () => this.activitiesSmartList?.cursorItem() ?? null,
     getActivitiesListScrollElement: () => this.activitiesSmartList?.scrollElement() ?? null,
     getPaginationMenuHeight: () => this.activitiesSmartList?.paginationMenuHeightPx() ?? 0,
     isPaginationMenuTarget: target => this.activitiesSmartList?.isPaginationMenuTarget(target) ?? false,
     isMobileView: () => this.isMobileView(),
-    isCalendarLayoutView: () => this.isCalendarLayoutView(),
     shouldShowFullscreenToggle: () => this.shouldShowRatesFullscreenToggle(),
     isFullscreenPaginationAnimating: () => this.activitiesSmartList?.isFullscreenPaginationAnimating() ?? false,
     getRatingScale: () => this.activityRatingScale,
-    getActivityRateEditorSlideDurationMs: () => this.activityRateEditorSlideDurationMs,
     getSelectedRateId: () => this.selectedActivityRateId,
     setSelectedRateId: value => { this.selectedActivityRateId = value; },
-    getEditorClosing: () => this.activityRateEditorClosing,
-    setEditorClosing: value => { this.activityRateEditorClosing = value; },
-    getEditorCloseTimer: () => this.activityRateEditorCloseTimer,
-    setEditorCloseTimer: value => { this.activityRateEditorCloseTimer = value; },
-    getEditorLiftAnimationFrame: () => this.activityRateEditorLiftAnimationFrame,
-    setEditorLiftAnimationFrame: value => { this.activityRateEditorLiftAnimationFrame = value; },
-    getEditorOpenScrollTop: () => this.activityRateEditorOpenScrollTop,
-    setEditorOpenScrollTop: value => { this.activityRateEditorOpenScrollTop = value; },
-    getLastEditorLiftDelta: () => this.lastActivityRateEditorLiftDelta,
-    setLastEditorLiftDelta: value => { this.lastActivityRateEditorLiftDelta = value; },
-    getLastIndicatorPulseRowId: () => this.lastRateIndicatorPulseRowId,
-    setLastIndicatorPulseRowId: value => { this.lastRateIndicatorPulseRowId = value; },
     getFullscreenMode: () => this.activitiesRatesFullscreenMode(),
     setFullscreenMode: value => this.activitiesStore.setActivitiesRatesFullscreenMode(value),
-    getActivityRateBlinkUntilByRowId: () => this.activityRateBlinkUntilByRowId,
-    getActivityRateBlinkTimeoutByRowId: () => this.activityRateBlinkTimeoutByRowId,
     setSelectedRateIdInContext: value => this.activitiesStore.setActivitiesSelectedRateId(value),
     recordActivityRate: (item, score, direction, snapshot) => this.ratesService.recordActivityRate(this.activeUser.id, item, score, direction, snapshot),
     syncVisibleRateItem: item => this.syncVisibleRateItem(item),
     refreshRateCards: rowId => this.refreshActivitiesRateCards(rowId),
     markForCheck: () => this.cdr.markForCheck(),
-    runAfterNextPaint: task => this.runAfterActivitiesNextPaint(task),
-    runAfterRender: task => this.runAfterActivitiesRender(task)
+    runAfterNextPaint: task => this.runAfterActivitiesNextPaint(task)
   });
   readonly activitiesEvents = new ActivitiesEventsController(this as never);
-  readonly activitiesChats = new ActivitiesChatsController(this as never);
   protected readonly activitiesRateTemplateContext: ActivitiesRateTemplateContext = this.activitiesRates.templateContext;
   // ── Self-contained data state (no host inputs) ───────────────────────────
   private readonly isMobileView = signal(false);
@@ -316,17 +285,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return this.userProfileStore.activeUserProfile() as UserDto | null
       ?? this.createFallbackActiveUser();
   }
-
-  protected get chatBadge(): number { return this.userProfileStore.liteChatCount() ?? this.activityCounterValue('chats'); }
-  protected get eventsBadge(): number { return this.activityCounterValue('events'); }
-  protected get allEventsScopeBadge(): number { return this.eventCounterValue('all'); }
-  protected get pendingBadge(): number { return this.eventCounterValue('pending'); }
-  protected get hostingBadge(): number { return this.activityCounterValue('hosting'); }
-  protected get invitationsBadge(): number { return this.activityCounterValue('invitations'); }
-  protected get draftsBadge(): number { return this.eventCounterValue('drafts'); }
-  protected get watchlistBadge(): number { return this.eventCounterValue('watchlist'); }
-  protected get trashBadge(): number { return this.eventCounterValue('trash'); }
-  protected get gameBadge(): number { return this.activityCounterValue('game'); }
 
   protected activeHostingIds: ReadonlySet<string> = new Set<string>();
 
@@ -336,38 +294,17 @@ export class ActivitiesPopupComponent implements OnDestroy {
   protected readonly activityPendingMembersById: Record<string, number> = {};
   private readonly activitiesEventCardRevision = signal(0);
   private readonly eventRevisions = new Map<string, WritableSignal<number>>();
-  private readonly activitiesRateCardRevision = signal(0);
   private readonly rateRevisions = new Map<string, WritableSignal<number>>();
-  protected readonly leavingActivityRowIds = new Set<string>();
-  protected readonly activityRowExitAnimationMs = 180;
   private lastAppliedActivityMembersUpdatedMs = 0;
   private lastAppliedActivityRuntimeUpdatedMs = 0;
   private lastAppliedActivityChatMetricBucketPatchUpdatedMs = 0;
   private unregisterActivitiesExplanationContext: (() => void) | null = null;
   private activitiesExplanationContextKey: string | null = null;
-  protected get assetCards(): AppDTOs.AssetDTO[] {
-    return this.assetStore.assetCards();
-  }
-
-  private activityCounterValue(key: ActivityCounterKey): number {
-    const activeUser = this.userProfileStore.activeUserProfile();
-    const activeUserId = activeUser?.id?.trim() ?? '';
-    if (!activeUser || !activeUserId) {
-      return 0;
-    }
-    const overrides = this.activityStore.getUserCounterOverrides(activeUserId);
-    return this.normalizeBadgeCounter(overrides[key] ?? activeUser.activities?.[key]);
-  }
-
-  private eventCounterValue(key: ActivityEventCounterKey): number {
-    const activeUser = this.userProfileStore.activeUserProfile();
-    const activeUserId = activeUser?.id?.trim() ?? '';
-    if (!activeUser || !activeUserId) {
-      return 0;
-    }
-    const overrides = this.activityStore.getUserCounterOverrides(activeUserId);
-    return this.normalizeBadgeCounter(overrides.event?.[key] ?? activeUser.activities?.event?.[key]);
-  }
+  private readonly profileCounters = computed(() => {
+    const profile = this.userProfileStore.activeUserProfile();
+    const id = profile?.id?.trim();
+    return profile && id ? { counters: profile.activities, overrides: this.activityStore.getUserCounterOverrides(id) } : null;
+  });
 
   private normalizeBadgeCounter(value: unknown): number {
     const numericValue = Number(value);
@@ -379,7 +316,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
 
   // ── ViewChild refs ────────────────────────────────────────────────────────
   @ViewChild('activitiesSmartList')
-  protected activitiesSmartList?: SmartListComponent<ActivityListItem, ActivitiesSmartListFilters>;
+  protected activitiesSmartList?: KeyedSmartList<ActivityListItem, ActivitiesSmartListFilters>;
   // ── Static data ───────────────────────────────────────────────────────────
   protected readonly activityRatingScale   = APP_STATIC_DATA.activityRatingScale;
 
@@ -394,11 +331,9 @@ export class ActivitiesPopupComponent implements OnDestroy {
   private readonly hostingPublicationFilter = this.activitiesStore.activitiesHostingPublicationFilter;
   private readonly activitiesView = this.activitiesStore.activitiesView;
   private readonly activitiesRatesFullscreenMode = this.activitiesStore.activitiesRatesFullscreenMode;
-  private readonly activitiesPairRateSocialBadgeEnabled = this.activitiesStore.activitiesPairRateSocialBadgeEnabled;
-  private readonly activitiesIndividualRateSocialBadgeEnabled = this.activitiesStore.activitiesIndividualRateSocialBadgeEnabled;
-  private readonly activitiesRateSocialBadgeEnabled = computed(
-    () => !this.workspace.isWork() && this.activitiesStore.activitiesRateSocialBadgeEnabled()
-  );
+  private get ratePreferencesOnly(): boolean {
+    return this.workspace.isWork() || this.userProfileStore.datingLite();
+  }
   private readonly activitiesChatContextFilter = computed(() => {
     const filter = this.activitiesStore.activitiesChatContextFilter();
     return this.isChatContextAvailable(filter) ? filter : 'all';
@@ -415,7 +350,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     convert: (source, query) => this.convertActivitySmartListItem(source, query),
     convertList: (sources, query) => this.convertActivitySmartListItems(sources, query)
   };
-  protected readonly activitiesSmartListConfig: SmartListConfig<ActivityListItem, ActivitiesSmartListFilters> = {
+  protected readonly activitiesSmartListConfig: SmartListComponent<ActivityListItem, ActivitiesSmartListFilters>['config'] = {
     pageSize: { list: 10, week: 240, month: 240 },
     initialPageSize: 20,
     defaultView: 'day',
@@ -443,6 +378,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
     },
     calendarVariant: () => this.activitiesPrimaryFilter() === 'rates' ? 'counter' : 'default',
     cacheable: true,
+    trackBy: (_index, row) => row.smartListKey ?? row.id,
+    lookupKey: row => typeof row.smartListKey === 'string' && row.smartListKey.startsWith('chats:') ? row.id.trim() : undefined,
     sortable: {
       sortKey: row => this.activityRowLocalSortKey(row)
     },
@@ -471,61 +408,21 @@ export class ActivitiesPopupComponent implements OnDestroy {
   protected activitiesListScrollable  = true;
   protected activitiesStickyValue     = '';
   protected activitiesInitialLoadPending = false;
-  private lastHandledActivitiesOpenRevision = 0;
-  protected readonly activitiesPageSize  = 10;
 
   // ── Rates state ───────────────────────────────────────────────────────────
   protected selectedActivityRateId: string | null  = null;
-  protected activityRateEditorClosing                = false;
-  protected activityRateEditorCloseTimer: ReturnType<typeof setTimeout> | null = null;
-  protected activityRateEditorLiftAnimationFrame: number | null = null;
-  protected readonly activityRateEditorSlideDurationMs = 180;
-  protected activityRateEditorOpenScrollTop: number | null = null;
-  protected lastActivityRateEditorLiftDelta = 0;
-  protected readonly activityRateBlinkUntilByRowId: Record<string, number>                          = {};
-  protected readonly activityRateBlinkTimeoutByRowId: Record<string, ReturnType<typeof setTimeout> | null> = {};
-
-  protected lastRateIndicatorPulseRowId: string | null = null;
-
-  // ── Rates fullscreen state ────────────────────────────────────────────────
-
   // ── Delete / publish confirms ─────────────────────────────────────────────
-  protected stackedActivitiesPopup: 'activityMembers' | null = null;
-  protected activityMembersReadOnly = false;
-  protected activityMembersPendingOnly = false;
   protected readonly trashedActivityKeys = new Set<string>();
 
-  protected getChatLastSender(item: ChatDTO): UserDto {
-    return this.activitiesChats.getChatLastSender(item);
-  }
-
-  protected getChatMemberCount(item: ChatDTO): number {
-    return this.activitiesChats.getChatMemberCount(item);
-  }
-
-  protected chatChannelType(item: ChatDTO): ContractTypes.ChatChannelType {
-    return this.activitiesChats.chatChannelType(item);
-  }
-
-  protected activityChatContextFilterKey(item: ChatDTO): ContractTypes.ActivitiesChatContextFilter | null {
-    return this.activitiesChats.activityChatContextFilterKey(item);
-  }
-
   protected openActivityChat(chat: ChatDTO): void {
-    this.activitiesChats.openActivityChat(chat);
-  }
-
-  protected openActivityChatForRow(sourceItem?: unknown): void {
-    const chat = this.chatRecordForSourceItem(sourceItem);
-    if (chat) {
-      this.openActivityChat(chat);
-    }
+    this.activitiesStore.openEventChat(eventChatPopupRequestFromChat(chat), eventChatHeaderStateFromChat(chat));
   }
 
   protected onActivityRowClick(event: SmartListItemSelectEvent<ActivityListItem, ActivitiesSmartListFilters>): void {
     const row = event.item;
     if (this.activitiesPrimaryFilter() === 'chats') {
-      this.openActivityChatForRow(event.sourceItem);
+      const chat = this.chatRecordForSourceItem(event.sourceItem);
+      if (chat) this.openActivityChat(chat);
       return;
     }
     if (this.activitiesPrimaryFilter() === 'rates') {
@@ -551,19 +448,31 @@ export class ActivitiesPopupComponent implements OnDestroy {
       this.activitiesEvents.openActivityMembers(row, event);
       return;
     }
-    const membersRow = this.resolveInvitationActivityMembersRow(row);
+    const visible = this.activityEventDTOFromVisibleSource(row) ?? this.visibleActivityEventDTO(row.id);
+    const known = visible && this.resolveActivityEventCardTypeFromDTO(visible) !== 'invitations'
+      ? null
+      : this.eventsService.peekKnownItemById(this.activeUser.id, row.id);
+    const source = visible ?? known;
+    const membersRow = source
+      ? ActivityEventInfoCardConverter.convert(source, this.activityEventInfoCardConverterOptions())
+      : row;
     if (this.activityEventListTypeForRow(membersRow) !== 'invitations') {
       this.activitiesEvents.openActivityMembers(membersRow, event);
       return;
     }
     const owner = ActivityEventInfoCardConverter.toActivityMembersOwner(membersRow);
-    const summary = this.resolveActivityMembersPopupSummary(membersRow);
+    const summary = this.activityMembersService.peekCountsByOwner(owner)
+      ?? ActivityEventInfoCardConverter.toActivityMembersSummary(membersRow, {
+        capacityByRowId: this.activityCapacityById,
+        pendingMembersByRowId: this.activityPendingMembersById,
+        capacityTotal: this.activityCapacityTotal(known)
+      });
     this.memberMenuStore.requestActivitiesNavigation({
       type: 'members',
       ownerId: owner.ownerId,
       ownerType: owner.ownerType,
       subtitle: membersRow.title,
-      canManage: this.activityEventDTOIsAdmin(this.eventsService.peekKnownItemById(this.activeUser.id, membersRow.id)),
+      canManage: this.activityEventDTOIsAdmin(known),
       acceptedMembers: summary?.acceptedMembers,
       pendingMembers: summary?.pendingMembers,
       capacityTotal: summary?.capacityTotal
@@ -591,16 +500,9 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private changeActivityOrganizerFollow(organizerId: string, row: ActivityEventListItem, followed: boolean): void {
-    const label = followed ? 'event.following.follow' : 'event.following.unfollow';
     this.activitiesSmartList?.closeMenu();
-    this.dialogStore.open({
-      title: `${label}.question`, message: this.activityEventDTOFromVisibleSource(row)?.creatorName,
-      confirmLabel: label, cancelLabel: 'cancel', confirmPalette: 'cyan', failureMessage: 'event.following.failed',
-      onConfirm: async () => {
-        await this.followingStore.change(organizerId, followed);
-        this.cdr.markForCheck();
-      }
-    });
+    this.followingStore.confirmChange(organizerId, this.activityEventDTOFromVisibleSource(row)?.creatorName ?? '',
+      followed, () => this.cdr.markForCheck());
   }
 
   private async removeActivityEventFromWatchlist(row: ActivityEventListItem): Promise<void> {
@@ -716,6 +618,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     const pendingForActiveUser = this.activityCheckoutPendingForActiveUser(activeUserId, dto, record);
     return {
       ...ActivityEventInfoCardMenuConverter.eventSubject(row, dto),
+      smartListKey: row.smartListKey ?? row.id,
       cancelled: dto?.cancelled ?? record?.cancelled,
       cancellationRefundsPending: dto?.cancellationRefundsPending ?? record?.cancellationRefundsPending,
       canCancelForFullRefund: dto?.canCancelForFullRefund ?? record?.canCancelForFullRefund,
@@ -723,18 +626,14 @@ export class ActivitiesPopupComponent implements OnDestroy {
       checkoutState: draft?.checkoutState ?? record?.checkoutBasket?.status ?? null,
       watched: dto?.watched ?? record?.watched ?? false,
       sourceLink: dto?.sourceLink ?? record?.sourceLink,
-      organizerFollowed: this.followingStore.state().organizerIds.includes(dto?.creatorUserId ?? row.ownerUserId ?? row.ownerId ?? ''),
+      organizerFollowed: this.followingStore.followedIds().has(dto?.creatorUserId ?? row.ownerUserId ?? row.ownerId ?? ''),
       checkoutMenuAction: this.activityCheckoutMenuAction(draft, record?.checkoutBasket ?? null, pendingForActiveUser, dto?.checkoutResultState ?? null)
     };
   }
 
   private activityEventDTOFromVisibleSource(row: ActivityEventListItem): ActivityEventDTO | null {
-    const source = this.activitiesSmartList?.sourceItemSnapshot(this.activityRowIdentity(row));
-    if (!source || typeof source !== 'object') {
-      return null;
-    }
-    const dto = source as Partial<ActivityEventDTO>;
-    return `${dto.id ?? ''}`.trim() === row.id ? dto as ActivityEventDTO : null;
+    const source = this.activitiesSmartList?.sourceItemSnapshot?.(this.activityRowIdentity(row));
+    return this.isActivityEventDTOSource(source, row.id) ? source : null;
   }
 
   private activityCheckoutMenuAction(
@@ -799,7 +698,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private activityEventRowFromMenuSubject(subject: ActivityEventInfoCardMenuSubject): ActivityEventListItem | null {
-    const row = this.activitiesSmartList?.findVisibleItem(item => item.id === subject.id) ?? null;
+    const list = this.activitiesSmartList;
+    const row = !list?.visibleItemByKey
+      ? list?.findVisibleItem(item => item.id === subject.id)
+      : subject.smartListKey == null
+        ? this.visibleEventRows(subject.id)[0]
+        : list.visibleItemByKey(String(subject.smartListKey));
     if (!row || !this.isEventStyleActivity(row)) {
       return null;
     }
@@ -812,17 +716,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return;
     }
     this.profileStore.openProfileView(profileView);
-  }
-
-  protected isActivityIdentityTrashed(type: ActivityEventListType, id: string): boolean {
-    return this.activitiesEvents.isActivityIdentityTrashed(type, id);
-  }
-
-  protected openActivityRowInEventModule(row: ActivityListItem, readOnly: boolean): void {
-    if (!this.isEventStyleActivity(row)) {
-      return;
-    }
-    this.activitiesEvents.openActivityRowInEventModule(row, readOnly);
   }
 
   // =========================================================================
@@ -891,18 +784,13 @@ export class ActivitiesPopupComponent implements OnDestroy {
       }
     });
 
-    // React to open events: reset scroll state whenever the popup is opened.
     effect(() => {
-      const isOpen = this.activitiesStore.activitiesOpen();
-      const openRevision = this.activitiesStore.activitiesOpenRevision();
-      if (!isOpen) {
-        this.lastHandledActivitiesOpenRevision = openRevision;
-        return;
-      }
-      if (openRevision !== this.lastHandledActivitiesOpenRevision) {
-        this.lastHandledActivitiesOpenRevision = openRevision;
-        this.onActivitiesOpened();
-      }
+      if (!this.activitiesStore.activitiesOpen()) return;
+      this.activitiesStore.activitiesOpenRevision();
+      untracked(() => {
+        this.activitiesRates.clearEditorState();
+        this.resetActivitiesScroll();
+      });
     });
 
     effect(() => {
@@ -990,23 +878,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
     this.syncMobileViewFromViewport();
   }
 
-  /** Called once each time the service opens the popup. */
-  private onActivitiesOpened(): void {
-    this.resetActivitiesStateForOpen();
-    this.activitiesRates.clearEditorState();
-    this.resetActivitiesScroll();
-  }
-
-  private resetActivitiesStateForOpen(): void {
-    this.activitiesSmartList?.replaceVisibleItems([], { total: 0 });
-    this.eventRevisions.clear();
-    this.rateRevisions.clear();
-    this.activitiesStickyValue = '';
-    this.lastRateIndicatorPulseRowId = null;
-  }
-
   ngOnDestroy(): void {
-    this.activitiesRates.clearEditorState();
+    this.activitiesRates.destroy();
     this.activitiesSmartList?.clearHostedLoading();
     this.clearActivitiesExplanationContext();
   }
@@ -1071,18 +944,30 @@ export class ActivitiesPopupComponent implements OnDestroy {
     const smartList = this.activitiesSmartList;
     const chatId = `${patch.chatId ?? ''}`.trim();
     const ownerId = `${patch.ownerId ?? ''}`.trim();
-    const channelType = `${patch.channelType ?? ''}`.trim();
     if (!smartList || (!chatId && !ownerId) || this.activitiesPrimaryFilter() !== 'chats' || this.isCalendarLayoutView()) {
       return;
     }
-    const matchedRow = (smartList.itemsSnapshot() ?? [])
-      .find(row => this.matchesEventChatRowPatch(row as ActivityChatListItem, chatId, ownerId, channelType));
-    const identity = matchedRow ? this.activityRowIdentity(matchedRow) : '';
-    const sourceChat = identity
-      ? this.chatRecordFromSourceItem(smartList.sourceItemSnapshot(identity))
-      : null;
+    const channel = patch.channelType;
+    const ownerKeyed = WorkspaceChatRowConverter.usesOwnerIdentity(channel);
+    if (!chatId && channel && !ownerKeyed) return;
+    const completeKey = channel && (ownerKeyed ? ownerId : chatId);
+    let key: string;
+    let row: ActivityListItem | undefined;
+    if (completeKey) {
+      key = WorkspaceChatRowConverter.smartListKeyForIdentity(channel, ownerId, chatId);
+    } else {
+      // Older messages may carry just the room ID or just the event owner.
+      row = chatId ? smartList.visibleItemByLookupKey(chatId)
+        : smartList.visibleItemByKey(WorkspaceChatRowConverter.smartListKeyForIdentity('mainEvent', ownerId, null))
+          ?? smartList.visibleItemByKey(WorkspaceChatRowConverter.smartListKeyForIdentity('optionalSubEvent', ownerId, null))
+          ?? smartList.visibleItemByKey(WorkspaceChatRowConverter.smartListKeyForIdentity('groupSubEvent', ownerId, null));
+      if (!row) return;
+      key = this.activityRowIdentity(row);
+    }
+    const sourceChat = this.chatRecordFromSourceItem(smartList.sourceItemSnapshot(key));
     if (sourceChat) {
-      const nextChat = this.cloneChatRecord(sourceChat);
+      if (chatId ? sourceChat.id !== chatId : sourceChat.ownerId !== ownerId) return;
+      const nextChat = { ...sourceChat };
       if (patch.unread !== undefined) {
         nextChat.unread = this.normalizeBadgeCounter(patch.unread);
       }
@@ -1101,42 +986,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
       if (patch.headerRevision !== undefined) {
         nextChat.revision = Math.max(1, Math.trunc(Number(patch.headerRevision) || 1));
       }
-      smartList.patchConvertedVisibleItem(nextChat, {
-        predicate: row => this.matchesEventChatRowPatch(row as ActivityChatListItem, chatId, ownerId, channelType)
-      });
+      smartList.patchConvertedVisibleItem(nextChat);
       return;
     }
-    smartList.patchVisibleItem(
-      row => this.matchesEventChatRowPatch(row as ActivityChatListItem, chatId, ownerId, channelType),
-      row => this.patchActivityChatRow(row as ActivityChatListItem, patch) as ActivityListItem
-    );
-  }
-
-  private matchesEventChatRowPatch(
-    row: ActivityChatListItem,
-    chatId: string,
-    ownerId: string,
-    channelType: string
-  ): boolean {
-    if (chatId) {
-      return `${row.id ?? ''}`.trim() === chatId;
-    }
-    if (ownerId) {
-      return `${row.ownerId ?? ''}`.trim() === ownerId
-        && this.matchesEventChatRowChannelType(row, channelType);
-    }
-    return false;
-  }
-
-  private matchesEventChatRowChannelType(row: ActivityChatListItem, channelType: string): boolean {
-    if (!channelType) {
-      return true;
-    }
-    const rowStatus = `${(row as { status?: unknown }).status ?? ''}`.trim();
-    if (rowStatus === channelType) {
-      return true;
-    }
-    return channelType === 'supportCase' && this.supportStatusFromRowStatus(rowStatus) !== null;
+    const visible = (row ?? smartList.visibleItemByKey(key)) as ActivityChatListItem | undefined;
+    if (!visible || (chatId ? visible.id !== chatId : visible.ownerId !== ownerId)) return;
+    smartList.patchVisibleItemByKey(key, item => this.patchActivityChatRow(item as ActivityChatListItem, patch) as ActivityListItem);
   }
 
   private patchActivityChatRow(row: ActivityChatListItem, patch: EventChatRowPatch): ActivityChatListItem {
@@ -1222,7 +1077,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return this.doesChatMatchActiveSupportCaseFilter(chat);
     }
     const filter = this.chatPageContextFilter();
-    const context = this.activitiesChats.activityChatContextFilterKey(chat);
+    const context = this.activitiesStore.chatContextCounterKey(chat.channelType);
     return (Array.isArray(filter) ? !!context && filter.includes(context) : filter === 'all' || context === filter)
       && this.doesChatMatchActiveSupportCaseFilter(chat);
   }
@@ -1323,9 +1178,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
         return;
       case 'rate':
         this.selectActivitiesRateFilter(context.value);
-        return;
-      case 'rate-social':
-        this.toggleRateSocialBadge();
         return;
       case 'secondary':
         this.selectActivitiesSecondaryFilter(context.value);
@@ -1517,20 +1369,11 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return this.activitiesChatsHeaderLabel();
     }
     if (this.activitiesPrimaryFilter() === 'rates') {
-      const group = this.i18nService.translate(this.rateGroupLabelKeyForKey(this.activitiesRateFilter()));
-      const label = this.rateFilterLabelForKey(this.activitiesRateFilter());
-      return `${group} · ${label}`;
+      return this.activitiesRateFilterLabel();
     }
-    if (this.isEventActivitiesPrimaryFilter()) {
-      if (this.isCalendarLayoutView()) {
-        return `${this.i18nService.translate('events')} · ${this.activitiesEventScopeLabel()}`;
-      }
-      return this.activitiesEventScopeLabel();
-    }
-    if (this.isCalendarLayoutView()) {
-      return this.activitiesPrimaryFilterLabel();
-    }
-    return `${this.activitiesPrimaryFilterLabel()} · ${this.activitiesSecondaryFilterLabel()}`;
+    return this.isCalendarLayoutView()
+      ? `${this.i18nService.translate('events')} · ${this.activitiesEventScopeLabel()}`
+      : this.activitiesEventScopeLabel();
   }
 
   private activitiesHeaderLineTwo(): string {
@@ -1629,18 +1472,17 @@ export class ActivitiesPopupComponent implements OnDestroy {
       headerActions?: AppMenuItem<string, ActivitiesPopupMenuContext>[];
     };
     const groups: RateMenuGroup[] = [];
-    const preferencesOnly = this.workspace.isWork() || this.userProfileStore.datingLite();
-    const rateItems = this.currentRateCounters() ? undefined : this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id);
+    const preferencesOnly = this.ratePreferencesOnly;
     let currentGroup: RateMenuGroup | null = null;
     for (const option of APP_STATIC_DATA.rateFilterEntries as RateFilterEntry[]) {
-      if (preferencesOnly && (option.kind === 'group' ? this.rateSocialGroupForLabel(option.label) === 'pair' : option.key.startsWith('pair-'))) continue;
+      if (preferencesOnly && (option.kind === 'group' ? this.rateGroupForLabel(option.label) === 'pair' : option.key.startsWith('pair-'))) continue;
       if (option.kind === 'group') {
         const groupLabel = option.label;
         const groupPalette = this.activitiesRateGroupPalette(groupLabel);
         currentGroup = {
           id: `rate-group:${groupLabel}`,
           label: option.labelKey,
-          icon: this.rateSocialBadgeGroupIconForGroup(groupLabel),
+          icon: this.rateGroupIcon(groupLabel),
           palette: groupPalette,
           items: []
         };
@@ -1659,31 +1501,15 @@ export class ActivitiesPopupComponent implements OnDestroy {
       }
       currentGroup.items.push(this.activitiesMenuItem({
         id: `rate:${option.key}`,
-        label: this.rateFilterOptionLabel(option.key),
+        label: this.rateFilterLabelForKey(option.key),
         icon: this.activitiesRateFilterIcon(option.key),
         palette: this.activitiesRatePalette(option.key),
-        counter: this.rateFilterCount(option.key, rateItems),
+        counter: this.rateFilterCount(option.key),
         active: option.key === this.activitiesRateFilter(),
         context: { menu: 'rate', value: option.key }
       }));
     }
-    return {
-      groups,
-      headerActions: preferencesOnly ? [] : [{
-        id: 'rate-social',
-        label: 'social',
-        icon: 'diversity_3',
-        kind: 'toggle',
-        layout: 'pill',
-        checked: () => this.activitiesRateSocialBadgeEnabled(),
-        showToggleIndicator: true,
-        counter: () => this.rateSocialCount(),
-        counterTone: 'alert',
-        palette: 'blue',
-        closeOnSelect: false,
-        context: { menu: 'rate-social', value: 'all' }
-      }]
-    };
+    return { groups };
   }
 
   private activitiesSecondaryMenuTrigger(): AppMenuTrigger {
@@ -1781,10 +1607,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     ];
   }
 
-  private activitiesPrimaryFilters() {
-    return activityPrimaryFilters(this.userProfileStore.datingLite());
-  }
-
   private activitiesEventScopeFilters(): ReadonlyArray<{ key: ContractTypes.ActivitiesEventScope; label: string; icon: string }> {
     return [
       { key: 'all', label: 'all', icon: 'widgets' },
@@ -1806,16 +1628,12 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return this.activitiesSupportCaseFilters().find(option => option.key === filter)?.icon ?? 'list';
   }
 
-  private activitiesPrimaryFilterLabel(): string {
-    return this.i18nService.translate(this.activitiesPrimaryFilters().find(option => option.key === this.activitiesPrimaryFilter())?.key ?? 'chats');
-  }
-
   private activitiesEventScopeIcon(): string {
     return this.activitiesEventScopeFilters().find(option => option.key === this.activitiesEventScope())?.icon ?? 'event';
   }
 
   private activitiesEventScopeCount(scope: ContractTypes.ActivitiesEventScope = this.activitiesEventScope()): number {
-    return this.countFrom(this.activitiesToolbarEventScopeCounts(), scope);
+    return this.activitiesToolbarEventScopeCounts()[scope];
   }
 
   private activitiesChatContextFilterLabel(): string {
@@ -1827,7 +1645,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private activitiesChatsHeaderLabel(): string {
-    const primary = this.activitiesPrimaryFilterLabel();
+    const primary = this.i18nService.translate('chats');
     if (this.activitiesChatContextFilter() === 'all') {
       return primary;
     }
@@ -1858,10 +1676,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return `${group} · ${label}`;
   }
 
-  private rateFilterOptionLabel(key: ContractTypes.RateFilterKey): string {
-    return this.rateFilterLabelForKey(key);
-  }
-
   private activitiesRateFilterIcon(key: ContractTypes.RateFilterKey = this.activitiesRateFilter()): string {
     const icons: Record<ContractTypes.RateFilterKey, string> = {
       'individual-given': 'north_east',
@@ -1874,8 +1688,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return icons[key] ?? 'star';
   }
 
-  private rateSocialBadgeGroupIconForGroup(label: string): string {
-    return this.rateSocialGroupForLabel(label) === 'pair' ? 'groups_2' : 'person';
+  private rateGroupIcon(label: string): string {
+    return this.rateGroupForLabel(label) === 'pair' ? 'groups_2' : 'person';
   }
 
   private rateFilterLabelForKey(key: ContractTypes.RateFilterKey): string {
@@ -1957,10 +1771,10 @@ export class ActivitiesPopupComponent implements OnDestroy {
       case 'watchlist':
         return 'blue';
       case 'all':
-        return 'blue';
+        return 'neutral';
       case 'active-events':
       default:
-        return 'orange';
+        return 'teal';
     }
   }
 
@@ -2051,105 +1865,38 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private activitiesRateGroupPalette(label: string): AppMenuPalette {
-    return this.rateSocialGroupForLabel(label) === 'pair' ? 'violet' : 'blue';
+    return this.rateGroupForLabel(label) === 'pair' ? 'violet' : 'blue';
   }
 
-  private countFrom<T extends string>(counts: Partial<Record<T, number>>, key: T): number {
-    const value = Number(counts[key] ?? 0);
-    if (!Number.isFinite(value)) {
-      return 0;
-    }
-    return Math.max(0, Math.trunc(value));
-  }
-
-  protected activitiesToolbarEventScopeCounts(): Partial<Record<ContractTypes.ActivitiesEventScope, number>> {
+  private readonly activitiesToolbarEventScopeCounts = computed(() => {
+    const current = this.profileCounters();
+    const counts = current?.counters;
+    const overrides = current?.overrides;
     return {
-      all: this.allEventsScopeBadge,
-      'active-events': this.eventsBadge,
-      pending: this.pendingBadge,
-      invitations: this.invitationsBadge,
-      'my-events': this.hostingBadge,
-      drafts: this.draftsBadge,
-      watchlist: this.watchlistBadge,
-      trash: this.trashBadge
+      all: this.normalizeBadgeCounter(overrides?.event?.all ?? counts?.event?.all),
+      'active-events': this.normalizeBadgeCounter(overrides?.events ?? counts?.events),
+      pending: this.normalizeBadgeCounter(overrides?.event?.pending ?? counts?.event?.pending),
+      invitations: this.normalizeBadgeCounter(overrides?.invitations ?? counts?.invitations),
+      'my-events': this.normalizeBadgeCounter(overrides?.hosting ?? counts?.hosting),
+      drafts: this.normalizeBadgeCounter(overrides?.event?.drafts ?? counts?.event?.drafts),
+      watchlist: this.normalizeBadgeCounter(overrides?.event?.watchlist ?? counts?.event?.watchlist),
+      trash: this.normalizeBadgeCounter(overrides?.event?.trash ?? counts?.event?.trash)
     };
-  }
-
-  protected activitiesToolbarChatContextCounts(): Partial<Record<ContractTypes.ActivitiesChatContextFilter, number>> {
-    return this.chatContextUnreadCountsForActiveUser();
-  }
-
-  protected activitiesToolbarSupportCaseCounts(): Partial<Record<ContractTypes.SupportCaseFilter, number>> {
-    return {
-      all: this.supportCaseFilterCount('all'),
-      pending: this.supportCaseFilterCount('pending'),
-      warned: this.supportCaseFilterCount('warned'),
-      picked: this.supportCaseFilterCount('picked'),
-      solved: this.supportCaseFilterCount('solved'),
-      blocked: this.supportCaseFilterCount('blocked')
-    };
-  }
-
-  protected activitiesToolbarRateFilterCounts(): Partial<Record<ContractTypes.RateFilterKey, number>> {
-    return APP_STATIC_DATA.rateFilters.reduce<Partial<Record<ContractTypes.RateFilterKey, number>>>((counts, option) => {
-      counts[option.key] = this.rateFilterCount(option.key);
-      return counts;
-    }, {});
-  }
+  });
 
   private activitiesChatContextFilterCount(filter: ContractTypes.ActivitiesChatContextFilter): number {
-    if (this.activitiesPrimaryFilter() !== 'chats' || !this.isChatContextAvailable(filter)) {
-      return 0;
-    }
-    return this.normalizeBadgeCounter(this.chatContextUnreadCountsForActiveUser()[filter]);
-  }
-
-  private chatContextUnreadCountsForActiveUser(): ActivitiesChatContextUnreadCounts {
-    if (this.activitiesPrimaryFilter() !== 'chats') {
-      return this.emptyChatContextUnreadCounts();
-    }
-    const activeUserId = `${this.activeUser.id ?? ''}`.trim();
-    const activeUser = this.userProfileStore.activeUserProfile();
-    if (!activeUserId || !activeUser) {
-      return this.emptyChatContextUnreadCounts();
-    }
-    const overrides = this.activityStore.getUserCounterOverrides(activeUserId);
-    const profile = overrides.chat ?? activeUser.activities?.chat;
-    return {
-      all: this.userProfileStore.liteChatCount() ?? this.normalizeBadgeCounter(profile?.all),
-      event: this.normalizeBadgeCounter(profile?.event),
-      subEvent: this.normalizeBadgeCounter(profile?.subEvent),
-      group: this.normalizeBadgeCounter(profile?.group),
-      service: this.normalizeBadgeCounter(profile?.service),
-      appSupport: this.normalizeBadgeCounter(profile?.appSupport),
-      contacts: this.normalizeBadgeCounter(profile?.contacts),
-      campaign: this.normalizeBadgeCounter(profile?.campaign),
-      cases: this.normalizeBadgeCounter(profile?.cases),
-      groupSupport: this.normalizeBadgeCounter(profile?.groupSupport)
-    };
-  }
-
-  private emptyChatContextUnreadCounts(): ActivitiesChatContextUnreadCounts {
-    return {
-      all: 0,
-      event: 0,
-      subEvent: 0,
-      group: 0,
-      service: 0,
-      appSupport: 0,
-      contacts: 0,
-      campaign: 0,
-      cases: 0,
-      groupSupport: 0
-    };
+    if (this.activitiesPrimaryFilter() !== 'chats' || !this.isChatContextAvailable(filter)) return 0;
+    const current = this.profileCounters();
+    if (!current) return 0;
+    const chat = current.overrides.chat ?? current.counters?.chat;
+    const count = filter === 'all' ? this.userProfileStore.liteChatCount() ?? chat?.all : chat?.[filter];
+    return this.normalizeBadgeCounter(count);
   }
 
   private supportCaseFilterCount(filter: ContractTypes.SupportCaseFilter): number {
-    const normalized = this.normalizeSupportCaseFilter(filter);
-    const activeUser = this.userProfileStore.activeUserProfile();
-    const supportCases = this.activityStore.getUserCounterOverrides(this.activeUser.id).chat?.supportCases
-      ?? activeUser?.activities?.chat?.supportCases;
-    return this.normalizeBadgeCounter(supportCases?.[normalized]);
+    const current = this.profileCounters();
+    const cases = current?.overrides.chat?.supportCases ?? current?.counters?.chat?.supportCases;
+    return this.normalizeBadgeCounter(cases?.[this.normalizeSupportCaseFilter(filter)]);
   }
 
   protected selectActivitiesSupportCaseFilter(filter: ContractTypes.SupportCaseFilter): void {
@@ -2205,80 +1952,28 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (!chat?.supportCase) {
       return;
     }
-    const config = this.supportCaseActionDialogConfig(action);
+    const viewerId = this.activeUser.id;
+    const previousStatus = chat.supportCase.status;
+    const confirm = `activities.support.case.confirm.${action}`;
+    const label = `activities.support.case.action.${action}`;
     this.dialogStore.open({
-      title: this.i18n(config.titleKey),
-      message: this.i18n(config.messageKey),
-      cancelLabel: this.i18n('cancel'),
-      confirmLabel: this.i18n(config.confirmLabelKey),
-      busyConfirmLabel: this.i18n(config.busyConfirmLabelKey),
-      confirmTone: config.tone,
-      failureMessage: this.i18n('activities.support.case.error.update'),
+      title: this.i18nService.translate(`${confirm}.title`),
+      message: this.i18nService.translate(`${confirm}.message`),
+      cancelLabel: this.i18nService.translate('cancel'),
+      confirmLabel: this.i18nService.translate(label),
+      busyConfirmLabel: this.i18nService.translate(`${label}.busy`),
+      confirmTone: action === 'block' ? 'danger' : action === 'unpick' ? 'neutral' : 'accent',
+      failureMessage: this.i18nService.translate('activities.support.case.error.update'),
       onConfirm: async () => {
-        const previousStatus = chat.supportCase?.status;
+        if (this.activeUser.id !== viewerId || !this.isAdminServiceChatMode()) return;
         const updated = await this.chatsService.updateSupportCase(chat, action);
+        if (this.activeUser.id !== viewerId) return;
         if (!updated) {
           throw new Error('The support case could not be updated.');
         }
         this.applySupportCaseUpdate(updated, previousStatus);
       }
     });
-  }
-
-  private supportCaseActionDialogConfig(action: ContractTypes.SupportCaseAction): {
-    titleKey: string;
-    messageKey: string;
-    confirmLabelKey: string;
-    busyConfirmLabelKey: string;
-    tone: 'accent' | 'danger' | 'neutral';
-  } {
-    if (action === 'pick') {
-      return {
-        titleKey: 'activities.support.case.confirm.pick.title',
-        messageKey: 'activities.support.case.confirm.pick.message',
-        confirmLabelKey: 'activities.support.case.action.pick',
-        busyConfirmLabelKey: 'activities.support.case.action.pick.busy',
-        tone: 'accent'
-      };
-    }
-    if (action === 'unpick') {
-      return {
-        titleKey: 'activities.support.case.confirm.unpick.title',
-        messageKey: 'activities.support.case.confirm.unpick.message',
-        confirmLabelKey: 'activities.support.case.action.unpick',
-        busyConfirmLabelKey: 'activities.support.case.action.unpick.busy',
-        tone: 'neutral'
-      };
-    }
-    if (action === 'solve') {
-      return {
-        titleKey: 'activities.support.case.confirm.solve.title',
-        messageKey: 'activities.support.case.confirm.solve.message',
-        confirmLabelKey: 'activities.support.case.action.solve',
-        busyConfirmLabelKey: 'activities.support.case.action.solve.busy',
-        tone: 'accent'
-      };
-    }
-    if (action === 'block') {
-      return {
-        titleKey: 'activities.support.case.confirm.block.title',
-        messageKey: 'activities.support.case.confirm.block.message',
-        confirmLabelKey: 'activities.support.case.action.block',
-        busyConfirmLabelKey: 'activities.support.case.action.block.busy',
-        tone: 'danger'
-      };
-    }
-    return {
-      titleKey: 'activities.support.case.confirm.reopen.title',
-      messageKey: 'activities.support.case.confirm.reopen.message',
-      confirmLabelKey: 'activities.support.case.action.reopen',
-      busyConfirmLabelKey: 'activities.support.case.action.reopen.busy',
-      tone: 'accent'
-    };
-  }
-
-  private i18n(key: string): string {
-    return this.i18nService.translate(key);
   }
 
   private applySupportCaseUpdate(
@@ -2321,8 +2016,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (!sourceChat) {
       return;
     }
-    const nextChat = this.cloneChatRecord(sourceChat);
-    nextChat.metrics = this.chatMetricsWithBucket(nextChat.metrics, patch);
+    const nextChat = { ...sourceChat, metrics: ActivityStore.chatMetricsWithBucket(sourceChat.metrics, patch) };
     if (this.doesChatMatchActiveContextFilter(nextChat)) {
       smartList.patchConvertedVisibleItem(nextChat);
     } else {
@@ -2337,16 +2031,11 @@ export class ActivitiesPopupComponent implements OnDestroy {
     currentStage?: ActivityEventDTO['currentStage'];
   }): void {
     const smartList = this.activitiesSmartList;
-    const eventId = `${sync.eventId ?? ''}`.trim();
+    const eventId = sync.eventId.trim();
     if (!smartList || !eventId) {
       return;
     }
-    const source = smartList.sourceItemsSnapshot()
-      .find((item): item is ActivityEventDTO =>
-        Boolean(item)
-        && typeof item === 'object'
-        && `${(item as ActivityEventDTO).id ?? ''}`.trim() === eventId
-      ) ?? null;
+    const source = this.visibleActivityEventDTO(eventId);
     if (!source) {
       return;
     }
@@ -2359,8 +2048,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       currentStage: sync.currentStage === undefined
         ? source.currentStage
         : sync.currentStage ? { ...sync.currentStage } : null
-    }, {
-      predicate: row => this.isEventStyleActivity(row) && row.id === eventId
     });
     this.refreshSectionBadges();
   }
@@ -2455,7 +2142,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       memberIds: [...(chat.memberIds ?? [])],
       members: (chat.members ?? []).map(member => ({ ...member })),
       supportCase: this.cloneChatSupportCase(chat.supportCase),
-      metrics: this.cloneChatMetrics(chat.metrics)
+      metrics: cloneChatMetrics(chat.metrics)
     } as T;
   }
 
@@ -2477,16 +2164,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       : null;
   }
 
-  private supportStatusFromRowStatus(status: string): ContractTypes.SupportCaseStatus | null {
-    return status === 'pending'
-      || status === 'warned'
-      || status === 'picked'
-      || status === 'solved'
-      || status === 'blocked'
-      ? status
-      : null;
-  }
-
   private cloneChatSupportCase(
     supportCase: ContractTypes.ChatSupportCase | null | undefined
   ): ContractTypes.ChatSupportCase | null | undefined {
@@ -2497,43 +2174,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       ...supportCase,
       assignee: supportCase.assignee ? { ...supportCase.assignee } : supportCase.assignee
     };
-  }
-
-  private cloneChatMetrics(
-    metrics: ContractTypes.ChatMetricsDTO | null | undefined
-  ): ContractTypes.ChatMetricsDTO | null | undefined {
-    return metrics
-      ? {
-        members: metrics.members ? { ...metrics.members } : null,
-        transport: metrics.transport ? { ...metrics.transport } : null,
-        accommodation: metrics.accommodation ? { ...metrics.accommodation } : null,
-        supplies: metrics.supplies ? { ...metrics.supplies } : null,
-        groupsCount: metrics.groupsCount ?? null,
-        pendingTotal: Math.max(0, Math.trunc(Number(metrics.pendingTotal) || 0))
-      }
-      : metrics;
-  }
-
-  private chatMetricsWithBucket(
-    metrics: ContractTypes.ChatMetricsDTO | null | undefined,
-    patch: ActivityChatMetricBucketPatch
-  ): ContractTypes.ChatMetricsDTO {
-    const next: ContractTypes.ChatMetricsDTO = this.cloneChatMetrics(metrics) ?? {
-      members: null,
-      transport: null,
-      accommodation: null,
-      supplies: null,
-      groupsCount: null,
-      pendingTotal: 0
-    };
-    next[patch.bucketType] = { ...patch.bucket };
-    next.pendingTotal = this.chatMetricPendingTotal(next);
-    return next;
-  }
-
-  private chatMetricPendingTotal(metrics: ContractTypes.ChatMetricsDTO): number {
-    return (['members', 'transport', 'accommodation', 'supplies'] as const)
-      .reduce((sum, key) => sum + Math.max(0, Math.trunc(Number(metrics[key]?.pending) || 0)), 0);
   }
 
   private cloneActivityEventDTO(item: ActivityEventDTO): ActivityEventDTO {
@@ -2574,25 +2214,40 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return;
     }
     const shouldShow = this.activityEventSyncMatchesCurrentScope(sync, status, isAdmin);
-    const removedExisting = smartList.removeVisibleItems(
-      row => this.activityEventSyncMatchesVisibleRow(row, sync),
-      { totalDelta: shouldShow ? 0 : -1 }
-    );
-    if (!shouldShow) {
+    const keyed = !!smartList.visibleItemByKey;
+    const rows = this.visibleEventRows(sync.id);
+    const current = rows[0];
+    if (shouldShow && rows.length === 1 && current.smartListKey === ActivityEventInfoCardConverter.smartListKey(sync)
+      && current.dateIso === sync.startAtIso
+      && (this.activitiesView() !== 'distance' || current.distanceMetersExact === ActivityEventInfoCardConverter.distanceMeters(sync))) {
+      smartList.patchConvertedVisibleItem(sync);
       return;
     }
+    // A changed scope or sort position can move a card outside the loaded page.
+    const removed = this.removeVisibleActivityEventRow(sync.id, shouldShow ? 0 : -1, rows);
+    if (!shouldShow) return;
     smartList.upsertConvertedVisibleItem(sync, {
-      predicate: row => this.activityEventSyncMatchesVisibleRow(row, sync),
-      totalDelta: removedExisting ? 0 : 1,
+      predicate: keyed ? undefined : row => this.activityEventSyncMatchesVisibleRow(row, sync.id),
+      totalDelta: removed ? 0 : 1,
       loadedRange: 'before-or-within'
     });
   }
 
-  private activityEventSyncMatchesVisibleRow(row: ActivityListItem, sync: ActivityEventDTO): boolean {
+  private visibleEventRows(id: string): ActivityListItem[] {
+    const list = this.activitiesSmartList;
+    if (!list?.visibleItemByKey) return [];
+    // Only the four supported identity formats are checked, regardless of page size.
+    return [
+      list.visibleItemByKey(`events:${id}`), list.visibleItemByKey(`hosting:${id}`),
+      list.visibleItemByKey(`invitations:${id}`), list.visibleItemByKey(id)
+    ].filter((row): row is ActivityListItem => !!row && this.isEventStyleActivity(row));
+  }
+
+  private activityEventSyncMatchesVisibleRow(row: ActivityListItem, sourceId: string): boolean {
     if (!this.isEventStyleActivity(row)) {
       return false;
     }
-    const eventId = `${sync.id ?? ''}`.trim();
+    const eventId = sourceId.trim();
     if (!eventId) {
       return false;
     }
@@ -2685,7 +2340,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private activityEventDTOIsAdmin(item: ActivityEventDTO | null | undefined): boolean {
-    const activeUserId = this.activeUser?.id?.trim() ?? '';
+    const activeUserId = this.activeUser.id.trim();
     return !!activeUserId
       && (
         `${item?.creatorUserId ?? ''}`.trim() === activeUserId
@@ -2705,14 +2360,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     this.chatAccess.blockedOpen.set(false);
     this.chatAccess.requestsOpen.set(false);
     this.activitiesStore.closeActivities();
-  }
-
-  // =========================================================================
-  // Derived lists (computed on demand – no signals here for compat)
-  // =========================================================================
-
-  protected get filteredActivityRows(): ActivityListItem[] {
-    return [...(this.activitiesSmartList?.itemsSnapshot() ?? [])];
   }
 
   // =========================================================================
@@ -2769,41 +2416,20 @@ export class ActivitiesPopupComponent implements OnDestroy {
 
   private readonly rateCounterSnapshot = signal<{ userId: string; campaignId: string | null; counters: ActivityRateCounters } | undefined>(undefined);
 
-  private currentRateCounters(): ActivityRateCounters | undefined {
+  private readonly currentRateCounters = computed(() => {
     const snapshot = this.rateCounterSnapshot();
-    return snapshot && snapshot.userId === this.activeUser.id
-      && snapshot.campaignId === (this.campaigns.activityCampaign()?.id ?? null) ? snapshot.counters : undefined;
-  }
+    const userId = this.activeUser.id;
+    const campaignId = this.campaigns.activityCampaign()?.id ?? null;
+    return snapshot && snapshot.userId === userId && snapshot.campaignId === campaignId
+      ? snapshot.counters : this.ratesService.peekRateCounters(userId, campaignId);
+  });
 
-  rateFilterCount(filter: ContractTypes.RateFilterKey, items?: ActivityRateDTO[]): number {
+  rateFilterCount(filter: ContractTypes.RateFilterKey): number {
     const counts = this.currentRateCounters();
-    if (counts) {
-      const social = filter.startsWith('pair') ? this.activitiesPairRateSocialBadgeEnabled() : this.activitiesIndividualRateSocialBadgeEnabled();
-      return (social ? counts.social : counts.regular)[filter] ?? 0;
-    }
-    const rows = items ?? this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id);
-    return rows.filter(item => this.activitiesRates.matchesFilter(item, filter)).length;
+    return (counts.regular[filter] ?? 0) + (this.ratePreferencesOnly ? 0 : counts.social[filter] ?? 0);
   }
 
-  private rateSocialCount(): number {
-    const counts = this.currentRateCounters();
-    if (counts) return APP_STATIC_DATA.rateFilters.reduce((sum, option) => sum + (counts.social[option.key] ?? 0), 0);
-    return this.ratesService.peekRateItemsByUser(this.activeUser.id, this.campaigns.activityCampaign()?.id)
-      .filter(item => APP_STATIC_DATA.rateFilters.some(option => matchesActivitiesRateFilter(item, option.key, true))).length;
-  }
-
-  toggleRateSocialBadge(): void {
-    const enabled = !this.activitiesRateSocialBadgeEnabled();
-    this.activitiesStore.setActivitiesRateSocialBadgeEnabled(enabled);
-    this.lastRateIndicatorPulseRowId = null;
-    this.selectedActivityRateId = null;
-    this.activitiesStore.setActivitiesSelectedRateId(null);
-    this.resetActivitiesScroll();
-    this.activitiesSmartList?.reload();
-    this.cdr.markForCheck();
-  }
-
-  private rateSocialGroupForLabel(labelOrGroup: string): 'individual' | 'pair' {
+  private rateGroupForLabel(labelOrGroup: string): 'individual' | 'pair' {
     const normalized = labelOrGroup.trim().toLowerCase();
     if (
       normalized === 'pair'
@@ -2813,10 +2439,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return 'pair';
     }
     return 'individual';
-  }
-
-  isHostingPublicationFilterVisible(): boolean {
-    return false;
   }
 
   shouldShowActivitiesQuickActions(): boolean {
@@ -2841,7 +2463,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (filter === 'events' && this.activitiesSecondaryFilter() === 'relevant') {
       this.activitiesStore.setActivitiesSecondaryFilter('recent');
     }
-    this.lastRateIndicatorPulseRowId = null;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -2852,7 +2473,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return;
     }
     this.activitiesStore.setActivitiesEventScope(scope);
-    this.lastRateIndicatorPulseRowId = null;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -2870,15 +2490,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     this.cdr.markForCheck();
   }
 
-  selectHostingPublicationFilter(filter: ContractTypes.HostingPublicationFilter): void {
-    if (!this.isHostingPublicationFilterVisible() || this.hostingPublicationFilter() === filter) {
-      return;
-    }
-    this.activitiesStore.setActivitiesHostingPublicationFilter(filter);
-    this.resetActivitiesScroll();
-    this.cdr.markForCheck();
-  }
-
   selectActivitiesSecondaryFilter(filter: ContractTypes.ActivitiesSecondaryFilter): void {
     const normalizedFilter = this.isEventActivitiesPrimaryFilter() && filter === 'relevant'
       ? 'recent'
@@ -2888,7 +2499,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return;
     }
     this.activitiesStore.setActivitiesSecondaryFilter(normalizedFilter);
-    this.lastRateIndicatorPulseRowId = null;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -2899,7 +2509,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return;
     }
     this.activitiesStore.setActivitiesRateFilter(filter);
-    this.lastRateIndicatorPulseRowId = null;
     this.selectedActivityRateId = null;
     this.activitiesStore.setActivitiesSelectedRateId(null);
     this.resetActivitiesScroll();
@@ -2916,7 +2525,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       this.activitiesRates.disableFullscreenMode();
     }
     this.activitiesStore.setActivitiesView(view as 'day' | 'week' | 'month' | 'distance');
-    this.lastRateIndicatorPulseRowId = null;
     this.resetActivitiesScroll();
     this.cdr.markForCheck();
   }
@@ -2929,15 +2537,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       type: 'eventEditorCreate',
       target
     });
-  }
-
-  requestOpenEventEditorForRow(
-    row: any,
-    readOnly = false,
-    stacked = true
-  ): void {
-    void stacked;
-    this.openActivityRowInEventModule(row, readOnly);
   }
 
   requestOpenEventExplore(): void {
@@ -2967,21 +2566,9 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return `No ${this.activitiesPrimaryFilter()} items in this filter.`;
   }
 
-  protected trackByActivityGroup(_index: number, group: { label: string }): string {
-    return group.label;
-  }
-
-  protected trackByActivityRow(_index: number, row: ActivityListItem): string {
-    return this.activityRowIdentity(row);
-  }
-
-  protected trackByRateCardImage(_index: number, imageUrl: string): string {
-    return imageUrl;
-  }
-
   protected readonly rateRevision = (row: ActivityListItem | null) => {
     const revision = row ? this.cardRevision(this.rateRevisions, row.id)() : 0;
-    return `${this.activitiesRateCardRevision()}:${revision}`;
+    return String(revision);
   };
 
   protected activitiesSmartListClassMap(): Record<string, boolean> {
@@ -2997,24 +2584,20 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   private activityEventDTOForRow(row: ActivityEventListItem): ActivityEventDTO | null {
-    const visibleSource = this.activitiesSmartList?.sourceItemSnapshot(this.activityRowIdentity(row));
-    if (this.isActivityEventDTOSource(visibleSource, row.id)) {
-      return visibleSource;
-    }
-    return this.activityEventDTOById(row.id);
+    const id = row.id.trim();
+    if (!id) return null;
+    return this.activityEventDTOFromVisibleSource(row)
+      ?? this.visibleActivityEventDTO(id)
+      ?? this.eventsService.peekKnownItemById(this.activeUser.id, id);
   }
 
-  private activityEventDTOById(eventId: string): ActivityEventDTO | null {
-    const normalizedEventId = eventId.trim();
-    if (!normalizedEventId) {
-      return null;
-    }
-    const visibleSource = this.activitiesSmartList?.sourceItemsSnapshot()
-      .find(source => this.isActivityEventDTOSource(source, normalizedEventId));
-    if (this.isActivityEventDTOSource(visibleSource, normalizedEventId)) {
-      return visibleSource;
-    }
-    return this.eventsService.peekKnownItemById(this.activeUser.id, normalizedEventId) ?? null;
+  private visibleActivityEventDTO(eventId: string): ActivityEventDTO | null {
+    const list = this.activitiesSmartList;
+    if (!list?.sourceItemSnapshot) return null;
+    const source = list.sourceItemSnapshot(`events:${eventId}`)
+      ?? list.sourceItemSnapshot(`hosting:${eventId}`)
+      ?? list.sourceItemSnapshot(`invitations:${eventId}`);
+    return this.isActivityEventDTOSource(source, eventId) ? source : null;
   }
 
   private isActivityEventDTOSource(source: unknown, eventId: string): source is ActivityEventDTO {
@@ -3023,32 +2606,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       && `${(source as Partial<ActivityEventDTO>).id ?? ''}`.trim() === eventId;
   }
 
-  protected isActivityChatRow(row: ActivityListItem): boolean {
-    return this.activitiesPrimaryFilter() === 'chats' && !!row;
-  }
-
-  protected activityRowBadge(row: ActivityListItem): number {
-    if (this.isActivityChatRow(row)) {
-      return (row as ActivityChatListItem).unread ?? 0;
-    }
-    return 0;
-  }
-
   // ── Event-style rows ───────────────────────────────────────────────────────
-
-  protected withActivityEventInfoCard(row: ActivityListItem): ActivityListItem {
-    if (!this.isEventStyleActivity(row)) {
-      return row;
-    }
-    const dto = this.activityEventDTOForRow(row);
-    if (dto) {
-      return ActivityEventInfoCardConverter.convert(
-        dto,
-        this.activityEventInfoCardConverterOptions()
-      );
-    }
-    return row;
-  }
 
   private activityEventListTypeForRow(row: ActivityEventListItem, knownEvent?: ActivityEventDTO | null): ActivityEventListType {
     const rowType = this.activityEventListTypeFromSmartListKey(row.smartListKey);
@@ -3077,42 +2635,10 @@ export class ActivitiesPopupComponent implements OnDestroy {
       : null;
   }
 
-  private resolveActivityMembersPopupSummary(row: ActivityEventListItem): ActivityMembersSummaryDto | null {
-    const persistedSummary = this.activityMembersService.peekSummaryByOwner(
-      ActivityEventInfoCardConverter.toActivityMembersOwner(row)
-    );
-    if (persistedSummary) {
-      return {
-        ...persistedSummary,
-        acceptedMemberUserIds: [...persistedSummary.acceptedMemberUserIds],
-        pendingMemberUserIds: [...persistedSummary.pendingMemberUserIds]
-      };
-    }
-    return ActivityEventInfoCardConverter.toActivityMembersSummary(row, {
-      capacityByRowId: this.activityCapacityById,
-      pendingMembersByRowId: this.activityPendingMembersById,
-      capacityTotal: this.activityCapacityTotal(row)
-    });
-  }
-
-  private activityCapacityTotal(row: ActivityEventListItem): number {
-    const dto = this.eventsService.peekKnownItemById(this.activeUser.id, row.id);
-    const dtoCapacityMax = Number(dto?.capacityMax);
-    if (Number.isFinite(dtoCapacityMax) && dtoCapacityMax >= 0) {
-      return Math.trunc(dtoCapacityMax);
-    }
-    const dtoCapacityTotal = Number(dto?.capacityTotal);
-    if (Number.isFinite(dtoCapacityTotal) && dtoCapacityTotal >= 0) {
-      return Math.trunc(dtoCapacityTotal);
-    }
-    const source = this.activityCapacityById[row.id];
-    if (source) {
-      const parts = source.split('/').map(part => Number.parseInt(part.trim(), 10));
-      if (parts.length >= 2 && Number.isFinite(parts[1]) && parts[1] >= 0) {
-        return parts[1];
-      }
-    }
-    return 0;
+  private activityCapacityTotal(dto: ActivityEventDTO | null | undefined): number {
+    const max = Number(dto?.capacityMax);
+    const total = Number.isFinite(max) && max >= 0 ? max : Number(dto?.capacityTotal);
+    return Number.isFinite(total) && total >= 0 ? Math.trunc(total) : 0;
   }
 
   private activityCalendarDateRange(row: ActivityListItem): { start: Date; end: Date } | null {
@@ -3132,20 +2658,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return end > start ? { start, end } : null;
   }
 
-  private resolveInvitationActivityMembersRow(row: ActivityEventListItem): ActivityEventListItem {
-    if (this.activityEventListTypeForRow(row) !== 'invitations') {
-      return row;
-    }
-    const matchingDTO = this.activityEventDTOForRow(row);
-    if (matchingDTO) {
-      return ActivityEventInfoCardConverter.convert(
-        matchingDTO,
-        this.activityEventInfoCardConverterOptions()
-      );
-    }
-    return row;
-  }
-
   private applyActivityMembersSyncState(sync: ActivityMembersSyncState): void {
     if (sync.viewerMembershipRemoved) {
       this.activitiesStore.clearActivityEventSave();
@@ -3159,7 +2671,8 @@ export class ActivitiesPopupComponent implements OnDestroy {
     const savedPending = this.activityPendingMembersById[sync.id];
     const acceptedDelta = Number(sync.acceptedMemberDelta);
     const pendingDelta = Number(sync.pendingMemberDelta);
-    const eventDTO = this.activityEventDTOById(sync.id);
+    const visible = this.visibleActivityEventDTO(sync.id);
+    const eventDTO = visible ?? this.eventsService.peekKnownItemById(this.activeUser.id, sync.id);
     // The incoming totals already include this change. Only apply a delta to a previous count.
     const acceptedMembers = savedAccepted?.trim() && Number.isFinite(acceptedDelta)
       ? this.normalizeBadgeCounter(Number(savedAccepted) + Math.trunc(acceptedDelta))
@@ -3186,20 +2699,24 @@ export class ActivitiesPopupComponent implements OnDestroy {
           capacityTotal
         })
       : null;
-    const patchedFromSource = patchedEventDTO
-      ? this.activitiesSmartList?.patchConvertedVisibleItem(patchedEventDTO, {
-          predicate: row => matchesEvent(row)
-        }) === true
-      : false;
-    if (!patchedFromSource) {
-      this.activitiesSmartList?.patchVisibleItem(
-        row => matchesEvent(row),
-        row => this.patchActivityEventInfoCardMembers(row, acceptedMembers, pendingMembers, capacityTotal)
-      );
+    const list = this.activitiesSmartList;
+    const patch = (row: ActivityListItem) =>
+      this.patchActivityEventInfoCardMembers(row, acceptedMembers, pendingMembers, capacityTotal);
+    if (list?.visibleItemByKey && list.patchVisibleItemByKey) {
+      // A cached service DTO may refer to another scope than the currently displayed card.
+      const row = this.visibleEventRows(sync.id)[0];
+      if (row && row.id === sync.id) {
+        const key = String(row.smartListKey ?? row.id);
+        if (!patchedEventDTO || ActivityEventInfoCardConverter.smartListKey(patchedEventDTO) !== key
+          || !list.patchConvertedVisibleItem(patchedEventDTO)) {
+          list.patchVisibleItemByKey(key, patch);
+        }
+      }
+    } else if (list && (!patchedEventDTO || !list.patchConvertedVisibleItem(patchedEventDTO,
+      visible ? undefined : { predicate: matchesEvent }))) {
+      list.patchVisibleItem(matchesEvent, patch);
     }
-    this.bumpActivitiesEventCardRevision(`events:${sync.id}`);
-    this.bumpActivitiesEventCardRevision(`hosting:${sync.id}`);
-    this.bumpActivitiesEventCardRevision(`invitations:${sync.id}`);
+    this.bumpEventAliases(sync.id);
   }
 
   private patchActivityEventInfoCardMembers(
@@ -3229,22 +2746,17 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return this.removeVisibleActivityEventRow(sourceId);
   }
 
-  private removeVisibleActivityEventRow(sourceId: string): boolean {
-    if (!this.activitiesSmartList) {
-      return false;
+  private removeVisibleActivityEventRow(
+    sourceId: string, totalDelta = -1, rows = this.visibleEventRows(sourceId.trim())
+  ): boolean {
+    const list = this.activitiesSmartList;
+    if (!list) return false;
+    if (typeof list.visibleItemByKey === 'function') {
+      if (!rows.length) return false;
+      if (rows.length === 1) return list.removeVisibleItemByIdentity(rows[0].smartListKey ?? rows[0].id, { totalDelta });
     }
-    const normalizedSourceId = sourceId.trim();
-    const matchingIdentities = new Set([
-      normalizedSourceId,
-      `events:${normalizedSourceId}`,
-      `hosting:${normalizedSourceId}`,
-      `invitations:${normalizedSourceId}`
-    ]);
-    return this.activitiesSmartList.removeVisibleItems(
-      row => this.isEventStyleActivity(row)
-        && (row.id === normalizedSourceId || matchingIdentities.has(this.activityRowIdentity(row))),
-      { totalDelta: -1 }
-    );
+    // Multiple aliases for one event must be removed together with a single total delta.
+    return list.removeVisibleItems(row => this.activityEventSyncMatchesVisibleRow(row, sourceId), { totalDelta });
   }
 
   private shouldRemoveVisibleActivityMembershipRow(): boolean {
@@ -3271,14 +2783,6 @@ export class ActivitiesPopupComponent implements OnDestroy {
       return;
     }
     this.activitiesRates.clearEditorState();
-  }
-
-  protected runAfterActivitiesRender(task: () => void): void {
-    if (typeof globalThis.requestAnimationFrame === 'function') {
-      globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(task));
-      return;
-    }
-    setTimeout(task, 0);
   }
 
   protected runAfterActivitiesNextPaint(task: () => void): void {
@@ -3340,7 +2844,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
   }
 
   protected applyActivityEventSync(sync: ActivityEventDTO): void {
-    const existing = this.eventsService.peekKnownItemById(this.activeUser.id, sync.id);
+    const existing = this.eventsService.peekKnownItemById(this.activeUser.id, sync.id) ?? this.visibleActivityEventDTO(sync.id);
     const dto = existing ? this.patchActivityEventDTO(existing, sync) : this.cloneActivityEventDTO(sync);
     const status = ActivityEventInfoCardConverter.statusCode(dto.status);
     const isAdmin = this.activityEventDTOIsAdmin(dto);
@@ -3364,18 +2868,14 @@ export class ActivitiesPopupComponent implements OnDestroy {
     };
     this.applyActivitiesEventMemberSnapshot(dto);
     this.upsertVisibleEventRowFromSync(dto, status, isAdmin);
-    this.bumpActivitiesEventCardRevision(`events:${dto.id}`);
-    this.bumpActivitiesEventCardRevision(`hosting:${dto.id}`);
-    this.bumpActivitiesEventCardRevision(`invitations:${dto.id}`);
+    this.bumpEventAliases(dto.id);
     this.refreshSectionBadges();
   }
 
   private applyActivityEventSyncMessage(message: ActivityEventSyncMessage): void {
     if (message.kind === 'remove') {
       this.removeVisibleActivityEventRow(message.sourceId);
-      this.bumpActivitiesEventCardRevision(`events:${message.sourceId}`);
-      this.bumpActivitiesEventCardRevision(`hosting:${message.sourceId}`);
-      this.bumpActivitiesEventCardRevision(`invitations:${message.sourceId}`);
+      this.bumpEventAliases(message.sourceId);
       return;
     }
     this.applyActivityEventSync(message.event);
@@ -3390,17 +2890,19 @@ export class ActivitiesPopupComponent implements OnDestroy {
     return revision;
   }
 
-  private bumpActivitiesEventCardRevision(row?: ActivityListItem | string | null): void {
-    const revision = row
-      ? this.cardRevision(this.eventRevisions, typeof row === 'string' ? row : this.activityRowIdentity(row))
-      : this.activitiesEventCardRevision;
+  private bumpActivitiesEventCardRevision(key?: string): void {
+    const revision = key ? this.cardRevision(this.eventRevisions, key) : this.activitiesEventCardRevision;
     revision.update(value => value + 1);
   }
 
-  private refreshActivitiesRateCards(rowId?: string | null): void {
-    const key = rowId?.trim();
-    const revision = key ? this.cardRevision(this.rateRevisions, key) : this.activitiesRateCardRevision;
-    revision.update(value => value + 1);
+  private bumpEventAliases(id: string): void {
+    this.bumpActivitiesEventCardRevision(`events:${id}`);
+    this.bumpActivitiesEventCardRevision(`hosting:${id}`);
+    this.bumpActivitiesEventCardRevision(`invitations:${id}`);
+  }
+
+  private refreshActivitiesRateCards(rowId: string): void {
+    this.cardRevision(this.rateRevisions, rowId.trim()).update(value => value + 1);
     this.cdr.markForCheck();
   }
 
@@ -3439,7 +2941,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
       supportCaseFilter: this.activitiesSupportCaseFilter(),
       hostingPublicationFilter: this.hostingPublicationFilter(),
       rateFilter: this.activitiesRateFilter(),
-      rateSocialBadgeEnabled: this.activitiesRateSocialBadgeEnabled(),
+      rateSocialBadgeEnabled: this.ratePreferencesOnly ? false : undefined,
       adminServiceOnly: this.activitiesStore.activitiesAdminServiceOnly()
     };
     return { view: this.activitiesView(), filters: nextFilters };
@@ -3483,10 +2985,7 @@ export class ActivitiesPopupComponent implements OnDestroy {
     if (this.activitiesPrimaryFilter() === 'rates') {
       return `rates:${row.id}`;
     }
-    if (this.isEventActivitiesPrimaryFilter()) {
-      return `${this.activityEventListTypeForRow(row as ActivityEventListItem, knownEvent)}:${row.id}`;
-    }
-    return row.id;
+    return `${this.activityEventListTypeForRow(row as ActivityEventListItem, knownEvent)}:${row.id}`;
   }
 
   private async loadActivitiesSmartListPage(

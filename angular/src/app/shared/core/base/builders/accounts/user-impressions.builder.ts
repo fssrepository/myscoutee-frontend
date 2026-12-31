@@ -1,4 +1,27 @@
-import type { UserImpressionsSectionDto } from '../../../contracts/accounts/workspace-user.interface';
+import type { UserImpressionsDto, UserImpressionsSectionDto } from '../../../contracts/accounts/workspace-user.interface';
+
+export function cloneImpressions(impressions: UserImpressionsDto): UserImpressionsDto {
+  return {
+    score: impressions.score,
+    host: cloneImpressionsSection(impressions.host),
+    member: cloneImpressionsSection(impressions.member)
+  };
+}
+
+function cloneImpressionsSection(
+  section: UserImpressionsSectionDto | undefined
+): UserImpressionsSectionDto | undefined {
+  if (!section) {
+    return undefined;
+  }
+  return {
+    ...section,
+    vibeBadges: [...(section.vibeBadges ?? [])],
+    personalityBadges: [...(section.personalityBadges ?? [])],
+    personalityTraits: (section.personalityTraits ?? []).map(trait => ({ ...trait })),
+    categoryBadges: [...(section.categoryBadges ?? [])]
+  };
+}
 
 export class UserImpressionsBuilder {
   static hasImpressionsSectionData(section: UserImpressionsSectionDto | undefined): boolean {

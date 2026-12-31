@@ -76,8 +76,8 @@ describe('Workspace adapter registrations', () => {
   });
 
   it('preserves synchronous reads and method binding while leaving the counterpart unconstructed', async () => {
-    const items: unknown[] = [];
-    const localInstance = { items, peekItemsByUser() { return this.items; } };
+    const event = { id: 'trip' };
+    const localInstance = { event, peekKnownItemById() { return this.event; } };
     const localFactory = vi.fn(() => localInstance);
     const httpFactory = vi.fn(() => ({}));
     const localType = cachedAdapterType(LOCAL_ADAPTER.EVENTS)!;
@@ -91,8 +91,8 @@ describe('Workspace adapter registrations', () => {
     proxy.reference(HTTP_ADAPTER.EVENTS);
     expect(localFactory).not.toHaveBeenCalled();
     expect(httpFactory).not.toHaveBeenCalled();
-    expect(localReference.peekItemsByUser('actor')).toBe(items);
-    expect(localReference.peekItemsByUser('actor')).toBe(items);
+    expect(localReference.peekKnownItemById('actor', 'trip')).toBe(event);
+    expect(localReference.peekKnownItemById('actor', 'trip')).toBe(event);
     expect(await proxy.get(LOCAL_ADAPTER.EVENTS)).toBe(TestBed.inject(localType));
     expect(localFactory).toHaveBeenCalledTimes(1);
     expect(httpFactory).not.toHaveBeenCalled();

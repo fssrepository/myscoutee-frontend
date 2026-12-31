@@ -1,22 +1,69 @@
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import type { AdminParamFieldDto, AdminParamOptionDto, AdminParamValueType, AdminNotificationIntervalUnit } from '../../../contracts/administration/admin.interface';
+import type { AdminNotificationCenterState, AdminParamFieldDto, AdminParamOptionDto, AdminParamValueType, AdminNotificationIntervalUnit } from '../../../contracts/administration/admin.interface';
+
+export const INTERVAL_UNIT = {
+  seconds: 'seconds',
+  minutes: 'minutes',
+  hours: 'hours',
+  days: 'days',
+  weeks: 'weeks',
+  months: 'months',
+  years: 'years'
+} as const satisfies Record<string, AdminNotificationIntervalUnit>;
+export const INTERVAL_UNIT_SECONDS: Record<AdminNotificationIntervalUnit, number> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 3600,
+  days: 86400,
+  weeks: 604800,
+  months: 2592000,
+  years: 31536000
+};
+
+export function isAdminFailure(value: string | null | undefined): boolean {
+  return /failed|error|missed|timeout|hiany|hiba/i.test(value ?? '');
+}
+
+export function failedAdminJobCount(state: AdminNotificationCenterState | null | undefined): number {
+  let count = 0;
+  for (const rule of state?.rules ?? []) {
+    if (isAdminFailure(rule.runState?.currentStatus) || isAdminFailure(rule.runState?.lastRunStatus)) count++;
+  }
+  return count;
+}
+
+export function compactAdminNumber(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(value);
+}
 
 export class AdminConfigurationBuilder {
-  static fieldsByGroup(fields: readonly AdminParamFieldDto[]): { group: string; groupKey: string; fields: AdminParamFieldDto[] }[] {
-    const groups = new Map<string, AdminParamFieldDto[]>();
-    const groupKeys = new Map<string, string>();
-    for (const field of fields) {
-      const group = `${field.group ?? ''}`.trim() || 'General';
-      if (!groupKeys.has(group)) {
-        groupKeys.set(group, `${field.groupKey ?? ''}`.trim());
-      }
-      groups.set(group, [...(groups.get(group) ?? []), field]);
+  static notificationTime(value: string | undefined): string {
+    const time = value?.trim() ?? '';
+    return /^\d{2}:\d{2}$/.test(time) ? time : '09:00';
+  }
+
+  static intervalExpression(amount: number, unit: AdminNotificationIntervalUnit, time: string): string {
+    const [hour, minute] = time.split(':').map(Number);
+    switch (unit) {
+      case 'seconds': return `0/${amount} * * * * ?`;
+      case 'minutes': return `0 0/${amount} * * * ?`;
+      case 'hours': return `0 ${minute} 0/${amount} * * ?`;
+      case 'days': return `0 ${minute} ${hour} 1/${amount} * ?`;
+      default: return `@every ${amount} ${unit} @ ${time}`;
     }
-    return [...groups.entries()].map(([group, groupFields]) => ({
-      group,
-      groupKey: groupKeys.get(group) ?? '',
-      fields: groupFields
-    }));
+  }
+
+  static fieldsByGroup(fields: readonly AdminParamFieldDto[]): { group: string; groupKey: string; fields: AdminParamFieldDto[] }[] {
+    const groups = new Map<string, { group: string; groupKey: string; fields: AdminParamFieldDto[] }>();
+    for (const field of fields) {
+      const group = field.group?.trim() || 'General';
+      const current = groups.get(group);
+      if (current) current.fields.push(field);
+      else groups.set(group, { group, groupKey: field.groupKey?.trim() ?? '', fields: [field] });
+    }
+    return [...groups.values()];
   }
 
   private static paramsI18nSegment(value: string | null | undefined): string {
@@ -27,9 +74,9 @@ export class AdminConfigurationBuilder {
       .toLocaleLowerCase('en-US');
   }
 
-  static fixedNotificationIntervalUnit(seconds: number, intervals: Readonly<Record<AdminNotificationIntervalUnit, number>>): AdminNotificationIntervalUnit {
+  static fixedNotificationIntervalUnit(seconds: number): AdminNotificationIntervalUnit {
     const value = Math.max(1, Math.trunc(Number(seconds) || 1));
-    return (['years', 'months', 'weeks', 'days', 'hours', 'minutes'] as const).find(unit => value % intervals[unit] === 0) ?? 'seconds';
+    return (['years', 'months', 'weeks', 'days', 'hours', 'minutes'] as const).find(unit => value % INTERVAL_UNIT_SECONDS[unit] === 0) ?? 'seconds';
   }
 
   static normalizeParamField(field: AdminParamFieldDto): AdminParamFieldDto {
@@ -76,6 +123,18 @@ export class AdminConfigurationBuilder {
   static paramFieldLabelKey(fieldKey: string | null | undefined): string {
     const normalized = `${fieldKey ?? ''}`.trim();
     return normalized ? `admin.params.field.${normalized}` : '';
+  }
+
+  static paramSummaryKey(summary: string | null | undefined, sectionKey: string | null | undefined): string {
+    const normalizedSummary = `${summary ?? ''}`.trim();
+    const normalizedSection = `${sectionKey ?? ''}`.trim();
+    if (!normalizedSummary || !normalizedSection) {
+      return '';
+    }
+    if (/^Updated .+ parameters\.$/i.test(normalizedSummary.replace(/\s+/g, ' '))) {
+      return `admin.params.summary.updated.${normalizedSection}`;
+    }
+    return '';
   }
 
   static paramSectionLabelKey(sectionKey: string | null | undefined): string {

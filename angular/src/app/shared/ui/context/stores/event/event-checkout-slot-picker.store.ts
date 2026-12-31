@@ -8,6 +8,13 @@ import type {
   EventCheckoutBasketItem
 } from '../../../../core/contracts/common/activity.interface';
 
+let slotDayFormatter: Intl.DateTimeFormat;
+
+export function formatCheckoutSlotDate(date: Date): string {
+  slotDayFormatter ??= new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return slotDayFormatter.format(date);
+}
+
 export type SlotPickerRecord = Pick<ActivityEventRecord, 'id' | 'title' | 'timeframe' | 'startAtIso' | 'endAtIso' | 'pricing' | 'upcomingSlots'>;
 export interface EventCheckoutSlotPickerRequest {
   zIndex?: number;

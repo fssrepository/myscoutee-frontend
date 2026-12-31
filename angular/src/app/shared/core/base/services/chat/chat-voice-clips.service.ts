@@ -17,7 +17,7 @@ export class ChatVoiceClipsService {
       throw new Error('Voice clip key is required.');
     }
     await this.repository.saveVoiceClip(normalizedKey, clip);
-    return this.voiceClipUrl(normalizedKey);
+    return `${ChatVoiceClipsService.URL_PREFIX}${normalizedKey}`;
   }
 
   async loadVoiceClipByUrl(url: string): Promise<ChatVoiceClip | null> {
@@ -27,10 +27,6 @@ export class ChatVoiceClipsService {
 
   isVoiceClipUrl(url: string): boolean {
     return Boolean(this.keyFromVoiceClipUrl(url));
-  }
-
-  private voiceClipUrl(key: string): string {
-    return `${ChatVoiceClipsService.URL_PREFIX}${key}`;
   }
 
   private keyFromVoiceClipUrl(url: string): string {

@@ -28,18 +28,19 @@ describe('profile editor prepared state', () => {
   }
   const id = signal('a');
   const datingLite = signal(false);
+  const admin = signal(false), operator = signal(false);
   const current = signal<ProfileExtDto | null>(null);
   const save = vi.fn();
   beforeEach(() => {
-    datingLite.set(false);
+    admin.set(false); operator.set(false); datingLite.set(false);
     id.set('a'); current.set(profile('a')); save.mockReset();
     TestBed.configureTestingModule({ imports: [ProfileEditorComponent], providers: [
       { provide: WorkspaceUserProfileStore, useValue: {
         activeUserId: id, activeUserProfileExt: current, datingLite,
-        activeUserIsAdmin: () => false, activeUserIsOperator: () => false
+        activeUserIsAdmin: admin, activeUserIsOperator: operator
       } },
       { provide: WorkspaceUsersService, useValue: { saveUserProfileExt: save } },
-      { provide: ExplanationGuideService, useValue: { registerContext: () => () => {} } }
+      { provide: ExplanationGuideService, useValue: { registerContext: () => () => {}, popupOpen: signal(false) } }
     ] });
     // Exercise the editor's real state/effects/converters separately from the
     // shared form and retained-popup DOM contracts tested by their own suites.
@@ -52,6 +53,18 @@ describe('profile editor prepared state', () => {
     store.openProfileEditor(); f.detectChanges();
     return { f, store, editor: f.componentInstance as any };
   }
+
+  it('binds the real experience manager and closes the nested editor with Escape', async () => {
+    const { editor, f, store } = fixture(false);
+    editor.openExperienceSelector();
+    f.detectChanges();
+    await f.whenStable();
+    editor.openExperienceSelector('School');
+    expect(editor.experienceManager.experienceFilter()).toBe('School');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(editor.panel()).toBe('profile');
+    expect(store.profileEditorOpen()).toBe(true);
+  });
 
   it('reuses the prepared model and data on an untouched close/reopen', () => {
     const { f, store, editor } = fixture();
@@ -162,11 +175,127 @@ describe('profile editor prepared state', () => {
     save.mockImplementation(async () => {
       const saved = profile('a', 'Confirmed'); current.set(saved); return saved.profile;
     });
-    await editor.commitProfileForm(false);
+    await editor.commitProfileForm();
     const prepared = editor.profileEditorFlowModel;
     store.closeProfileEditor(); f.detectChanges();
     store.openProfileEditor(); f.detectChanges();
     expect(editor.profileEditorData().profile.name).toBe('Confirmed');
     expect(editor.profileEditorFlowModel).toBe(prepared);
+  });
+
+  it('updates privacy exactly once and opens the experience manager with the selected type', async () => {
+    const { editor, store } = fixture();
+    const refresh = vi.spyOn(editor, 'refreshProfileEditorFlowModel');
+    editor.onProfileEditorFlowAction({});
+    editor.onProfileEditorFlowAction({ context: { menu: 'privacy', key: 'missing', value: 'Private' } });
+    expect(refresh).not.toHaveBeenCalled();
+    editor.onProfileEditorFlowAction({ context: { menu: 'privacy', key: 'profile.city', value: 'Private' } });
+    expect(editor.profileDetailRowByKey('profile.city').privacy).toBe('Private');
+    expect(refresh).toHaveBeenCalledOnce();
+    for (const type of ['school', 'workspace']) {
+      editor.onProfileEditorDispatchedMenuSelect({ context: { menu: 'experiencePrivacy', type, value: 'Friends' } });
+      expect(editor.profileDetailRowByKey('profile.experience.' + (type === 'school' ? 'school' : 'workplace')).privacy).toBe('Friends');
+    }
+    editor.onProfileEditorFlowAction({ context: { menu: 'experienceSelector', value: 'School' } });
+    expect(editor.nestedEditorPopupModel().title).toBe('Experience');
+    expect(editor.experienceFilter).toBe('School');
+    editor.onExperienceEntriesChange([{ id: 'one', title: 'Maths', type: 'School' }]);
+    expect(editor.profileEditorData().experienceEntries[0].id).toBe('one');
+    await editor.saveProfileFromHeader(new Event('click'));
+    expect(save).not.toHaveBeenCalled();
+    editor.nestedEditorPopupModel().onClose();
+    expect(store.profileEditorOpen()).toBe(true);
+    editor.onWindowEscape(new Event('keydown'));
+    expect(store.profileEditorOpen()).toBe(false);
+    const event = new Event('keydown');
+    const stop = vi.spyOn(event, 'stopPropagation');
+    editor.onWindowEscape(event);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('routes calendar and integration actions, and shows progress while exporting', async () => {
+    const { editor } = fixture();
+    const download = vi.spyOn(editor.calendarExport, 'download').mockResolvedValue(undefined);
+    editor.onProfileApiIntegrationAction({ id: 'unknown' });
+    editor.onProfileApiIntegrationAction({ id: 'profile-calendar-export' });
+    expect(download).toHaveBeenCalledOnce();
+    editor.onProfileApiIntegrationAction({ id: 'profile-api-integration', sourceEvent: new Event('click') });
+    expect(editor.apiOpen).toBe(true);
+    editor.calendarExport = { downloading: signal(true) };
+    expect(editor.profileApiIntegrationActions()[0].progress.state).toBe('loading');
+    editor.profileEditorPopupModel().onClose();
+    expect(editor.isOpen()).toBe(false);
+  });
+
+  it.each(['admin', 'operator'])('uses compact %s controls with no visibility or calendar change', role => {
+    admin.set(role === 'admin');
+    operator.set(role === 'operator');
+    const { editor } = fixture();
+    const actions = editor.profileApiIntegrationActions();
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({ icon: 'api', palette: 'blue' });
+    expect(editor.profileEditorPopupModel().title).toBeTruthy();
+    editor.updateProfile({ profileStatus: 'inactive' });
+    expect(editor.activeUser().profileStatus).toBe('public');
+    if (role === 'operator') {
+      expect(editor.profileHeaderCardModel().meta).toBe('Operator workspace');
+      const draft = profile('a');
+      draft.profile.headline = ' Offices ';
+      editor.onProfileDraftChange(draft);
+      expect(editor.profileHeaderCardModel().meta).toBe('Offices');
+    }
+  });
+
+  it('guards the header action while saving and closes only for an accepted save', async () => {
+    const { editor, store } = fixture();
+    const state = signal({ status: 'loading' });
+    editor.profileSaveLoadState = state;
+    const model = editor.profileEditorPopupModel();
+    const button = model.headerControls[0].items[0];
+    const event = { context: button.context, sourceEvent: new Event('click') };
+    expect(button.disabled()).toBe(true);
+    expect(button.progress.state()).toBe('loading');
+    model.onMenuSelect({ itemSelect: {} });
+    model.onMenuSelect({ itemSelect: { context: { kind: 'other' } } });
+    editor.onProfileEditorDispatchedMenuSelect(event);
+    expect(save).not.toHaveBeenCalled();
+    state.set({ status: 'timeout' });
+    expect(button.progress.state()).toBe('error');
+    state.set({ status: 'error' });
+    expect(button.progress.state()).toBe('error');
+    state.set({ status: 'idle' });
+    expect(button.progress.state()).toBeNull();
+    save.mockResolvedValueOnce(profile('b').profile);
+    await editor.saveProfileFromHeader(event.sourceEvent);
+    expect(store.profileEditorOpen()).toBe(true);
+    save.mockResolvedValueOnce(profile('a').profile);
+    model.onMenuSelect({ itemSelect: event });
+    await vi.waitFor(() => expect(store.profileEditorOpen()).toBe(false));
+  });
+
+  it('ignores stale state and does not send an incomplete profile', async () => {
+    const { editor } = fixture();
+    const data = editor.profileEditorData();
+    editor.loadProfileEditorState('b', profile('b'));
+    editor.loadProfileEditorState('a', null);
+    expect(editor.profileEditorData()).toBe(data);
+    editor.onProfileDraftChange(profile(''));
+    expect(editor.activeUser()).toBeNull();
+    expect(await editor.commitProfileForm()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+
+
+  it('keeps missing details empty and locks the fields required by the active group', () => {
+    const { editor } = fixture();
+    const data = profile('a');
+    data.profile.profileDetails = undefined;
+    editor.groupWorkspace = { active: () => ({ policy: { enabled: true, requiredFields: ['profile.profession'] } }) };
+    editor.onProfileDraftChange(data);
+    editor.refreshProfileEditorFlowModel();
+    const fields = editor.profileEditorFlowModel.steps[0].controls;
+    expect(fields.find((control: { label: string }) => control.label === 'profile.profession').accessory.menu.trigger.disabled).toBe(true);
+    expect(editor.profileDetailRowByKey('profile.profession')).toBeNull();
   });
 });

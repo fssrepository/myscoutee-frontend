@@ -17,7 +17,9 @@ describe('OperatorRegistryPopupComponent', () => {
     TestBed.resetTestingModule();
   });
 
-  it('loads status into a compact popup and disables only the current registry selector option', async () => {
+  const select = (id: string) => ({ id, item: { id }, sourceEvent: new Event('click') });
+
+  async function setup() {
     const status = registeredStatus();
     const statusSignal = signal<OperatorRegistryStatusDto | null>(status);
     const registryBaseUrl = signal(status.selection?.baseUrl ?? '');
@@ -25,11 +27,14 @@ describe('OperatorRegistryPopupComponent', () => {
     const busyAction = signal<string | null>(null);
     const measurementSync = signal<OperatorMeasurementSyncDto | null>(null);
     const applyRegistryDeactivation = vi.fn();
+    const error = signal('');
+    const closePopup = vi.fn();
     const registryStore = {
       status: statusSignal.asReadonly(),
+      replacingBinding: computed(() => registryBaseUrl() !== statusSignal()?.selection?.baseUrl),
       measurementSync: measurementSync.asReadonly(),
       busyAction: busyAction.asReadonly(),
-      error: signal('').asReadonly(),
+      error: error.asReadonly(),
       notice: signal('').asReadonly(),
       registryBaseUrl: registryBaseUrl.asReadonly(),
       expectedRegistryScope: expectedRegistryScope.asReadonly(),
@@ -63,7 +68,7 @@ describe('OperatorRegistryPopupComponent', () => {
           provide: OperatorMenuStore,
           useValue: {
             activePopup: signal<'registration' | null>('registration').asReadonly(),
-            closePopup: vi.fn()
+            closePopup
           }
         }
       ]
@@ -81,6 +86,14 @@ describe('OperatorRegistryPopupComponent', () => {
       registerNode: () => Promise<void>;
     };
 
+    return {
+      fixture, componentView, component:fixture.componentInstance, error, closePopup, registryStore,
+      applyRegistryDeactivation, status, statusSignal, busyAction, measurementSync, registryBaseUrl
+    };
+  }
+
+  it('loads status into a compact popup and disables only the current registry selector option', async () => {
+    const {fixture,componentView,registryStore,busyAction,status,statusSignal,applyRegistryDeactivation}=await setup();
     expect(registryStore.loadStatus).toHaveBeenCalledOnce();
     busyAction.set('load');
     fixture.detectChanges();
@@ -155,6 +168,176 @@ describe('OperatorRegistryPopupComponent', () => {
 
     expect(registryStore.register).toHaveBeenCalledOnce();
     expect(applyRegistryDeactivation).toHaveBeenCalledOnce();
+  });
+  it('displays lifecycle, registration feedback and the actions of the selected registry', async () => {
+    const {
+      component,
+      registryStore,
+      closePopup,
+      busyAction,
+      status,
+      statusSignal,
+      applyRegistryDeactivation,
+      error
+    } = await setup();
+    const model = component['popupModel']();
+    model.onAction?.({ action: { id: 'refresh' } } as Parameters<NonNullable<PopupModel['onAction']>>[0]);
+    model.onAction?.({ action: { id: 'other' } } as Parameters<NonNullable<PopupModel['onAction']>>[0]);
+    expect(registryStore.loadStatus).toHaveBeenCalledTimes(2);
+    model.onClose?.(new Event('click'));
+    expect(closePopup).toHaveBeenCalledOnce();
+    const labels = {
+      REGISTERING: 'registering',
+      PENDING: 'registering',
+      CONFIGURED: 'configured',
+      INSPECTED: 'configured',
+      ERROR: 'error',
+      DISABLED: 'disabled',
+      UNCONFIGURED: 'not.registered'
+    } as const;
+    for (const lifecycle of Object.keys(labels) as (keyof typeof labels)[]) {
+      statusSignal.set({ ...status, lifecycle });
+      expect(component['lifecycleLabel']()).toBe('operator.registration.status.' + labels[lifecycle]);
+    }
+    statusSignal.set(null);
+    expect(component['currentRegistryUrl']()).toBe('');
+    expect(component['lifecycleLabel']()).toContain('not.registered');
+    const option = status.registryOptions![1];
+    statusSignal.set({
+      ...status,
+      mode: 'REAL',
+      registryOptions: [
+        { ...option, description: 'Info' },
+        { ...option, registryScope: '' }
+      ]
+    });
+    expect(component['registryUrlConfig']().availableUrls?.[1]).toMatchObject({
+      description: option.baseUrl
+    });
+    component['updateRegistryBaseUrl']('http://registry.example.test');
+    await component['registerNode']();
+    expect(registryStore.setError).toHaveBeenCalledWith('operator.registration.error.url.https.required');
+    expect(registryStore.register).not.toHaveBeenCalled();
+    busyAction.set('register');
+    expect(component['registryActionItems']()[1].progress?.state).toBe('loading');
+    busyAction.set(null);
+    component['updateRegistryBaseUrl'](option.baseUrl);
+    await component['registerNode']();
+    expect(applyRegistryDeactivation).not.toHaveBeenCalled();
+    error.set('operator.registration.error.switch.partial');
+    await component['registerNode']();
+    expect(applyRegistryDeactivation).toHaveBeenCalledOnce();
+    statusSignal.set(null);
+    registryStore.register.mockResolvedValueOnce({ ...status, enabled: false });
+    component['onRegistryActionSelect'](select('register'));
+    await Promise.resolve();
+    expect(registryStore.setNotice).not.toHaveBeenCalled();
+    component['onRegistryActionSelect'](select('other'));
+    expect(registryStore.register).toHaveBeenCalledTimes(3);
+    await component['disconnect']();
+    expect(applyRegistryDeactivation).toHaveBeenCalledOnce();
+    registryStore.disconnect.mockResolvedValueOnce({ ...status, enabled: false });
+    component['onRegistryActionSelect'](select('disconnect'));
+    await Promise.resolve();
+    expect(registryStore.setNotice).toHaveBeenCalledWith('operator.registration.disabled');
+    expect(applyRegistryDeactivation).toHaveBeenCalledTimes(2);
+  });
+
+  it('maps measurement states, periods and report actions and removes only a confirmed retry', async () => {
+    const { component, registryStore, measurementSync, busyAction } = await setup();
+    const icons = {
+      READY: 'check_circle',
+      BUSY: 'schedule',
+      BLOCKED: 'report_problem',
+      DORMANT: 'pause_circle',
+      ERROR: 'error_outline'
+    };
+    const sync = {
+      code: null,
+      message: null,
+      materialized: 1,
+      submitted: 0,
+      accepted: 0,
+      pending: 0,
+      blocked: 1,
+      synchronizedAt: '2026-07-12T12:00:00Z'
+    };
+    expect(component['measurementReportQuery']().filters?.revision).toBe('');
+    for (const state of Object.keys(icons) as (keyof typeof icons)[]) {
+      measurementSync.set({ ...sync, state });
+      expect(component['measurementDelivery']()?.icon).toBe(icons[state]);
+      expect(component['measurementSyncActionItems']()[0].detail).toContain(state.toLowerCase());
+    }
+    busyAction.set('synchronize-measurements');
+    expect(component['measurementSyncActionItems']()[0].progress?.state).toBe('loading');
+    busyAction.set(null);
+    component['onMeasurementSyncActionSelect'](select('other'));
+    component['onMeasurementSyncActionSelect'](select('synchronize-measurements'));
+    expect(registryStore.synchronizeMeasurements).toHaveBeenCalledOnce();
+    const report = {
+      id: 'blocked',
+      status: 'BLOCKED' as const,
+      revision: 1,
+      rulesetVersion: 'v1',
+      qualifiedMauCount: 1,
+      actionCount: 1,
+      attemptCount: 1,
+      nextRetryAt: null,
+      failureCode: null,
+      failureMessage: null,
+      batchId: null,
+      acceptedAt: null,
+      createdAt: null,
+      period: '2026-07',
+      windowStart: '2026-07-01',
+      windowEnd: '2026-07-31T23:59:00Z',
+      updatedAt: sync.synchronizedAt
+    };
+    const query = { page: 0, pageSize: 4 };
+    const controller = new AbortController();
+    registryStore.measurementReportPage.mockResolvedValueOnce({ items: [report], total: 1 });
+    type Row = typeof report & {
+      actions: Signal<AppMenuItem<string>[]>;
+      dates: Signal<{ period: string; end: string }>;
+    };
+    const loaded = component['loadMeasurementReportPage'](query, { signal: controller.signal });
+    const row = await new Promise<Row>((resolve, reject) =>
+      loaded.subscribe({
+        next: page => resolve(page.items[0] as unknown as Row),
+        error: reject
+      })
+    );
+    expect(registryStore.measurementReportPage).toHaveBeenCalledWith(query, controller.signal);
+    expect(row.dates().period).toContain('2026');
+    expect(row.dates().end).toContain('2026');
+    expect(component['formatMeasurementPeriod']('unknown')).toBe('unknown');
+    expect(component['formatMeasurementPeriod'](undefined!)).toBe('—');
+    const config = component['measurementReportConfig'];
+    expect(config.trackBy?.(0, report)).toBe(report.id);
+    expect(typeof config.cacheable === 'object' && config.cacheable.identity?.(report, 0, query)).toBe(
+      report.id
+    );
+    expect(row.actions()[0].disabled).toBe(false);
+    const list = { removeVisibleItemByIdentity: vi.fn() };
+    component['measurementReportsSmartList'] = list as never;
+    await component['onMeasurementReportActionSelect'](null!);
+    expect(registryStore.requeueMeasurementReport).not.toHaveBeenCalled();
+    registryStore.requeueMeasurementReport
+      .mockResolvedValueOnce({ status: 'BLOCKED' })
+      .mockResolvedValueOnce({ status: 'PENDING' });
+    await component['onMeasurementReportActionSelect'](report.id);
+    expect(list.removeVisibleItemByIdentity).not.toHaveBeenCalled();
+    const retry = component['onMeasurementReportActionSelect'](report.id);
+    expect(row.actions()[0].progress?.state).toBe('loading');
+    const duplicate = component['onMeasurementReportActionSelect'](report.id);
+    await retry;
+    await duplicate;
+    expect(registryStore.requeueMeasurementReport).toHaveBeenCalledTimes(2);
+    expect(list.removeVisibleItemByIdentity).toHaveBeenCalledExactlyOnceWith(report.id, {
+      totalDelta: -1
+    });
+    expect(row.actions()[0].progress).toBeNull();
+    component['measurementReportsSmartList'] = undefined;
   });
 });
 

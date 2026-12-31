@@ -6,7 +6,7 @@
 
 <app-event-promo-code-popup
   [open]="promoCodePopupOpen()"
-  [availablePromoCodes]="availableCheckoutPromoCodes()"
+  [availablePromoCodes]="promoCodesByCode()"
   [appliedPromoCodes]="appliedPromoCodes"
   [validatePromoCode]="validateCheckoutPromoCode"
   (closeSelect)="closePromoCodePopup()"

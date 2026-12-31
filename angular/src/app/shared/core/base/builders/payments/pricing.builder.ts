@@ -1,4 +1,5 @@
-import { EventCheckoutPricingSummaryRow } from '../../../contracts/common/activity.interface';
+import { clonePricingConfig } from '../../../contracts/payments/pricing.interface';
+import type { EventCheckoutBasket, EventCheckoutBasketItem, EventCheckoutPricingSummaryRow } from '../../../contracts/common/activity.interface';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import type * as ContractTypes from '../../../contracts';
 
@@ -29,7 +30,54 @@ export interface AssetBorrowPricingOptions {
   excludeRequestId?: string | null;
 }
 
+type SlotCatalog = ReadonlyMap<string, ContractTypes.PricingSlotReference>;
+
 export class PricingBuilder {
+  static selectedOptionsInOrder<T>(
+    options: ReadonlyMap<string, { option: T; order: number }>,
+    ids: ReadonlySet<string> | undefined
+  ): T[] {
+    if (!ids?.size) return [];
+    const selected: Array<{ option: T; order: number }> = [];
+    ids.forEach(id => {
+      const match = options.get(id);
+      if (match) selected.push(match);
+    });
+    return selected.sort((a, b) => a.order - b.order).map(entry => entry.option);
+  }
+
+
+  static checkoutSummary(
+    items: readonly Pick<EventCheckoutBasketItem,
+      'id' | 'kind' | 'label' | 'detail' | 'amount' | 'currency' | 'quantity' | 'expiresAtIso' | 'pricingSummaryRows'>[],
+    fallbackCurrency: string | null | undefined,
+    keySeparator: ':' | '::'
+  ): Required<Pick<EventCheckoutBasket, 'lineItems' | 'totalAmount' | 'currency' | 'expiresAtIso' | 'pricingSummaryRows'>> {
+    let currency = '';
+    let total = 0;
+    let expiresAtIso: string | null = null;
+    const lineItems = items.map(item => {
+      const amount = this.roundMoney((Number(item.amount) || 0) * Math.max(1, Math.trunc(Number(item.quantity) || 1)));
+      total += amount;
+      currency ||= item.currency;
+      expiresAtIso ||= item.expiresAtIso || null;
+      return { id: item.id, kind: item.kind, label: item.label, detail: item.detail, amount, currency: item.currency };
+    });
+    currency ||= fallbackCurrency ?? 'USD';
+
+    // Legacy picker and review payloads use different summary key separators.
+    const grouped = new Map<string, EventCheckoutPricingSummaryRow>();
+    items.forEach(item => item.pricingSummaryRows?.forEach(row => {
+      const label = row.label?.trim();
+      if (!label) return;
+      const detail = row.detail?.trim() ?? '';
+      const amount = Number.isFinite(row.amount) ? Number(row.amount) : null;
+      const rowCurrency = (row.currency ?? currency).trim() || 'USD';
+      const key = [row.key || label, detail, amount ?? 'none', rowCurrency].join(keySeparator);
+      this.appendPricingSummaryRow(grouped, row, key, label, detail, amount, rowCurrency);
+    }));
+    return { lineItems, totalAmount: this.roundMoney(total), currency, expiresAtIso, pricingSummaryRows: [...grouped.values()] };
+  }
 
   static appendPricingSummaryRow(grouped: Map<string, EventCheckoutPricingSummaryRow>, row: EventCheckoutPricingSummaryRow, key: string, label: string, detail: string, amount: number | null, currency: string): void {
     const multiplier = Math.max(1, Math.trunc(Number(row.multiplier) || 1));
@@ -106,38 +154,7 @@ export class PricingBuilder {
   static clonePricingConfig(
     pricing: ContractTypes.PricingConfig | null | undefined
   ): ContractTypes.PricingConfig {
-    const normalized = pricing ?? this.createDefaultPricingConfig();
-    return {
-      ...normalized,
-      quantityRules: (normalized.quantityRules ?? []).map(rule => ({
-        ...rule,
-        action: { ...rule.action }
-      })),
-      demandRules: (normalized.demandRules ?? []).map(rule => ({
-        ...rule,
-        action: { ...rule.action },
-        slotIds: [...(rule.slotIds ?? [])]
-      })),
-      timeRules: (normalized.timeRules ?? []).map(rule => ({
-        ...rule,
-        action: { ...rule.action },
-        slotIds: [...(rule.slotIds ?? [])]
-      })),
-      cancellationPolicy: {
-        enabled: normalized.cancellationPolicy?.enabled === true,
-        rules: (normalized.cancellationPolicy?.rules ?? []).map(rule => ({
-          ...rule
-        }))
-      },
-      slotOverrides: (normalized.slotOverrides ?? []).map(item => ({ ...item })),
-      audience: {
-        ...normalized.audience,
-        promoCodes: (normalized.audience?.promoCodes ?? []).map(code => ({
-          ...code,
-          action: { ...code.action }
-        }))
-      }
-    };
+    return clonePricingConfig(pricing ?? this.createDefaultPricingConfig());
   }
 
   static normalizePricingConfig(
@@ -149,11 +166,12 @@ export class PricingBuilder {
       allowedChargeTypes?: readonly AppConstants.PricingChargeType[];
       preserveEmptyPromoCodes?: boolean;
       preservePriceBounds?: boolean;
+      onPricedSlot?: (slot: ContractTypes.PricingSlotOverride) => void;
     } = {}
   ): ContractTypes.PricingConfig {
     const context = options.context ?? 'event';
     const allowSlotFeatures = options.allowSlotFeatures ?? context === 'event';
-    const slotCatalog = allowSlotFeatures ? (options.slotCatalog ?? []) : [];
+    const catalogById = this.indexSlots(allowSlotFeatures ? options.slotCatalog : undefined);
     const fallback = this.createDefaultPricingConfig(context);
     const source = (typeof value === 'object' && value !== null)
       ? value as Record<string, unknown>
@@ -184,12 +202,12 @@ export class PricingBuilder {
         source['demandRulesEnabled'],
         Array.isArray(source['demandRules']) && source['demandRules'].length > 0
       ),
-      demandRules: this.normalizeDemandRules(source['demandRules']),
+      demandRules: this.normalizeDemandRules(source['demandRules'], catalogById),
       timeRulesEnabled: this.normalizeBoolean(
         source['timeRulesEnabled'],
         Array.isArray(source['timeRules']) && source['timeRules'].length > 0
       ),
-      timeRules: this.normalizeTimeRules(source['timeRules']),
+      timeRules: this.normalizeTimeRules(source['timeRules'], catalogById),
       cancellationPolicy: this.normalizeCancellationPolicy(source['cancellationPolicy']),
       slotPricingEnabled: this.normalizeBoolean(
         source['slotPricingEnabled'],
@@ -221,19 +239,7 @@ export class PricingBuilder {
       ? normalized.chargeType
       : allowedChargeTypes[0] ?? fallback.chargeType;
 
-    const slotCatalogIds = new Set(
-      slotCatalog
-        .map(item => this.normalizeText(item.id))
-        .filter(item => item.length > 0)
-    );
-    normalized.demandRules = normalized.demandRules.map(rule =>
-      this.sanitizeRuleScope(rule, slotCatalogIds, allowSlotFeatures)
-    );
-    normalized.timeRules = normalized.timeRules.map(rule =>
-      this.sanitizeRuleScope(rule, slotCatalogIds, allowSlotFeatures)
-    );
-
-    if (!allowSlotFeatures || slotCatalogIds.size === 0) {
+    if (!catalogById.size) {
       normalized.slotPricingEnabled = false;
       normalized.slotOverrides = [];
     }
@@ -243,7 +249,7 @@ export class PricingBuilder {
       normalized.maxPrice = normalized.minPrice;
     }
 
-    return this.syncSlotOverrides(normalized, slotCatalog);
+    return this.applySlotOverrides(normalized, catalogById, options.onPricedSlot);
   }
 
   static compactPricingConfig(
@@ -253,6 +259,7 @@ export class PricingBuilder {
       slotCatalog?: readonly ContractTypes.PricingSlotReference[];
       allowSlotFeatures?: boolean;
       allowedChargeTypes?: readonly AppConstants.PricingChargeType[];
+      onPricedSlot?: (slot: ContractTypes.PricingSlotOverride) => void;
     } = {}
   ): ContractTypes.PricingConfig {
     return this.normalizePricingConfig(pricing, {
@@ -265,30 +272,66 @@ export class PricingBuilder {
     pricing: ContractTypes.PricingConfig | null | undefined,
     slotCatalog: readonly ContractTypes.PricingSlotReference[] = []
   ): ContractTypes.PricingConfig {
-    const next = this.clonePricingConfig(pricing);
-    const catalogById = new Map(
-      slotCatalog.map(item => [this.normalizeText(item.id), item] as const).filter(entry => Boolean(entry[0]))
-    );
+    return this.applySlotOverrides(this.clonePricingConfig(pricing), this.indexSlots(slotCatalog));
+  }
 
-    next.slotOverrides = next.slotOverrides
-      .map((item, index) => {
-        const slotId = this.normalizeText(item.slotId);
-        const linked = slotId ? catalogById.get(slotId) ?? null : null;
-        const label = linked?.label?.trim() || this.normalizeText(item.label) || `Slot ${index + 1}`;
-        return {
-          ...item,
-          id: this.normalizeText(item.id) || `slot-override-${index + 1}`,
-          slotId: slotId || null,
-          label,
-          startAt: linked?.startAt ?? item.startAt ?? null,
-          endAt: linked?.endAt ?? item.endAt ?? null,
-          currency: this.normalizeCurrency(item.currency) || next.currency,
-          price: this.normalizeMoney(item.price)
-        };
-      })
-      .filter((item, index, source) => source.findIndex(candidate => candidate.id === item.id) === index);
+  private static indexSlots(slots?: readonly ContractTypes.PricingSlotReference[]) {
+    const byId = new Map<string, ContractTypes.PricingSlotReference>();
+    slots?.forEach(slot => {
+      const id = this.normalizeText(slot.id);
+      if (id) byId.set(id, slot);
+    });
+    return byId;
+  }
+
+  private static applySlotOverrides(
+    next: ContractTypes.PricingConfig,
+    catalogById: SlotCatalog,
+    onPricedSlot?: (slot: ContractTypes.PricingSlotOverride) => void
+  ): ContractTypes.PricingConfig {
+    const seen = new Set<string>();
+    next.slotOverrides = next.slotOverrides.reduce<ContractTypes.PricingSlotOverride[]>((overrides, item, index) => {
+      const id = this.normalizeText(item.id) || `slot-override-${index + 1}`;
+      if (seen.has(id)) return overrides;
+      seen.add(id);
+      const slotId = this.normalizeText(item.slotId);
+      const linked = slotId ? catalogById.get(slotId) ?? null : null;
+      const label = linked?.label?.trim() || this.normalizeText(item.label) || `Slot ${index + 1}`;
+      const slot = {
+        ...item,
+        id,
+        slotId: slotId || null,
+        label,
+        startAt: linked?.startAt ?? item.startAt ?? null,
+        endAt: linked?.endAt ?? item.endAt ?? null,
+        currency: this.normalizeCurrency(item.currency) || next.currency,
+        price: this.normalizeMoney(item.price)
+      };
+      overrides.push(slot);
+      if (next.slotPricingEnabled && slot.price !== null) onPricedSlot?.(slot);
+      return overrides;
+    }, []);
 
     return next;
+  }
+
+  static assetPaymentRows(
+    audit: ContractTypes.EventCheckoutPaymentAudit | null,
+    fallback: AssetBorrowPricingSummaryRow,
+    lineKeyPrefix: string
+  ): EventCheckoutPricingSummaryRow[] {
+    if (audit?.pricingSummaryRows?.length) {
+      return audit.pricingSummaryRows.map(row => ({ ...row }));
+    }
+    if (!audit?.lineItems?.length) return [fallback];
+    return audit.lineItems.map((line, index) => ({
+      key: `${lineKeyPrefix}-${line.id || index}`,
+      label: line.label,
+      detail: line.detail || fallback.detail,
+      amount: Number(line.amount) || 0,
+      currency: line.currency?.trim() || fallback.currency,
+      multiplier: null
+    }));
   }
 
   static resolveAssetBorrowPricing(options: AssetBorrowPricingOptions): AssetBorrowPricingPreview {
@@ -296,7 +339,7 @@ export class PricingBuilder {
       context: 'asset',
       allowSlotFeatures: false
     });
-    const currency = normalized.currency?.trim() || 'USD';
+    const currency = normalized.currency;
     if (!normalized.enabled) {
       return {
         amount: 0,
@@ -305,21 +348,7 @@ export class PricingBuilder {
       };
     }
 
-    const totalQuantity = Math.max(1, Math.trunc(Number(options.totalQuantity) || 1));
     const requestedQuantity = Math.max(1, Math.trunc(Number(options.requestedQuantity) || 1));
-    const excludedRequestId = `${options.excludeRequestId ?? ''}`.trim();
-    const overlappingCommitted = (options.requests ?? [])
-      .filter(request => !excludedRequestId || request.id !== excludedRequestId)
-      .filter(request => request.status === 'accepted'
-        || request.requestKind === 'manual'
-        || (request.status === 'pending' && request.requestKind === 'borrow'))
-      .filter(request => request.booking?.inventoryApplied !== true)
-      .filter(request => this.isPricingWindowOverlap(request, options.startAtIso, options.endAtIso))
-      .reduce((sum, request) => sum + this.assetRequestQuantity(request), 0);
-    const capacityFilledPercent = Math.round(
-      (Math.min(totalQuantity, overlappingCommitted + requestedQuantity) / totalQuantity) * 100
-    );
-    const hoursUntilStart = this.resolveHoursUntilStart(options.startAtIso);
     const billableDays = this.resolveAssetBorrowBillableDays(options.startAtIso, options.endAtIso);
     const rows: AssetBorrowPricingSummaryRow[] = [{
       key: 'base',
@@ -348,7 +377,16 @@ export class PricingBuilder {
         });
       }
     }
-    if ((normalized.mode === 'demand-based' || normalized.mode === 'hybrid') && normalized.demandRulesEnabled) {
+    if ((normalized.mode === 'demand-based' || normalized.mode === 'hybrid')
+      && normalized.demandRulesEnabled && normalized.demandRules.length) {
+      const totalQuantity = Math.max(1, Math.trunc(Number(options.totalQuantity) || 1));
+      const available = this.availableAssetQuantity(
+        totalQuantity, options.requests, options.startAtIso, options.endAtIso,
+        { excludeRequestId: options.excludeRequestId }
+      );
+      const capacityFilledPercent = Math.round(
+        (Math.min(totalQuantity, totalQuantity - available + requestedQuantity) / totalQuantity) * 100
+      );
       for (const rule of normalized.demandRules) {
         if (this.matchesPricingDemandRule(rule, capacityFilledPercent)) {
           const previousPrice = nextPrice;
@@ -365,6 +403,7 @@ export class PricingBuilder {
       }
     }
     if ((normalized.mode === 'time-based' || normalized.mode === 'hybrid') && normalized.timeRulesEnabled) {
+      const hoursUntilStart = this.resolveHoursUntilStart(options.startAtIso);
       for (const rule of normalized.timeRules) {
         if (this.matchesPricingTimeRule(rule, hoursUntilStart, options.startAtIso)) {
           const previousPrice = nextPrice;
@@ -452,6 +491,76 @@ export class PricingBuilder {
     };
   }
 
+  static prepareEventPricing(
+    pricing: ContractTypes.PricingConfig | null | undefined,
+    slotCatalog: readonly ContractTypes.PricingSlotReference[]
+  ) {
+    const pricesBySlot = new Map<string, number>();
+    const normalized = this.compactPricingConfig(pricing, {
+      context: 'event', slotCatalog, allowSlotFeatures: slotCatalog.length > 0,
+      onPricedSlot: slot => {
+        if (slot.slotId && !pricesBySlot.has(slot.slotId)) pricesBySlot.set(slot.slotId, slot.price!);
+      }
+    });
+    const scoped = <T extends ContractTypes.PricingDemandRule | ContractTypes.PricingTimeRule>(rule: T) => ({
+      rule, slots: rule.appliesTo === 'selected_slots' ? new Set(rule.slotIds) : null
+    });
+    const demand = normalized.demandRulesEnabled && (normalized.mode === 'demand-based' || normalized.mode === 'hybrid')
+      ? normalized.demandRules.map(scoped) : [];
+    const time = normalized.timeRulesEnabled && (normalized.mode === 'time-based' || normalized.mode === 'hybrid')
+      ? normalized.timeRules.map(scoped) : [];
+    return { normalized, pricesBySlot, demand, time };
+  }
+
+  // Slot preview and checkout share the price before audience discounts, bounds and rounding.
+  static eventSlotPrice(
+    prepared: ReturnType<typeof PricingBuilder.prepareEventPricing>,
+    template: string | null,
+    startAtIso: string,
+    occupancy: { capacityTotal: number; acceptedMembers: number },
+    vipAudience = false
+  ) {
+    const { normalized, pricesBySlot, demand, time } = prepared;
+    const currency = normalized.currency;
+    const rows: EventCheckoutPricingSummaryRow[] = [];
+    if (!normalized.enabled) return { amount: 0, currency, rows };
+    const vipPrice = vipAudience ? normalized.audience.vipPrice : null;
+    const pricedSlot = normalized.slotPricingEnabled && template;
+    let amount = vipPrice ?? (pricedSlot ? pricesBySlot.get(pricedSlot) ?? normalized.basePrice : normalized.basePrice);
+    rows.push({
+      key: pricedSlot ? `base:${pricedSlot}` : 'base',
+      label: vipPrice !== null ? 'VIP price' : pricedSlot ? 'Slot base price' : 'Base price',
+      detail: null, amount, currency, multiplier: 1
+    });
+    if (vipAudience) return { amount, currency, rows };
+    const apply = (kind: 'demand' | 'time', rule: ContractTypes.PricingDemandRule | ContractTypes.PricingTimeRule) => {
+      const previous = amount;
+      amount = this.applyPricingAction(amount, rule.action);
+      rows.push({
+        key: `${kind}:${rule.id}`, label: kind === 'demand' ? 'Demand pricing' : 'Time pricing',
+        detail: this.describeCheckoutAction(rule.action), amount: this.roundMoney(amount - previous), currency, multiplier: 1
+      });
+    };
+    if (demand.length) {
+      const capacity = Math.trunc(occupancy.capacityTotal);
+      const filled = capacity > 0 ? Math.round(Math.max(0, Math.trunc(occupancy.acceptedMembers)) / capacity * 100) : 0;
+      demand.forEach(({ rule, slots }) => {
+        if ((!slots || slots.has(template ?? '')) && this.matchesPricingDemandRule(rule, filled)) apply('demand', rule);
+      });
+    }
+    if (time.length) {
+      const hours = this.resolveHoursUntilStart(startAtIso);
+      time.forEach(({ rule, slots }) => {
+        if ((!slots || slots.has(template ?? '')) && this.matchesPricingTimeRule(rule, hours, startAtIso)) apply('time', rule);
+      });
+    }
+    return { amount, currency, rows };
+  }
+
+  static describeCheckoutAction(action: ContractTypes.PricingAction): string {
+    return action.kind === 'set_exact_price' ? `Set to ${action.value}` : this.describePricingAction(action);
+  }
+
   private static matchesPricingDemandRule(
     rule: ContractTypes.PricingDemandRule,
     capacityFilledPercent: number
@@ -519,13 +628,14 @@ export class PricingBuilder {
 
   private static describePricingTimeCondition(rule: ContractTypes.PricingTimeRule): string {
     if (rule.trigger === 'specific_date') {
-      return `${rule.specificDateStart ?? ''} – ${rule.specificDateEnd ?? ''}`.trim();
+      // A specific date matches only when both normalized endpoints are present.
+      return `${rule.specificDateStart} – ${rule.specificDateEnd}`;
     }
     const value = Math.max(0, Number(rule.offsetValue) || 0);
     return rule.trigger === 'hours_before_start' ? `≤ ${value}h` : `≤ ${value}d`;
   }
 
-  private static roundMoney(value: number): number {
+  static roundMoney(value: number): number {
     return Math.round(value * 100) / 100;
   }
 
@@ -559,34 +669,46 @@ export class PricingBuilder {
     );
   }
 
-  private static assetRequestQuantity(request: ContractTypes.AssetMemberRequestDTO): number {
-    return Math.max(1, Math.trunc(Number(request.booking?.quantity) || 0));
-  }
-
-  static isPricingWindowOverlap(
-    request: ContractTypes.AssetMemberRequestDTO,
+  static availableAssetQuantity<T extends ContractTypes.AssetMemberRequestDTO>(
+    total: number,
+    requests: readonly T[] | undefined,
     startAtIso: string,
     endAtIso: string,
-    allowUnspecifiedWindow = true
-  ): boolean {
-    const requestStart = this.parseLocalDateMs(request.booking?.startAtIso);
-    const requestEnd = this.parseLocalDateMs(request.booking?.endAtIso);
+    options: {
+      excludeRequestId?: string | null;
+      allowUnspecifiedWindow?: boolean;
+      include?: (request: T) => boolean;
+    } = {}
+  ): number {
+    if (total <= 0 || !requests?.length) return Math.max(0, total);
+    const excluded = options.excludeRequestId?.trim();
     const windowStart = this.parseLocalDateMs(startAtIso);
     const windowEnd = this.parseLocalDateMs(endAtIso);
-    if (requestStart !== null && requestEnd !== null && windowStart !== null && windowEnd !== null) {
-      return requestStart < windowEnd && windowStart < requestEnd;
-    }
-    const requestWindow = [
-      `${request.booking?.eventId ?? ''}`.trim(),
-      `${request.booking?.subEventId ?? ''}`.trim(),
-      `${request.booking?.slotKey ?? ''}`.trim(),
-      `${request.booking?.timeframe ?? ''}`.trim()
-    ].filter(Boolean).join('|');
-    const targetWindow = [startAtIso.trim(), endAtIso.trim()].filter(Boolean).join('|');
-    if (requestWindow && targetWindow) {
-      return requestWindow === targetWindow;
-    }
-    return allowUnspecifiedWindow;
+    let targetWindow: string | undefined;
+    const overlaps = (booking: T['booking']) => {
+      const start = this.parseLocalDateMs(booking?.startAtIso);
+      const end = this.parseLocalDateMs(booking?.endAtIso);
+      if (start !== null && end !== null && windowStart !== null && windowEnd !== null) {
+        return start < windowEnd && windowStart < end;
+      }
+      const requestWindow = [booking?.eventId, booking?.subEventId, booking?.slotKey, booking?.timeframe]
+        .map(value => `${value ?? ''}`.trim()).filter(Boolean).join('|');
+      targetWindow ??= [startAtIso.trim(), endAtIso.trim()].filter(Boolean).join('|');
+      return requestWindow && targetWindow ? requestWindow === targetWindow : options.allowUnspecifiedWindow !== false;
+    };
+
+    let available = total;
+    // Once stock is exhausted, later reservations cannot increase availability.
+    requests.some(request => {
+      if ((excluded && request.id === excluded) || options.include?.(request) === false
+        || request.booking?.inventoryApplied === true) return false;
+      const committed = request.status === 'accepted' || request.requestKind === 'manual'
+        || (request.status === 'pending' && request.requestKind === 'borrow');
+      if (!committed || !overlaps(request.booking)) return false;
+      available -= Math.max(1, Math.trunc(Number(request.booking?.quantity) || 1));
+      return available <= 0;
+    });
+    return Math.max(0, available);
   }
 
   private static parseLocalDateMs(value: string | null | undefined): number | null {
@@ -677,38 +799,23 @@ export class PricingBuilder {
     return defaults;
   }
 
-  private static sanitizeRuleScope<T extends { appliesTo: AppConstants.PricingRuleScope; slotIds: string[] }>(
-    rule: T,
-    slotCatalogIds: ReadonlySet<string>,
-    allowSlotFeatures: boolean
-  ): T {
-    if (!allowSlotFeatures || slotCatalogIds.size === 0 || rule.appliesTo !== 'selected_slots') {
-      return {
-        ...rule,
-        appliesTo: 'all_slots',
-        slotIds: []
-      };
+  private static normalizeRuleScope(
+    source: Record<string, unknown>, catalogById: SlotCatalog
+  ): Pick<ContractTypes.PricingDemandRule, 'appliesTo' | 'slotIds'> {
+    const scope = this.normalizeText(source['appliesTo']).toLowerCase();
+    const ids = source['slotIds'];
+    if (catalogById.size && (scope === 'selected_slots' || scope === 'selected') && Array.isArray(ids)) {
+      const selected = new Set<string>();
+      ids.forEach(raw => {
+        const id = this.normalizeText(raw);
+        if (catalogById.has(id)) selected.add(id);
+      });
+      if (selected.size) return { appliesTo: 'selected_slots', slotIds: [...selected] };
     }
-
-    const slotIds = (rule.slotIds ?? [])
-      .map(item => this.normalizeText(item))
-      .filter(item => slotCatalogIds.has(item));
-
-    if (slotIds.length === 0) {
-      return {
-        ...rule,
-        appliesTo: 'all_slots',
-        slotIds: []
-      };
-    }
-
-    return {
-      ...rule,
-      slotIds
-    };
+    return { appliesTo: 'all_slots', slotIds: [] };
   }
 
-  private static normalizeDemandRules(value: unknown): ContractTypes.PricingDemandRule[] {
+  private static normalizeDemandRules(value: unknown, catalogById: SlotCatalog): ContractTypes.PricingDemandRule[] {
     if (!Array.isArray(value)) {
       return [];
     }
@@ -719,8 +826,7 @@ export class PricingBuilder {
         operator: this.normalizeDemandOperator(source['operator']) ?? 'gte',
         capacityFilledPercent: this.normalizePercent(source['capacityFilledPercent']) ?? 50,
         action: this.normalizeAction(source['action'], source['actionKind'], source['value']),
-        appliesTo: this.normalizeRuleScope(source['appliesTo']) ?? 'all_slots',
-        slotIds: this.normalizeStringArray(source['slotIds'])
+        ...this.normalizeRuleScope(source, catalogById)
       };
     });
   }
@@ -739,7 +845,7 @@ export class PricingBuilder {
     });
   }
 
-  private static normalizeTimeRules(value: unknown): ContractTypes.PricingTimeRule[] {
+  private static normalizeTimeRules(value: unknown, catalogById: SlotCatalog): ContractTypes.PricingTimeRule[] {
     if (!Array.isArray(value)) {
       return [];
     }
@@ -753,14 +859,13 @@ export class PricingBuilder {
           specificDateStart: this.normalizeDate(source['specificDateStart']),
           specificDateEnd: this.normalizeDate(source['specificDateEnd']),
           action: this.normalizeAction(source['action'], source['actionKind'], source['value']),
-          appliesTo: this.normalizeRuleScope(source['appliesTo']) ?? 'all_slots',
-          slotIds: this.normalizeStringArray(source['slotIds'])
+          ...this.normalizeRuleScope(source, catalogById)
         })
       };
     });
   }
 
-  private static normalizeCancellationPolicy(value: unknown): ContractTypes.PricingCancellationPolicy {
+  static normalizeCancellationPolicy(value: unknown): ContractTypes.PricingCancellationPolicy {
     const source = (typeof value === 'object' && value !== null) ? value as Record<string, unknown> : {};
     const rules = this.normalizeCancellationRules(source['rules']);
     return {
@@ -837,15 +942,6 @@ export class PricingBuilder {
     };
   }
 
-  private static normalizeStringArray(value: unknown): string[] {
-    if (!Array.isArray(value)) {
-      return [];
-    }
-    return value
-      .map(item => this.normalizeText(item))
-      .filter((item, index, source) => item.length > 0 && source.indexOf(item) === index);
-  }
-
   private static normalizeBoolean(value: unknown, fallback = false): boolean {
     if (typeof value === 'boolean') {
       return value;
@@ -864,6 +960,11 @@ export class PricingBuilder {
 
   private static normalizeText(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
+  }
+
+  static parsePriceInput(value: number | string): number | null {
+    const parsed = this.normalizeMoney(value);
+    return parsed === null ? null : Math.max(0, parsed);
   }
 
   private static normalizeMoney(value: unknown): number | null {
@@ -930,28 +1031,11 @@ export class PricingBuilder {
   private static normalizeTimeRuleDateRange(rule: ContractTypes.PricingTimeRule): ContractTypes.PricingTimeRule {
     const start = rule.specificDateStart;
     const end = rule.specificDateEnd;
-    if (!start && !end) {
-      return {
-        ...rule,
-        specificDateStart: null,
-        specificDateEnd: null
-      };
+    if (!start || !end) {
+      const date = start ?? end;
+      return { ...rule, specificDateStart: date, specificDateEnd: date };
     }
-    if (start && !end) {
-      return {
-        ...rule,
-        specificDateStart: start,
-        specificDateEnd: start
-      };
-    }
-    if (!start && end) {
-      return {
-        ...rule,
-        specificDateStart: end,
-        specificDateEnd: end
-      };
-    }
-    if ((start ?? '') > (end ?? '')) {
+    if (start > end) {
       return {
         ...rule,
         specificDateStart: end,
@@ -1030,17 +1114,6 @@ export class PricingBuilder {
     }
     if (normalized === 'increase_percent' || normalized === 'increase') {
       return 'increase_percent';
-    }
-    return null;
-  }
-
-  private static normalizeRuleScope(value: unknown): AppConstants.PricingRuleScope | null {
-    const normalized = this.normalizeText(value).toLowerCase();
-    if (normalized === 'selected_slots' || normalized === 'selected') {
-      return 'selected_slots';
-    }
-    if (normalized === 'all_slots' || normalized === 'all') {
-      return 'all_slots';
     }
     return null;
   }

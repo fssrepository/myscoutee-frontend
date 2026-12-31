@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { EntryPageComponent } from './entry-page.component';
 import { APP_STORAGE_KEYS } from '@fssrepository/myscoutee-base/app/shared/core/common/storage-scope';
 import { automaticPrivacyConsentEnabled } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/privacy-policy.service';
@@ -128,12 +129,12 @@ describe('Demo selector admission without visitor location', () => {
       landingGuide: { enabled: () => true },
       landingLoginAvailability: { eligible: state !== 'unsupported-country', securityGateEnabled: true },
       locationEligibilityResolvedFromCoordinates: true,
-      openDemoUserSelectorPopup: vi.fn(), requestCurrentLocation: vi.fn()
+      openDemoUserSelectorPopup: vi.fn(), appLocationService: { requestCurrentCoordinates: vi.fn() }
     });
     await component.openEntryDemo();
     expect(component.openDemoUserSelectorPopup).toHaveBeenCalledOnce();
     expect(component.appSetupStore.explainMissingSetup).not.toHaveBeenCalled();
-    expect(component.requestCurrentLocation).not.toHaveBeenCalled();
+    expect(component.appLocationService.requestCurrentCoordinates).not.toHaveBeenCalled();
   });
 
   it('retains privacy consent before Explore', async () => {
@@ -205,11 +206,9 @@ describe('EntryPageComponent browser connection transitions', () => {
       landingContentRequestToken: 1,
       grantedLocationEligibilityRequestToken: 1,
       entryContentLoadPromise: null,
-      grantedLocationEligibilityPromise: null,
       entryNetworkUnavailable: false,
       landingLoginAvailability: { eligible: false, partitionKey: null },
       locationEligibilityResolvedFromCoordinates: true,
-      browserLocationAutoRequestAttempted: true,
       syncEntryAuthGateState: vi.fn(),
       synchronizeDeploymentAuthMode: vi.fn().mockResolvedValue(undefined),
       loadEntryContent: vi.fn().mockResolvedValue(undefined)
@@ -225,7 +224,6 @@ describe('EntryPageComponent browser connection transitions', () => {
       component.onBrowserOnline();
       expect(component.entryNetworkUnavailable).toBe(false);
       expect(component.landingLoginAvailability).toBeNull();
-      expect(component.browserLocationAutoRequestAttempted).toBe(false);
     }
     expect(component.loadEntryContent).toHaveBeenCalledTimes(2);
     expect(component.synchronizeDeploymentAuthMode).toHaveBeenCalledTimes(2);
@@ -235,18 +233,19 @@ describe('EntryPageComponent browser connection transitions', () => {
     const component = entry();
     let resolveEligibility!: (value: { eligible: boolean }) => void;
     const eligibility = new Promise<{ eligible: boolean }>(resolve => { resolveEligibility = resolve; });
-    const requestStarted = vi.fn();
+    const checkLocationEligibility = vi.fn(() => eligibility);
+    component.appLocationService.loadSavedCoordinates.mockResolvedValue({ latitude: 47.4979, longitude: 19.0402 });
     Object.assign(component, {
-      ngZone: { run: (fn: () => void) => fn() },
-      queryGeolocationPermissionState: vi.fn().mockResolvedValue('granted'),
-      requestCurrentLocation: vi.fn().mockResolvedValue({ latitude: 47.4979, longitude: 19.0402 }),
-      usersService: { checkLocationEligibility: () => { requestStarted(); return eligibility; } }
+      landingGuide: { closePopup: vi.fn() },
+      appSetupStore: { guideRequested: { set: vi.fn() }, locationSetupMissing: () => false },
+      usersService: { checkLocationEligibility }
     });
-    const pending = component.resolveBrowserLocationAccess(1);
-    await vi.waitFor(() => expect(requestStarted).toHaveBeenCalledOnce());
+    const pending = component.ensureHttpLoginAccessAllowed();
+    await vi.waitFor(() => expect(checkLocationEligibility).toHaveBeenCalledOnce());
     component.onBrowserOffline();
     resolveEligibility({ eligible: true });
-    await pending;
+    expect(await pending).toBe(false);
+    expect(component.pendingFirebaseEntryCoordinates).toBeNull();
     expect(component.entryNetworkUnavailable).toBe(true);
     expect(component.landingLoginAvailability).toBeNull();
     expect(component.locationEligibilityResolvedFromCoordinates).toBe(false);
@@ -289,7 +288,11 @@ describe('Login with missing privacy consent', () => {
 });
 
 describe('EntryPageComponent operator authentication gate', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it.each(['prompt', 'denied', 'granted'])('waits in the location popup before Firebase even with %s permission', async permission => {
+    const query = vi.fn().mockResolvedValue({ state: permission });
+    vi.stubGlobal('navigator', { permissions: { query } });
     let complete!: (allowed: boolean) => void;
     const component = Object.assign(Object.create(EntryPageComponent.prototype), {
       entryNetworkUnavailable: false, entryAuthUnavailable: false, loginEligibilityBusy: false,
@@ -297,7 +300,6 @@ describe('EntryPageComponent operator authentication gate', () => {
       grantedLocationEligibilityRequestToken: 0,
       synchronizeDeploymentAuthMode: vi.fn().mockResolvedValue(undefined), ensureEntryConsent: () => true,
       appLocationService: { loadSavedCoordinates: vi.fn().mockResolvedValue(null) },
-      queryGeolocationPermissionState: vi.fn().mockResolvedValue(permission),
       landingGuide: { closePopup: vi.fn() },
       ensureFirebaseAuthPopupLoaded: vi.fn().mockResolvedValue(undefined),
       appSetupStore: { requestForLogin: vi.fn(() => new Promise(resolve => { complete = resolve; })), guideRequested: { set: vi.fn() } }
@@ -305,11 +307,42 @@ describe('EntryPageComponent operator authentication gate', () => {
     const pending = component.openEntryAuthPopup();
     await vi.waitFor(() => expect(component.appSetupStore.requestForLogin).toHaveBeenCalledOnce());
     expect(component.showFirebaseAuthPopup).toBe(false);
-    expect(component.queryGeolocationPermissionState).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
     complete(true);
     await pending;
     expect(component.showFirebaseAuthPopup).toBe(true);
     expect(component.ensureFirebaseAuthPopupLoaded).toHaveBeenCalledOnce();
+  });
+
+  it('stays on entry if the restored Firebase session has expired', async () => {
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      sessionService: { restoreAuthSession: vi.fn().mockResolvedValue(null) },
+      runPostSessionGate: vi.fn()
+    });
+    await component.onFirebaseSessionContinueRequested();
+    expect(component.runPostSessionGate).not.toHaveBeenCalled();
+    expect(component.firebaseEntryTransitionBusy).toBe(false);
+  });
+
+  it('continues a signed-in profile only once after permission checks and consent are ready', async () => {
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      sessionService: { authMode: 'firebase', accountProfile: () => ({ id: 'existing' }) },
+      synchronizeDeploymentAuthMode: vi.fn(), ensureEntryConsent: vi.fn().mockResolvedValue(false),
+      entryPrivacyLoading: true, entryConsentVersion: vi.fn().mockReturnValue(''),
+      ensureHttpLoginAccessAllowed: vi.fn().mockResolvedValue(true),
+      onFirebaseSessionContinueRequested: vi.fn(), entryNetworkUnavailable: false
+    });
+    await component.openEntryAuthPopup();
+    component.entryPrivacyLoading = false;
+    await component.openEntryAuthPopup();
+    component.ensureEntryConsent.mockResolvedValue(true);
+    component.loginEligibilityBusy = true;
+    await component.openEntryAuthPopup();
+    expect(component.ensureHttpLoginAccessAllowed).not.toHaveBeenCalled();
+    component.loginEligibilityBusy = false;
+    await component.openEntryAuthPopup();
+    expect(component.onFirebaseSessionContinueRequested).toHaveBeenCalledOnce();
+    expect(component.ensureHttpLoginAccessAllowed).toHaveBeenCalledOnce();
   });
 
   it('bypasses consumer region and coordinate checks but still requires privacy consent', async () => {
@@ -321,11 +354,8 @@ describe('EntryPageComponent operator authentication gate', () => {
         authMode: 'firebase';
         accountProfile: () => null;
       };
-      isLoginBlockedByLandingBundle: ReturnType<typeof vi.fn>;
-      isLoginLocationRequiredByLandingBundle: ReturnType<typeof vi.fn>;
       ensureHttpLoginAccessAllowed: ReturnType<typeof vi.fn>;
       ensureEntryConsent: ReturnType<typeof vi.fn>;
-      openBundledLoginUnavailableInfo: ReturnType<typeof vi.fn>;
       synchronizeDeploymentAuthMode: ReturnType<typeof vi.fn>;
       openEntryAuthPopup: (options: {
         forceAuthPopup?: boolean;
@@ -339,11 +369,8 @@ describe('EntryPageComponent operator authentication gate', () => {
       authMode: 'firebase',
       accountProfile: () => null
     };
-    component.isLoginBlockedByLandingBundle = vi.fn().mockReturnValue(true);
-    component.isLoginLocationRequiredByLandingBundle = vi.fn().mockReturnValue(true);
     component.ensureHttpLoginAccessAllowed = vi.fn().mockResolvedValue(false);
     component.ensureEntryConsent = vi.fn().mockReturnValue(true);
-    component.openBundledLoginUnavailableInfo = vi.fn();
     component.synchronizeDeploymentAuthMode = vi.fn().mockResolvedValue(undefined);
     Object.assign(component, { firebaseMessagingService: { entryPermissionPending: false },
       landingGuide: { enabled: () => true, closePopup: vi.fn() },
@@ -354,8 +381,6 @@ describe('EntryPageComponent operator authentication gate', () => {
       bypassConsumerEligibility: true
     });
 
-    expect(component.isLoginBlockedByLandingBundle).not.toHaveBeenCalled();
-    expect(component.isLoginLocationRequiredByLandingBundle).not.toHaveBeenCalled();
     expect(component.ensureHttpLoginAccessAllowed).not.toHaveBeenCalled();
     expect(component.ensureEntryConsent).toHaveBeenCalledOnce();
     expect(component.showFirebaseAuthPopup).toBe(true);
@@ -370,8 +395,6 @@ describe('EntryPageComponent operator authentication gate', () => {
         accountProfile: () => null;
       };
       synchronizeDeploymentAuthMode: ReturnType<typeof vi.fn>;
-      isLoginBlockedByLandingBundle: ReturnType<typeof vi.fn>;
-      isLoginLocationRequiredByLandingBundle: ReturnType<typeof vi.fn>;
       ensureEntryConsent: ReturnType<typeof vi.fn>;
       openDemoUserSelectorPopup: ReturnType<typeof vi.fn>;
       ensureHttpLoginAccessAllowed: ReturnType<typeof vi.fn>;
@@ -387,8 +410,6 @@ describe('EntryPageComponent operator authentication gate', () => {
     Object.assign(component, { firebaseMessagingService: { entryPermissionPending: false },
       landingGuide: { enabled: () => true, closePopup: vi.fn() },
       appSetupStore: { explainMissingSetup: vi.fn(() => true), guideRequested: { set: vi.fn() } } });
-    component.isLoginBlockedByLandingBundle = vi.fn().mockReturnValue(false);
-    component.isLoginLocationRequiredByLandingBundle = vi.fn().mockReturnValue(false);
     component.ensureEntryConsent = vi.fn().mockReturnValue(true);
     component.openDemoUserSelectorPopup = vi.fn();
     component.ensureHttpLoginAccessAllowed = vi.fn();
@@ -406,18 +427,14 @@ describe('EntryPageComponent browser location permission gate', () => {
   function grantedPermissionsEntry() {
     return Object.assign(Object.create(EntryPageComponent.prototype), {
       sessionService: { activeUserId: () => 'member', identity: () => 'session-a' },
-      appLocationService: { loadSavedCoordinates: vi.fn().mockResolvedValue(null), stageLoginCoordinates: vi.fn() },
+      appLocationService: { loadSavedCoordinates: vi.fn().mockResolvedValue(null), stageLoginCoordinates: vi.fn(), requestCurrentCoordinates: vi.fn() },
       locationEligibilityResolvedFromCoordinates: false,
       landingLoginAvailability: null,
       grantedLocationEligibilityRequestToken: 1,
-      grantedLocationEligibilityPromise: null,
       firebaseMessagingService: { entryPermissionPending: false },
-      queryGeolocationPermissionState: vi.fn().mockResolvedValue('granted'),
-      requestCurrentLocation: vi.fn().mockResolvedValue({ latitude: 47, longitude: 19 }),
       usersService: { checkLocationEligibility: vi.fn().mockResolvedValue({ eligible: true }) },
       appSetupStore: { requestForLogin: vi.fn(), locationSetupMissing: () => false },
       requestLocationAccessFromDialog: vi.fn().mockResolvedValue(true),
-      dialogStore: { openInfo: vi.fn() },
       ngZone: { run: (fn: () => void) => fn() },
       changeDetectorRef: { markForCheck: vi.fn() },
       syncEntryAuthGateState: vi.fn(),
@@ -441,7 +458,41 @@ describe('EntryPageComponent browser location permission gate', () => {
     expect(await component.ensureHttpLoginAccessAllowed()).toBe(eligible);
     expect(component.usersService.checkLocationEligibility).toHaveBeenCalledExactlyOnceWith(point);
     expect(component.pendingFirebaseEntryCoordinates).toEqual(eligible ? point : null);
-    expect(component.requestCurrentLocation).not.toHaveBeenCalled();
+    expect(component.appLocationService.requestCurrentCoordinates).not.toHaveBeenCalled();
+  });
+
+  it('stops if a different session becomes active while reading coordinates or after a failed check', async () => {
+    const component = grantedPermissionsEntry();
+    const point = { latitude: 47, longitude: 19 };
+    component.landingGuide = { closePopup: vi.fn() };
+    component.appSetupStore.guideRequested = { set: vi.fn() };
+    component.appLocationService.loadSavedCoordinates.mockImplementationOnce(async () => {
+      component.sessionService.identity = () => 'second';
+      return point;
+    });
+    expect(await component.ensureHttpLoginAccessAllowed()).toBe(false);
+    expect(component.usersService.checkLocationEligibility).not.toHaveBeenCalled();
+    component.appLocationService.loadSavedCoordinates.mockResolvedValue(point);
+    component.usersService.checkLocationEligibility.mockImplementationOnce(async () => {
+      component.sessionService.identity = () => 'third';
+      throw Error('unavailable');
+    });
+    expect(await component.ensureHttpLoginAccessAllowed()).toBe(false);
+    expect(component.appSetupStore.requestForLogin).not.toHaveBeenCalled();
+  });
+
+  it('shows a translated fallback in Setup when a check fails without a message', async () => {
+    const component = grantedPermissionsEntry();
+    delete component.uiText;
+    component.i18n = { translate: (key: string) => 'localized ' + key };
+    component.landingGuide = { closePopup: vi.fn() };
+    component.appSetupStore.guideRequested = { set: vi.fn() };
+    component.appSetupStore.error = { set: vi.fn() };
+    component.appLocationService.loadSavedCoordinates.mockResolvedValue({ latitude: 47, longitude: 19 });
+    component.usersService.checkLocationEligibility.mockRejectedValue(null);
+    component.appSetupStore.requestForLogin.mockResolvedValue(false);
+    expect(await component.ensureHttpLoginAccessAllowed()).toBe(false);
+    expect(component.appSetupStore.error.set).toHaveBeenCalledWith('localized entry.permissions.location.unavailable');
   });
 
   it('uses the installer coordinate for eligibility and opens no setup popup', async () => {
@@ -454,8 +505,7 @@ describe('EntryPageComponent browser location permission gate', () => {
     expect(component.pendingFirebaseEntryCoordinates).toEqual(point);
     expect(component.usersService.checkLocationEligibility).toHaveBeenCalledExactlyOnceWith(point);
     expect(component.appSetupStore.requestForLogin).not.toHaveBeenCalled();
-    expect(component.requestCurrentLocation).not.toHaveBeenCalled();
-    expect(component.queryGeolocationPermissionState).not.toHaveBeenCalled();
+    expect(component.appLocationService.requestCurrentCoordinates).not.toHaveBeenCalled();
   });
 
   it('returns to setup when a saved location is switched off', async () => {
@@ -483,31 +533,44 @@ describe('EntryPageComponent browser location permission gate', () => {
     expect(component.pendingFirebaseEntryCoordinates).toBeNull();
   });
 
-  it('discards an eligibility response after the setup popup was closed', async () => {
+  it.each(['before', 'during'])('discards the Setup check if closed %s the request', async when => {
+    let open = when === 'during';
     const component = grantedPermissionsEntry();
     Object.assign(component, { grantedLocationEligibilityRequestToken: 0, landingGuide: { closePopup: vi.fn() } });
-    Object.assign(component.appSetupStore, { guideRequested: { set: vi.fn() }, loginRequested: () => false, isOpen: () => false });
+    Object.assign(component.appSetupStore, { guideRequested: { set: vi.fn() }, loginRequested: () => true, isOpen: () => open });
+    component.usersService.checkLocationEligibility.mockImplementation(async () => {
+      open = false;
+      return { eligible: true };
+    });
     component.appSetupStore.requestForLogin.mockImplementation((check: (point: { latitude: number; longitude: number }) => Promise<boolean>) => check({ latitude: 47, longitude: 19 }));
     expect(await component.ensureHttpLoginAccessAllowed()).toBe(false);
     expect(component.pendingFirebaseEntryCoordinates).toBeNull();
+    expect(component.usersService.checkLocationEligibility).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
   });
 
-  it('waits for an explicit user action while browser permission is prompt', async () => {
-    const component = Object.create(EntryPageComponent.prototype) as {
-      grantedLocationEligibilityRequestToken: number;
-      queryGeolocationPermissionState: ReturnType<typeof vi.fn>;
-      requestCurrentLocation: ReturnType<typeof vi.fn>;
-      resolveBrowserLocationAccess: (requestToken: number) => Promise<void>;
+  it('waits for an explicit choice in Setup when a location has not been saved', async () => {
+    const component = grantedPermissionsEntry();
+    component.landingGuide = { closePopup: vi.fn() };
+    component.appSetupStore.guideRequested = { set: vi.fn() };
+    component.appSetupStore.requestForLogin.mockResolvedValue(false);
+    expect(await component.ensureHttpLoginAccessAllowed()).toBe(false);
+    expect(component.appSetupStore.requestForLogin).toHaveBeenCalledOnce();
+    expect(component.usersService.checkLocationEligibility).not.toHaveBeenCalled();
+    expect(component.appLocationService.requestCurrentCoordinates).not.toHaveBeenCalled();
+  });
+
+  it('does not send a saved location after the session changes while loading the users service', async () => {
+    const component = grantedPermissionsEntry();
+    component.landingGuide = { closePopup: vi.fn() };
+    component.appSetupStore.guideRequested = { set: vi.fn() };
+    component.appLocationService.loadSavedCoordinates.mockResolvedValue({ latitude: 47, longitude: 19 });
+    component.loadUsersService = async () => {
+      component.sessionService.identity = () => 'session-b';
+      return component.usersService;
     };
-    Object.assign(component, { sessionService: { activeUserId: () => 'member', identity: () => 'session-a' } });
-    component.grantedLocationEligibilityRequestToken = 7;
-    component.queryGeolocationPermissionState = vi.fn().mockResolvedValue('prompt');
-    component.requestCurrentLocation = vi.fn();
-
-    await component.resolveBrowserLocationAccess(7);
-
-    expect(component.queryGeolocationPermissionState).toHaveBeenCalledOnce();
-    expect(component.requestCurrentLocation).not.toHaveBeenCalled();
+    expect(await component.ensureHttpLoginAccessAllowed()).toBe(false);
+    expect(component.usersService.checkLocationEligibility).not.toHaveBeenCalled();
+    expect(component.appSetupStore.requestForLogin).not.toHaveBeenCalled();
   });
 });
 
@@ -558,6 +621,16 @@ describe('EntryPageComponent demo workspace transitions', () => {
     expect(sessionService.logout).toHaveBeenCalledOnce();
   });
 
+  it('releases the selector even if both browser cleanup and session logout fail', async () => {
+    const { component, admin, router, selection, sessionService } = demo(false);
+    router.navigateByUrl.mockResolvedValue(false);
+    admin.clearAdminSessionState.mockImplementation(() => { throw Error('unavailable'); });
+    sessionService.logout.mockRejectedValue(Error('offline'));
+    await component.onDemoUserSelected(selection);
+    expect(sessionService.logout).toHaveBeenCalledOnce();
+    expect(selection.fail).toHaveBeenCalledOnce();
+  });
+
   it('leaves a reused tracked demo active when retrying the navigation fails', async () => {
     const { component, admin, router, selection, sessionService, session } = demo(false);
     sessionService.currentSession.mockReset().mockReturnValueOnce({ ...session }).mockReturnValue(session);
@@ -598,21 +671,45 @@ describe('EntryPageComponent demo workspace transitions', () => {
 
 describe('EntryPageComponent demo session routing', () => {
   function completedOnboarding(localModeEnabled: boolean) {
+    const session = { kind: 'demo', userId: 'new-demo-user', sessionId: 'created' };
     return Object.assign(Object.create(EntryPageComponent.prototype), {
       pendingRedirectAfterOnboarding: '/game',
       pendingDemoSessionUserId: 'new-demo-user',
-      usersService: {
+      landingContent: { mode: () => 'dating' },
+      usersService: { stageInitialWorkspace: vi.fn(),
         localModeEnabled,
         loadUserById: vi.fn().mockResolvedValue({ id: 'new-demo-user' })
       },
       sessionService: {
-        startDemoSession: vi.fn().mockReturnValue({ kind: 'demo', userId: 'new-demo-user' }),
-        startTrackedDemoSession: vi.fn().mockResolvedValue({ kind: 'demo', userId: 'new-demo-user' }),
+        currentSession: vi.fn().mockReturnValue(session),
+        startDemoSession: vi.fn().mockReturnValue(session),
+        startTrackedDemoSession: vi.fn().mockResolvedValue(session),
         logout: vi.fn().mockResolvedValue(undefined)
       },
       router: { navigateByUrl: vi.fn().mockResolvedValue(true) }
     });
   }
+
+  it.each([true, false])('ignores a previous demo profile read after another login (found=%s)', async found => {
+    const component = completedOnboarding(false);
+    component.usersService.loadUserById.mockImplementation(async () => {
+      component.sessionService.currentSession.mockReturnValue({ kind: 'authenticated', sessionId: 'next-login' });
+      return found ? { id: 'new-demo-user' } : null;
+    });
+    await component.onOnboardingCompleted({ id: 'new-demo-user' });
+    expect(component.sessionService.logout).not.toHaveBeenCalled();
+    expect(component.router.navigateByUrl).not.toHaveBeenCalled();
+  });
+
+  it('closes the failed HTTP demo onboarding if its own registered profile is missing', async () => {
+    const component = completedOnboarding(false);
+    component.usersService.loadUserById.mockResolvedValue(null);
+    await component.onOnboardingCompleted({ id: 'new-demo-user' });
+    expect(component.sessionService.logout).toHaveBeenCalledOnce();
+    expect(component.onboardingOpen).toBe(false);
+    expect(component.onboardingUser).toBeNull();
+    expect(component.router.navigateByUrl).not.toHaveBeenCalled();
+  });
 
   it('registers the new HTTP profile session and reads it before opening game cards', async () => {
     const component = completedOnboarding(false);
@@ -801,6 +898,20 @@ describe('Demo location admission before session creation', () => {
     return { component, selection };
   }
 
+  it('keeps the selector open if the location check or session registration fails', async () => {
+    const { component, selection } = fixture(false, accepted);
+    component.usersService.checkLocationEligibility.mockRejectedValueOnce(new Error('offline'));
+    await component.onDemoUserSelected(selection);
+    expect(selection.fail).toHaveBeenCalledWith('entry.permissions.location.unavailable');
+    expect(component.sessionService.startTrackedDemoSession).not.toHaveBeenCalled();
+    component.sessionService.authNotice = () => 'auth.session.limit.reached';
+    component.sessionService.startTrackedDemoSession.mockResolvedValueOnce(null);
+    await component.onDemoUserSelected(selection);
+    expect(selection.fail).toHaveBeenLastCalledWith('auth.session.limit.reached');
+    expect(selection.complete).not.toHaveBeenCalled();
+    expect(component.router.navigateByUrl).not.toHaveBeenCalled();
+  });
+
   for (const local of [true, false]) {
     it(`uses the selected profile's eligible point before starting a ${local ? 'local' : 'HTTP'} session`, async () => {
       const { component, selection } = fixture(local, accepted);
@@ -840,7 +951,7 @@ describe('Demo location admission before session creation', () => {
       ['dating', ['dating'], null],
       ['work', ['work'], 'myscoutee-work'],
       ['community', ['community'], 'myscoutee-community'],
-      ['work', ['dating'], undefined]
+      ['work', ['dating'], 'myscoutee-work']
     ])(`leaves %s data loading to the existing load ring after ${local ? 'local' : 'HTTP'} selection`, async (mode, baseGroupTypes, httpWorkspace) => {
       const { component, selection } = fixture(local, accepted);
       component.landingContent.mode = () => mode;
@@ -850,12 +961,7 @@ describe('Demo location admission before session creation', () => {
       expect(component.usersService.loadUserById).not.toHaveBeenCalled();
       expect(component.usersService.loadProfileExtById).not.toHaveBeenCalled();
       expect(component.router.navigateByUrl).toHaveBeenCalledExactlyOnceWith('/game', ...local ? [] : [{ state: { avatarLoading: true } }]);
-      const workspace = local && mode === 'work' ? 'myscoutee-work' : httpWorkspace;
-      if (!local && (mode === 'dating' || workspace === undefined)) {
-        expect(component.usersService.stageInitialWorkspace).not.toHaveBeenCalled();
-      } else {
-        expect(component.usersService.stageInitialWorkspace).toHaveBeenCalledExactlyOnceWith(workspace);
-      }
+      expect(component.usersService.stageInitialWorkspace).toHaveBeenCalledExactlyOnceWith(httpWorkspace);
       expect(selection.complete).toHaveBeenCalledOnce();
       expect(selection.fail).not.toHaveBeenCalled();
     });
@@ -876,7 +982,8 @@ describe('Authenticated entry location', () => {
     return Object.assign(Object.create(EntryPageComponent.prototype), {
       postSessionGateToken: 0,
       firebaseMessagingService: { entryPermissionPending: false },
-      usersService: { loadUserById: vi.fn().mockResolvedValue({ id: 'member', locationCoordinates }) },
+      landingContent: { mode: () => 'work' },
+      usersService: { stageInitialWorkspace: vi.fn(), loadUserById: vi.fn().mockResolvedValue({ id: 'member', locationCoordinates }) },
       sessionService: { activeUserId: () => 'member', identity: () => 'session-a' },
       appLocationService: { loadSavedCoordinates: vi.fn().mockResolvedValue(null), pendingLoginCoordinates: vi.fn().mockReturnValue(null) },
       ensureHttpLoginAccessAllowed: vi.fn().mockResolvedValue(true),
@@ -916,6 +1023,8 @@ describe('Authenticated entry location', () => {
       component.router.navigateByUrl.mockReturnValue(navigation);
       const pending = component[method]({ provider: 'google' });
       await vi.waitFor(() => expect(component.usersService.loadUserById).toHaveBeenCalled());
+      if (method === 'onFirebaseAuthRequested') expect(component.usersService.stageInitialWorkspace).toHaveBeenCalledExactlyOnceWith('myscoutee-work');
+      else expect(component.usersService.stageInitialWorkspace).not.toHaveBeenCalled();
       expect(component.showFirebaseAuthPopup).toBe(true);
       expect(component.firebaseAuthIsBusy).toBe(true);
       component.closeFirebaseAuthPopup();
@@ -995,8 +1104,8 @@ describe('Authenticated entry location', () => {
 describe('landing consent status', () => {
   afterEach(() => localStorage.removeItem(APP_STORAGE_KEYS.entryConsent));
 
-  it.each(['missing', 'outdated', 'current'])('counts %s consent without prompting on startup or refresh', saved => {
-    const revision = { id: 'privacy', version: 2 };
+  it.each(['missing', 'outdated', 'current'])('shows only the compact prompt for missing or outdated consent (%s)', saved => {
+    const revision = { id: 'privacy', version: 2, sections: [{ id: 'required' }] };
     if (saved !== 'missing') {
       localStorage.setItem(APP_STORAGE_KEYS.entryConsent, JSON.stringify({
         version: saved === 'current' ? 'privacy:privacy:v2' : 'privacy:privacy:v1',
@@ -1016,10 +1125,14 @@ describe('landing consent status', () => {
     expect(component.showEntryConsentPopup).toBe(false);
     component.finishEntryPrivacyLoad(1);
     expect(component.showEntryConsentPopup).toBe(false);
+    expect(component.entryPrivacyUpdated).toBe(saved === 'outdated');
+    expect(component.entryConsentPrompt).toBe(saved === 'current' ? null : revision);
     expect(component.appSetupStore.privacyMissing.set).toHaveBeenLastCalledWith(saved !== 'current');
     revision.version++;
     component.finishEntryPrivacyLoad(1);
     expect(component.showEntryConsentPopup).toBe(false);
+    expect(component.entryPrivacyUpdated).toBe(saved !== 'missing');
+    expect(component.entryConsentPrompt).toBe(revision);
     expect(component.appSetupStore.privacyMissing.set).toHaveBeenLastCalledWith(true);
     expect(localStorage.getItem(APP_STORAGE_KEYS.entryConsent)).toBe(original);
   });
@@ -1060,4 +1173,409 @@ it('keeps the selected landing group for members and allows all operator groups'
   expect(acceptsUser({ baseGroupTypes: ['dating'] }, 'member')).toBe(false);
   expect(acceptsUser({}, 'admin')).toBe(false);
   expect(acceptsUser({}, 'operator')).toBe(true);
+});
+
+describe('Entry page content transitions', () => {
+  function entry() {
+    const display = {
+      state: { ideasTotal: 7, supportedCountries: [{ countryCode: 'HU' }], loginAvailability: { eligible: true } },
+      ideaCards: [{ id: 'one' }]
+    };
+    const loadDisplayState = vi.fn().mockResolvedValue(display);
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      landingContent: { mode: signal('dating'), loadDisplayState },
+      changeDetectorRef: { markForCheck: vi.fn() },
+      ngZone: { run: (task: () => void) => task() },
+      landingContentRequestToken: 0, landingLoginAvailability: null,
+      grantedLocationEligibilityRequestToken: 0,
+      syncEntryPrivacyApprovalsForRevision: vi.fn(), loadEntryConsentState: () => null,
+      onEntryConsentStateChanged: vi.fn()
+    });
+    return { component, loadDisplayState, display };
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('releases the current workspace as soon as its articles arrive without a delayed callback', async () => {
+    const { component, loadDisplayState, display } = entry();
+    await Promise.all([component.loadEntryContent(), component.loadEntryContent()]);
+    expect(loadDisplayState).toHaveBeenCalledExactlyOnceWith(null);
+    expect(component.landingIdeaCount).toBe(7);
+    expect(component.landingSupportedCountries).toEqual(display.state.supportedCountries);
+    expect(component.entryPrivacyLoading).toBe(false);
+    expect(component.landingArticlesLoading).toBe(false);
+    component.changeLandingMode('dating');
+    expect(loadDisplayState).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(50);
+    let finish!: (value: unknown) => void;
+    loadDisplayState.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    component.changeLandingMode('work');
+    expect(loadDisplayState).toHaveBeenLastCalledWith('myscoutee-work');
+    expect(component.landingIdeaCards).toEqual([]);
+    vi.advanceTimersByTime(50);
+    expect(component.landingArticlesLoading).toBe(true);
+    finish({ state: { ideasTotal: 1 }, ideaCards: [{ id: 'work' }] });
+    await component.entryContentLoadPromise;
+    expect(component.landingSupportedCountries).toEqual([]);
+    expect(component.landingIdeaCount).toBe(1);
+    expect(component.landingArticlesLoading).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['resolve', 'reject'])('ignores a stale %s after changing language', async outcome => {
+    const { component, loadDisplayState, display } = entry();
+    let finish!: () => void;
+    loadDisplayState.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = () => outcome === 'reject' ? reject(new Error('offline')) : resolve(display);
+    }));
+    const stale = component.loadEntryContent();
+    loadDisplayState.mockResolvedValueOnce({ state: { ideasTotal: 2 }, ideaCards: [{ id: 'de' }] });
+    component.changeLandingMode('dating', true);
+    await component.entryContentLoadPromise;
+    finish();
+    await stale;
+    expect(component.landingIdeaCards).toEqual([{ id: 'de' }]);
+    expect(component.landingContentError).toBe('');
+    expect(component.onEntryConsentStateChanged).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears failed content, allows retry and retains a resolved location on a later successful load', async () => {
+    const { component, loadDisplayState } = entry();
+    loadDisplayState.mockRejectedValueOnce(new Error('offline'));
+    await component.loadEntryContent();
+    expect(component.entryNetworkUnavailable).toBe(true);
+    expect(component.landingContentError).toBe('content.load.error.title');
+    expect(component.landingArticlesLoading).toBe(false);
+    expect(component.landingSupportedCountries).toEqual([]);
+    expect(component.landingIdeaCount).toBe(0);
+    component.syncLandingLoginAvailability({ eligible: false }, 'coordinates');
+    await component.loadEntryContent();
+    expect(component.landingLoginAvailability.eligible).toBe(false);
+    expect(component.landingContentError).toBe('');
+    expect(component.landingIdeaCount).toBe(7);
+    component.ngOnDestroy();
+    component.changeDetectorRef.markForCheck.mockClear();
+    vi.runAllTimers();
+    expect(component.changeDetectorRef.markForCheck).not.toHaveBeenCalled();
+  });
+});
+
+describe('Entry routing after authentication', () => {
+  const account = { kind: 'authenticated', profile: { id: ' user ', name: 'Alex Turner', email: 'alex@example.org', initials: '' } };
+  const demo = { kind: 'demo', userId: 'member' };
+
+  function entry(redirect: string | null = '/events') {
+    const identity = signal('one');
+    return Object.assign(Object.create(EntryPageComponent.prototype), {
+      sessionService: { identity, ensureSession: vi.fn(), restoreAuthSession: vi.fn(), logout: vi.fn() },
+      route: { snapshot: { queryParamMap: { get: () => redirect } } },
+      router: { navigateByUrl: vi.fn().mockResolvedValue(true) },
+      usersService: { loadUserById: vi.fn() },
+      changeDetectorRef: { detectChanges: vi.fn() },
+      ngZone: { run: (task: () => void) => task() },
+      postSessionGateToken: 0, onboardingOpen: false, showFirebaseAuthPopup: true,
+      pendingDemoSessionUserId: '', destroyRef: { destroyed: false }
+    });
+  }
+
+  it.each([
+    [{ admin: true }, '/events', '/admin'],
+    [{ hostTier: ' Admin ' }, '/events', '/admin'],
+    [{ operator: true }, '/events', '/operator'],
+    [{ profileFormVersion: 2 }, '/events', '/events'],
+    [{ profileFormVersion: 2 }, '/admin', '/game'],
+    [{ profileFormVersion: 2 }, '/admin/workspace', '/game']
+  ] as const)('routes a loaded profile %o from %s to %s without another lookup', async (profile, from, to) => {
+    const component = entry();
+    await component.runPostSessionGate(account, from, profile);
+    expect(component.router.navigateByUrl).toHaveBeenCalledExactlyOnceWith(to);
+    expect(component.usersService.loadUserById).not.toHaveBeenCalled();
+    expect(component.onboardingOpen).toBe(false);
+  });
+
+  it.each([null, { admin: true }, { operator: true }, { profileStatus: 'blocked' }, { profileStatus: 'deleted' }])(
+    'does not offer a profile form for %o', profile => {
+      expect(entry().requiresProfileOnboarding(profile)).toBe(false);
+    }
+  );
+
+  it('uses the existing session before trying a restore, and handles a missing demo profile', async () => {
+    const component = entry('invalid');
+    component.sessionService.ensureSession.mockResolvedValue(demo);
+    component.usersService.loadUserById.mockRejectedValue(new Error('missing'));
+    await component.beginExistingSessionGate();
+    expect(component.sessionService.restoreAuthSession).not.toHaveBeenCalled();
+    expect(component.usersService.loadUserById).toHaveBeenCalledExactlyOnceWith('member', 8000);
+    expect(component.router.navigateByUrl).toHaveBeenCalledExactlyOnceWith('/game');
+  });
+
+  it('restores a missing session at most once per automatic onboarding request', async () => {
+    const component = entry();
+    component.autoOnboardingRequested = true;
+    component.entryConsentAccepted = true;
+    component.beginAutoOnboardingIfReady();
+    component.beginAutoOnboardingIfReady();
+    await vi.waitFor(() => expect(component.sessionService.restoreAuthSession).toHaveBeenCalledOnce());
+    expect(component.router.navigateByUrl).not.toHaveBeenCalled();
+    expect(component.autoOnboardingRequested).toBe(false);
+  });
+
+  it.each([
+    [{ name: '  Alex Turner  ', email: '', initials: '', imageUrl: ' photo ' }, 'Alex Turner', 'AT', ['photo']],
+    [{ name: '', email: ' a@b.test ', initials: ' Q ' }, 'a@b.test', 'Q', []],
+    [{ name: '', email: '', initials: '' }, 'Firebase User', 'FU', []]
+  ] as const)('prepares registration for %o when the first server profile is missing', async (profile, name, initials, images) => {
+    const component = entry();
+    component.sessionService.restoreAuthSession.mockResolvedValue({ ...account, profile: { id: ' member ', ...profile } });
+    await component.beginExistingSessionGate();
+    expect(component.usersService.loadUserById).toHaveBeenCalledWith(undefined, 8000);
+    expect(component.onboardingUser).toMatchObject({ id: 'member', name, initials, images, profileStatus: 'onboarding' });
+    expect(component.showFirebaseAuthPopup).toBe(false);
+    expect(component.onboardingOpen).toBe(true);
+    expect(component.onboardingTitle).toBe('account.registration.required');
+    expect(component.pendingRedirectAfterOnboarding).toBe('/events');
+    expect(component.router.navigateByUrl).not.toHaveBeenCalled();
+  });
+
+  it.each(['active', 'onboarding'])('opens the appropriate form for an outdated %s profile', async status => {
+    const component = entry();
+    const user = { id: 'member', profileStatus: status, profileFormVersion: 0 };
+    await component.runPostSessionGate(account, '/events', user);
+    expect(component.onboardingUser).toBe(user);
+    expect(component.onboardingTitle).toBe(status === 'active' ? 'profile.setup' : 'account.registration.required');
+    expect(component.onboardingMessage).toBe(status === 'active' ? '' : 'profile.setup.registration.message');
+    await component.onOnboardingDismissed();
+    expect(component.onboardingOpen).toBe(false);
+    expect(component.onboardingUser).toBeNull();
+    expect(component.pendingRedirectAfterOnboarding).toBe('');
+    expect(component.sessionService.logout).toHaveBeenCalledOnce();
+    expect(component.router.navigateByUrl).toHaveBeenCalledExactlyOnceWith('/entry');
+  });
+
+  it('discards a profile after the session changes while the editor is loading', async () => {
+    const component = entry();
+    component.ensureOnboardingPopupLoaded = vi.fn(async () => component.sessionService.identity.set('two'));
+    await component.runPostSessionGate(account, '/events', { id: 'one', profileStatus: 'onboarding' });
+    expect(component.onboardingOpen).toBe(false);
+    expect(component.showFirebaseAuthPopup).toBe(true);
+    expect(component.changeDetectorRef.detectChanges).not.toHaveBeenCalled();
+  });
+
+  it('closes the profile form when navigation fails and returns to the selected route on success', async () => {
+    const component = entry();
+    component.router.navigateByUrl.mockResolvedValueOnce(false).mockRejectedValueOnce(Error('interrupted'));
+    for (const route of ['/events', '/game']) {
+      component.pendingRedirectAfterOnboarding = route;
+      component.onboardingOpen = true;
+      component.onboardingUser = account.profile;
+      await component.onOnboardingCompleted(account.profile);
+      expect(component.router.navigateByUrl).toHaveBeenLastCalledWith(route);
+      expect(component.onboardingOpen).toBe(false);
+      expect(component.onboardingUser).toBeNull();
+    }
+    await component.onOnboardingCompleted(account.profile);
+    expect(component.router.navigateByUrl).toHaveBeenLastCalledWith('/events');
+  });
+
+  it('creates a new demo profile without retaining an admin redirect', async () => {
+    const component = entry('/admin/workspace');
+    const request = { complete: vi.fn() };
+    await component.onDemoNewProfileRequested(request);
+    expect(component.pendingDemoSessionUserId).toMatch(/^demo-profile-/);
+    expect(component.onboardingUser).toMatchObject({
+      id: component.pendingDemoSessionUserId, profileFormVersion: 0, profileStatus: 'onboarding'
+    });
+    expect(component.pendingRedirectAfterOnboarding).toBe('/game');
+    expect(request.complete).toHaveBeenCalledOnce();
+    expect(component.initialsFromText('   ')).toBe('U');
+  });
+
+  it('does not open a registration form after its page has been destroyed', async () => {
+    const component = entry();
+    component.ensureOnboardingPopupLoaded = vi.fn(async () => { component.destroyRef.destroyed = true; });
+    await component.runPostSessionGate(account, '/events');
+    expect(component.onboardingOpen).toBe(false);
+    expect(component.changeDetectorRef.detectChanges).not.toHaveBeenCalled();
+  });
+
+  it('ignores a superseded request both before and after the profile lookup', async () => {
+    const component = entry();
+    const pending = component.runPostSessionGate(account, '/events');
+    component.postSessionGateToken++;
+    await pending;
+    expect(component.usersService.loadUserById).not.toHaveBeenCalled();
+    component.usersService.loadUserById.mockImplementation(async () => {
+      component.sessionService.identity.set('two');
+      return { admin: true };
+    });
+    await component.runPostSessionGate(account, '/events');
+    expect(component.router.navigateByUrl).not.toHaveBeenCalled();
+  });
+
+  it('forwards a local incomplete profile through the editor before starting the demo session', async () => {
+    const component = entry(null);
+    const profile = { id: 'm', profileStatus: 'onboarding' };
+    component.usersService = { localModeEnabled: true, peekCachedUserById: () => profile };
+    const selection = { userId: ' m ', mode: 'member', complete: vi.fn(), fail: vi.fn() };
+    await component.onDemoUserSelected(selection);
+    expect(component.pendingDemoSessionUserId).toBe('m');
+    expect(component.pendingRedirectAfterOnboarding).toBe('/game');
+    expect(component.onboardingUser).toBe(profile);
+    expect(selection.complete).toHaveBeenCalledOnce();
+    await component.onDemoUserSelected({ ...selection, userId: '  ' });
+    expect(selection.fail).toHaveBeenCalledOnce();
+  });
+
+  it('bridges selector completions and errors to their original request', async () => {
+    const component = entry();
+    const open = vi.fn();
+    component.demoBootstrapSelectorStore = { openDemoBootstrapSelector: open };
+    component.landingContent = { mode: () => 'work' };
+    component.openDemoUserSelectorPopup();
+    const options = open.mock.calls[0][0];
+    const select = vi.fn();
+    component.onDemoUserSelected = select;
+    const profile = { id: 'one' };
+    select.mockImplementationOnce(request => request.complete());
+    expect(await options.onSelect('one', 'member', profile)).toBe(true);
+    expect(select.mock.calls[0][0]).toMatchObject({ userId: 'one', mode: 'member', user: profile });
+    for (const [message, value] of [['', ''], ['  disabled  ', 'disabled'], [undefined, false]]) {
+      select.mockImplementationOnce(request => request.fail(message));
+      expect(await options.onSelect('one', 'member', profile)).toBe(value);
+    }
+    component.onDemoNewProfileRequested = vi.fn().mockImplementationOnce(req => req.complete())
+      .mockImplementationOnce(req => req.fail());
+    expect(await options.onNewProfile()).toBe(true);
+    expect(await options.onNewProfile()).toBe(false);
+  });
+
+  it('uses the operator selector only for a local session with consent', async () => {
+    const component = entry();
+    component.entryNetworkUnavailable = true;
+    component.openEntryAuthPopup = vi.fn();
+    component.openDemoUserSelectorPopup = vi.fn();
+    component.ensureEntryConsent = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    component.usersService.localModeEnabled = true;
+    component.sessionService.authMode = 'selector';
+    await component.openEntryOperator();
+    expect(component.ensureEntryConsent).not.toHaveBeenCalled();
+    component.entryNetworkUnavailable = false;
+    await component.openEntryOperator();
+    expect(component.openDemoUserSelectorPopup).not.toHaveBeenCalled();
+    await component.openEntryOperator();
+    expect(component.openDemoUserSelectorPopup).toHaveBeenCalledExactlyOnceWith('operator', ['operator']);
+    component.usersService.localModeEnabled = false;
+    await component.openEntryOperator();
+    component.sessionService.authMode = 'firebase';
+    await component.openEntryOperator();
+    expect(component.openEntryAuthPopup.mock.calls).toEqual([
+      [{ forceAuthPopup: true, bypassConsumerEligibility: true }],
+      [{ forceAuthPopup: false, bypassConsumerEligibility: true }]
+    ]);
+  });
+
+  it('keeps busy login open, lets a handled Escape pass and cancels only the idle account link', () => {
+    const component = entry();
+    const cancel = vi.fn();
+    const submit = vi.fn();
+    Object.assign(component.sessionService, { authBusy: () => false, authNotice: () => 'notice', cancelFirebaseAccountLink: cancel });
+    component.onFirebaseAuthRequested = submit;
+    component.firebaseEntryTransitionBusy = true;
+    component.onRequestFirebaseAuth({ provider: 'google' });
+    component.closeFirebaseAuthPopup();
+    expect(submit).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(component.firebaseAuthMessage).toBe('notice');
+    component.firebaseEntryTransitionBusy = false;
+    component.onRequestFirebaseAuth({ provider: 'google' });
+    expect(submit).toHaveBeenCalledExactlyOnceWith({ provider: 'google' });
+    const stopPropagation = vi.fn();
+    component.onGlobalEscape({ defaultPrevented: true, stopPropagation });
+    expect(component.showFirebaseAuthPopup).toBe(true);
+    component.onGlobalEscape({ stopPropagation });
+    component.onGlobalEscape({ stopPropagation });
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(component.showFirebaseAuthPopup).toBe(false);
+    expect(component.pendingFirebaseEntryCoordinates).toBeNull();
+  });
+});
+
+describe('Entry page routes and lazy dependencies', () => {
+  it('keeps language and query parameters while opening, replacing and closing an article', () => {
+    const navigate = vi.fn();
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      router: { navigate }, route: {}, i18n: { currentLanguage: () => 'hu' },
+      landingContent: { mode: () => 'work' }, articleSlug: ''
+    });
+    component.selectArticle('article-a');
+    expect(navigate).toHaveBeenLastCalledWith(['/', 'hu', 'work', 'articles', 'article-a'],
+      { queryParamsHandling: 'preserve', replaceUrl: false });
+    component.articleSlug = 'article-a';
+    component.selectArticle('article-b');
+    expect(navigate).toHaveBeenLastCalledWith(['/', 'hu', 'work', 'articles', 'article-b'],
+      { queryParamsHandling: 'preserve', replaceUrl: true });
+    component.selectArticle('');
+    expect(navigate).toHaveBeenLastCalledWith(['/', 'hu', 'work'],
+      { queryParamsHandling: 'preserve', replaceUrl: true });
+    component.selectSection('features');
+    expect(navigate).toHaveBeenLastCalledWith([], {
+      relativeTo: component.route, fragment: 'features', replaceUrl: false, queryParamsHandling: 'preserve'
+    });
+    component.selectSection('');
+    expect(navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ fragment: '', replaceUrl: true }));
+    component.selectLandingMode('community');
+    expect(navigate).toHaveBeenLastCalledWith(['/', 'hu', 'community'],
+      { queryParamsHandling: 'merge', queryParams: { mode: null } });
+    expect(component.isAdminShellRedirect(null)).toBe(false);
+  });
+
+  it('resolves the users service once for overlapping requests', async () => {
+    const service = {};
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      injector: { get: vi.fn(() => service) }
+    });
+    const first = component.loadUsersService();
+    const next = component.loadUsersService();
+    expect(await first).toBe(service);
+    expect(await next).toBe(service);
+    expect(await component.loadUsersService()).toBe(service);
+    expect(component.injector.get).toHaveBeenCalledOnce();
+  });
+
+  it('skips native logs and mobile layout in an environment without a browser window', () => {
+    const component = Object.create(EntryPageComponent.prototype);
+    vi.stubGlobal('window', undefined);
+    try {
+      component.logNativeAuthStage('entry-auth-finished');
+      component.onWindowResize();
+      expect(component.isMobileView).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('initializes the configured Firebase runtime before refreshing the entry controls', async () => {
+    const enabled = environment.firebaseLoginEnabled;
+    const component = Object.assign(Object.create(EntryPageComponent.prototype), {
+      firebaseAppService: { ensureFirebaseRuntime: vi.fn() },
+      syncEntryAuthGateState: vi.fn()
+    });
+    try {
+      environment.firebaseLoginEnabled = true;
+      await component.synchronizeDeploymentAuthMode();
+      expect(component.firebaseAppService.ensureFirebaseRuntime).toHaveBeenCalledOnce();
+      expect(component.syncEntryAuthGateState).toHaveBeenCalledOnce();
+    } finally { environment.firebaseLoginEnabled = enabled; }
+  });
+
+  it('uses the browser random bytes on older WebViews without randomUUID', () => {
+    const component = Object.create(EntryPageComponent.prototype);
+    const getRandomValues = vi.fn(crypto.getRandomValues.bind(crypto));
+    vi.stubGlobal('crypto', { getRandomValues });
+    try {
+      expect(component.randomToken()).toMatch(/^[a-z0-9]+-[0-9a-f]{8}-/);
+      expect(getRandomValues).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
+  });
 });

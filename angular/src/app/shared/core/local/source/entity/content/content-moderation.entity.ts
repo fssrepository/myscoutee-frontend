@@ -4,13 +4,15 @@ export const CONTENT_MODERATION_TABLE_NAME = APP_INDEXED_DB_KEYS.contentModerati
 export interface ContentModerationTable extends ContentModerationSnapshot {
   scopes?: Record<string, ContentModerationSnapshot>;
   items: Record<string, ContentModerationItem>;
+  /** Consumed by prepareWrite before publishing or persisting this table. */
+  decisions?: readonly ContentModerationItem[];
   pendingMessages: { commandId: string; ownerUserId: string; message: string; admin: import('../../../../contracts/administration/admin.interface').AdminUserDto }[];
 }
 export function contentModerationSnapshot(table: ContentModerationTable, groupId?: string | null): ContentModerationSnapshot {
   if (groupId) return table.scopes?.[groupId] ?? {
     revision: 0, settings: { enabled: false, autoApprove: false, delayMinutes: 0, categories: [...GROUP_MODERATION_CATEGORIES] }, counts: {}, pendingCount: 0
   };
-  const { items, pendingMessages, scopes, ...snapshot } = table;
+  const { items, pendingMessages, scopes, decisions, ...snapshot } = table;
   return snapshot;
 }
 export interface ContentModerationMemorySchema { [CONTENT_MODERATION_TABLE_NAME]: ContentModerationTable; }

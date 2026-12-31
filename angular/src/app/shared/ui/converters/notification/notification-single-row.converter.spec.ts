@@ -309,6 +309,64 @@ describe('WorkspaceNotificationRowConverter badges', () => {
 
     expect(row.menuActions).toEqual(['markNotificationRead']);
   });
+  it.each([
+    ['payment', 'payment-ready', 'Payments'],
+    ['announcement', 'announcement-publish', 'Announcement'],
+    ['case', 'case-updated', 'Case'],
+    ['user', 'user-rated', 'Ratings'],
+    ['community', 'member-accepted', 'Group']
+  ])('opens the %s destination with its source ID', (sourceType, kind, target) => {
+    expect(converter.targetActionId(notification({ sourceType, kind, sourceId: 'id' }))).toBe(
+      'openNotification' + target
+    );
+  });
+  it('keeps unavailable announcements closed and limits admin links to known targets', () => {
+    for (const kind of ['announcement-unpublish', 'announcement-trash']) {
+      expect(
+        converter.targetActionId(notification({ sourceType: 'announcement', kind, sourceId: 'id' }))
+      ).toBeNull();
+    }
+    const admin = (roleTarget?: string) =>
+      converter.roleTargetPath(
+        notification({ sourceType: 'app-admin', payload: roleTarget ? { roleTarget } : {} })
+      );
+    expect(admin()).toBeNull();
+    expect(admin('other')).toBeNull();
+    expect(admin('stats')).toBe('/admin?notificationTarget=stats');
+  });
+  it.each(['Transport', 'Accommodation', undefined])(
+    'resolves %s for the selected stage',
+    resourceType => {
+      const row = converter.convert(
+        notification({
+          kind: 'event-updated',
+          sourceType: 'event',
+          payload: {
+            eventId: 'e',
+            subEventId: 's',
+            ownerId: 'owner',
+            ...(resourceType ? { resourceType } : {})
+          }
+        })
+      );
+      expect(row.menuActions).toContain('openNotification' + (resourceType ?? 'Event'));
+    }
+  );
+  it('uses the system warning and default tournament avatars', () => {
+    expect(converter.convert(notification({ kind: 'security-login' })).icon).toBe('warning_amber');
+    expect(converter.convert(notification({ payload: { eventScope: 'tournament-room' } })).icon).toBe(
+      'emoji_events'
+    );
+    const stage = (kind: string) =>
+      converter.convert(notification({ kind, payload: { notification_avatar_tone: 'stage' } }));
+    expect(stage('event-tournament-won').avatarToneClass).toContain('--positive');
+    expect(stage('event-stage-not-advanced').avatarToneClass).toContain('--negative');
+    expect(stage(null!).avatarToneClass).toBe('notification-stage-avatar');
+    expect(stage('event-stage-ready')).toMatchObject({
+      icon: 'emoji_events',
+      avatarToneClass: 'notification-stage-avatar'
+    });
+  });
 });
 
 function notification(

@@ -2,7 +2,7 @@ import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../popup-adapter-loaders';
 import { Injectable, Type, computed, effect, inject, signal } from '@angular/core';
 import { GroupWorkspaceContextService } from '../../../../core/base/services/groups/group-workspace-context.service';
 import { FeedbackService } from '../../../../core/base/services/feedback/feedback.service';
-import { FeedbackDetailDto, type FeedbackCommand, type FeedbackEvaluationItem, type FeedbackPageCountsDto, type FeedbackFilterCountDelta } from '../../../../core/contracts/feedback/feedback.interface';
+import type { FeedbackCommand, FeedbackEvaluationItem, FeedbackPageCountsDto, FeedbackFilterCountDelta } from '../../../../core/contracts/feedback/feedback.interface';
 import type { UserMenuCountersDto } from '../../../../core/contracts/accounts/workspace-user.interface';
 import { MemberMenuStore } from '../app/member-menu.store';
 import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
@@ -37,7 +37,6 @@ export class FeedbackStore {
       this.workspace.isCommunity() ? Object.fromEntries(['pending', 'feedbacked', 'removed', 'received']
         .map(bucket => [bucket, activities?.menuCounters?.[`feedbackEvaluation_${bucket}`] ?? 0])) : {});
   });
-  readonly submitted = signal<{updatedMs: number; dto: FeedbackDetailDto} | null>(null);
   readonly opened = signal(false);
   readonly component = signal<Type<unknown> | null>(null);
   readonly selected = signal<FeedbackEvaluationItem | null>(null);
@@ -79,10 +78,6 @@ export class FeedbackStore {
     });
   }
 
-  emitSubmitted(dto: FeedbackDetailDto): void {
-    if (dto.eventId.trim()) this.submitted.set({ updatedMs: Date.now(), dto: new FeedbackDetailDto(dto) });
-  }
-
   open(): void {
     this.menus.openNavigatorFeedbackRequest();
   }
@@ -105,7 +100,7 @@ export class FeedbackStore {
 
   async action(item: FeedbackEvaluationItem, command: Omit<FeedbackCommand, 'userId'>): Promise<void> {
     const userId = this.userId();
-    await this.service.action(item.feedback.id, { ...command, userId });
+    await this.service.action(item.feedback, { ...command, userId });
     if (this.userId() === userId) this.changed.set({ userId, id: item.feedback.id, action: command.action });
   }
 }

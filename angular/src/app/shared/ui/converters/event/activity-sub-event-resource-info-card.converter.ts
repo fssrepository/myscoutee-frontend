@@ -3,11 +3,10 @@ import {
   AssetDefaultsBuilder
 } from '../../../core/base/builders';
 import {
-  ActivityUtils
+  ActivityUtils, type AssetRequestUserSource
 } from '../../../core/base/activity-utils';
 import type * as AppDTOs from '../../../core/contracts';
 import * as AppConstants from '../../../core/common/workspace-constants';
-import type { UserDto } from '../../../core/contracts/accounts/workspace-user.interface';
 import { type CardMenuActionId, type InfoCardData, type UiListConverter } from '@fssrepository/myscoutee-components';
 
 export interface ActivitySubEventResourceInfoCardAssetRef {
@@ -36,9 +35,9 @@ export interface ActivitySubEventResourceInfoCardConverterOptions {
   groupLabel?: string | null;
   context?: ActivitySubEventResourceInfoCardContext | null;
   activeUserId?: string | null;
-  activeUserAssets?: readonly ActivitySubEventResourceInfoCardSourceAsset[];
+  assetsByIdentity?: ReadonlyMap<string, ActivitySubEventResourceInfoCardSourceAsset>;
   assetSettingsByKey?: Record<string, Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO>>;
-  users?: UserDto[];
+  users?: AssetRequestUserSource;
   eventCreatorUserId?: string | null;
   memberSyncByOwnerId?: Readonly<Record<string, ActivitySubEventResourceMemberSync>>;
 }
@@ -70,9 +69,9 @@ export class ActivitySubEventResourceInfoCardConverter {
         variant: 'badge',
         tone: 'default',
         label: this.occupancyLabel(card),
-        interactive: this.canOpenBadgeDetails(card),
+        interactive: this.isAssignableAsset(card),
         pendingCount: card.pending,
-        ariaLabel: this.canOpenAssetMembers(card)
+        ariaLabel: this.isAssignableAsset(card)
           ? 'event.resource.requests.open.aria'
           : 'event.resource.details.open.aria'
       },
@@ -85,7 +84,10 @@ export class ActivitySubEventResourceInfoCardConverter {
     cards: readonly AppDTOs.SubEventResourceCardDTO[],
     options: ActivitySubEventResourceInfoCardConverterOptions
   ): InfoCardData[] {
-    return cards.map(card => this.convert(card, options));
+    const indexed = options.assetsByIdentity || options.viewOnly
+      ? options
+      : { ...options, assetsByIdentity: this.fallbackAssets(options) };
+    return cards.map(card => this.convert(card, indexed));
   }
 
   private static resourceTypeIcon(type: AppConstants.SubEventResourceFilter): string {
@@ -117,150 +119,60 @@ export class ActivitySubEventResourceInfoCardConverter {
     if (options.viewOnly) {
       return actions;
     }
-    if (this.canJoin(card, options)) {
+    const source = this.sourceAsset(card, options);
+    const viewer = this.normalizeId(options.activeUserId);
+    const owner = this.normalizeId(source?.ownerUserId);
+    const assignedBy = this.assetManagerUserId(card, options);
+    const manager = this.normalizeId(card.assetManagerUserId) || assignedBy || owner;
+    const released = owner === viewer && !!this.normalizeId(source?.ownerReleasedAtIso);
+    const manages = !!viewer && manager === viewer && !released;
+    const request = this.viewerRequest(source, card, options);
+    if (source && !manages && !request.joined
+        && (card.type === AppConstants.ASSET_TYPE_TRANSPORT || card.type === AppConstants.ASSET_TYPE_ACCOMMODATION)) {
       actions.push('joinResource');
     }
-    if (this.hasActiveUserBorrowRequest(card, options)) {
-      actions.push('paymentSummary');
-    }
+    if (request.borrowed) actions.push('paymentSummary');
     actions.push(card.sourceAssetId ? 'askAssetOwner' : 'askOrganizer');
     actions.push('shareAsset');
-    if (this.canReportResourceManager(card, options)) {
+    const reportTarget = owner || assignedBy || this.normalizeId(options.eventCreatorUserId)
+      || this.normalizeId(options.context?.subEvent?.createdByUserId);
+    if (reportTarget && reportTarget !== viewer) {
       actions.push(card.sourceAssetId ? 'reportManager' : 'reportOrganizer');
     }
-    if (this.canRemoveAssignment(card, options)) {
-      actions.push('removeAssignment');
-    }
+    if (manages) actions.push('removeAssignment');
     return actions;
   }
 
-  private static resourceCardAssetType(card: AppDTOs.SubEventResourceCardDTO): AppConstants.AssetType | null {
-    if (!card.sourceAssetId || !AppConstants.isAssetType(card.type)) {
-      return null;
+  private static viewerRequest(
+    source: ActivitySubEventResourceInfoCardSourceAsset | null,
+    card: AppDTOs.SubEventResourceCardDTO,
+    options: ActivitySubEventResourceInfoCardConverterOptions
+  ): { joined: boolean; borrowed: boolean } {
+    const subEventId = this.contextSubEventId(options);
+    const viewer = this.normalizeId(options.activeUserId);
+    if (!source || !subEventId || !viewer) return { joined: false, borrowed: false };
+    const status = this.activeUserStatusChange(card, options);
+    if (status) {
+      const active = status === 'accepted' || status === 'pending';
+      return { joined: active, borrowed: active };
     }
-    return card.type;
+    const users = options.users ?? [];
+    let joined = false;
+    const borrowed = (source.requests ?? []).some(request => {
+      if (request.requestKind === 'manual'
+          || !ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId)
+          || ActivityUtils.resolveAssetRequestUserId(request, users) !== viewer) return false;
+      joined = true;
+      return request.requestKind === 'borrow';
+    });
+    return { joined, borrowed };
   }
 
   private static canOpenMap(card: AppDTOs.SubEventResourceCardDTO): boolean {
     if (!card.sourceAssetId || (card.type !== AppConstants.ASSET_TYPE_TRANSPORT && card.type !== AppConstants.ASSET_TYPE_ACCOMMODATION)) {
       return false;
     }
-    return ActivityResourceBuilder.normalizeAssetRoutes(card.type, card.routes)
-      .some(stop => stop.trim().length > 0);
-  }
-
-  private static canOpenAssetMembers(card: AppDTOs.SubEventResourceCardDTO): boolean {
-    return this.isAssignableAsset(card);
-  }
-
-  private static canOpenBadgeDetails(card: AppDTOs.SubEventResourceCardDTO): boolean {
-    return this.isAssignableAsset(card);
-  }
-
-  private static canJoin(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): boolean {
-    return this.isJoinableAssignedAsset(card, options)
-      && !this.hasActiveUserJoinRequest(card, options);
-  }
-
-  private static canRemoveAssignment(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): boolean {
-    return this.isSourceAssetManagedByActiveUser(card, options);
-  }
-
-  private static isJoinableAssignedAsset(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): boolean {
-    return !!card.sourceAssetId
-      && (card.type === AppConstants.ASSET_TYPE_TRANSPORT || card.type === AppConstants.ASSET_TYPE_ACCOMMODATION)
-      && !!this.sourceAsset(card, options)
-      && !this.isSourceAssetManagedByActiveUser(card, options);
-  }
-
-  private static isSourceAssetManagedByActiveUser(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): boolean {
-    const activeUserId = this.normalizeId(options.activeUserId);
-    const sourceAsset = this.sourceAsset(card, options);
-    const sourceOwnerUserId = this.normalizeId(sourceAsset?.ownerUserId);
-    if (
-      activeUserId.length > 0
-      && sourceOwnerUserId === activeUserId
-      && this.normalizeId(sourceAsset?.ownerReleasedAtIso).length > 0
-    ) {
-      return false;
-    }
-    const scopedManagerUserId = this.normalizeId(card.assetManagerUserId)
-      || this.normalizeId(this.assetManagerUserId(card, options));
-    const managerUserId = scopedManagerUserId || sourceOwnerUserId;
-    return activeUserId.length > 0 && managerUserId === activeUserId;
-  }
-
-  private static hasActiveUserJoinRequest(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): boolean {
-    const status = this.activeUserRequestStatus(card, options);
-    return status === 'accepted' || status === 'pending';
-  }
-
-  private static activeUserRequestStatus(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): AppConstants.ActivityMemberStatus | null {
-    const sourceAsset = this.sourceAsset(card, options);
-    const subEventId = this.contextSubEventId(options);
-    const activeUserId = this.normalizeId(options.activeUserId);
-    if (!sourceAsset || !subEventId || !activeUserId) {
-      return null;
-    }
-    const syncedStatus = this.activeUserStatusChange(card, options);
-    if (syncedStatus) {
-      return syncedStatus;
-    }
-    const users = options.users ?? [];
-    return (sourceAsset.requests ?? []).find(request =>
-      request.requestKind !== 'manual'
-      && ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId)
-      && ActivityUtils.resolveAssetRequestUserId(request, users) === activeUserId
-    )?.status ?? null;
-  }
-
-  private static hasActiveUserBorrowRequest(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): boolean {
-    const sourceAsset = this.sourceAsset(card, options);
-    const subEventId = this.contextSubEventId(options);
-    const activeUserId = this.normalizeId(options.activeUserId);
-    if (!sourceAsset || !subEventId || !activeUserId) {
-      return false;
-    }
-    const syncedStatus = this.activeUserStatusChange(card, options);
-    if (syncedStatus) {
-      return syncedStatus === 'accepted' || syncedStatus === 'pending';
-    }
-    const users = options.users ?? [];
-    return (sourceAsset.requests ?? []).some(request =>
-      request.requestKind === 'borrow'
-      && ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId)
-      && ActivityUtils.resolveAssetRequestUserId(request, users) === activeUserId
-    );
-  }
-
-  private static canReportResourceManager(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): boolean {
-    const reportTargetUserId = this.normalizeId(this.reportTargetUserId(card, options));
-    const activeUserId = this.normalizeId(options.activeUserId);
-    return reportTargetUserId.length > 0 && reportTargetUserId !== activeUserId;
+    return (card.routes ?? []).some(stop => !!`${stop ?? ''}`.trim());
   }
 
   private static isAssignableAsset(card: AppDTOs.SubEventResourceCardDTO): boolean {
@@ -276,24 +188,19 @@ export class ActivitySubEventResourceInfoCardConverter {
     card: AppDTOs.SubEventResourceCardDTO,
     options: ActivitySubEventResourceInfoCardConverterOptions
   ): ActivitySubEventResourceInfoCardSourceAsset | null {
-    const type = this.resourceCardAssetType(card);
-    const sourceAssetId = this.normalizeId(card.sourceAssetId);
-    if (!type || !sourceAssetId) {
-      return null;
-    }
-    return this.findSourceAsset(type, sourceAssetId, options);
+    const id = this.normalizeId(card.sourceAssetId);
+    if (!id || !AppConstants.isAssetType(card.type)) return null;
+    const assets = options.assetsByIdentity ?? this.fallbackAssets(options);
+    return assets.get(`${card.type}:${id}`) ?? null;
   }
 
-  private static findSourceAsset(
-    type: AppConstants.AssetType,
-    sourceAssetId: string,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): ActivitySubEventResourceInfoCardSourceAsset | null {
-    return (options.activeUserAssets ?? []).find(asset =>
-      asset.type === type && this.normalizeId(asset.id) === sourceAssetId
-    ) ?? (options.context?.fallbackCardsByType?.[type] ?? []).find(asset =>
-      asset.type === type && this.normalizeId(asset.id) === sourceAssetId
-    ) ?? null;
+  private static fallbackAssets(options: ActivitySubEventResourceInfoCardConverterOptions) {
+    const assets = new Map<string, ActivitySubEventResourceInfoCardSourceAsset>();
+    AppConstants.ASSET_TYPES.forEach(type => options.context?.fallbackCardsByType?.[type]?.forEach(asset => {
+      const key = `${type}:${this.normalizeId(asset.id)}`;
+      if (asset.type === type && !assets.has(key)) assets.set(key, asset);
+    }));
+    return assets;
   }
 
   private static assetManagerUserId(
@@ -310,18 +217,6 @@ export class ActivitySubEventResourceInfoCardConverter {
     return managerUserId || null;
   }
 
-  private static reportTargetUserId(
-    card: AppDTOs.SubEventResourceCardDTO,
-    options: ActivitySubEventResourceInfoCardConverterOptions
-  ): string | null {
-    const sourceAsset = this.sourceAsset(card, options);
-    const managerUserId = this.normalizeId(sourceAsset?.ownerUserId) || this.normalizeId(this.assetManagerUserId(card, options));
-    if (managerUserId) {
-      return managerUserId;
-    }
-    return this.normalizeId(options.eventCreatorUserId) || this.normalizeId(options.context?.subEvent?.createdByUserId) || null;
-  }
-
   private static contextSubEventId(options: ActivitySubEventResourceInfoCardConverterOptions): string {
     return this.normalizeId(options.context?.subEvent?.id);
   }
@@ -331,9 +226,7 @@ export class ActivitySubEventResourceInfoCardConverter {
     options: ActivitySubEventResourceInfoCardConverterOptions
   ): AppConstants.ActivityMemberStatus | null {
     const assetId = this.normalizeId(card.sourceAssetId);
-    const change = assetId
-      ? options.memberSyncByOwnerId?.[assetId]?.memberStatusChange
-      : null;
+    const change = options.memberSyncByOwnerId?.[assetId]?.memberStatusChange;
     if (
       !change
       || this.normalizeId(change.userId) !== this.normalizeId(options.activeUserId)

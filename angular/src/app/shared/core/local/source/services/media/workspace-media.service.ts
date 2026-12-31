@@ -49,8 +49,8 @@ export class WorkspaceLocalMediaService extends LocalMediaService {
       const audioUrl = await this.chatVoiceClipsService.saveVoiceClip(normalizedEntityId, {
         dataUrl,
         mimeType: file.type || 'audio/webm',
-        durationSeconds: Math.max(0, Math.trunc(Number(options.durationSeconds) || 0)),
-        sizeBytes: Math.max(0, Math.trunc(Number(options.sizeBytes ?? file.size) || 0))
+        durationSeconds: options.durationSeconds ?? 0,
+        sizeBytes: options.sizeBytes ?? file.size
       });
       return {
         uploaded: true,

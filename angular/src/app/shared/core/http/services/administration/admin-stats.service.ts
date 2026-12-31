@@ -14,7 +14,7 @@ export class HttpAdminStatsService {
   readonly source = 'http' as const;
   private readonly http = inject(HttpClient);
   private readonly routeDelay = inject(RouteDelayService);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
   async loadStatsDashboard(adminUserId?: string | null): Promise<AdminStatsDashboardDto> {
     const state = await this.routeDelay.withRequestTimeout(ADMIN_STATS_LOAD_ROUTE, this.http

@@ -8,6 +8,8 @@ interface Queue {
   key: string;
   pending: Set<string>;
   dirty: Set<string>;
+  acknowledged: Set<string>;
+  sending: boolean;
   ready: Promise<void>;
   writes: Promise<void>;
 }
@@ -26,7 +28,7 @@ export class FeedSeenOutboxRepository extends BaseRouteModeService {
     if (queue) return queue;
     const db = local ? this.localDb : this.httpDb;
     const key = `${APP_INDEXED_DB_KEYS.photoFeedSeenOutboxPrefix}:${userId}`;
-    queue = { db, key, pending: new Set(), dirty: new Set(), ready: Promise.resolve(), writes: Promise.resolve() };
+    queue = { db, key, pending: new Set(), dirty: new Set(), acknowledged: new Set(), sending: false, ready: Promise.resolve(), writes: Promise.resolve() };
     const created = queue;
     created.ready = db.readIndexedDbTableEntry<string[]>(key).then(ids => {
       for (const id of ids ?? []) created.pending.add(id);
@@ -35,17 +37,40 @@ export class FeedSeenOutboxRepository extends BaseRouteModeService {
     return created;
   }
   preload(userId: string): void { void this.queue(userId).ready; }
-  pendingNow(userId: string): readonly string[] { return [...this.queue(userId).pending]; }
-  enqueue(userId: string, id: string): void {
+  unseen<T extends { id: string }>(userId: string, items: readonly T[]): T[] {
     const queue = this.queue(userId);
-    if (queue.pending.has(id)) return;
+    return items.filter(item => !queue.pending.has(item.id) && !queue.acknowledged.has(item.id));
+  }
+
+  enqueue(userId: string, id: string): boolean {
+    const queue = this.queue(userId);
+    if (queue.pending.has(id) || queue.acknowledged.has(id)) return false;
     queue.pending.add(id);
     queue.dirty.add(id);
+    return true;
   }
-  async pending(userId: string): Promise<string[]> {
-    const queue = this.queue(userId); await queue.ready;
-    return [...queue.pending];
+
+  // The opening page and background flush share one batch per user and route.
+  // A concurrent page can load immediately without submitting the same IDs.
+  async withPending<T>(userId: string, limit: number, send: (ids: string[]) => Promise<T>): Promise<T> {
+    const queue = this.queue(userId);
+    await queue.ready;
+    if (queue.sending || !queue.pending.size) return send([]);
+    const ids: string[] = [];
+    for (const id of queue.pending) {
+      ids.push(id);
+      if (ids.length === limit) break;
+    }
+    queue.sending = true;
+    try {
+      return await send(ids);
+    } finally {
+      // Acknowledge may still be writing to IndexedDB when the page is already visible.
+      const release = () => { queue.sending = false; };
+      void queue.writes.then(release, release);
+    }
   }
+
   persist(userId: string): Promise<void> {
     const queue = this.queue(userId);
     const operation = queue.writes.catch(() => {}).then(async () => {
@@ -65,7 +90,11 @@ export class FeedSeenOutboxRepository extends BaseRouteModeService {
     const operation = queue.writes.catch(() => {}).then(async () => {
       await queue.ready;
       await queue.db.updateIndexedDbTableEntry<string[]>(queue.key, stored => (stored ?? []).filter(id => !acknowledged.has(id)));
-      for (const id of ids) { queue.pending.delete(id); queue.dirty.delete(id); }
+      for (const id of ids) {
+        queue.pending.delete(id);
+        queue.dirty.delete(id);
+        queue.acknowledged.add(id);
+      }
     });
     queue.writes = operation;
     return operation;

@@ -47,4 +47,9 @@ describe('Manual calendar snapshot', () => {
     expect(output.replace(/\r\n /g, '')).toContain('\\,\\;\\\\\\nBEGIN:VEVENT');
     expect(output).not.toContain('\0');
   });
+
+  it('skips missing dates and exports an empty location for incomplete local records', () => {
+    expect(renderCalendarExport('viewer', [event({ startAtIso: undefined })], now)).toBe('');
+    expect(renderCalendarExport('viewer', [event({ location: undefined })], now)).toContain('LOCATION:\r\n');
+  });
 });

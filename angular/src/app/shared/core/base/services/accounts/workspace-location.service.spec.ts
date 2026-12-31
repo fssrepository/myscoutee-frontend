@@ -1,3 +1,7 @@
+import { TestBed } from '@angular/core/testing';
+import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
+import { TRANSPORT_ADAPTERS, LOCAL_ADAPTER, HTTP_ADAPTER } from '../../product-adapters';
+import { WorkspaceUserProfileStore } from '../../../../ui/context/stores/profile/workspace-user-profile.store';
 import { signal } from '@angular/core';
 import { WorkspaceLocationService } from './workspace-location.service';
 import { DialogStore } from '@fssrepository/myscoutee-components';
@@ -41,5 +45,27 @@ describe('Workspace account location', () => {
     service.sessionService.currentSession = () => ({ kind: 'demo', userId: 'other-account' });
     expect(await service.saveCurrentCoordinates({ latitude: 48, longitude: 20 })).toBe(false);
     expect(save).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Workspace location bootstrap', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('uses the owner adapters and creates onboarding profiles with a single optional photo', () => {
+    const adapters = { get: vi.fn(key => key) };
+    TestBed.configureTestingModule({ providers: [
+      { provide: SessionService, useValue: {} },
+      { provide: TRANSPORT_ADAPTERS, useValue: adapters },
+      { provide: WorkspaceUserProfileStore, useValue: {} }
+    ] });
+    const tracking = TestBed.inject(WorkspaceLocationService);
+    expect(tracking['localUsersService']()).toBe(LOCAL_ADAPTER.USERS);
+    expect(tracking['httpUsersService']()).toBe(HTTP_ADAPTER.USERS);
+    expect(tracking['buildFirebaseBootstrapUser'](' id ', ' Name ', ' AB ', ' photo ')).toMatchObject({
+      id: 'id', name: 'Name', initials: 'AB', profileStatus: 'onboarding', images: ['photo'], activities: { contacts: 0 }
+    });
+    expect(tracking['buildFirebaseBootstrapUser']('id', '', '')).toMatchObject({
+      name: 'Firebase User', initials: 'U', images: []
+    });
   });
 });

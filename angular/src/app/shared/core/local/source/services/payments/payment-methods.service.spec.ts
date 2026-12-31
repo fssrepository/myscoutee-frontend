@@ -1,3 +1,5 @@
+import { PartnerIntegrationRepository } from '../../repositories/integrations/partner-integration.repository';
+import { LocalPaymentCardArtworkRepository } from '../../repositories/payments/payment-card-artwork.repository';
 import {WorkspaceUsersMapper} from '../../mappers/accounts/workspace-user.mapper';
 import {LocalActivityInviteCandidatesRepository} from '../../repositories/events/activity-invite-candidates.repository';
 import {SeedCommunityGroupsRepository} from '../../../seed/repositories/groups/community-groups-seed.repository';
@@ -50,4 +52,163 @@ describe('Canonical local payment history and member filter',()=>{
   const approvals=Object.values(db.read().notifications.byId).filter(n=>n.kind==='payment-refund-approved');expect(approvals).toHaveLength(1);expect(approvals[0].recipientUserId).toBe(anna);
 
  });
+
+  it('only resolves artwork for the requested page and handles unknown cards and cancelled requests', async () => {
+    const artwork = vi.spyOn(TestBed.inject(LocalPaymentCardArtworkRepository), 'resolveUrl').mockResolvedValue('art');
+    const page = await service.queryPage(alex, { page: 1, pageSize: 1 });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0].artworkUrl).toBe('art');
+    expect(artwork).toHaveBeenCalledOnce();
+    expect((await service.queryPage('missing', { page: 0, pageSize: 0 })).items).toEqual([]);
+    await expect(service.queryPage(alex, { page: 0, pageSize: 5 }, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(service.beginRegistration(alex, {})).rejects.toThrow('disabled');
+    await expect(service.refreshRegistration(alex, 'id')).rejects.toThrow('disabled');
+    await expect(service.deletePaymentMethod(alex, 'missing')).rejects.toThrow('not found');
+    expect((await service.queryHistory(alex, 'missing', { page: 0, pageSize: 20 })).items).toEqual([]);
+  });
+
+  it('prepares only the requested rows for 300 payments and keeps account totals independent of filters', async () => {
+    const repository = TestBed.inject(PartnerIntegrationRepository);
+    const payments = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ['bulk-' + i, {
+      gross: 10, refunded: 0, eventBooking: true, sourceId: 'trip', recipientUserId: i % 2 ? anna : elijah,
+      ownerId: '', currency: 'EUR', createdAtIso: new Date(Date.UTC(2032, 0, 1, 0, i)).toISOString()
+    }]));
+    db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+      [alex]: { ...state.users.byId[alex], affiliatePayments: payments }
+    } } }));
+    const preview = vi.spyOn(repository as any, 'refundPreview');
+    const query = { page: 0, pageSize: 20, filters: { direction: 'expenses', counterpartyUserId: anna } };
+    const first = await service.queryAllHistory(alex, query);
+    expect(first).toMatchObject({ total: 150, nextCursor: '1', spendingTotals: { EUR: 3000 } });
+    expect(first.items[0].id).toBe('bulk-299');
+    expect(preview).toHaveBeenCalledTimes(20);
+    const index = repository.historyFor(alex);
+    first.items[0].amount = 999;
+    first.spendingTotals['EUR'] = 999;
+    const second = await service.queryAllHistory(alex, { ...query, page: 1 });
+    expect(second.items[0].id).toBe('bulk-259');
+    expect(second.spendingTotals['EUR']).toBe(3000);
+    expect(preview).toHaveBeenCalledTimes(40);
+    expect(repository.historyFor(alex)).toBe(index);
+    expect((await service.queryAllHistory(alex, query)).items[0].amount).toBe(10);
+    expect((await service.queryAllHistory(alex, { ...query, filters: { counterpartyUserId: 'unknown' } })).total).toBe(0);
+    expect((await service.queryHistory(alex, 'pm_demo_alex_visa_1881', query)).items).toEqual([]);
+    const income = await service.queryAllHistory(anna, { ...query, filters: { direction: 'income', counterpartyUserId: alex } });
+    expect(income.items[0]).toMatchObject({ id: 'bulk-299', counterpartyUserId: alex, direction: 'income' });
+    repository.recordPayment(alex, 'bulk-299', 'EUR', 10, 4);
+    expect(repository.historyFor(alex)).not.toBe(index);
+    expect((await service.queryAllHistory(alex, query)).incomeTotals).toMatchObject({ EUR: 4 });
+  });
+
+  it('refreshes only the summary currency and does not retain deleted receipts', async () => {
+    const query = { page: 0, pageSize: 20 };
+    const key = 'myscoutee.summary-currency.' + alex;
+    const previous = localStorage.getItem(key);
+    const request = { requestId: 'b5e0289c-1b09-47ca-8ba1-20cf5e2dcb02', payerUserId: anna, amount: 25, currency: 'EUR', note: 'Lunch' };
+    try {
+      await service.selectSummaryCurrency(alex, 'EUR');
+      const created = await service.recordCashReceipt(alex, request);
+      expect(created.item.provider).toBe('cash');
+      expect(created.incomeTotals?.['EUR']).toBe(25);
+      await service.selectSummaryCurrency(alex, 'HUF');
+      const updated = await service.queryAllHistory(alex, query);
+      expect(updated.euroSummary?.currency).toBe('HUF');
+      await expect(service.selectSummaryCurrency(alex, 'unknown')).rejects.toThrow('payment.currency.save.error');
+      await expect(service.deleteCashReceipt(anna, created.item.id)).rejects.toThrow('unavailable');
+      const deleted = await service.deleteCashReceipt(alex, created.item.id);
+      expect(deleted.item.status).toBe('deleted');
+      expect(deleted.incomeTotals?.['EUR']).toBeUndefined();
+      await expect(service.recordCashReceipt(alex, request)).rejects.toThrow('deleted');
+      await expect(service.requestRefund(anna, created.item.id)).rejects.toThrow('deleted');
+      await expect(service.requestRefund(anna, 'missing')).rejects.toThrow('no longer');
+      await expect(service.approveRefund(alex, 'missing')).rejects.toThrow('no pending');
+      await expect(service.recordCashReceipt(alex, { ...request, payerUserId: 'missing' })).rejects.toThrow('unavailable');
+    } finally {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
+
+  it('reevaluates the next refund deadline while paging the same snapshot', async () => {
+    const repository = TestBed.inject(PartnerIntegrationRepository);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2032-02-29T12:00:00Z'));
+    try {
+      repository.recordPayment(alex, 'spring', 'EUR', 100, 0, true, 'trip', anna, '2032-03-31T12:00:00Z', {
+        enabled: true, rules: [
+          { id: 'month', offsetValue: 1, offsetUnit: 'months', refundKind: 'full', refundValue: 100 },
+          { id: 'week', offsetValue: 1, offsetUnit: 'weeks', refundKind: 'fixed_amount', refundValue: 70 },
+          { id: 'day', offsetValue: 1, offsetUnit: 'days', refundKind: 'percent', refundValue: 25 }
+        ]
+      });
+      const query = async () => (await service.queryAllHistory(alex, { page: 0, pageSize: 20 })).items.find(item => item.id === 'spring');
+      expect((await query())?.refundPreview?.refundableAmount).toBe(100);
+      now.mockReturnValue(Date.parse('2032-03-01T12:00:00Z'));
+      expect((await query())?.refundPreview?.refundableAmount).toBe(70);
+      now.mockReturnValue(Date.parse('2032-03-29T12:00:00Z'));
+      expect((await query())?.refundPreview?.refundableAmount).toBe(25);
+      now.mockReturnValue(Date.parse('2032-03-31T12:00:00Z'));
+      expect((await query())?.canRequestRefund).toBe(false);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps expense order and missing exchange rates in old payment snapshots', async () => {
+    const key = 'myscoutee.summary-currency.' + alex;
+    const saved = localStorage.getItem(key);
+    localStorage.setItem(key, 'unsupported');
+    const base = { ownerId: '', currency: '', gross: 0, refunded: 0, eventBooking: true, sourceId: 'trip' };
+    db.write(state => {
+      const byId = { ...state.users.byId };
+      byId[alex] = { ...byId[alex], affiliatePayments: { old: base } };
+      byId[anna] = { ...byId[anna], affiliatePayments: {
+        incoming: { ...base, currency: 'EUR', gross: 1, recipientUserId: alex }
+      } };
+      return { ...state, users: { ...state.users, byId } };
+    });
+    try {
+      const query = { page: 0, pageSize: 20 };
+      const result = await service.queryAllHistory(alex, query);
+      const old = result.items.findIndex(item => item.id === 'old');
+      expect(old).toBeGreaterThanOrEqual(0);
+      expect(result.items.findIndex(item => item.id === 'incoming')).toBeGreaterThan(old);
+      expect(result.euroSummary).toMatchObject({ currency: 'EUR', missingRates: 1 });
+      expect(result.spendingTotals).toMatchObject({ USD: 0 });
+      const member = await service.queryAllHistory(alex, { ...query, filters: { counterpartyUserId: anna } });
+      expect(member.items.map(item => item.id)).toEqual(['incoming']);
+    } finally {
+      if (saved === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, saved);
+    }
+  });
+
+  it('addresses refunds by the exact payment even when two payments share a checkout session', async () => {
+    const base = { ownerId: '', currency: 'EUR', gross: 10, refunded: 0, eventBooking: false,
+      sourceId: 'trip', recipientUserId: alex, manualCash: true, checkoutSessionId: 'same' };
+    db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+      [alex]: { ...state.users.byId[alex], workspaceGroupId: 'team' },
+      [anna]: { ...state.users.byId[anna], workspaceGroupId: 'team', affiliatePayments: {
+        first: base, second: { ...base, gross: 15 }
+      } }
+    } } }));
+    await service.requestRefund(anna, 'first');
+    const update = await service.requestRefund(anna, 'second');
+    expect(update.items?.map(item => item.id)).toEqual(['first', 'refund:first:1000', 'second', 'refund:second:1500']);
+    const notifications = Object.values(db.read().notifications.byId);
+    expect(notifications).toContainEqual(expect.objectContaining({
+      recipientUserId: alex, sourceId: 'refund:second:1500', payload: expect.objectContaining({ workspaceGroupId: 'team' })
+    }));
+    expect((await service.approveRefund(alex, 'refund:second:1500')).pendingRefundCount).toBe(1);
+    expect((await service.requestRefund(anna, 'second')).item.canRequestRefund).toBe(false);
+    const receipt = await service.recordCashReceipt(alex, {
+      payerUserId: anna, requestId: 'c1b0289c-1b09-47ca-8ba1-20cf5e2dcb02', amount: 10, currency: 'EUR', note: 'Group'
+    });
+    expect(receipt.item.counterpartyUserId).toBe(anna);
+  });
+
+  it('reports a lost payment after a successful local write without publishing a receipt', async () => {
+    const repository = TestBed.inject(PartnerIntegrationRepository);
+    vi.spyOn(repository, 'requestPolicyRefund').mockReturnValue(true);
+    await expect(service.requestRefund(anna, 'missing')).rejects.toThrow('history was not recorded');
+  });
 });

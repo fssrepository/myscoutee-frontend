@@ -81,7 +81,7 @@ describe('activities popup state', () => {
 
   it('holds administrators in service chat while allowing support status changes', () => {
     const { store } = setup();
-    store.openActivities('events', undefined, undefined, false, { adminServiceOnly: true });
+    store.openActivities('events', undefined, undefined, { adminServiceOnly: true });
     store.setActivitiesChatContextFilter('contacts');
     for (const filter of ['pending', 'picked', 'warned', 'solved', 'blocked', 'all'] as const) {
       store.setActivitiesSupportCaseFilter(filter);
@@ -97,30 +97,20 @@ describe('activities popup state', () => {
     expect(store.activitiesChatContextFilter()).toBe('contacts');
   });
 
-  it('preserves independent social filters across rating groups and clears the fullscreen selection', () => {
+  it('keeps the active rate group, clears the fullscreen selection and restricts Lite to singles', () => {
     const { store, profile } = setup();
-    store.openActivities('rates', undefined, 'pair-received', true);
-    expect(store.activitiesPairRateSocialBadgeEnabled()).toBe(true);
-    store.setActivitiesRateSocialBadgeEnabledForGroup('pair', false);
-    expect(store.activitiesRateSocialBadgeEnabled()).toBe(false);
+    store.openActivities('rates', undefined, 'pair-received');
+    expect(store.activitiesRateFilter()).toBe('pair-received');
     store.setActivitiesRateFilter('individual-met');
-    expect(store.activitiesRateSocialBadgeEnabled()).toBe(true);
-    store.setActivitiesRateSocialBadgeEnabledForGroup('individual', false);
-    expect(store.activitiesIndividualRateSocialBadgeEnabled()).toBe(false);
-    store.setActivitiesRateSocialBadgeEnabled(true);
-    expect(store.activitiesPairRateSocialBadgeEnabled()).toBe(true);
+    expect(store.activitiesRateFilter()).toBe('individual-met');
     store.setActivitiesSelectedRateId('rated');
     store.setActivitiesRatesFullscreenMode(true);
     expect(store.activitiesSelectedRateId()).toBe('rated');
     store.setActivitiesRatesFullscreenMode(false);
     expect(store.activitiesSelectedRateId()).toBeNull();
     profile.datingLite.set(true);
-    store.openActivities('rates', undefined, 'pair-given', true);
-    store.setActivitiesRateSocialBadgeEnabled(true);
-    store.setActivitiesRateSocialBadgeEnabledForGroup('pair', true);
+    store.openActivities('rates', undefined, 'pair-given');
     expect(store.activitiesRateFilter()).toBe('individual-given');
-    expect(store.activitiesRateSocialBadgeEnabled()).toBe(false);
-    expect(store.activitiesPairRateSocialBadgeEnabled()).toBe(false);
   });
 
   it('distinguishes saves, removal and clearing, ignoring missing event ids', () => {

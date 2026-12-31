@@ -10,7 +10,7 @@ export {
   HELP_CENTER_LOAD_CONTEXT_KEY
 } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/help-center.service';
 export { PrivacyPolicyService, type PrivacyPolicyOpenOptions } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/privacy-policy.service';
-export { TermsPolicyService, type TermsPolicyOpenOptions } from './base/services/help/terms-policy.service';
+export { TermsPolicyService } from './base/services/help/terms-policy.service';
 
 export { IdeaPostsService } from './base/services/content/idea-posts.service';
 export { LandingContentService } from './base/services/content/landing-content.service';

@@ -1,4 +1,4 @@
-import { AdminConfigurationBuilder } from '../../builders/administration/admin-configuration.builder';
+import { AdminConfigurationBuilder, INTERVAL_UNIT_SECONDS, INTERVAL_UNIT } from '../../builders/administration/admin-configuration.builder';
 import { ActivityUtils } from '../../activity-utils';
 import { TRANSPORT_ADAPTERS, HTTP_ADAPTER, LOCAL_ADAPTER, type AdapterInstance } from '../../product-adapters';
 import { DestroyRef, Injectable, inject } from '@angular/core';
@@ -9,9 +9,6 @@ import type {
   AdminNotificationProcessFilter,
   AdminNotificationRule,
   AdminNotificationRuleLiveEvent,
-  AdminNotificationRuleParameter,
-  AdminNotificationRuleParameterOption,
-  AdminNotificationRuleParameterValueType,
   AdminNotificationRunResult,
   AdminNotificationScheduleSlot,
   AdminNotificationTimingMode,
@@ -25,26 +22,6 @@ import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core
 import { RouteIntervalSchedulerService } from '../platform/route-interval-scheduler.service';
 
 const ADMIN_NOTIFICATION_ROUTE = '/admin/notifications';
-const ADMIN_NOTIFICATION_LOAD_ROUTE = '/admin/notifications';
-const ADMIN_NOTIFICATION_INTERVAL_UNIT = {
-  seconds: 'seconds',
-  minutes: 'minutes',
-  hours: 'hours',
-  days: 'days',
-  weeks: 'weeks',
-  months: 'months',
-  years: 'years'
-} as const satisfies Record<string, AdminNotificationIntervalUnit>;
-const ADMIN_NOTIFICATION_INTERVAL_SECONDS: Record<AdminNotificationIntervalUnit, number> = {
-  seconds: 1,
-  minutes: 60,
-  hours: 3600,
-  days: 86400,
-  weeks: 604800,
-  months: 2592000,
-  years: 31536000
-};
-
 export interface AdminNotificationDelayOptions {
   skipDemoDelay?: boolean;
   filter?: AdminNotificationProcessFilter | null;
@@ -79,7 +56,7 @@ export class AdminNotificationsService extends BaseRouteModeService {
   }
 
   notificationCenterLoadProgressWindowMs(): number {
-    return this.routeDelay.resolveRequestTimeoutMs(ADMIN_NOTIFICATION_LOAD_ROUTE);
+    return this.routeDelay.resolveRequestTimeoutMs(ADMIN_NOTIFICATION_ROUTE);
   }
 
   async loadNotificationCenter(
@@ -146,26 +123,22 @@ export class AdminNotificationsService extends BaseRouteModeService {
   }
 
   private normalizeNotificationCenter(state: AdminNotificationCenterState): AdminNotificationCenterState {
+    let scheduled = 0;
+    const rules = (state.rules ?? []).map(rule => {
+      if (rule.triggerKind === 'scheduled_process') scheduled++;
+      return this.normalizeNotificationRule(rule);
+    });
     return {
-      rules: (state.rules ?? [])
-        .map(rule => this.normalizeNotificationRule(rule))
-        .sort((left, right) => left.priority - right.priority || left.ruleKey.localeCompare(right.ruleKey)),
+      rules: rules.sort((left, right) => left.priority - right.priority || left.ruleKey.localeCompare(right.ruleKey)),
       emailTemplates: (state.emailTemplates ?? []).map(template => ({
         templateKey: `${template.templateKey ?? ''}`.trim(),
         name: `${template.name ?? ''}`.trim(),
         category: `${template.category ?? ''}`.trim(),
         description: `${template.description ?? ''}`.trim()
       })).filter(template => template.templateKey.length > 0),
-      filterCounts: this.normalizeProcessFilterCounts(state.filterCounts, state.rules ?? []),
+      filterCounts: ActivityUtils.normalizeFilterCounts(state.filterCounts, scheduled),
       updatedDate: `${state.updatedDate ?? ''}`.trim() || new Date().toISOString()
     };
-  }
-
-  private normalizeProcessFilterCounts(
-    counts: Record<string, number> | null | undefined,
-    rules: readonly AdminNotificationRule[]
-  ): Record<string, number> {
-    return ActivityUtils.normalizeFilterCounts(counts, rules.filter(rule => rule.triggerKind === 'scheduled_process').length);
   }
 
   private normalizeNotificationRule(rule: AdminNotificationRule): AdminNotificationRule {
@@ -177,7 +150,7 @@ export class AdminNotificationsService extends BaseRouteModeService {
       rule.timing?.intervalSeconds,
       rule.timing?.intervalMinutes
     );
-    const time = this.normalizeNotificationTime(rule.timing?.time);
+    const time = AdminConfigurationBuilder.notificationTime(rule.timing?.time);
     return {
       id: `${rule.id ?? ''}`.trim() || null,
       ruleKey: `${rule.ruleKey ?? ''}`.trim(),
@@ -188,7 +161,7 @@ export class AdminNotificationsService extends BaseRouteModeService {
       triggerKind,
       enabled: rule.enabled === true,
       manualRunEnabled: rule.manualRunEnabled === true,
-      adminManageable: this.normalizeAdminManageable(rule),
+      adminManageable: rule.adminManageable === true,
       priority: Math.max(0, Math.trunc(Number(rule.priority) || 1000)),
       channels: {
         pushEnabled: rule.channels?.pushEnabled === true,
@@ -208,11 +181,11 @@ export class AdminNotificationsService extends BaseRouteModeService {
         time,
         timezone: `${rule.timing?.timezone ?? ''}`.trim() || 'UTC',
         cronExpression: `${rule.timing?.cronExpression ?? ''}`.trim()
-          || this.intervalExpression(interval.amount, interval.unit, time)
+          || AdminConfigurationBuilder.intervalExpression(interval.amount, interval.unit, time)
       },
-      scheduleSlots: this.normalizeScheduleSlots(rule.scheduleSlots, timingMode),
+      scheduleSlots: this.normalizeScheduleSlots(rule.scheduleSlots),
       parameters: (rule.parameters ?? [])
-        .map(field => this.normalizeNotificationRuleParameter(field))
+        .map(field => AdminConfigurationBuilder.normalizeParamField(field))
         .filter(field => field.key),
       message: {
         pushTitle: `${rule.message?.pushTitle ?? ''}`.trim(),
@@ -222,34 +195,10 @@ export class AdminNotificationsService extends BaseRouteModeService {
         emailBody: `${rule.message?.emailBody ?? ''}`.trim(),
         ctaPath: `${rule.message?.ctaPath ?? ''}`.trim() || '/game'
       },
-      runState: {
-        currentStatus: `${rule.runState?.currentStatus ?? ''}`.trim() || (rule.enabled ? 'idle' : 'suspended'),
-        progressPercent: this.clampInteger(rule.runState?.progressPercent, 0, 100, 0),
-        progressDetail: `${rule.runState?.progressDetail ?? ''}`.trim(),
-        startedAtIso: `${rule.runState?.startedAtIso ?? ''}`.trim(),
-        finishedAtIso: `${rule.runState?.finishedAtIso ?? ''}`.trim(),
-        durationMillis: Math.max(0, Math.trunc(Number(rule.runState?.durationMillis) || 0)),
-        lastRunAtIso: `${rule.runState?.lastRunAtIso ?? ''}`.trim(),
-        nextRunAtIso: `${rule.runState?.nextRunAtIso ?? ''}`.trim(),
-        lastRunStatus: `${rule.runState?.lastRunStatus ?? ''}`.trim(),
-        lastRunDetail: `${rule.runState?.lastRunDetail ?? ''}`.trim(),
-        lastRunCount: Math.max(0, Math.trunc(Number(rule.runState?.lastRunCount) || 0)),
-        lastRunUser: `${rule.runState?.lastRunUser ?? ''}`.trim(),
-        pendingCount: Math.max(0, Math.trunc(Number(rule.runState?.pendingCount) || 0)),
-        pendingCountUnit: `${rule.runState?.pendingCountUnit ?? ''}`.trim(),
-        pendingCountUpdatedAtIso: `${rule.runState?.pendingCountUpdatedAtIso ?? ''}`.trim()
-      },
-      runHistory: (rule.runHistory ?? []).map((entry, index) => ({
-        id: `${entry?.id ?? ''}`.trim() || `run-${index}`,
-        trigger: `${entry?.trigger ?? ''}`.trim() || 'manual',
-        runnerUser: `${entry?.runnerUser ?? ''}`.trim(),
-        startedAtIso: `${entry?.startedAtIso ?? ''}`.trim(),
-        finishedAtIso: `${entry?.finishedAtIso ?? ''}`.trim(),
-        durationMillis: Math.max(0, Math.trunc(Number(entry?.durationMillis) || 0)),
-        processedCount: Math.max(0, Math.trunc(Number(entry?.processedCount) || 0)),
-        status: `${entry?.status ?? ''}`.trim() || 'completed',
-        detail: `${entry?.detail ?? ''}`.trim()
-      })).sort((left, right) => Date.parse(right.finishedAtIso || right.startedAtIso) - Date.parse(left.finishedAtIso || left.startedAtIso)).slice(0, 12),
+      runState: this.normalizeRunState(rule.runState, rule.enabled ? 'idle' : 'suspended'),
+      runHistory: this.normalizeHistory(rule.runHistory, 'manual')
+        .sort((left, right) => Date.parse(right.finishedAtIso || right.startedAtIso) - Date.parse(left.finishedAtIso || left.startedAtIso))
+        .slice(0, 12),
       taskResults: (rule.taskResults ?? []).slice(0, 12).map(entry => ({
         taskKey: `${entry.taskKey ?? ''}`.trim(),
         lastRunAtIso: `${entry.lastRunAtIso ?? ''}`.trim(),
@@ -261,16 +210,6 @@ export class AdminNotificationsService extends BaseRouteModeService {
       updatedDate: `${rule.updatedDate ?? ''}`.trim() || null,
       updatedUser: `${rule.updatedUser ?? ''}`.trim() || null
     };
-  }
-
-  private normalizeNotificationRuleParameter(field: AdminNotificationRuleParameter): AdminNotificationRuleParameter {
-    return AdminConfigurationBuilder.normalizeParamField(field);
-  }
-
-  private normalizeNotificationRuleParameterOption(
-    option: AdminNotificationRuleParameterOption
-  ): AdminNotificationRuleParameterOption {
-    return AdminConfigurationBuilder.normalizeParamOption(option);
   }
 
   private normalizeNotificationRunResult(
@@ -291,37 +230,45 @@ export class AdminNotificationsService extends BaseRouteModeService {
     return {
       type: 'rule-runtime',
       ruleKey: `${event.ruleKey ?? ''}`.trim(),
-      runState: {
-        currentStatus: `${event.runState?.currentStatus ?? ''}`.trim(),
-        progressPercent: this.clampInteger(event.runState?.progressPercent, 0, 100, 0),
-        progressDetail: `${event.runState?.progressDetail ?? ''}`.trim(),
-        startedAtIso: `${event.runState?.startedAtIso ?? ''}`.trim(),
-        finishedAtIso: `${event.runState?.finishedAtIso ?? ''}`.trim(),
-        durationMillis: Math.max(0, Math.trunc(Number(event.runState?.durationMillis) || 0)),
-        lastRunAtIso: `${event.runState?.lastRunAtIso ?? ''}`.trim(),
-        nextRunAtIso: `${event.runState?.nextRunAtIso ?? ''}`.trim(),
-        lastRunStatus: `${event.runState?.lastRunStatus ?? ''}`.trim(),
-        lastRunDetail: `${event.runState?.lastRunDetail ?? ''}`.trim(),
-        lastRunCount: Math.max(0, Math.trunc(Number(event.runState?.lastRunCount) || 0)),
-        lastRunUser: `${event.runState?.lastRunUser ?? ''}`.trim(),
-        pendingCount: Math.max(0, Math.trunc(Number(event.runState?.pendingCount) || 0)),
-        pendingCountUnit: `${event.runState?.pendingCountUnit ?? ''}`.trim(),
-        pendingCountUpdatedAtIso: `${event.runState?.pendingCountUpdatedAtIso ?? ''}`.trim()
-      },
-      runHistory: (event.runHistory ?? []).map((entry, index) => ({
-        id: `${entry?.id ?? ''}`.trim() || `run-${index}`,
-        trigger: `${entry?.trigger ?? ''}`.trim() || 'scheduled',
-        runnerUser: `${entry?.runnerUser ?? ''}`.trim(),
-        startedAtIso: `${entry?.startedAtIso ?? ''}`.trim(),
-        finishedAtIso: `${entry?.finishedAtIso ?? ''}`.trim(),
-        durationMillis: Math.max(0, Math.trunc(Number(entry?.durationMillis) || 0)),
-        processedCount: Math.max(0, Math.trunc(Number(entry?.processedCount) || 0)),
-        status: `${entry?.status ?? ''}`.trim() || 'completed',
-        detail: `${entry?.detail ?? ''}`.trim()
-      })),
+      runState: this.normalizeRunState(event.runState, ''),
+      runHistory: this.normalizeHistory(event.runHistory, 'scheduled'),
       updatedDate: `${event.updatedDate ?? ''}`.trim(),
       updatedUser: `${event.updatedUser ?? ''}`.trim()
     };
+  }
+
+  private normalizeRunState(state: AdminNotificationRule['runState'], status: string) {
+    return {
+      currentStatus: `${state?.currentStatus ?? ''}`.trim() || status,
+      progressPercent: this.clampInteger(state?.progressPercent, 0, 100, 0),
+      progressDetail: `${state?.progressDetail ?? ''}`.trim(),
+      startedAtIso: `${state?.startedAtIso ?? ''}`.trim(),
+      finishedAtIso: `${state?.finishedAtIso ?? ''}`.trim(),
+      durationMillis: Math.max(0, Math.trunc(Number(state?.durationMillis) || 0)),
+      lastRunAtIso: `${state?.lastRunAtIso ?? ''}`.trim(),
+      nextRunAtIso: `${state?.nextRunAtIso ?? ''}`.trim(),
+      lastRunStatus: `${state?.lastRunStatus ?? ''}`.trim(),
+      lastRunDetail: `${state?.lastRunDetail ?? ''}`.trim(),
+      lastRunCount: Math.max(0, Math.trunc(Number(state?.lastRunCount) || 0)),
+      lastRunUser: `${state?.lastRunUser ?? ''}`.trim(),
+      pendingCount: Math.max(0, Math.trunc(Number(state?.pendingCount) || 0)),
+      pendingCountUnit: `${state?.pendingCountUnit ?? ''}`.trim(),
+      pendingCountUpdatedAtIso: `${state?.pendingCountUpdatedAtIso ?? ''}`.trim()
+    };
+  }
+
+  private normalizeHistory(history: AdminNotificationRule['runHistory'], trigger: string) {
+    return (history ?? []).map((entry, index) => ({
+      id: `${entry?.id ?? ''}`.trim() || `run-${index}`,
+      trigger: `${entry?.trigger ?? ''}`.trim() || trigger,
+      runnerUser: `${entry?.runnerUser ?? ''}`.trim(),
+      startedAtIso: `${entry?.startedAtIso ?? ''}`.trim(),
+      finishedAtIso: `${entry?.finishedAtIso ?? ''}`.trim(),
+      durationMillis: Math.max(0, Math.trunc(Number(entry?.durationMillis) || 0)),
+      processedCount: Math.max(0, Math.trunc(Number(entry?.processedCount) || 0)),
+      status: `${entry?.status ?? ''}`.trim() || 'completed',
+      detail: `${entry?.detail ?? ''}`.trim()
+    }));
   }
 
   private normalizeNotificationTriggerKind(value: string | undefined): AdminNotificationTriggerKind {
@@ -338,16 +285,10 @@ export class AdminNotificationsService extends BaseRouteModeService {
     return triggerKind === 'scheduled_process' ? 'interval' : 'immediate';
   }
 
-  private normalizeNotificationTime(value: string | undefined): string {
-    const normalized = `${value ?? ''}`.trim();
-    return /^\d{2}:\d{2}$/.test(normalized) ? normalized : '09:00';
-  }
-
   private normalizeScheduleSlots(
-    slots: AdminNotificationRule['scheduleSlots'] | undefined,
-    timingMode: AdminNotificationTimingMode
+    slots: AdminNotificationRule['scheduleSlots']
   ): NonNullable<AdminNotificationRule['scheduleSlots']> {
-    const normalized = (slots ?? [])
+    return (slots ?? [])
       .map((slot, index) => {
         const frequency: AdminNotificationScheduleSlot['frequency'] =
           slot?.frequency === 'one-time'
@@ -357,7 +298,7 @@ export class AdminNotificationsService extends BaseRouteModeService {
           || slot?.frequency === 'yearly'
             ? slot.frequency
             : 'daily';
-        const time = this.normalizeNotificationTime(slot?.time);
+        const time = AdminConfigurationBuilder.notificationTime(slot?.time);
         const dayOfWeek = this.clampInteger(slot?.dayOfWeek, 1, 7, 1);
         const date = `${slot?.date ?? ''}`.trim();
         return {
@@ -372,22 +313,12 @@ export class AdminNotificationsService extends BaseRouteModeService {
           enabled: slot?.enabled !== false
         };
       });
-    return normalized.length > 0 ? normalized : this.defaultScheduleSlots(timingMode);
-  }
-
-  private defaultScheduleSlots(_timingMode: AdminNotificationTimingMode): NonNullable<AdminNotificationRule['scheduleSlots']> {
-    return [];
   }
 
   private scheduleSlotCron(input: { frequency: string; date: string; dayOfWeek: number; time: string }): string {
-    const [hour, minute] = this.normalizeNotificationTime(input.time).split(':').map(value => Math.max(0, Math.trunc(Number(value) || 0)));
-    if (input.frequency === 'weekly') {
-      const quartzDay = (this.clampInteger(input.dayOfWeek, 1, 7, 1) % 7) + 1;
-      return `0 ${minute} ${hour} ? * ${quartzDay}`;
-    }
-    if (input.frequency === 'bi-weekly') {
-      const quartzDay = (this.clampInteger(input.dayOfWeek, 1, 7, 1) % 7) + 1;
-      return `0 ${minute} ${hour} ? * ${quartzDay}`;
+    const [hour, minute] = input.time.split(':').map(Number);
+    if (input.frequency === 'weekly' || input.frequency === 'bi-weekly') {
+      return `0 ${minute} ${hour} ? * ${input.dayOfWeek % 7 + 1}`;
     }
     if (input.frequency === 'monthly') {
       const day = this.scheduleDateParts(input.date).day;
@@ -421,7 +352,7 @@ export class AdminNotificationsService extends BaseRouteModeService {
     const explicitAmount = Math.trunc(Number(amountValue) || 0);
     const explicitUnit = this.normalizeNotificationIntervalUnit(unitValue);
     if (explicitAmount > 0 && explicitUnit) {
-      const seconds = explicitAmount * ADMIN_NOTIFICATION_INTERVAL_SECONDS[explicitUnit];
+      const seconds = explicitAmount * INTERVAL_UNIT_SECONDS[explicitUnit];
       return {
         amount: explicitAmount,
         unit: explicitUnit,
@@ -433,9 +364,9 @@ export class AdminNotificationsService extends BaseRouteModeService {
       1,
       Math.trunc(Number(secondsValue) || Math.max(1, Math.trunc(Number(minutesValue) || 60)) * 60)
     );
-    const unit = this.fixedNotificationIntervalUnit(seconds);
+    const unit = AdminConfigurationBuilder.fixedNotificationIntervalUnit(seconds);
     return {
-      amount: Math.max(1, Math.trunc(seconds / ADMIN_NOTIFICATION_INTERVAL_SECONDS[unit])),
+      amount: Math.max(1, Math.trunc(seconds / INTERVAL_UNIT_SECONDS[unit])),
       unit,
       seconds,
       minutes: Math.max(1, Math.ceil(seconds / 60))
@@ -444,59 +375,9 @@ export class AdminNotificationsService extends BaseRouteModeService {
 
   private normalizeNotificationIntervalUnit(value: string | null | undefined): AdminNotificationIntervalUnit | null {
     const normalized = `${value ?? ''}`.trim();
-    return Object.values(ADMIN_NOTIFICATION_INTERVAL_UNIT).includes(normalized as AdminNotificationIntervalUnit)
+    return Object.values(INTERVAL_UNIT).includes(normalized as AdminNotificationIntervalUnit)
       ? normalized as AdminNotificationIntervalUnit
       : null;
-  }
-
-  private fixedNotificationIntervalUnit(seconds: number): AdminNotificationIntervalUnit {
-    return AdminConfigurationBuilder.fixedNotificationIntervalUnit(seconds, ADMIN_NOTIFICATION_INTERVAL_SECONDS);
-  }
-
-  private intervalExpression(amountValue: number, unit: AdminNotificationIntervalUnit, time: string): string {
-    const amount = Math.max(1, Math.trunc(Number(amountValue) || 1));
-    const [hour, minute] = this.normalizeNotificationTime(time).split(':').map(value => Math.max(0, Math.trunc(Number(value) || 0)));
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.seconds) {
-      return `0/${amount} * * * * ?`;
-    }
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.minutes) {
-      return `0 0/${amount} * * * ?`;
-    }
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.hours) {
-      return `0 ${minute} 0/${amount} * * ?`;
-    }
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.days) {
-      return `0 ${minute} ${hour} 1/${amount} * ?`;
-    }
-    return `@every ${amount} ${unit} @ ${this.normalizeNotificationTime(time)}`;
-  }
-
-  private normalizeAdminManageable(rule: AdminNotificationRule): boolean {
-    const raw = (rule as AdminNotificationRule & { adminManageable?: unknown }).adminManageable;
-    if (raw !== undefined && raw !== null) {
-      return raw === true;
-    }
-    return false;
-  }
-
-  private paramFieldLabelKey(fieldKey: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramFieldLabelKey(fieldKey);
-  }
-
-  private paramGroupLabelKey(group: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramGroupLabelKey(group);
-  }
-
-  private paramStrategyLabelKey(strategy: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramStrategyLabelKey(strategy);
-  }
-
-  private paramsI18nSegment(value: string | null | undefined): string {
-    return ActivityUtils.trimCharacters(`${value ?? ''}`
-      .trim()
-      .replace(/([a-z0-9])([A-Z])/g, '$1.$2')
-      .replace(/[^a-zA-Z0-9]+/g, '.'), ".")
-      .toLocaleLowerCase('en-US');
   }
 
   private clampInteger(value: number | undefined, min: number, max: number, fallback: number): number {

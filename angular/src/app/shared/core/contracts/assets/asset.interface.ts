@@ -190,7 +190,7 @@ export class AssetDto implements AssetDTO {
       quantity: card.quantity,
       description: 'description' in card ? card.description : card.details,
       imageUrl: card.imageUrl,
-      sourceLink: ('sourceLink' in card ? card.sourceLink : detailCard?.sourceLink)?.trim() ?? '',
+      sourceLink: card.sourceLink?.trim() ?? '',
       locationLabel: 'locationLabel' in card ? card.locationLabel : detailCard ? AssetDto.locationLabelFromDetail(detailCard) : card.city,
       priceLabel: 'priceLabel' in card ? card.priceLabel : undefined,
       policiesEnabled,
@@ -204,15 +204,7 @@ export class AssetDto implements AssetDTO {
       ownerName: card.ownerName,
       ownerAvatarUrl: card.ownerAvatarUrl ?? null,
       ownerReleasedAtIso: card.ownerReleasedAtIso ?? null,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      })),
+      requests: (card.requests ?? []).map(AssetDto.cloneRequest),
       metrics: AssetDto.cloneMetrics(card.metrics),
       menuActions: card.menuActions ? [...card.menuActions] : undefined
     });
@@ -250,17 +242,27 @@ export class AssetDto implements AssetDTO {
   }
 
   static equals(left: AssetDTO | null | undefined, right: AssetDTO | null | undefined): boolean {
-    if (!left || !right) {
-      return left === right;
-    }
-    return new AssetDto(left).equals(right);
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return (left instanceof AssetDto ? left : new AssetDto(left)).equals(right);
   }
 
   static listEquals(left: readonly AssetDTO[], right: readonly AssetDTO[]): boolean {
+    if (left === right) return true;
     if (left.length !== right.length) {
       return false;
     }
     return left.every((card, index) => AssetDto.equals(card, right[index]));
+  }
+
+  static cloneRequest(request: AssetMemberRequestDTO): AssetMemberRequestDTO {
+    return {
+      ...request,
+      menuActions: request.menuActions?.slice(),
+      booking: request.booking
+        ? { ...request.booking, acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])] }
+        : null
+    };
   }
 
   static clone(card: AssetDTO | AssetDetailDTO): AssetDTO {
@@ -275,13 +277,10 @@ export class AssetDto implements AssetDTO {
     if (card.type !== AppConstants.ASSET_TYPE_ACCOMMODATION) {
       return card.city;
     }
-    return (card.routes ?? [])
-      .map(route => route.trim())
-      .find(route => route.length > 0)
-      ?? card.city;
+    return card.routes?.find(route => route?.trim())?.trim() ?? card.city;
   }
 
-  private static assetPoliciesEnabled(card: AssetDTO | AssetDetailDTO): boolean {
+  static assetPoliciesEnabled(card: AssetDTO | AssetDetailDTO): boolean {
     if ('policiesEnabled' in card && card.policiesEnabled !== undefined) {
       return card.policiesEnabled === true;
     }
@@ -292,6 +291,7 @@ export class AssetDto implements AssetDTO {
   }
 
   private static sameStringList(left: readonly string[] | null | undefined, right: readonly string[] | null | undefined): boolean {
+    if (left === right) return true;
     const leftItems = left ?? [];
     const rightItems = right ?? [];
     return leftItems.length === rightItems.length
@@ -314,6 +314,7 @@ export class AssetDto implements AssetDTO {
     left: AssetRequestMetricsDTO | null | undefined,
     right: AssetRequestMetricsDTO | null | undefined
   ): boolean {
+    if (left === right) return true;
     const leftMetrics = AssetDto.cloneMetrics(left);
     const rightMetrics = AssetDto.cloneMetrics(right);
     return (leftMetrics?.allItems ?? 0) === (rightMetrics?.allItems ?? 0)
@@ -332,6 +333,7 @@ export class AssetDto implements AssetDTO {
     left: readonly AssetMemberRequestDTO[] | null | undefined,
     right: readonly AssetMemberRequestDTO[] | null | undefined
   ): boolean {
+    if (left === right) return true;
     const leftItems = left ?? [];
     const rightItems = right ?? [];
     return leftItems.length === rightItems.length
@@ -356,7 +358,18 @@ export class AssetDto implements AssetDTO {
       && (left.booking?.slotKey ?? '') === (right.booking?.slotKey ?? '')
       && (left.booking?.quantity ?? '') === (right.booking?.quantity ?? '')
       && (left.booking?.totalAmount ?? '') === (right.booking?.totalAmount ?? '')
-      && (left.booking?.timeframe ?? '') === (right.booking?.timeframe ?? '');
+      && (left.booking?.timeframe ?? '') === (right.booking?.timeframe ?? '')
+      && left.booking?.eventTitle === right.booking?.eventTitle
+      && left.booking?.subEventTitle === right.booking?.subEventTitle
+      && left.booking?.slotLabel === right.booking?.slotLabel
+      && left.booking?.startAtIso === right.booking?.startAtIso
+      && left.booking?.endAtIso === right.booking?.endAtIso
+      && left.booking?.currency === right.booking?.currency
+      && left.booking?.previousTotalAmount === right.booking?.previousTotalAmount
+      && left.booking?.paymentSessionId === right.booking?.paymentSessionId
+      && left.booking?.inventoryApplied === right.booking?.inventoryApplied
+      && AssetDto.sameStringList(left.booking?.acceptedPolicyIds, right.booking?.acceptedPolicyIds)
+      && AssetDto.sameStringList(left.menuActions, right.menuActions);
   }
 }
 
@@ -397,15 +410,7 @@ export class AssetDetailDto implements AssetDetailDTO {
       topics: card.topics ? [...card.topics] : undefined,
       policies: card.policies ? card.policies.map(item => ({ ...item })) : undefined,
       pricing: card.pricing ? { ...card.pricing } : card.pricing,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      })),
+      requests: (card.requests ?? []).map(AssetDto.cloneRequest),
       metrics: AssetDto.cloneMetrics(card.metrics),
       menuActions: card.menuActions ? [...card.menuActions] : undefined,
       borrowWindow: card.borrowWindow ? { ...card.borrowWindow } : null

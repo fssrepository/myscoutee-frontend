@@ -1,3 +1,8 @@
+import { WorkspaceUsersMapper } from '../../mappers/accounts/workspace-user.mapper';
+import { communityMemberId, groupProfileId } from '../../entity/groups/community-group.entity';
+import { BASE_GROUP_IDS } from '../../../../contracts/groups/group-type';
+import { CHATS_TABLE_NAME, CHAT_MESSAGES_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
+import { WorkspaceLocalUsersService } from '../../services/accounts/workspace-users.service';
 import { TestBed } from '@angular/core/testing';
 
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
@@ -23,6 +28,169 @@ describe('WorkspaceUsersRepository demo selector', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     TestBed.resetTestingModule();
+  });
+
+  it('maps only blocked profiles for the moderation list', () => {
+    repository.upsertUser(user('viewer', 'Viewer'));
+    repository.upsertUser(user('hidden', 'Hidden', { profileStatus: 'blocked' }));
+    const mapped = vi.spyOn(WorkspaceUsersMapper, 'toDto');
+    expect(repository.queryBlockedUsers().map(profile => profile.id)).toEqual(['hidden']);
+    expect(mapped).toHaveBeenCalledOnce();
+  });
+
+  it('retains private payment and invite records through a profile edit and honors explicit card removal', () => {
+    const savedPaymentMethods = [{ id: 'card' }] as WorkspaceUserRecord['savedPaymentMethods'];
+    const externalInvites = [{ ownerType: 'community' as const, entityId: 'group', token: 'token', createdAtIso: '2026-01-01' }];
+    repository.upsertUser(user('viewer', 'Viewer', { savedPaymentMethods, externalInvites }));
+    const current = repository.queryUserById('viewer')!;
+    const dto = WorkspaceUsersMapper.toDto(current);
+    expect(dto).not.toHaveProperty('externalInvites');
+    expect(dto).not.toHaveProperty('savedPaymentMethods');
+    repository.upsertUser(WorkspaceUsersMapper.toRecord({ ...dto, name: 'Updated' }));
+    expect(repository.queryUserById('viewer')).toMatchObject({ name: 'Updated', savedPaymentMethods, externalInvites });
+    repository.upsertUser({ ...repository.queryUserById('viewer')!, savedPaymentMethods: [] });
+    expect(repository.queryUserById('viewer')?.savedPaymentMethods).toEqual([]);
+  });
+
+  it('loads the selected profile without querying or projecting other game candidates', async () => {
+    repository.upsertUser(user('viewer', 'Viewer'));
+    repository.upsertUser(user('other', 'Other'));
+    const gameStack = vi.spyOn(repository, 'queryGameStackUsers');
+    const service = TestBed.inject(WorkspaceLocalUsersService);
+    vi.spyOn(service as any, 'waitForRouteDelay').mockResolvedValue(undefined);
+    expect((await service.queryUserById(' viewer ')).user).toMatchObject({ id: 'viewer', name: 'Viewer' });
+    expect((await service.queryUserById('unknown')).user).toBeNull();
+    expect((await service.queryUserById()).user).toBeNull();
+    expect(gameStack).not.toHaveBeenCalled();
+  });
+
+
+  it('lists base products only for accepted account memberships with their matching group profiles', () => {
+    const [work, community] = BASE_GROUP_IDS;
+    const ids = ['a', 'pending', 'other', 'owner', 'wrong', 'moved', 'missing'];
+    const profiles = ids.map(id => user(groupProfileId(work, id), 'Profile', {
+      accountUserId: id === 'wrong' ? 'other' : id, workspaceGroupId: id === 'moved' ? community : work
+    }));
+    const group = { groupType: 'work', policy: { workspace: true } };
+    memoryDb.write(state => ({ ...state,
+      users: { ids: [], byId: Object.fromEntries(profiles.map(item => [item.id, item])) },
+      communityGroups: { ids: [work, community], byId: { [work]: group, [community]: { ...group, lifecycleStatus: 'deleted' } } } as never,
+      activityMembers: { ...state.activityMembers, byId: Object.fromEntries(ids.slice(0, -1).map(id => [
+        communityMemberId(work, id), {
+          userId: id === 'other' ? 'a' : id, ownerId: id === 'owner' ? community : work,
+          status: id === 'pending' ? 'pending' : 'accepted'
+        }
+      ])) } as never
+    }));
+    const types = repository.queryDemoBaseGroupTypes(ids);
+    expect(types.get('a')).toEqual(['dating', 'work']);
+    for (const id of ids.slice(1)) expect(types.get(id)).toEqual(['dating']);
+  });
+
+  it('keeps hidden peers, inactive profiles and unrelated workspaces out of the payment selector', () => {
+    const rows = [
+      user('a', 'Alice', { blockedUserIds: ['b'] }), user('b', 'Blocked'),
+      user('c', 'Zoe'), user('d', 'Zoe'), user('e', 'Anna', { profileStatus: undefined }),
+      user('g', 'Group', { accountUserId: 'a', workspaceGroupId: 'g' }), user('i', 'Offline', { profileStatus: 'inactive' })
+    ];
+    memoryDb.write(state => ({ ...state, users: { ids: rows.map(u => u.id), byId: Object.fromEntries(rows.map(u => [u.id, u])) } }));
+    expect(repository.isHiddenPeer('missing', 'b')).toBe(false);
+    expect(repository.isHiddenPeer('a', 'missing')).toBe(false);
+    expect(repository.isHiddenPeer('b', 'a')).toBe(true);
+    expect(repository.queryVisibleUsers('missing')).toEqual([]);
+    expect(repository.queryVisibleUsers('a').map(u => u.id)).not.toContain('b');
+    expect(repository.queryPaymentMembers(null, 'missing')).toEqual([]);
+    expect(repository.queryPaymentMembers(undefined, 'a').map(u => u.id)).toEqual(['e', 'c', 'd']);
+    expect(repository.queryPaymentMembers('g', 'a').map(u => u.id)).toEqual(['g']);
+    expect(repository.accountId(' g ')).toBe('a');
+    expect(repository.accountId(' a ')).toBe('a');
+    expect(repository.followedMembers('a')).toEqual([]);
+    expect(repository.queryGameStackUsers().map(u => u.id)).toContain('a');
+    expect(repository.queryGameStackUsers('a').map(u => u.id)).not.toContain('b');
+  });
+
+  it('rolls back failed workspace writes without undoing a later selection', async () => {
+    repository.upsertUser(user('a', 'Alice'));
+    repository.upsertUser(user('group', 'Group', { workspaceGroupId: 'g' }));
+    await expect(repository.selectWorkspace('missing', 'g')).rejects.toThrow('Account not found');
+    await expect(repository.selectWorkspace('group', null)).rejects.toThrow('Account not found');
+    await repository.selectWorkspace('a', 'first');
+    const flush = vi.spyOn(repository, 'flushToIndexedDb').mockRejectedValueOnce(new Error('offline'));
+    await expect(repository.selectWorkspace('a', 'second')).rejects.toThrow('offline');
+    expect(repository.queryUserById('a')?.activeWorkspaceGroupId).toBe('first');
+    flush.mockRejectedValueOnce(new Error('stale'));
+    const stale = repository.selectWorkspace('a', 'second');
+    await Promise.all([expect(stale).rejects.toThrow('stale'), repository.selectWorkspace('a', null)]);
+    expect(repository.queryUserById('a')?.activeWorkspaceGroupId).toBeNull();
+  });
+
+  it('enforces only required group fields and keeps workspace-specific user roles out of the demo selector', () => {
+    const group = { id: 'group', policy: { enabled: true, requiredFields: ['city'] } };
+    memoryDb.write(state => ({ ...state, communityGroups: { ids: ['group'], byId: { group } } as never }));
+    const record = repository.upsertUser(user('member', 'Member', { workspaceGroupId: 'group',
+      profileDetails: [{ title: 'details', rows: ['city', 'name'].map(labelKey => ({
+        labelKey, value: 'sample', options: [], privacy: 'Friends' as const
+      })) }]
+    }));
+    expect(record.profileDetails?.[0].rows.map(row => row.privacy)).toEqual(['Public', 'Friends']);
+    repository.upsertUser(user('admin-demo-a', 'A'));
+    repository.upsertUser(user('tier', 'Tier', { hostTier: 'Admin' }));
+    repository.upsertUser(user('normal', 'Normal', { hostTier: undefined }));
+    expect(repository.queryAvailableDemoUsers('admin').map(u => u.id).sort()).toEqual(['admin-demo-a', 'tier']);
+    const old = user('old', 'Legacy', { id: undefined, hostTier: 'Admin' });
+    memoryDb.write(state => ({ ...state, users: { ids: [...state.users.ids, 'old'], byId: { ...state.users.byId, old } } }));
+    expect(repository.queryAvailableDemoUsers('admin').map(u => u.name)).toContain('Legacy');
+    expect(repository.queryAvailableDemoUsers('member').map(u => u.id)).toEqual(['normal']);
+    expect(repository.queryUserFilterPreferences(' ')).toBeNull();
+    repository.upsertUserFilterPreferences('', {});
+    expect(repository.queryUserFilterPreferences('')).toBeNull();
+  });
+
+  it('removes expired users from chats and anonymizes only messages they sent', () => {
+    repository.upsertUser(user('a', 'Alice'));
+    repository.upsertUser(user('b', 'Bob'));
+    const other = { senderAvatar: { userId: 'b' }, senderName: 'Bob' };
+    memoryDb.write(state => ({ ...state,
+      [CHATS_TABLE_NAME]: { ids: ['c', 'old', 'gone'], byId: { c: { memberIds: ['a', 'b'] }, old: {} } } as never,
+      [CHAT_MESSAGES_TABLE_NAME]: { ids: ['a', 'b', 'gone'], byId: {
+        a: { senderAvatar: { userId: 'a' }, senderName: 'Alice' }, b: other
+      } } as never
+    }));
+    repository.purgeUser(' ');
+    repository.purgeUser(' a ');
+    const state = memoryDb.read();
+    expect(state.users.ids).toEqual(['b']);
+    expect(state[CHATS_TABLE_NAME].byId['c'].memberIds).toEqual(['b']);
+    expect(state[CHAT_MESSAGES_TABLE_NAME].byId['a']).toMatchObject({
+      senderName: 'Deleted user', senderAvatar: { initials: expect.stringMatching(/^D[1-9]$/) }
+    });
+    expect(state[CHAT_MESSAGES_TABLE_NAME].byId['b']).toEqual(other);
+  });
+
+
+  it('detaches editable profile rows and normalizes legacy fields, images and notification settings', () => {
+    const row = { labelKey: 'pets', value: 'Cat', privacy: 'Public', options: ['Cat'] };
+    const owner = user('owner', 'Owner', { images: [' a.webp ', ' ', null] as never, notificationPreferences: { muted: true },
+      profileDetails: [{}, { title: 'details', rows: [{}, row] }] as never });
+    const dto = WorkspaceUsersMapper.toDto(owner);
+    expect(dto.profileDetails?.[0]).toEqual({ title: '', rows: [] });
+    expect(dto.profileDetails?.[1].rows[0]).toMatchObject({ labelKey: '', value: '', options: [] });
+    dto.profileDetails![1].rows[1].options.push('Dog');
+    expect(row.options).toEqual(['Cat']);
+    const stored = WorkspaceUsersMapper.toRecord(dto);
+    expect(stored.images).toEqual(['a.webp']);
+    expect(stored.notificationPreferences).toEqual({ muted: true });
+    expect(stored).not.toHaveProperty('notificationDevices');
+  });
+
+  it('resolves the first stored demo profile even after a stale ID without mapping other profiles', () => {
+    expect(repository.firstDemoUserId()).toBe('');
+    memoryDb.write(state => ({ ...state, users: {
+      ids: ['removed', 'b', 'a'], byId: { a: user('a', 'A'), b: user('b', 'B') }
+    } }));
+    const all = vi.spyOn(repository, 'queryAllUsers');
+    expect(repository.firstDemoUserId()).toBe('b');
+    expect(all).not.toHaveBeenCalled();
   });
 
   it.each([['man', 'woman'], ['woman', 'man']] as const)('stores the initial Home filter once for a %s', async (gender, expected) => {
@@ -91,6 +259,19 @@ describe('WorkspaceUsersRepository demo selector', () => {
     expect(profile.partitionKey).toBe(account.partitionKey);
     expect(profile.locationCoordinates).toEqual(account.locationCoordinates);
     expect(profile.city).toBe(account.city);
+  });
+
+  it('loads the selected followed names with saved filters using the current user records', async () => {
+    const viewer = user('viewer','Viewer', {following: {organizerIds: ['a','b','hidden'],eventCount:0}, blockedUserIds:['hidden']});
+    const rows = [viewer, user('a','Anna'),user('b','Ben'),user('c','Clara'),user('hidden','Hidden')];
+    memoryDb.write(state => ({ ...state, users: { ids:rows.map(u=>u.id), byId:Object.fromEntries(rows.map(u=>[u.id,u])) } }));
+    const service = Object.assign(Object.create(WorkspaceLocalUsersService.prototype),{usersRepository:repository});
+    const filters = {friendsOnly:false, openSpotsOnly:false, mode:'', topic:'', followedOnly:true};
+    repository.upsertUserFilterPreferences('viewer', {pageFilters:{'event-explore':{...filters,mode:'',followedOrganizerIds:['b','c','hidden']}}});
+    expect(await service.loadPageFilterPreferences('viewer','event-explore')).toMatchObject({
+      ...filters, followedOrganizers: [{userId:'b',name:'Ben'}]
+    });
+    expect(repository.followedMembers('viewer').map(m=>m.userId)).toEqual(['a','b']);
   });
 
   it('keeps page filters when home filters change and isolates users', () => {

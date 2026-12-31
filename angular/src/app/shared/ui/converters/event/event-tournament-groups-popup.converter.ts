@@ -23,6 +23,7 @@ export interface EventTournamentGroupsPopupConverterInput {
   mode?: EventMode | null;
   selectedStageId: string | null;
   openGroupIds: readonly string[];
+  includeGroups?: boolean;
 }
 
 export interface EventTournamentGroupsStageMenuContext {
@@ -64,6 +65,13 @@ export interface EventTournamentGroupsPopupModel {
   >;
 }
 
+interface StageGroupIndex {
+  positions: Map<string, number>;
+  memberOwners: Map<string, number>;
+  membersPending: number;
+  totalPending: number;
+}
+
 export class EventTournamentGroupsPopupConverter
   implements UiConverter<EventTournamentGroupsPopupConverterInput, EventTournamentGroupsPopupModel> {
   static convert(input: EventTournamentGroupsPopupConverterInput): EventTournamentGroupsPopupModel {
@@ -71,6 +79,7 @@ export class EventTournamentGroupsPopupConverter
     const mode: EventMode = input.mode === 'Mingle' ? 'Mingle' : 'Tournament';
     const stages = state?.stages ?? [];
     const selectedStage = this.selectedStage(stages, input.selectedStageId);
+    const selectedStageId = selectedStage?.subEventId ?? null;
     const openIds = new Set(input.openGroupIds.map(id => id.trim()).filter(Boolean));
     return {
       mode,
@@ -81,14 +90,14 @@ export class EventTournamentGroupsPopupConverter
       selectedStage,
       canManage: state?.canManage === true,
       stageTrigger: this.stageTrigger(selectedStage, mode),
-      stageItems: stages.map(stage => this.stageItem(stage, selectedStage?.subEventId ?? null, mode)),
+      stageItems: stages.map(stage => this.stageItem(stage, selectedStageId, mode)),
       accordion: {
-        items: selectedStage
+        items: selectedStage && input.includeGroups !== false
           ? selectedStage.groups.map((group, index) => this.groupAccordionItem(
               selectedStage,
               group,
               index,
-              openIds,
+              openIds.has(group.id),
               state?.canManage === true,
               mode
             ))
@@ -170,11 +179,11 @@ export class EventTournamentGroupsPopupConverter
     };
   }
 
-  private static groupAccordionItem(
+  static groupAccordionItem(
     stage: EventTournamentStageDTO,
     group: EventTournamentGroupDTO,
     index: number,
-    openIds: ReadonlySet<string>,
+    open: boolean,
     canManage: boolean,
     mode: EventMode
   ): UiAccordionItem<
@@ -210,7 +219,7 @@ export class EventTournamentGroupsPopupConverter
         }
       ],
       palette: this.groupPalette(index),
-      open: openIds.has(group.id),
+      open,
       actionMenu: this.groupActionMenu(stage, group, canManage, pendingTotal, mode),
       context: {
         groupId: group.id,
@@ -363,11 +372,73 @@ export class EventTournamentGroupsPopupConverter
     return this.count(group.membersPending) + resourcePending;
   }
 
+  // Server snapshots replace the groups array. Metric patches keep its order and identities.
+  private static readonly indexes = new WeakMap<readonly EventTournamentGroupDTO[], StageGroupIndex>();
+
+  private static stageIndex(stage: EventTournamentStageDTO): StageGroupIndex {
+    const cached = this.indexes.get(stage.groups);
+    if (cached) return cached;
+    const positions = new Map<string, number>();
+    const memberOwners = new Map<string, number>();
+    let membersPending = 0;
+    let totalPending = 0;
+    stage.groups.forEach((group, index) => {
+      if (!positions.has(group.id)) positions.set(group.id, index);
+      const owner = group.memberOwnerId?.trim();
+      if (owner && !memberOwners.has(owner)) memberOwners.set(owner, index);
+      membersPending += this.count(group.membersPending);
+      totalPending += this.groupPendingTotal(group);
+    });
+    const result = { positions, memberOwners, membersPending, totalPending };
+    this.indexes.set(stage.groups, result);
+    return result;
+  }
+
+  static groupPosition(stage: EventTournamentStageDTO, id: string): number {
+    return this.stageIndex(stage).positions.get(id) ?? -1;
+  }
+
+  static memberGroup(stage: EventTournamentStageDTO, ownerId: string, prefix: string): EventTournamentGroupDTO | undefined {
+    const { positions, memberOwners } = this.stageIndex(stage);
+    const groupId = ownerId.startsWith(prefix) ? ownerId.slice(prefix.length) : '';
+    return stage.groups[Math.min(
+      positions.get(ownerId) ?? Infinity,
+      memberOwners.get(ownerId) ?? Infinity,
+      groupId ? positions.get(groupId) ?? Infinity : Infinity
+    )];
+  }
+
   static stagePendingTotal(stage: EventTournamentStageDTO | null | undefined, mode: EventMode = 'Tournament'): number {
-    return (stage?.groups ?? []).reduce(
-      (total, group) => total + this.groupPendingTotal(group, mode),
-      0
-    );
+    if (!stage) return 0;
+    const index = this.stageIndex(stage);
+    return mode === 'Mingle' ? index.membersPending : index.totalPending;
+  }
+
+  static updateGroupMetrics(
+    state: EventTournamentGroupsStateDTO | null,
+    stageId: string,
+    groupId: string,
+    patch: (group: EventTournamentGroupDTO) => Partial<Pick<EventTournamentGroupDTO,
+      'membersAccepted' | 'membersPending' | 'resourceMetricsByType'>> | null
+  ): EventTournamentGroupsStateDTO | null {
+    if (!state) return null;
+    const stage = state.stages.find(item => item.subEventId === stageId);
+    if (!stage) return state;
+    const index = this.stageIndex(stage);
+    const position = index.positions.get(groupId);
+    if (position === undefined) return state;
+    const previous = stage.groups[position];
+    const changes = patch(previous);
+    if (!changes) return state;
+    const next = { ...previous, ...changes };
+    const groups = stage.groups.slice();
+    groups[position] = next;
+    this.indexes.set(groups, {
+      ...index,
+      membersPending: index.membersPending + this.count(next.membersPending) - this.count(previous.membersPending),
+      totalPending: index.totalPending + this.groupPendingTotal(next) - this.groupPendingTotal(previous)
+    });
+    return { ...state, stages: state.stages.map(item => item === stage ? { ...stage, groups } : item) };
   }
 
   static withResourcePendingDelta(
@@ -384,8 +455,8 @@ export class EventTournamentGroupsPopupConverter
 
   static withResourceMetricDeltas(
     state: EventTournamentGroupsStateDTO | null,
-    stageId: string,
-    groupId: string,
+    stageId: string | null | undefined,
+    groupId: string | null | undefined,
     resourceType: AssetType,
     deltas: { accepted?: number; pending?: number; capacityMin?: number; capacityMax?: number }
   ): EventTournamentGroupsStateDTO | null {
@@ -409,35 +480,21 @@ export class EventTournamentGroupsPopupConverter
       return state;
     }
 
-    let changed = false;
-    const stages = state.stages.map(stage => stage.subEventId === normalizedStageId
-      ? {
-          ...stage,
-          groups: stage.groups.map(group => {
-            if (group.id !== normalizedGroupId) {
-              return group;
-            }
-            const current = group.resourceMetricsByType?.[resourceType];
-            if (!current && capacityMaxDelta <= 0) {
-              return group;
-            }
-            changed = true;
-            return {
-              ...group,
-              resourceMetricsByType: {
-                ...group.resourceMetricsByType,
-                [resourceType]: {
-                  accepted: Math.max(0, this.count(current?.accepted) + acceptedDelta),
-                  pending: Math.max(0, this.count(current?.pending) + pendingDelta),
-                  capacityMin: Math.max(0, this.count(current?.capacityMin) + capacityMinDelta),
-                  capacityMax: Math.max(0, this.count(current?.capacityMax) + capacityMaxDelta)
-                }
-              }
-            };
-          })
+    return this.updateGroupMetrics(state, normalizedStageId, normalizedGroupId, group => {
+      const current = group.resourceMetricsByType?.[resourceType];
+      if (!current && capacityMaxDelta <= 0) return null;
+      return {
+        resourceMetricsByType: {
+          ...group.resourceMetricsByType,
+          [resourceType]: {
+            accepted: Math.max(0, this.count(current?.accepted) + acceptedDelta),
+            pending: Math.max(0, this.count(current?.pending) + pendingDelta),
+            capacityMin: Math.max(0, this.count(current?.capacityMin) + capacityMinDelta),
+            capacityMax: Math.max(0, this.count(current?.capacityMax) + capacityMaxDelta)
+          }
         }
-      : stage);
-    return changed ? { ...state, stages } : state;
+      };
+    });
   }
 
   private static stageSubtitle(stage: EventTournamentStageDTO, mode: EventMode): string {

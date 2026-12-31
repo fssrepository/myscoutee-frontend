@@ -30,8 +30,8 @@ export class ServiceOfferingConverter {
     dateIso:s.updatedAtIso,eagerDetail:item,hasMenuOptions:true,leadingIcon:{icon:'home_repair_service',palette:'teal'},
     metaRows:[],mediaStart:{variant:'badge',label:t(`service.category.${s.category}`),icon:SERVICE_CATEGORY_STYLE[s.category].icon,tone:'stage',interactive:false},
     mediaTone:'neutral',mediaIcon:SERVICE_CATEGORY_STYLE[s.category].icon,surfaceTone:'subevent-light',accentHue:SERVICE_CATEGORY_STYLE[s.category].hue};}
-  static menu(item:ServiceOfferingItem,readOnly=false):AppMenuItem[]{const actions:[string,string][]=[['view','article'],['author','person']];
-    if(item.canManage&&!readOnly){if(item.service.status!=='trash')actions.push(['edit','edit']);if(item.service.status==='draft')actions.push(['publish','publish']);if(item.service.status==='published')actions.push(['unpublish','unpublished']);if(item.service.status==='trash')actions.push(['restore','restore']);else actions.push(['trash','delete']);}
+  static menu(item:ServiceOfferingItem):AppMenuItem[]{const actions:[string,string][]=[['view','article'],['author','person']];
+    if(item.canManage){if(item.service.status!=='trash')actions.push(['edit','edit']);if(item.service.status==='draft')actions.push(['publish','publish']);if(item.service.status==='published')actions.push(['unpublish','unpublished']);if(item.service.status==='trash')actions.push(['restore','restore']);else actions.push(['trash','delete']);}
     const palettes:Record<string,AppMenuPalette>={view:'blue',author:'violet',edit:'blue',publish:'green',unpublish:'gold',restore:'green',trash:'danger'};
     return actions.map(([id,icon])=>({id,icon,label:`service.action.${id}`,palette:palettes[id],surface:'tinted',context:item}));}
 }

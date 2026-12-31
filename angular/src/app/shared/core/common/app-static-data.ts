@@ -5,7 +5,6 @@ import catalog from './app-static-data.catalog.json';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { ASSET_TYPE_LABELS, ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE as ASSET_CATEGORY_OPTIONS_BY_TYPE, ACTIVITY_MEMBER_MET_PLACES, ACTIVITY_MEMBER_DEFAULTS } from './workspace-constants';
 import { DEFAULT_HELP_CENTER_DESCRIPTION_HU, DEFAULT_EXPLANATION_HOME_DESCRIPTION_HU } from './help-center-options';
-import SUPPORTED_CONTENT_LANGUAGES from './content-languages.json';
 import {
   CONTENT_LANGUAGES, HELP_CENTER_HEADER_COLORS, HELP_CENTER_HEADER_COLOR_OPTIONS,
   EXPLAINABLE_SURFACES, DEFAULT_HELP_CENTER_DESCRIPTION,
@@ -207,6 +206,7 @@ const NAVIGATOR_TRAIT_PRESENTER_DEFAULT: NavigatorTraitPresenterDefault = {
 const PERSONALITY_TRAIT_CATALOG: PersonalityTraitCatalogEntry[] = catalog.PERSONALITY_TRAIT_CATALOG as PersonalityTraitCatalogEntry[];
 const FEEDBACK_PERSONALITY_TRAIT_OPTIONS: FeedbackTraitOption[] = PERSONALITY_TRAIT_CATALOG.map(trait => ({
   id: trait.id,
+  labelKey: trait.labelKey,
   label: trait.label,
   icon: trait.icon,
   coreVibe: trait.coreVibe
@@ -487,70 +487,6 @@ const EVENT_EXPLORE_ORDER_OPTIONS: Array<{ key: EventExploreOrder; label: string
   { key: 'most-relevant', label: 'most.relevant', icon: 'auto_awesome' },
   { key: 'top-rated', label: 'top.rated', icon: 'emoji_events' }
 ];
-const HOME_GAME_FILTER_INTEREST_GROUPS: Array<{ title: string; icon: string; toneClass: string; options: string[] }> = [
-    {
-      title: 'Social',
-      icon: 'celebration',
-      toneClass: 'game-filter-group-tone-social',
-      options: ['#GoingOut', '#Nightlife', '#StayingIn', '#Brunch', '#WineTasting', '#CoffeeDates', '#ContentCreation', '#InfluencerLife']
-    },
-    {
-      title: 'Arts',
-      icon: 'palette',
-      toneClass: 'game-filter-group-tone-arts',
-      options: ['#Music', '#Concerts', '#Festivals', '#Movies', '#TVShows', '#Theatre', '#Gaming', '#Anime', '#Books', '#Photography', '#Creativity']
-    },
-    {
-      title: 'Food',
-      icon: 'restaurant',
-      toneClass: 'game-filter-group-tone-food',
-      options: ['#Foodie', '#FineDining', '#StreetFood', '#Cooking', '#Cocktails', '#CraftBeer', '#Travel', '#LuxuryExperiences']
-    },
-    {
-      title: 'Active',
-      icon: 'hiking',
-      toneClass: 'game-filter-group-tone-active',
-      options: ['#Sports', '#Gym', '#Running', '#Hiking', '#Outdoors', '#ExtremeSports', '#Yoga', '#Fitness']
-    },
-    {
-      title: 'Mind',
-      icon: 'self_improvement',
-      toneClass: 'game-filter-group-tone-mind',
-      options: ['#Wellness', '#Meditation', '#SelfDevelopment', '#MentalHealth', '#Spirituality', '#Biohacking', '#HealthyLifestyle']
-    },
-    {
-      title: 'Identity',
-      icon: 'public',
-      toneClass: 'game-filter-group-tone-identity',
-      options: ['#Sustainability', '#Entrepreneurship', '#CareerDriven', '#FamilyOriented', '#Activism', '#Tech', '#Minimalism']
-    }
-  ];
-const HOME_GAME_FILTER_VALUES_GROUPS: Array<{ title: string; icon: string; toneClass: string; options: string[] }> = [
-    {
-      title: 'Family',
-      icon: 'family_restroom',
-      toneClass: 'game-filter-group-tone-family',
-      options: ['Long-term partnership', 'Marriage-oriented', 'Casual dating', 'Open / Exploring', 'Family-first', 'Wants children', 'Independent lifestyle']
-    },
-    {
-      title: 'Ambition',
-      icon: 'track_changes',
-      toneClass: 'game-filter-group-tone-ambition',
-      options: ['Career-focused', 'Entrepreneurial', 'Stability-focused', 'Balanced work-life', 'Freedom-oriented', 'Goal-driven']
-    },
-    {
-      title: 'Lifestyle',
-      icon: 'eco',
-      toneClass: 'game-filter-group-tone-lifestyle',
-      options: ['Health & wellness focused', 'Fitness-driven', 'Mindfulness-oriented', 'Social / party lifestyle', 'Calm / home-centered', 'Adventure-driven', 'Balanced lifestyle']
-    },
-    {
-      title: 'Beliefs',
-      icon: 'auto_awesome',
-      toneClass: 'game-filter-group-tone-beliefs',
-      options: ['Faith-oriented', 'Spiritual but not religious', 'Secular', 'Traditional values', 'Progressive values', 'Community-driven', 'Social impact oriented', 'Environmentally conscious', 'Politically engaged', 'Apolitical']
-    }
-  ];
 const HOME_USER_FACET_BY_ID: Record<string, {
   interests: string[];
   values: string[];
@@ -785,28 +721,28 @@ const FEEDBACK_CATEGORIES = [
   'Performance'
 ];
 const FEEDBACK_EVENT_OVERALL_OPTIONS: FeedbackOption[] = [
-  { value: 'excellent', label: 'Excellent', icon: 'sentiment_very_satisfied', impressionTag: 'Host vibe' },
-  { value: 'good', label: 'Good', icon: 'sentiment_satisfied', impressionTag: 'Host reliability' },
-  { value: 'mixed', label: 'Mixed', icon: 'sentiment_neutral', impressionTag: 'Host consistency' },
-  { value: 'needs-work', label: 'Needs work', icon: 'sentiment_dissatisfied', impressionTag: 'Host quality' }
+  { value: 'excellent', label: 'Excellent', icon: 'sentiment_very_satisfied', palette: 'sky', impressionTag: 'Host vibe' },
+  { value: 'good', label: 'Good', icon: 'sentiment_satisfied', palette: 'green', impressionTag: 'Host reliability' },
+  { value: 'mixed', label: 'Mixed', icon: 'sentiment_neutral', palette: 'slate', impressionTag: 'Host consistency' },
+  { value: 'needs-work', label: 'Needs work', icon: 'sentiment_dissatisfied', palette: 'mint', impressionTag: 'Host quality' }
 ];
 const FEEDBACK_HOST_IMPROVE_OPTIONS: FeedbackOption[] = [
-  { value: 'timing', label: 'Improve timing', icon: 'schedule', impressionTag: 'Host organization' },
-  { value: 'communication', label: 'Improve communication', icon: 'campaign', impressionTag: 'Host communication' },
-  { value: 'resources', label: 'Improve resources', icon: 'inventory_2', impressionTag: 'Host planning' },
-  { value: 'none', label: 'No major change', icon: 'verified', impressionTag: 'Host consistency' }
+  { value: 'timing', label: 'Improve timing', icon: 'schedule', palette: 'amber', impressionTag: 'Host organization' },
+  { value: 'communication', label: 'Improve communication', icon: 'campaign', palette: 'violet', impressionTag: 'Host communication' },
+  { value: 'resources', label: 'Improve resources', icon: 'inventory_2', palette: 'mint', impressionTag: 'Host planning' },
+  { value: 'none', label: 'No major change', icon: 'verified', palette: 'slate', impressionTag: 'Host consistency' }
 ];
 const FEEDBACK_ATTENDEE_COLLAB_OPTIONS: FeedbackOption[] = [
-  { value: 'great', label: 'Great teamwork', icon: 'handshake', impressionTag: 'Attendee teamwork' },
-  { value: 'reliable', label: 'Reliable', icon: 'verified_user', impressionTag: 'Attendee reliability' },
-  { value: 'neutral', label: 'Neutral', icon: 'sentiment_neutral', impressionTag: 'Attendee neutrality' },
-  { value: 'rough', label: 'Needs guidance', icon: 'warning_amber', impressionTag: 'Attendee fit' }
+  { value: 'great', label: 'Great teamwork', icon: 'handshake', palette: 'green', impressionTag: 'Attendee teamwork' },
+  { value: 'reliable', label: 'Reliable', icon: 'verified_user', palette: 'green', impressionTag: 'Attendee reliability' },
+  { value: 'neutral', label: 'Neutral', icon: 'sentiment_neutral', palette: 'slate', impressionTag: 'Attendee neutrality' },
+  { value: 'rough', label: 'Needs guidance', icon: 'warning_amber', palette: 'orange', impressionTag: 'Attendee fit' }
 ];
 const FEEDBACK_ATTENDEE_REJOIN_OPTIONS: FeedbackOption[] = [
-  { value: 'yes', label: 'Would team up', icon: 'group', impressionTag: 'Attendee trust' },
-  { value: 'maybe', label: 'Maybe', icon: 'hourglass_top', impressionTag: 'Attendee compatibility' },
-  { value: 'no', label: 'Not now', icon: 'do_not_disturb_alt', impressionTag: 'Attendee risk' },
-  { value: 'context', label: 'Depends on role', icon: 'tune', impressionTag: 'Attendee role-fit' }
+  { value: 'yes', label: 'Would team up', icon: 'group', palette: 'green', impressionTag: 'Attendee trust' },
+  { value: 'maybe', label: 'Maybe', icon: 'hourglass_top', palette: 'violet', impressionTag: 'Attendee compatibility' },
+  { value: 'no', label: 'Not now', icon: 'do_not_disturb_alt', palette: 'red', impressionTag: 'Attendee risk' },
+  { value: 'context', label: 'Depends on role', icon: 'tune', palette: 'orange', impressionTag: 'Attendee role-fit' }
 ];
 const FEEDBACK_LIST_FILTER_META: Record<FeedbackListFilter, { label: string; icon: string }> = {
   'own-events': { label: 'feedback.own', icon: 'stadium' },
@@ -1038,7 +974,7 @@ const EXPLANATION_SECTION_SPANS: Record<string, HelpCenterSectionDto['panelSpan'
 };
 const SPAN_1_EXPLANATION_CONTEXTS = new Set(['events', 'event.editor']);
 
-function withSeededExplanationImages(contextKey: string, sections: HelpCenterSectionDto[], lang: string): HelpCenterSectionDto[] {
+export function withSeededExplanationImages(contextKey: string, sections: HelpCenterSectionDto[], lang: 'en' | 'hu'): HelpCenterSectionDto[] {
   return sections.map(section => {
     const seededImageUrl = seededExplanationImageRef(contextKey, lang, section.id);
     return {
@@ -1071,12 +1007,12 @@ function uniqueHelpImageUrls(imageUrls: readonly string[]): string[] {
 
 function seededExplanationImageRef(contextKey: string, lang: string, sectionId: string): string {
   // Each reference must have an SVG in assets/help-center/explanations (EN and HU).
-  return `${SEEDED_EXPLANATION_IMAGE_REF_PREFIX}${contentLangForSeed(lang)}/${seededExplanationPathSegment(contextKey)}/${seededExplanationPathSegment(sectionId)}`;
+  return `${SEEDED_EXPLANATION_IMAGE_REF_PREFIX}${lang}/${seededExplanationPathSegment(contextKey)}/${seededExplanationPathSegment(sectionId)}`;
 }
 
 export function withSeededExplanationImageHtml(contentHtml: string | null | undefined, imageUrl: string, title: string | null | undefined): string {
   const html = `${contentHtml ?? ''}`.trim();
-  const nextFigure = `<figure class="explanation-seeded-visual lazy-image-frame-loading"><img class="lazy-image-loading" src="${escapeHtmlAttribute(lazyImagePlaceholderSrc(imageUrl))}" alt="${escapeHtmlAttribute(title ?? '')}"></figure>`;
+  const nextFigure = `<figure class="explanation-seeded-visual lazy-image-frame-loading"><img class="lazy-image-loading" src="${escapeHtmlAttribute(lazyImagePlaceholderSrc(imageUrl))}" alt="${escapeHtmlAttribute(title)}"></figure>`;
   const withoutExistingSeededFigure = html.replace(/<figure\b[^>]*\bexplanation-seeded-visual\b[^>]*>[\s\S]*?<\/figure>/gi, '').trim();
   if (/<img[\s>]/i.test(withoutExistingSeededFigure)) {
     return withoutExistingSeededFigure;
@@ -1095,12 +1031,7 @@ function seededExplanationPathSegment(value: string | null | undefined): string 
     .replace(/[^a-z0-9]+/g, '-'), "-") || 'default';
 }
 
-function contentLangForSeed(lang: string | null | undefined): string {
-  const normalized = `${lang ?? ''}`.trim().toLowerCase().split('-')[0];
-    return SUPPORTED_CONTENT_LANGUAGES.some(item => item.lang === normalized) ? normalized : 'en';
-}
-
-export function escapeHtmlAttribute(value: string): string {
+export function escapeHtmlAttribute(value: string | null | undefined): string {
   return `${value ?? ''}`
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
@@ -1433,8 +1364,6 @@ export const APP_STATIC_DATA = {
   rateFilterEntries: RATE_FILTER_ENTRIES,
   activitiesViewOptions: ACTIVITIES_VIEW_OPTIONS,
   eventExploreOrderOptions: EVENT_EXPLORE_ORDER_OPTIONS,
-  homeGameFilterInterestGroups: HOME_GAME_FILTER_INTEREST_GROUPS,
-  homeGameFilterValuesGroups: HOME_GAME_FILTER_VALUES_GROUPS,
   homeUserFacetById: HOME_USER_FACET_BY_ID,
   contentLanguages: CONTENT_LANGUAGES,
   helpCenterHeaderColors: HELP_CENTER_HEADER_COLORS,

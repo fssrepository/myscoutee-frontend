@@ -11,25 +11,9 @@ export interface EventPromoCodeAddPopupState {
   validationError: string;
 }
 
-interface EventPromoCodeAddPopupActionBase {
-  ownerId: string;
-  requestId: number;
-  event?: Event;
-}
-
-export type EventPromoCodeAddPopupActionRequest =
-  | (EventPromoCodeAddPopupActionBase & { kind: 'close' })
-  | (EventPromoCodeAddPopupActionBase & {
-    kind: 'verify';
-    code: string;
-  });
-
-type EventPromoCodeAddPopupActionPayload =
-  | (Omit<EventPromoCodeAddPopupActionBase, 'requestId'> & { kind: 'close' })
-  | (Omit<EventPromoCodeAddPopupActionBase, 'requestId'> & {
-    kind: 'verify';
-    code: string;
-  });
+type EventPromoCodeAddPopupActionRequest =
+  | { ownerId: string; kind: 'close'; event?: Event }
+  | { ownerId: string; kind: 'verify'; code: string };
 
 @Injectable({
   providedIn: 'root'
@@ -39,7 +23,6 @@ export class EventPromoCodePopupStore {
   private readonly addPopupComponentRef = signal<Type<unknown> | null>(null);
   private readonly addPopupLoadingRef = signal(false);
   private readonly addPopupActionRequestRef = signal<EventPromoCodeAddPopupActionRequest | null>(null);
-  private addPopupActionSequence = 0;
   private addPopupLoadPromise: Promise<void> | null = null;
 
   readonly addPopup = this.addPopupRef.asReadonly();
@@ -48,12 +31,13 @@ export class EventPromoCodePopupStore {
   readonly addPopupActionRequest = this.addPopupActionRequestRef.asReadonly();
 
   openAddPopup(popup: EventPromoCodeAddPopupState): void {
+    this.addPopupActionRequestRef.set(null);
     this.addPopupRef.set(this.clonePopup(popup));
   }
 
   updateAddPopup(popup: EventPromoCodeAddPopupState): void {
     const current = this.addPopupRef();
-    if (current && current.ownerId !== popup.ownerId) {
+    if (current?.ownerId !== popup.ownerId) {
       return;
     }
     this.addPopupRef.set(this.clonePopup(popup));
@@ -64,15 +48,16 @@ export class EventPromoCodePopupStore {
     if (ownerId && current?.ownerId !== ownerId) {
       return;
     }
+    this.addPopupActionRequestRef.set(null);
     this.addPopupRef.set(null);
   }
 
   requestAddPopupClose(ownerId: string, event?: Event): void {
-    this.requestAddPopupAction({ ownerId, kind: 'close', event });
+    this.addPopupActionRequestRef.set({ ownerId, kind: 'close', event });
   }
 
-  requestAddPopupVerification(ownerId: string, code: string, event?: Event): void {
-    this.requestAddPopupAction({ ownerId, kind: 'verify', code, event });
+  requestAddPopupVerification(ownerId: string, code: string): void {
+    this.addPopupActionRequestRef.set({ ownerId, kind: 'verify', code });
   }
 
   async ensureAddPopupLoaded(): Promise<void> {
@@ -94,14 +79,6 @@ export class EventPromoCodePopupStore {
       });
     this.addPopupLoadPromise = loadPromise;
     return loadPromise;
-  }
-
-  private requestAddPopupAction(request: EventPromoCodeAddPopupActionPayload): void {
-    this.addPopupActionSequence += 1;
-    this.addPopupActionRequestRef.set({
-      ...request,
-      requestId: this.addPopupActionSequence
-    });
   }
 
   private clonePopup(popup: EventPromoCodeAddPopupState): EventPromoCodeAddPopupState {

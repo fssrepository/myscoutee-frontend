@@ -1,10 +1,24 @@
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import type { ActivityMemberRole, FeedbackListFilter } from '../../../../common/workspace-constants';
+import type { FeedbackListFilter } from '../../../../common/workspace-constants';
 import { FeedbackDetailDto, FeedbackPageResultDto } from '../../../../contracts/feedback/feedback.interface';
 import type { ActivityEventDTO } from '../../../../contracts/common/activity.interface';
-import type { FeedbackCardDto, FeedbackDto, FeedbackPageCountsDto, FeedbackPageQueryDto, FeedbackPageStateSnapshotDto, FeedbackQueryDto, FeedbackReceivedEntryDto, FeedbackReceivedEventDto, FeedbackStatDto, FeedbackStatOptionDto, FeedbackStatQueryDto, FeedbackStatSectionDto, FeedbackStatSectionKey, FeedbackStateDto, SubmittedFeedbackAnswer } from '../../../../contracts/feedback/feedback.interface';
+import type { FeedbackCardDto, FeedbackDto, FeedbackPageCountsDto, FeedbackPageQueryDto, FeedbackPageStateSnapshotDto, FeedbackQueryDto, FeedbackReceivedEntryDto, FeedbackReceivedEventDto, FeedbackStatDto, FeedbackStatOptionDto, FeedbackStatQueryDto, FeedbackStatSectionDto, FeedbackStatSectionKey, FeedbackStateDto } from '../../../../contracts/feedback/feedback.interface';
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 import type { FeedbackStatRecord } from '../../entity/feedback/feedback.entity';
+
+interface FeedbackParticipant {
+  id: string;
+  user: UserDto;
+  order: number;
+}
+
+interface FeedbackContext {
+  users: ReadonlyMap<string, FeedbackParticipant>;
+  activeUser: UserDto;
+  minglePeersByEventId?: Readonly<Record<string, readonly string[]>>;
+  feedbackUnlockDelayMs: number;
+  nowMs: number;
+}
 
 export class LocalFeedbackMapper {
   private static readonly DEFAULT_UNLOCK_DELAY_MS = 2 * 60 * 60 * 1000;
@@ -23,32 +37,21 @@ export class LocalFeedbackMapper {
   }): FeedbackPageResultDto {
     const query = this.normalizeQuery(options.query);
     const events = this.uniqueEvents(options.events);
-    const organizerEvents = this.uniqueEvents(options.organizerEvents ?? options.events);
+    const organizerEvents = options.organizerEvents ? this.uniqueEvents(options.organizerEvents) : events;
     const users = this.uniqueUsers(options.users, options.activeUser);
     const state = this.stateSnapshotFromDtos(options.states);
-    const receivedEvents = this.cloneReceivedEvents(options.receivedEvents);
-    const receivedByEventId = new Map(receivedEvents.map(item => [item.eventId, item.entries]));
+    const receivedEvents = options.receivedEvents;
+    const receivedByEventId = new Map(receivedEvents.map(item => [
+      item.eventId?.trim(), item.entries?.filter(entry => entry.viewerUserId?.trim())
+    ]));
     const unlockDelayMs = options.feedbackUnlockDelayMs ?? this.DEFAULT_UNLOCK_DELAY_MS;
     const nowMs = options.nowMs ?? Date.now();
-    const feedbackCards = this.toFeedbackCards({
-      events,
-      users,
-      activeUser: options.activeUser,
-      minglePeersByEventId: options.minglePeersByEventId,
-      feedbackUnlockDelayMs: unlockDelayMs,
-      nowMs
-    });
-    const cardsByEventId = this.cardsByEventId(feedbackCards);
     const allItems = this.toFeedbackEventItems({
-      events,
-      cardsByEventId,
-      state,
-      activeUserId: options.activeUser.id,
+      events, users, state, activeUser: options.activeUser,
       minglePeersByEventId: options.minglePeersByEventId,
-      feedbackUnlockDelayMs: unlockDelayMs,
-      nowMs
+      feedbackUnlockDelayMs: unlockDelayMs, nowMs
     });
-    const organizerItems = this.toOrganizerItems(organizerEvents, receivedByEventId, unlockDelayMs, nowMs);
+    const organizerItems = this.toOrganizerItems([...organizerEvents.values()], receivedByEventId, unlockDelayMs, nowMs);
     const filtered = this.filterItems(query.filter, allItems, organizerItems);
     const pageItems = filtered.slice(query.page * query.pageSize, (query.page * query.pageSize) + query.pageSize);
 
@@ -77,20 +80,34 @@ export class LocalFeedbackMapper {
     if (!userId || !eventId) {
       return new FeedbackDetailDto({ eventId });
     }
-    const events = this.uniqueEvents(options.events);
-    const event = events.find(item => item.id === eventId) ?? null;
-    if (!event) {
-      return new FeedbackDetailDto({ eventId });
-    }
-    const users = this.uniqueUsers(options.users, options.activeUser);
-    const cards = this.toFeedbackCards({
-      events: [event],
-      users,
+    const event = this.uniqueEvents(options.events).get(eventId);
+    if (!event) return new FeedbackDetailDto({ eventId });
+    const targets = this.feedbackTargets(event, this.eventStartAtMs(event), {
+      users: this.uniqueUsers(options.users, options.activeUser),
       activeUser: options.activeUser,
       minglePeersByEventId: options.minglePeersByEventId,
       feedbackUnlockDelayMs: options.feedbackUnlockDelayMs ?? this.DEFAULT_UNLOCK_DELAY_MS,
       nowMs: options.nowMs ?? Date.now()
-    }).filter(card => card.eventId === eventId);
+    });
+    const eventLabel = targets.length ? this.feedbackWhenLabel(event) : '';
+    const cards: FeedbackCardDto[] = targets.map(({ id, kind, user }) => ({
+      id, eventId, kind,
+      ...(kind === 'attendee' ? { attendeeUserId: user.id } : {}),
+      targetUserId: user.id,
+      targetRole: kind === 'event' ? 'Admin' : FeedbackPageResultDto.feedbackRoleForAttendee(eventId, user.id),
+      eventTitle: event.title,
+      eventSubtitle: event.subtitle,
+      eventImageUrl: event.imageUrl?.trim() || '',
+      eventTimeframe: event.timeframe,
+      eventStartAtIso: event.startAtIso?.trim() ?? '',
+      eventLabel,
+      targetName: user.name,
+      targetAge: user.age,
+      targetCity: user.city,
+      targetGender: user.gender,
+      targetTraitLabel: user.traitLabel,
+      targetImageUrl: AppUtils.firstImageUrl(user.images)
+    }));
     return new FeedbackDetailDto({
       eventId,
       title: event.title,
@@ -141,103 +158,39 @@ export class LocalFeedbackMapper {
     };
   }
 
-  private static toFeedbackCards(options: {
-    events: readonly ActivityEventDTO[];
-    users: readonly UserDto[];
-    activeUser: UserDto;
-    minglePeersByEventId?: Readonly<Record<string, readonly string[]>>;
-    feedbackUnlockDelayMs: number;
-    nowMs: number;
-  }): FeedbackCardDto[] {
-    const cards: FeedbackCardDto[] = [];
-    for (const event of options.events) {
-      if (!this.isFeedbackAttendeeEvent(event)) {
-        continue;
-      }
-      const startMs = this.eventStartAtMs(event);
-      const mingle = options.minglePeersByEventId?.[event.id] !== undefined;
-      if (mingle ? !this.isFeedbackUnlocked(event, options.feedbackUnlockDelayMs, options.nowMs)
-        : startMs === null || options.nowMs < startMs + options.feedbackUnlockDelayMs) {
-        continue;
-      }
-      const eventLabel = this.feedbackWhenLabel(event);
-      const host = this.feedbackHostUserForEvent(event, options.users, options.activeUser);
-      const hostId = host?.id ?? event.creatorUserId ?? '';
-      const peerIds = options.minglePeersByEventId?.[event.id];
-      const attendees = peerIds === undefined
-        ? this.feedbackAttendeesForEvent(event, hostId, options.users, options.activeUser.id)
-        : options.users.filter(user => user.id !== hostId && user.id !== options.activeUser.id && peerIds.includes(user.id));
-      if (host) cards.push({
-        id: `feedback-event-${event.id}`,
-        eventId: event.id,
-        kind: 'event',
-        targetUserId: host.id,
-        targetRole: 'Admin',
-        eventTitle: event.title,
-        eventSubtitle: event.subtitle,
-        eventImageUrl: event.imageUrl?.trim() || '',
-        eventTimeframe: event.timeframe,
-        eventStartAtIso: event.startAtIso?.trim() ?? '',
-        eventLabel,
-        targetName: host.name,
-        targetAge: host.age,
-        targetCity: host.city,
-        targetGender: host.gender,
-        targetTraitLabel: host.traitLabel,
-        targetImageUrl: AppUtils.firstImageUrl(host.images)
-      });
-      for (const attendee of attendees) {
-        const attendeeRole = this.feedbackRoleForAttendee(event.id, attendee.id);
-        cards.push({
-          id: `feedback-attendee-${event.id}-${attendee.id}`,
-          eventId: event.id,
-          kind: 'attendee',
-          attendeeUserId: attendee.id,
-          targetUserId: attendee.id,
-          targetRole: attendeeRole,
-          eventTitle: event.title,
-          eventSubtitle: event.subtitle,
-          eventImageUrl: event.imageUrl?.trim() || '',
-          eventTimeframe: event.timeframe,
-          eventStartAtIso: event.startAtIso?.trim() ?? '',
-          eventLabel,
-          targetName: attendee.name,
-          targetAge: attendee.age,
-          targetCity: attendee.city,
-          targetGender: attendee.gender,
-          targetTraitLabel: attendee.traitLabel,
-          targetImageUrl: AppUtils.firstImageUrl(attendee.images)
-        });
-      }
+  private static feedbackTargets(event: ActivityEventDTO, startMs: number | null, options: FeedbackContext) {
+    const targets: { id: string; kind: FeedbackCardDto['kind']; user: UserDto }[] = [];
+    if (!this.isFeedbackAttendeeEvent(event)) return targets;
+    const peerIds = options.minglePeersByEventId?.[event.id];
+    if (peerIds !== undefined
+      ? !this.isFeedbackUnlocked(event, options.feedbackUnlockDelayMs, options.nowMs)
+      : startMs === null || options.nowMs < startMs + options.feedbackUnlockDelayMs) return targets;
+
+    const { users, activeUser } = options;
+    const host = this.feedbackHostUserForEvent(event, users, activeUser);
+    if (host) targets.push({ id: `feedback-event-${event.id}`, kind: 'event', user: host });
+    const hostId = host?.id ?? event.creatorUserId;
+    // Keep the original visible-user order for completed Mingle tables, without scanning unrelated users.
+    const attendees = peerIds === undefined
+      ? FeedbackPageResultDto.feedbackAttendeesForEvent(event, hostId, users, activeUser.id)
+      : [...new Set(peerIds)].map(id => users.get(id))
+        .filter((peer): peer is FeedbackParticipant => !!peer && peer.id !== hostId && peer.id !== activeUser.id)
+        .sort((a, b) => a.order - b.order);
+    for (const { user } of attendees) {
+      targets.push({ id: `feedback-attendee-${event.id}-${user.id}`, kind: 'attendee', user });
     }
-    return cards;
+    return targets;
   }
 
-  private static toFeedbackEventItems(options: {
-    events: readonly ActivityEventDTO[];
-    cardsByEventId: Record<string, FeedbackCardDto[]>;
+  private static toFeedbackEventItems(options: FeedbackContext & {
+    events: ReadonlyMap<string, ActivityEventDTO>;
     state: FeedbackPageStateSnapshotDto;
-    activeUserId: string;
-    minglePeersByEventId?: Readonly<Record<string, readonly string[]>>;
-    feedbackUnlockDelayMs: number;
-    nowMs: number;
   }): FeedbackDto[] {
     const items: FeedbackDto[] = [];
-    for (const event of options.events) {
-      if (!this.isFeedbackAttendeeEvent(event)) {
-        continue;
-      }
+    for (const event of options.events.values()) {
       const startMs = this.eventStartAtMs(event);
-      const mingle = options.minglePeersByEventId?.[event.id] !== undefined;
-      if (mingle ? !this.isFeedbackUnlocked(event, options.feedbackUnlockDelayMs, options.nowMs)
-        : startMs === null || options.nowMs < startMs + options.feedbackUnlockDelayMs) {
-        continue;
-      }
-      const cards = (options.cardsByEventId[event.id] ?? [])
-        .filter(card => !(card.kind === 'attendee' && card.attendeeUserId === options.activeUserId));
-      if (cards.length === 0) {
-        continue;
-      }
+      const cards = this.feedbackTargets(event, startMs, options);
+      if (!cards.length) continue;
       const eventSubmitted = Boolean(options.state.submittedEventsById[event.id]);
       const pendingCards = eventSubmitted
         ? 0
@@ -283,7 +236,7 @@ export class LocalFeedbackMapper {
           totalCards: entries.length,
           isRemoved: false,
           isFeedbacked: false,
-          feedbackedAtMs: this.entriesLatestAtMs(entries),
+          feedbackedAtMs: FeedbackPageResultDto.entriesLatestAtMs(entries),
           removedAtMs: null,
           isOwnEvent: true
         };
@@ -301,10 +254,10 @@ export class LocalFeedbackMapper {
     filter: FeedbackListFilter,
     allItems: readonly FeedbackDto[],
     organizerItems: readonly FeedbackDto[]
-  ): FeedbackDto[] {
+  ): readonly FeedbackDto[] {
     switch (filter) {
       case 'own-events':
-        return organizerItems.map(item => ({ ...item }));
+        return organizerItems;
       case 'feedbacked':
         return allItems
           .filter(item => item.isFeedbacked)
@@ -321,12 +274,12 @@ export class LocalFeedbackMapper {
           );
       case 'pending':
       default:
-        return this.sortPendingItems(allItems.filter(item => !item.isRemoved && item.pendingCards > 0));
+        return allItems.filter(item => !item.isRemoved && item.pendingCards > 0);
     }
   }
 
-  private static sortPendingItems(items: readonly FeedbackDto[]): FeedbackDto[] {
-    return [...items].sort((left, right) =>
+  private static sortPendingItems(items: FeedbackDto[]): FeedbackDto[] {
+    return items.sort((left, right) =>
       this.compareDates(left.startAtMs, right.startAtMs, 'asc')
       || left.title.localeCompare(right.title)
     );
@@ -409,7 +362,7 @@ export class LocalFeedbackMapper {
           continue;
         }
         snapshot.submittedCardsById[normalizedCardId] = true;
-        snapshot.submittedAnswersByCardId[normalizedCardId] = this.cloneSubmittedFeedbackAnswer(answer);
+        snapshot.submittedAnswersByCardId[normalizedCardId] = FeedbackPageResultDto.cloneSubmittedAnswer(answer);
       }
     }
     return snapshot;
@@ -426,42 +379,7 @@ export class LocalFeedbackMapper {
     };
   }
 
-  private static cloneReceivedEvents(events: readonly FeedbackReceivedEventDto[] | undefined): FeedbackReceivedEventDto[] {
-    return (events ?? [])
-      .map(item => {
-        const eventId = item.eventId?.trim() ?? '';
-        return {
-          eventId,
-          entries: (item.entries ?? []).map(entry => ({
-            viewerUserId: entry.viewerUserId?.trim() ?? '',
-            viewerName: entry.viewerName?.trim() ?? '',
-            viewerInitials: entry.viewerInitials?.trim() ?? '',
-            viewerGender: entry.viewerGender === 'woman' ? 'woman' as const : 'man' as const,
-            viewerImageUrl: entry.viewerImageUrl?.trim() ?? '',
-            eventId: entry.eventId?.trim() || eventId,
-            submittedAtIso: entry.submittedAtIso?.trim() ?? '',
-            updatedAtIso: entry.updatedAtIso?.trim() ?? '',
-            organizerNote: entry.organizerNote?.trim() ?? '',
-            answers: (entry.answers ?? []).map(answer => this.cloneSubmittedFeedbackAnswer(answer))
-          })).filter(entry => entry.viewerUserId.length > 0)
-        };
-      })
-      .filter(item => item.eventId.length > 0);
-  }
-
-  private static cardsByEventId(cards: readonly FeedbackCardDto[]): Record<string, FeedbackCardDto[]> {
-    const next: Record<string, FeedbackCardDto[]> = {};
-    for (const card of cards) {
-      const eventId = card.eventId?.trim() ?? '';
-      if (!eventId) {
-        continue;
-      }
-      next[eventId] = [...(next[eventId] ?? []), { ...card }];
-    }
-    return next;
-  }
-
-  private static uniqueEvents(events: readonly ActivityEventDTO[]): ActivityEventDTO[] {
+  private static uniqueEvents(events: readonly ActivityEventDTO[]): Map<string, ActivityEventDTO> {
     const byId = new Map<string, ActivityEventDTO>();
     for (const event of events) {
       const eventId = event.id?.trim() ?? '';
@@ -473,7 +391,7 @@ export class LocalFeedbackMapper {
         byId.set(eventId, event);
       }
     }
-    return [...byId.values()];
+    return byId;
   }
 
   private static eventPreferenceScore(event: ActivityEventDTO): number {
@@ -486,7 +404,6 @@ export class LocalFeedbackMapper {
   private static isFeedbackAttendeeEvent(event: ActivityEventDTO): boolean {
     return event.type === 'events'
       && !this.isTrashedEvent(event)
-      && !this.isInvitationEvent(event)
       && !this.isEventAdmin(event);
   }
 
@@ -506,15 +423,15 @@ export class LocalFeedbackMapper {
     return event.status === 'T';
   }
 
-  private static uniqueUsers(users: readonly UserDto[], activeUser: UserDto): UserDto[] {
-    const byId = new Map<string, UserDto>();
-    for (const user of [activeUser, ...users]) {
-      const userId = user.id?.trim() ?? '';
-      if (userId) {
-        byId.set(userId, user);
-      }
-    }
-    return [...byId.values()];
+  private static uniqueUsers(users: readonly UserDto[], activeUser: UserDto): Map<string, FeedbackParticipant> {
+    const byId = new Map<string, FeedbackParticipant>();
+    const add = (user: UserDto) => {
+      const id = user.id?.trim();
+      if (id) byId.set(id, { id, user, order: byId.get(id)?.order ?? byId.size });
+    };
+    add(activeUser);
+    users.forEach(add);
+    return byId;
   }
 
   private static normalizeQuery(query: FeedbackPageQueryDto): FeedbackPageQueryDto {
@@ -526,25 +443,17 @@ export class LocalFeedbackMapper {
     };
   }
 
-  private static feedbackHostUserForEvent(event: ActivityEventDTO, users: readonly UserDto[], activeUser: UserDto): UserDto | undefined {
+  private static feedbackHostUserForEvent(event: ActivityEventDTO, users: ReadonlyMap<string, FeedbackParticipant>, activeUser: UserDto): UserDto | undefined {
     const creatorUserId = event.creatorUserId?.trim() ?? '';
     if (creatorUserId) {
-      return users.find(user => user.id === creatorUserId);
+      return users.get(creatorUserId)?.user;
     }
-    const candidates = users.filter(user => user.id !== activeUser.id);
+    const candidates = [...users.values()].filter(user => user.id !== activeUser.id);
     if (candidates.length === 0) {
       return activeUser;
     }
     const index = AppUtils.hashText(`feedback-host:${event.id}`) % candidates.length;
-    return candidates[index] ?? candidates[0];
-  }
-
-  private static feedbackAttendeesForEvent(event: ActivityEventDTO, hostId: string, users: readonly UserDto[], activeUserId: string): UserDto[] {
-    return FeedbackPageResultDto.feedbackAttendeesForEvent(event, hostId, users, activeUserId);
-  }
-
-  private static feedbackRoleForAttendee(eventId: string, attendeeUserId: string): ActivityMemberRole {
-    return FeedbackPageResultDto.feedbackRoleForAttendee(eventId, attendeeUserId);
+    return candidates[index].user;
   }
 
   private static eventStartAtMs(event: ActivityEventDTO): number | null {
@@ -567,30 +476,6 @@ export class LocalFeedbackMapper {
     return `${day} · ${time}`;
   }
 
-  private static entriesLatestAtMs(entries: readonly FeedbackReceivedEntryDto[]): number | null {
-    let latestAtMs: number | null = null;
-    for (const entry of entries) {
-      const candidateMs = this.entryTimestampMs(entry);
-      if (candidateMs <= 0) {
-        continue;
-      }
-      latestAtMs = latestAtMs === null ? candidateMs : Math.max(latestAtMs, candidateMs);
-    }
-    return latestAtMs;
-  }
-
-  private static entryTimestampMs(entry: FeedbackReceivedEntryDto): number {
-    const iso = entry.updatedAtIso?.trim()
-      || entry.submittedAtIso?.trim()
-      || (entry.answers ?? []).map(answer => answer.submittedAtIso?.trim() ?? '').find(Boolean)
-      || '';
-    return this.isoToMs(iso) ?? 0;
-  }
-
-  private static cloneSubmittedFeedbackAnswer(answer: SubmittedFeedbackAnswer): SubmittedFeedbackAnswer {
-    return FeedbackPageResultDto.cloneSubmittedAnswer(answer);
-  }
-
   private static isoToMs(iso: string | null | undefined): number | null {
     const normalizedIso = iso?.trim() ?? '';
     if (!normalizedIso) {
@@ -605,8 +490,8 @@ export class LocalFeedbackMapper {
     rightMs: number | null | undefined,
     direction: 'asc' | 'desc'
   ): number {
-    const left = Number.isFinite(leftMs) && (leftMs ?? 0) > 0 ? Number(leftMs) : null;
-    const right = Number.isFinite(rightMs) && (rightMs ?? 0) > 0 ? Number(rightMs) : null;
+    const left = typeof leftMs === 'number' && leftMs > 0 && Number.isFinite(leftMs) ? leftMs : null;
+    const right = typeof rightMs === 'number' && rightMs > 0 && Number.isFinite(rightMs) ? rightMs : null;
     if (left === null && right === null) {
       return 0;
     }

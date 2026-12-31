@@ -1,4 +1,4 @@
-import { chartTone, timelineChart, timelinePointer } from '../../../shared/ui/converters/timeline-chart';
+import { chartTone, timelineChart, TimelineCursor } from '../../../shared/ui/converters/timeline-chart';
 import { revenueAmountFormatter } from '../../../shared/ui/converters/operator/revenue';
 import { CommonModule } from '@angular/common';
 import {
@@ -63,8 +63,7 @@ export class OperatorRevenueViewComponent {
   private readonly i18n = inject(I18nService);
   protected readonly revenueModel = signal<OperatorRevenueDto | null>(null);
   private readonly selectedCurrencyCode = signal('');
-  protected readonly selectedTimeline = signal<OperatorRevenueTimelinePointDto | null>(null);
-  protected readonly timelineDragging = signal(false);
+  protected readonly timeline = new TimelineCursor<OperatorRevenueTimelinePointDto>();
   protected readonly timelineMetrics: readonly {
     key: OperatorRevenueTimelineMetric;
     labelKey: string;
@@ -101,8 +100,8 @@ export class OperatorRevenueViewComponent {
       ?? value?.currencies[0]?.currencyCode
       ?? ''
     );
-    this.selectedTimeline.set(this.selectedCurrency()?.timeline.at(-1) ?? null);
-    this.timelineDragging.set(false);
+    this.timeline.selected.set(this.selectedCurrency()?.timeline.at(-1) ?? null);
+    this.timeline.end();
   }
 
   private readonly selectedCurrency = computed(() => {
@@ -161,8 +160,8 @@ export class OperatorRevenueViewComponent {
       return;
     }
     this.selectedCurrencyCode.set(currencyCode);
-    this.selectedTimeline.set(this.selectedCurrency()?.timeline.at(-1) ?? null);
-    this.timelineDragging.set(false);
+    this.timeline.selected.set(this.selectedCurrency()?.timeline.at(-1) ?? null);
+    this.timeline.end();
   }
 
   protected readonly display = computed(() => {
@@ -186,7 +185,7 @@ export class OperatorRevenueViewComponent {
 
   protected readonly cursor = computed(() => {
     const chart = this.display();
-    const point = chart?.byDate.get(this.selectedTimeline()?.dateKey ?? '') ?? chart?.timeline.at(-1);
+    const point = chart?.byDate.get(this.timeline.selected()?.dateKey ?? '') ?? chart?.timeline.at(-1);
     if (!chart || !point) return null;
     return {
       ...point,
@@ -341,54 +340,13 @@ export class OperatorRevenueViewComponent {
     ];
   }
 
-  protected selectTimelinePoint(point: OperatorRevenueTimelinePointDto): void {
-    this.selectedTimeline.set(point);
-  }
-
   protected moveTimelineSelection(event: KeyboardEvent, points: readonly OperatorRevenueTimelinePointDto[]): void {
     if (!points.length || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     const current = this.cursor()?.index ?? 0;
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? points.length - 1
       : Math.max(0, Math.min(points.length - 1, current + (event.key === 'ArrowLeft' ? -1 : 1)));
-    this.selectedTimeline.set(points[next]);
+    this.timeline.selected.set(points[next]);
     event.preventDefault();
-  }
-
-  protected startTimelineDrag(
-    event: PointerEvent,
-    points: readonly OperatorRevenueTimelinePointDto[]
-  ): void {
-    if (!points.length) {
-      return;
-    }
-    this.timelineDragging.set(true);
-    const point = timelinePointer(event, points);
-    if (point) this.selectedTimeline.set(point);
-    const target = event.currentTarget as SVGSVGElement | null;
-    target?.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  }
-
-  protected moveTimelinePointer(
-    event: PointerEvent,
-    points: readonly OperatorRevenueTimelinePointDto[]
-  ): void {
-    const point = timelinePointer(event, points);
-    if (point) this.selectedTimeline.set(point);
-    if (this.timelineDragging()) {
-      event.preventDefault();
-    }
-  }
-
-  protected endTimelineDrag(event?: PointerEvent): void {
-    if (!this.timelineDragging()) {
-      return;
-    }
-    this.timelineDragging.set(false);
-    const target = event?.currentTarget as SVGSVGElement | null;
-    if (event && target?.hasPointerCapture?.(event.pointerId)) {
-      target.releasePointerCapture(event.pointerId);
-    }
   }
 
   private commissionRateLabel(value: number): string {

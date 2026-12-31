@@ -117,7 +117,9 @@ self.addEventListener('fetch', event => {
 
   if (url.origin === self.location.origin) {
     if (isLandingContentRequest(url)) {
-      event.respondWith(staleWhileRevalidate(request, API_CACHE, event));
+      event.respondWith(request.headers.get('Cache-Control') === 'no-cache'
+        ? networkFirst(request, API_CACHE)
+        : staleWhileRevalidate(request, API_CACHE, event));
       return;
     }
     if (isStaticAsset(url, request)) {
@@ -147,7 +149,7 @@ self.addEventListener('push', event => {
       badge: payload.badge || branding.logoUrl,
       tag: payload.tag,
       data: {
-        url: payload.url || '/game'
+        url: payload.url
       }
     });
   })());

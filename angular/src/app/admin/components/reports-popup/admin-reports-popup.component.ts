@@ -1,3 +1,4 @@
+import { transportCount } from '@fssrepository/myscoutee-base/app/shared/core/common/chat-counters';
 import type { Signal } from '@angular/core';
 import { reviewStatusControl, type AdminReviewStatusMenuContext } from '../review-status';
 import {
@@ -43,8 +44,6 @@ import {
   AdminWorkspaceDataService,
   EventChatsService,
   ShareTokensService,
-  type AdminDashboardDto,
-  type AdminModerationActionResult,
   type AdminReportedUserDto,
   type AdminReportDto
 } from '../../../shared/core';
@@ -71,11 +70,9 @@ import {
   type PopupModel,
   DialogStore
 } from '@fssrepository/myscoutee-components';
-import { WorkspaceChatRowConverter } from '../../../shared/ui';
 
 import type { AdminReviewStatusFilter } from '../../../shared/core/base/services/administration/admin-workspace-data.service';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
-import type { UserDto } from '../../../shared/core/contracts/accounts/workspace-user.interface';
 
 import {
   AdminMenuStore
@@ -96,7 +93,6 @@ interface AdminReportListItem {
   id: string;
   user: AdminReportedUserDto;
   report: AdminReportDto;
-  row: SingleRowData;
 }
 
 interface AdminReportListItemView extends AdminReportListItem {
@@ -110,9 +106,9 @@ interface AdminReportListFilters {
 
 interface AdminBlockedUserListItem {
   card: Signal<ImageCardData<AdminReportedUserDto>>;
+  dateIso: string;
   id: string;
   user: AdminReportedUserDto;
-  row: SingleRowData;
 }
 
 interface AdminBlockedUserListFilters {
@@ -245,7 +241,7 @@ export class AdminReportsPopupComponent {
     showStickyHeader: true,
     showFirstGroupMarker: false,
     showGroupMarker: ({ groupIndex }) => groupIndex > 0,
-    groupBy: item => ActivityUtils.activityGroupLabel(item.row, 'day', APP_STATIC_DATA.activityGroupLabels),
+    groupBy: item => ActivityUtils.activityGroupLabel(item, 'day', APP_STATIC_DATA.activityGroupLabels),
     listLayout: 'card-grid',
     desktopColumns: 4,
     mobileColumns: 2,
@@ -267,7 +263,7 @@ export class AdminReportsPopupComponent {
 
   protected readonly reportsPopupModel = computed<PopupModel<AdminReviewStatusMenuContext>>(() => {
     const selectedUser = this.admin.selectedReportedUser();
-    const blockedCount = this.blockedUsersCount();
+    const blockedCount = this.workspace.dashboard()?.blockedUsers.length ?? 0;
     return {
       title: selectedUser ? 'history' : 'reported.users',
       subtitle: selectedUser?.name ?? 'admin.reports.members.description',
@@ -327,7 +323,7 @@ export class AdminReportsPopupComponent {
   private reportDetailPopupModel(item: AdminReportListItem): PopupModel {
     return {
       title: 'report.details',
-      subtitle: this.reportListTitle(item),
+      subtitle: this.reportTitle(item.user, item.report),
       ariaLabel: 'report.details',
       closeAriaLabel: 'close',
       size: 'wide',
@@ -375,17 +371,6 @@ export class AdminReportsPopupComponent {
     this.closeReportDetails();
   }
 
-  protected selectUser(user: AdminReportedUserDto): void {
-    const firstReport = user.reports[0];
-    if (firstReport) {
-      this.openReportDetails(this.buildReportListItem(user, firstReport));
-    }
-  }
-
-  protected selectReport(user: AdminReportedUserDto, report: AdminReportDto): void {
-    this.openReportDetails(this.buildReportListItem(user, report));
-  }
-
   protected openReportDetails(item: AdminReportListItem): void {
     this.reportDetail.set(item);
     this.admin.openReportDetail(item.user, item.report);
@@ -395,23 +380,24 @@ export class AdminReportsPopupComponent {
   protected reportSingleRow(item: AdminReportListItem, groupLabel: string | null): SingleRowData {
     const report = item.report;
     const badge = this.reportBadgeLabel(report);
+    const tone = this.reportSingleRowTone(report);
     return {
       id: item.id,
       groupLabel,
       title: report.reporterName || 'Reporter',
       subtitle: `${report.reporterName || 'Reporter'} reported ${this.reportedHandle(item)}`,
-      detail: report.details || this.reportListMeta(item),
+      detail: report.details || this.reportMeta(report),
       avatarInitials: this.reporterInitial(report),
       avatarUrl: this.reporterImageUrl(report) || null,
       avatarToneClass: `user-color-${item.user.gender}`,
       avatarAriaLabel: report.reporterName || 'Reporter',
-      surfaceTone: this.reportSingleRowTone(report),
+      surfaceTone: tone,
       badges: [
         {
           label: badge,
           title: badge,
           ariaLabel: badge,
-          tone: this.reportReasonBadgeTone(report),
+          tone,
           position: 'top-right'
         }
       ],
@@ -453,7 +439,7 @@ export class AdminReportsPopupComponent {
 
   protected reviewReport(report: AdminReportDto): void {
     if (report.sourceType === 'community' && report.sourceId) {
-      void this.contentModeration.detail<CommunityGroup>(this.workspace.currentAdminUserId() ?? '', `group:${report.sourceId}`)
+      void this.contentModeration.detail<CommunityGroup>(this.workspace.currentAdminUserId(), `group:${report.sourceId}`)
         .then(group => this.groups.editor.set({ group, readOnly: true }))
         .catch(() => this.dialogStore.openInfo('moderation.failed', { title: 'groups.report' }));
       return;
@@ -465,20 +451,16 @@ export class AdminReportsPopupComponent {
     this.admin.openItemPreview(report);
   }
 
-  protected warnUser(user: AdminReportedUserDto, report?: AdminReportDto | null): void {
-    this.admin.openWarnChat(user, report);
-  }
-
   protected blockUser(user: AdminReportedUserDto): void {
     this.dialogStore.open({
-      title: this.i18nText('admin.reports.confirm.block.title', { user: user.name }),
+      title: this.i18n.translateParams('admin.reports.confirm.block.title', { user: user.name }),
       message: 'admin.reports.confirm.block.message',
       confirmLabel: 'admin.reports.action.block',
       busyConfirmLabel: 'admin.reports.action.block.busy',
       confirmTone: 'danger',
       onConfirm: () => this.blockModerationUser(
         user.userId,
-        this.i18nText('myscoutee.support.blocked.review.message')
+        this.i18n.translate('myscoutee.support.blocked.review.message')
       )
     });
   }
@@ -489,8 +471,8 @@ export class AdminReportsPopupComponent {
         ? 'admin.reports.confirm.mark.solved.title'
         : 'admin.reports.confirm.mark.unresolved.title',
       message: resolved
-        ? this.i18nText('admin.reports.confirm.mark.solved.message', {
-          user: item.report.reporterName || this.i18nText('admin.reports.fallback.reporter')
+        ? this.i18n.translateParams('admin.reports.confirm.mark.solved.message', {
+          user: item.report.reporterName || this.i18n.translate('admin.reports.fallback.reporter')
         })
         : 'admin.reports.confirm.mark.unresolved.message',
       confirmLabel: resolved ? 'admin.review.action.mark.solved' : 'admin.review.action.mark.unresolved',
@@ -500,21 +482,13 @@ export class AdminReportsPopupComponent {
     });
   }
 
-  private i18nText(key: string, values: Record<string, string> = {}): string {
-    let text = this.i18n.translate(key);
-    Object.entries(values).forEach(([name, value]) => {
-      text = text.split(`{${name}}`).join(value);
-    });
-    return text;
-  }
-
   private async setReportResolved(item: AdminReportListItem, resolved: boolean): Promise<void> {
     const dashboard = await this.workspaceData.setReportResolved(
       item.report.id,
       resolved,
       this.workspace.currentAdminUserId()
     );
-    this.applyReportDashboard(dashboard);
+    this.workspace.applyDashboard(dashboard);
     this.closeReportDetails();
     this.reportsSmartList?.removeVisibleItemByIdentity(item.id, { totalDelta: -1 });
   }
@@ -524,14 +498,16 @@ export class AdminReportsPopupComponent {
     source: AdminReportMenuSource,
     reportItem?: AdminReportListItem
   ): ImageCardData<AdminReportedUserDto> {
-    const blocked = this.isUserBlocked(user);
+    const current = this.workspace.reportedUser(user.userId) ?? user;
+    const blocked = this.isUserBlocked(current);
+    const unread = transportCount(current.supportChatUnread) || null;
     const detail = source === 'report-detail';
     const prefix = detail ? 'report-detail-member' : 'blocked-user';
     const title = this.memberCardTitle(user);
     return {
       id: `${prefix}-${user.userId || user.name || 'member'}`,
-      title: title.trim() || 'Member',
-      subtitle: this.memberDescription(user),
+      title,
+      subtitle: this.memberDescription(user, blocked),
       imageUrl: this.memberImageUrl(user) || null,
       aspectRatio: '3 / 4',
       frame: detail ? 'compact' : undefined,
@@ -554,10 +530,10 @@ export class AdminReportsPopupComponent {
         title,
         trigger: {
           icon: 'more_horiz',
-          counter: detail ? null : this.visibleSupportChatUnread(user),
+          counter: detail ? null : unread,
           ariaLabel: detail ? 'member.moderation.actions' : 'moderation.user.blocked.actions.aria'
         },
-        items: this.reportActionItems(user, source, reportItem)
+        items: this.reportActionItems(user, source, blocked, unread, current.hasSupportChat === true && !!current.supportChatId?.trim(), reportItem)
       },
       eagerDetail: user
     };
@@ -586,21 +562,10 @@ export class AdminReportsPopupComponent {
     }
   }
 
-  protected blockedUsers(): AdminReportedUserDto[] {
-    return this.workspace.dashboard()?.blockedUsers ?? [];
-  }
-
-  protected blockedUsersCount(): number {
-    return this.blockedUsers().length;
-  }
-
   protected warnReportedUser(user: AdminReportedUserDto, reportItem?: AdminReportListItem | null, event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
-    if (reportItem) {
-      this.admin.openReportDetail(reportItem.user, reportItem.report);
-    }
-    this.warnUser(user, reportItem?.report ?? null);
+    this.admin.openWarnChat(user, reportItem?.report ?? null);
   }
 
   protected viewBlockedUserChat(user: AdminReportedUserDto, event?: Event): void {
@@ -613,7 +578,7 @@ export class AdminReportsPopupComponent {
     event?.preventDefault();
     event?.stopPropagation();
     this.dialogStore.open({
-      title: this.i18nText('admin.reports.confirm.unblock.title', { user: user.name }),
+      title: this.i18n.translateParams('admin.reports.confirm.unblock.title', { user: user.name }),
       message: 'admin.reports.confirm.unblock.message',
       confirmLabel: 'admin.reports.action.unblock',
       busyConfirmLabel: 'admin.reports.action.unblock.busy',
@@ -626,65 +591,27 @@ export class AdminReportsPopupComponent {
   private reportActionItems(
     user: AdminReportedUserDto,
     source: AdminReportMenuSource,
+    blocked: boolean,
+    unread: number | null,
+    chatAvailable: boolean,
     reportItem?: AdminReportListItem | null
   ): AppMenuItem<AdminReportActionsMenuItemId, AdminReportActionsMenuContext>[] {
-    const supportChatAvailable = this.hasPersistedSupportChat(user);
-    if (this.isUserBlocked(user)) {
-      const items = [
-        this.reportActionItem(user, source, 'unblock', 'unblock.user', 'lock_open', 'success', undefined, reportItem)
-      ];
-      if (supportChatAvailable) {
-        items.push(this.reportActionItem(
-          user,
-          source,
-          'view-chat',
-          'view.chat',
-          'forum',
-          'blue',
-          this.visibleSupportChatUnread(user),
-          reportItem
-        ));
-      }
-      return items;
-    }
-    if (source === 'blocked-user') {
-      const items = [
-        this.reportActionItem(user, source, 'block', 'block.user', 'block', 'danger', undefined, reportItem)
-      ];
-      if (supportChatAvailable) {
-        items.push(this.reportActionItem(
-          user,
-          source,
-          'view-chat',
-          'view.chat',
-          'forum',
-          'blue',
-          this.visibleSupportChatUnread(user),
-          reportItem
-        ));
-      }
-      return items;
-    }
+    const blockedList = source === 'blocked-user';
     const warned = this.isReportWarned(reportItem?.report);
     const items: AppMenuItem<AdminReportActionsMenuItemId, AdminReportActionsMenuContext>[] = [];
-    if (!warned) {
+    const blockAction = blocked
+      ? this.reportActionItem(user, source, 'unblock', 'unblock.user', 'lock_open', 'success', undefined, reportItem)
+      : this.reportActionItem(user, source, 'block', 'block.user', 'block', 'danger', undefined, reportItem);
+    if (blocked || blockedList) {
+      items.push(blockAction);
+    } else if (!warned) {
       items.push(this.reportActionItem(user, source, 'warn', 'warn', 'chat', 'warning', undefined, reportItem));
     }
-    if (warned && supportChatAvailable) {
-      items.push(
-        this.reportActionItem(
-          user,
-          source,
-          'view-chat',
-          'view.chat',
-          'forum',
-          'blue',
-          this.visibleSupportChatUnread(user),
-          reportItem
-        )
-      );
+    if ((blocked || blockedList || warned) && chatAvailable) {
+      items.push(this.reportActionItem(user, source, 'view-chat', 'view.chat', 'forum', 'blue',
+        unread, reportItem));
     }
-    items.push(this.reportActionItem(user, source, 'block', 'block.user', 'block', 'danger', undefined, reportItem));
+    if (!blocked && !blockedList) items.push(blockAction);
     return items;
   }
 
@@ -694,7 +621,7 @@ export class AdminReportsPopupComponent {
     action: AdminReportMenuAction,
     label: string,
     icon: string,
-    palette?: AppMenuPalette,
+    palette: AppMenuPalette,
     counter?: number | null,
     reportItem?: AdminReportListItem | null
   ): AppMenuItem<AdminReportActionsMenuItemId, AdminReportActionsMenuContext> {
@@ -708,70 +635,24 @@ export class AdminReportsPopupComponent {
       label,
       icon,
       palette,
-      surface: palette ? 'tinted' : undefined,
+      surface: 'tinted',
       counter,
       context: { action, source, user, reportItem: reportItem ?? null }
     };
   }
 
-  private visibleSupportChatUnread(user: AdminReportedUserDto): number | null {
-    const unread = this.supportChatUnread(user);
-    return unread > 0 ? unread : null;
-  }
-
-  protected isUserBlocked(user: AdminReportedUserDto): boolean {
-    const resolved = user?.userId ? this.resolveDashboardReportedUser(user.userId) : null;
-    return `${resolved?.profileStatus ?? user?.profileStatus ?? ''}`.trim() === 'blocked';
+  private isUserBlocked(user: AdminReportedUserDto): boolean {
+    return user.profileStatus?.trim() === 'blocked';
   }
 
   protected isReportWarned(report: AdminReportDto | null | undefined): boolean {
     const reportId = `${report?.id ?? ''}`.trim();
-    const resolvedReport = reportId ? this.resolveDashboardReport(reportId) : null;
+    const resolvedReport = reportId ? this.workspace.report(reportId) : null;
     return `${resolvedReport?.warnedAtIso ?? report?.warnedAtIso ?? ''}`.trim().length > 0;
-  }
-
-  protected supportChatUnread(user: AdminReportedUserDto): number {
-    const userId = `${user.userId ?? ''}`.trim();
-    const resolved = this.resolveDashboardReportedUser(userId) ?? user;
-    return Math.max(0, Math.trunc(Number(resolved.supportChatUnread) || 0));
-  }
-
-  private hasPersistedSupportChat(user: AdminReportedUserDto): boolean {
-    const userId = `${user.userId ?? ''}`.trim();
-    const resolved = this.resolveDashboardReportedUser(userId) ?? user;
-    return resolved.hasSupportChat === true && `${resolved.supportChatId ?? ''}`.trim().length > 0;
-  }
-
-  private resolveDashboardReport(reportId: string): AdminReportDto | null {
-    const normalizedReportId = reportId.trim();
-    if (!normalizedReportId) {
-      return null;
-    }
-    const dashboard = this.workspace.dashboard();
-    return [
-      ...(dashboard?.reportedUsers ?? []),
-      ...(dashboard?.blockedUsers ?? [])
-    ].flatMap(user => user.reports).find(report => report.id === normalizedReportId) ?? null;
-  }
-
-  protected isSelectedUser(user: AdminReportedUserDto): boolean {
-    return this.admin.selectedReportedUser()?.userId === user.userId;
-  }
-
-  protected isSelectedReport(report: AdminReportDto): boolean {
-    return this.admin.selectedReport()?.id === report.id;
   }
 
   private reportEntries: { user: AdminReportedUserDto; report: AdminReportDto }[] = [];
   private blockedEntries: AdminReportedUserDto[] = [];
-
-  protected reportListTitle(item: AdminReportListItem): string {
-    return this.reportTitle(item.user, item.report);
-  }
-
-  protected reportListMeta(item: AdminReportListItem): string {
-    return this.reportMeta(item.report);
-  }
 
   protected reporterInitial(report: AdminReportDto): string {
     return (report.reporterName || 'R').trim().charAt(0).toUpperCase() || 'R';
@@ -837,27 +718,8 @@ export class AdminReportsPopupComponent {
     return 'accent';
   }
 
-  protected reportReasonBadgeTone(report: AdminReportDto): NonNullable<SingleRowData['sideLabelTone']> {
-    return this.reportSingleRowTone(report);
-  }
-
   protected isReportResolved(report: AdminReportDto): boolean {
     return `${report.resolvedAtIso ?? ''}`.trim().length > 0;
-  }
-
-  protected reportReviewStatus(report: AdminReportDto): AdminReviewStatusFilter {
-    return this.isReportResolved(report) ? 'resolved' : 'unresolved';
-  }
-
-  protected reportTime(value: string | null | undefined): string {
-    const date = new Date(`${value ?? ''}`);
-    if (Number.isNaN(date.getTime())) {
-      return `${value ?? ''}`.trim();
-    }
-    return date.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit'
-    });
   }
 
   protected reportedHandle(item: AdminReportListItem): string {
@@ -868,10 +730,10 @@ export class AdminReportsPopupComponent {
     return `${user.imageUrl ?? ''}`.trim();
   }
 
-  protected memberDescription(user: AdminReportedUserDto): string {
+  protected memberDescription(user: AdminReportedUserDto, blocked: boolean): string {
     return [
       user.city,
-      this.isUserBlocked(user) ? 'blocked' : user.profileStatus,
+      blocked ? 'blocked' : user.profileStatus,
       `${user.reportCount} report${user.reportCount === 1 ? '' : 's'}`
     ].filter(Boolean).join(' · ');
   }
@@ -880,14 +742,10 @@ export class AdminReportsPopupComponent {
     return `${user.blockedAtIso ?? user.lastReportedAtIso ?? ''}`.trim();
   }
 
-  protected memberAge(user: AdminReportedUserDto): string {
-    return this.estimatedMemberAge(user);
-  }
-
-  protected memberCardTitle(user: AdminReportedUserDto, fallbackName?: string): string {
+  protected memberCardTitle(user: AdminReportedUserDto): string {
     return [
-      `${fallbackName ?? user.name ?? ''}`.trim() || 'Member',
-      this.memberAge(user)
+      `${user.name ?? ''}`.trim() || 'Member',
+      this.estimatedMemberAge(user)
     ].filter(Boolean).join(', ');
   }
 
@@ -928,16 +786,6 @@ export class AdminReportsPopupComponent {
       default:
         return report.chatId ? this.i18n.translate('chat') : report.assetId ? this.i18n.translate('asset') : this.i18n.translate('event');
     }
-  }
-
-  protected sourceIdsLabel(report: AdminReportDto): string {
-    return [
-      report.sourceId ? `source ${report.sourceId}` : '',
-      report.chatId ? `chat ${report.chatId}` : '',
-      report.messageId ? `message ${report.messageId}` : '',
-      report.assetId ? `asset ${report.assetId}` : '',
-      report.memberEntryId ? `member ${report.memberEntryId}` : ''
-    ].filter(Boolean).join(' · ');
   }
 
   protected sourceCardTitle(report: AdminReportDto): string {
@@ -1005,7 +853,7 @@ export class AdminReportsPopupComponent {
       this.userProfileStore.activeAdminUser(),
       message
     );
-    this.applyModerationActionResult(normalizedUserId, result);
+    this.workspace.applyModerationActionResult(normalizedUserId, result);
     this.syncBlockedUserVisibleCard(normalizedUserId);
   }
 
@@ -1018,44 +866,8 @@ export class AdminReportsPopupComponent {
       normalizedUserId,
       this.userProfileStore.activeAdminUser()
     );
-    this.applyModerationActionResult(normalizedUserId, result);
+    this.workspace.applyModerationActionResult(normalizedUserId, result);
     this.syncBlockedUserVisibleCard(normalizedUserId);
-  }
-
-  private applyModerationActionResult(
-    userId: string,
-    result: AdminModerationActionResult | null | undefined
-  ): void {
-    if (!result) {
-      return;
-    }
-    if (result.dashboard) {
-      this.workspace.applyDashboard(result.dashboard);
-    }
-    if (result.userPatch) {
-      this.workspace.patchModerationUser(result.userPatch);
-    }
-    this.refreshSelectedReportedUser(userId);
-  }
-
-  private resolveDashboardReportedUser(userId: string): AdminReportedUserDto | null {
-    const dashboard = this.workspace.dashboard();
-    if (!dashboard) {
-      return null;
-    }
-    const normalizedUserId = userId.trim();
-    return [
-      ...(dashboard.reportedUsers ?? []),
-      ...(dashboard.blockedUsers ?? [])
-    ].find(user => user.userId === normalizedUserId) ?? null;
-  }
-
-  private refreshSelectedReportedUser(userId: string): void {
-    const selected = this.admin.selectedReportedUser();
-    if (!selected || selected.userId !== userId) {
-      return;
-    }
-    this.admin.setSelectedReportedUser(this.resolveDashboardReportedUser(userId) ?? selected);
   }
 
   private syncBlockedUserVisibleCard(userId: string): void {
@@ -1063,21 +875,16 @@ export class AdminReportsPopupComponent {
       return;
     }
     const normalizedUserId = userId.trim();
-    const blockedUser = (this.workspace.dashboard()?.blockedUsers ?? [])
-      .find(user => user.userId === normalizedUserId) ?? null;
+    const blockedUser = this.workspace.blockedUser(normalizedUserId);
     if (!blockedUser) {
       this.blockedUsersSmartList?.removeVisibleItemByIdentity(normalizedUserId, { totalDelta: -1 });
       return;
     }
-    const item = this.buildBlockedUserListItem(blockedUser);
-    const removed = this.blockedUsersSmartList?.removeVisibleItemByIdentity(item.id) ?? false;
-    if (removed) {
-      this.blockedUsersSmartList?.reinsertVisibleItem(item, { loadedRange: 'any' });
-    }
+    this.blockedUsersSmartList?.patchVisibleItemByKey(normalizedUserId, () => this.buildBlockedUserListItem(blockedUser));
   }
 
   private async openBlockedUserChat(user: AdminReportedUserDto): Promise<void> {
-    const resolvedUser = this.resolveDashboardReportedUser(user.userId) ?? user;
+    const resolvedUser = this.workspace.reportedUser(user.userId) ?? user;
     const chatId = `${resolvedUser.supportChatId ?? ''}`.trim();
     if (!resolvedUser.hasSupportChat || !chatId) {
       this.dialogStore.openInfo('The support chat is not available yet.', {
@@ -1132,7 +939,7 @@ export class AdminReportsPopupComponent {
     const start = Number(query.cursor ?? 0);
     if (!start) {
       this.blockedEntries = [...await this.loadBlockedUsers()].sort((a, b) =>
-        Date.parse(this.blockedDate(b)) - Date.parse(this.blockedDate(a))
+        (Date.parse(this.blockedDate(b)) || 0) - (Date.parse(this.blockedDate(a)) || 0)
       );
     }
     const end = start + query.pageSize;
@@ -1144,13 +951,9 @@ export class AdminReportsPopupComponent {
   }
 
   private async loadReportedUsers(status: AdminReviewStatusFilter): Promise<AdminReportedUserDto[]> {
-    return this.applyReportDashboard(
+    return this.workspace.applyDashboard(
       await this.workspaceData.loadReportedUsersDashboard(this.workspace.currentAdminUserId(), status)
     ).reportedUsers;
-  }
-
-  private applyReportDashboard(dashboard: AdminDashboardDto): AdminDashboardDto {
-    return this.workspace.applyDashboard(dashboard);
   }
 
   private async loadBlockedUsers(): Promise<AdminReportedUserDto[]> {
@@ -1167,73 +970,23 @@ export class AdminReportsPopupComponent {
         this.i18n.revision();
         return this.reportedUserImageCard(user, 'blocked-user');
       }),
-      row: this.buildBlockedUserActivityRow(user)
+      dateIso: this.blockedDate(user) || user.lastReportedAtIso || new Date().toISOString()
     };
-  }
-
-  private buildBlockedUserActivityRow(user: AdminReportedUserDto): SingleRowData {
-    const source: ChatDTO = {
-      id: user.userId,
-      avatar: user.initials,
-      title: user.name,
-      lastMessage: this.memberDescription(user),
-      lastSenderId: user.userId,
-      memberIds: [user.userId],
-      unread: user.reportCount,
-      dateIso: this.blockedDate(user) || user.lastReportedAtIso || new Date().toISOString(),
-      channelType: 'serviceEvent',
-      serviceContext: 'notification'
-    };
-    const activeUser = this.chatUser('admin', 'Admin', 'AD', 'woman');
-    const usersById = new Map([
-      [activeUser.id, activeUser],
-      [user.userId, this.chatUser(user.userId, user.name, user.initials, user.gender)]
-    ]);
-    return WorkspaceChatRowConverter.convert(source, {
-      activeUser,
-      resolveUserById: userId => usersById.get(userId) ?? null
-    });
   }
 
   private buildReportListItem(user: AdminReportedUserDto, report: AdminReportDto) {
     const item = {
       id: `${user.userId}:${report.id}`,
       user,
-      report,
-      row: this.buildReportActivityRow(user, report)
+      report
     };
     return {
       ...item,
       display: computed(() => {
         this.i18n.revision();
-        return this.reportSingleRow(item, ActivityUtils.activityGroupLabel(item.row, 'day', APP_STATIC_DATA.activityGroupLabels));
+        return this.reportSingleRow(item, ActivityUtils.activityGroupLabel({ dateIso: report.createdDate }, 'day', APP_STATIC_DATA.activityGroupLabels));
       })
     };
-  }
-
-  private buildReportActivityRow(user: AdminReportedUserDto, report: AdminReportDto): SingleRowData {
-    const source: ChatDTO = {
-      id: report.id,
-      avatar: this.reporterInitial(report),
-      title: this.reportTitle(user, report),
-      lastMessage: report.sourceText || report.details,
-      lastSenderId: report.reporterUserId,
-      memberIds: [report.reporterUserId, user.userId].filter(Boolean),
-      unread: 0,
-      dateIso: report.createdDate,
-      channelType: 'serviceEvent',
-      serviceContext: 'notification'
-    };
-    const activeUser = this.chatUser('admin', 'Admin', 'AD', 'woman');
-    const usersById = new Map([
-      [activeUser.id, activeUser],
-      [report.reporterUserId, this.chatUser(report.reporterUserId, report.reporterName, this.reporterInitial(report), 'woman')],
-      [user.userId, this.chatUser(user.userId, user.name, user.initials, user.gender)]
-    ]);
-    return WorkspaceChatRowConverter.convert(source, {
-      activeUser,
-      resolveUserById: userId => usersById.get(userId) ?? null
-    });
   }
 
   private reportTitle(user: AdminReportedUserDto, report: AdminReportDto): string {
@@ -1273,7 +1026,7 @@ export class AdminReportsPopupComponent {
         params.set('assetFilter', assetType);
       }
       if (report.assetId || report.sourceId) {
-        params.set('assetId', report.assetId || report.sourceId || '');
+        params.set('assetId', report.assetId || report.sourceId!);
       }
       if (report.sourceText) {
         params.set('assetTitle', report.sourceText);
@@ -1295,7 +1048,7 @@ export class AdminReportsPopupComponent {
     const params = new URLSearchParams();
     params.set('supportTarget', 'event');
     if (report.eventId || report.sourceId) {
-      params.set('eventId', report.eventId || report.sourceId || '');
+      params.set('eventId', report.eventId || report.sourceId!);
     }
     return `/game?${params.toString()}`;
   }
@@ -1337,31 +1090,15 @@ export class AdminReportsPopupComponent {
     if (!ownerUserId) {
       return;
     }
-    const [memberUrl, sourceUrl] = await Promise.all([
-      this.createAdminHelpUrl(ownerUserId, this.reportMemberTargetUrl(item)),
-      item.report.sourceType === 'community' || item.report.sourceType === 'profile' ? Promise.resolve('')
-        : this.createAdminHelpUrl(ownerUserId, this.reportSourceTargetUrl(item.report))
-    ]);
-    if (version !== this.reportShareLinksVersion || this.reportDetail()?.id !== item.id) {
-      return;
-    }
-    this.reportMemberShareUrl = memberUrl;
-    this.reportSourceShareUrl = sourceUrl;
-  }
-
-  private async createAdminHelpUrl(ownerUserId: string, targetUrl: string): Promise<string> {
-    try {
-      const token = await this.shareTokensService.createToken({
-        kind: 'adminHelp',
-        entityId: targetUrl || '/game',
-        ownerUserId
-      });
-      return token
-        ? this.location.prepareExternalUrl(`/admin/help/${encodeURIComponent(token)}`)
-        : '';
-    } catch {
-      return '';
-    }
+    const source = item.report.sourceType === 'community' || item.report.sourceType === 'profile'
+      ? '' : this.reportSourceTargetUrl(item.report);
+    const [memberToken, sourceToken] = await this.shareTokensService
+      .createAdminHelpTokens(ownerUserId, this.reportMemberTargetUrl(item), source)
+      .catch(() => ['', '']);
+    if (version !== this.reportShareLinksVersion || this.reportDetail()?.id !== item.id) return;
+    const link = (token: string) => token ? this.location.prepareExternalUrl(`/admin/help/${encodeURIComponent(token)}`) : '';
+    this.reportMemberShareUrl = link(memberToken);
+    this.reportSourceShareUrl = link(sourceToken);
   }
 
   private assetCityFromEventTitle(value: string | null | undefined): string {
@@ -1372,11 +1109,4 @@ export class AdminReportsPopupComponent {
     const parts = title.split(/[-·]/).map(part => part.trim()).filter(Boolean);
     return parts.length > 1 ? parts[parts.length - 1] : '';
   }
-
-  private chatUser(
-    id: string,
-    name: string,
-    initials: string,
-    gender: string
-  ): UserDto { return ActivityUtils.chatUser(id, name, initials, gender); }
 }

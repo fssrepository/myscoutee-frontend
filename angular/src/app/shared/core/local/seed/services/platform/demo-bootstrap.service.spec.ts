@@ -8,7 +8,7 @@ import { PROFILE_EXPERIENCES_TABLE_NAME } from '../../../source/entity/accounts/
 import { HELP_CENTER_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/content/content.entity';
 import { IDEA_POSTS_TABLE_NAME } from '../../../source/entity/content/idea-posts.entity';
 import { SHARE_TOKENS_TABLE_NAME } from '../../../source/entity/content/sharing.entity';
-import { USER_RATES_TABLE_NAME } from '../../../source/entity/affinity/rate.entity';
+import { USER_FILTER_PREFERENCES_TABLE_NAME, USER_RATES_TABLE_NAME } from '../../../source/entity/affinity/rate.entity';
 import { NOTIFICATIONS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/notifications/notification.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { TestBed } from '@angular/core/testing';
@@ -23,7 +23,6 @@ import { ACTIVITY_MEMBERS_TABLE_NAME, ACTIVITY_RESOURCES_TABLE_NAME } from '../.
 import { ASSETS_TABLE_NAME } from '../../../source/entity/assets/asset.entity';
 
 import {
-  SeedAdminAffinityGraphRepository,
   SeedAdminBootstrapRepository,
   SeedDemoBootstrapService,
   SeedEventsRepository,
@@ -31,13 +30,13 @@ import {
   SeedUsersRatingsRepository,
   SeedUsersRepository
 } from '../..';
+import { LocalAdminAffinityGraphRepository } from '../../../source/repositories/affinity/admin-affinity-graph.repository';
 import { WorkspaceHelpSeedRepository } from '../../repositories/help/workspace-help-center-seed.repository';
 import { SeedActivityMembersRepository } from '../../repositories/events/activity-members-seed.repository';
 import { SeedOperatorRegistryBuilder } from '../../builders/operator/operator-registry-seed.builder';
 import { LocalOperatorRegistryMapper } from '../../../source/mappers/operator/operator-registry.mapper';
 import { LocalOperatorRegistryRepository } from '../../../source/repositories/operator/operator-registry.repository';
 import { LocalOperatorRegistryService } from '../../../source/services/operator/operator-registry.service';
-import { LocalEventsRepository } from '../../../source/repositories/events/events.repository';
 import { WorkspaceNotificationsRepository } from '../../../source/repositories/notifications/workspace-notifications.repository';
 import { LocalLandingContentService } from '../../../source/services/content/landing-content.service';
 
@@ -93,22 +92,17 @@ describe('Demo bootstrap seeding', () => {
   it('keeps bulk event handoffs equivalent to per-user event queries', () => {
     const usersSeed = TestBed.inject(SeedUsersRepository);
     const eventsSeed = TestBed.inject(SeedEventsRepository);
-    const eventsRepository = TestBed.inject(LocalEventsRepository);
     const userIds = usersSeed.seedDefaults()
       .map(user => user.id)
       .filter(Boolean)
       .slice(0, 8);
     eventsSeed.seedDefaults();
 
-    const eventItemsByUserId = eventsRepository.queryEventItemsByUsers(userIds);
-    const itemsByUserId = eventsRepository.queryItemsByUsers(userIds);
+    const itemsByUserId = eventsSeed.queryItemsByUsers(userIds);
 
     for (const userId of userIds) {
-      expect(signatures(eventItemsByUserId.get(userId) ?? [])).toEqual(
-        signatures(eventsRepository.queryEventItemsByUser(userId))
-      );
       expect(signatures(itemsByUserId.get(userId) ?? [])).toEqual(
-        signatures(eventsRepository.queryItemsByUser(userId))
+        signatures(eventsSeed.queryItemsByUser(userId))
       );
     }
   });
@@ -139,6 +133,46 @@ describe('Demo bootstrap seeding', () => {
     expect(flushedTables.lastIndexOf(EVENTS_TABLE_NAME)).toBeGreaterThan(flushedTables.indexOf(ACTIVITY_MEMBERS_TABLE_NAME));
     expect(flushedTables.filter(tableName => tableName === ASSETS_TABLE_NAME).length).toBe(1);
     expect(flushedTables.indexOf(ASSETS_TABLE_NAME)).toBeGreaterThan(flushedTables.indexOf(ACTIVITY_RESOURCES_TABLE_NAME));
+  });
+
+  it('finishes empty sessions without preparing a selector or writing a user', async () => {
+    const bootstrap = TestBed.inject(SeedDemoBootstrapService);
+    const report = vi.fn();
+    await bootstrap.ensureUserReady(' ', 'admin', report);
+    await bootstrap.ensureUserSessionReady('', report);
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }));
+    expect(memoryDb.writeIndexedDbTableEntry).not.toHaveBeenCalled();
+  });
+
+  it('persists new filter preferences on direct session preparation without a feedback roster', async () => {
+    const bootstrap = TestBed.inject(SeedDemoBootstrapService);
+    const users = TestBed.inject(SeedUsersRepository);
+    const [user] = users.seedDefaults();
+    vi.spyOn(users, 'seedDefaults').mockReturnValue([]);
+    await bootstrap.ensureUserSessionReady(user.id);
+    expect(await memoryDb.readIndexedDbTableEntry(USER_FILTER_PREFERENCES_TABLE_NAME))
+      .toMatchObject({ byId: { [user.id]: expect.any(Object) } });
+    expect(memoryDb.writeIndexedDbTableEntry).not.toHaveBeenCalledWith(FEEDBACK_STATES_TABLE_NAME, expect.anything());
+  });
+
+  it('does not rewrite unchanged collections or pass empty owner filters when no user is seeded', async () => {
+    const bootstrap = TestBed.inject(SeedDemoBootstrapService);
+    vi.spyOn(bootstrap['usersSeed'], 'seedDefaults').mockReturnValue([]);
+    vi.spyOn(bootstrap['eventsSeed'], 'seedDefaults').mockReturnValue(false);
+    vi.spyOn(bootstrap['eventTicketsSeed'], 'seedDefaults').mockReturnValue(false);
+    vi.spyOn(bootstrap['communityGroupsSeed'], 'seedDefaults').mockReturnValue(false);
+    vi.spyOn(bootstrap['campaignsSeed'], 'seedDefaults').mockReturnValue(false);
+    vi.spyOn(bootstrap['serviceOfferingsSeed'], 'seedDefaults').mockReturnValue(false);
+    vi.spyOn(bootstrap['communityCasesSeed'], 'seedDefaults').mockReturnValue(false);
+    vi.spyOn(bootstrap['communityAnnouncementsSeed'], 'seedDefaults').mockReturnValue(false);
+    // Payment fixtures require the account and asset records intentionally omitted in this test.
+    vi.spyOn(bootstrap['paymentsSeed'], 'seedDefaults').mockImplementation(() => {});
+    const assets = vi.spyOn(bootstrap['assetsSeed'], 'seedDefaults').mockReturnValue(new Map());
+    await bootstrap.ensureDemoSelectorReady();
+    expect(assets).toHaveBeenCalledExactlyOnceWith(undefined, []);
+    expect(memoryDb.writeIndexedDbTableEntry).not.toHaveBeenCalledWith(EVENT_TICKETS_TABLE_NAME, expect.anything());
+    expect(memoryDb.writeIndexedDbTableEntry).not.toHaveBeenCalledWith('communityAnnouncements', expect.anything());
   });
 
   it('seeds feedback state for a selected demo session without rewriting events', async () => {
@@ -529,6 +563,15 @@ describe('Demo bootstrap seeding', () => {
     expect(broadFlushSpy).not.toHaveBeenCalled();
   });
 
+  it('reuses the completed admin and operator selectors when the union is requested', async () => {
+    const bootstrap = TestBed.inject(SeedDemoBootstrapService);
+    await bootstrap.ensureDemoSelectorReady('admin');
+    await bootstrap.ensureDemoSelectorReady('operator');
+    const before = vi.mocked(memoryDb.writeIndexedDbTableEntry).mock.calls.length;
+    await bootstrap.ensureDemoSelectorReady('union');
+    expect(memoryDb.writeIndexedDbTableEntry).toHaveBeenCalledTimes(before);
+  });
+
   it('includes the operator user and registry state in the union selector bootstrap', async () => {
     const bootstrap = TestBed.inject(SeedDemoBootstrapService);
     const registryReadSpy = vi.spyOn(memoryDb, 'readIndexedDbTableEntry');
@@ -537,6 +580,7 @@ describe('Demo bootstrap seeding', () => {
     const progress: number[] = [];
     await bootstrap.ensureDemoSelectorReady('union', state => progress.push(state.percent));
     await bootstrap.ensureDemoSelectorReady('union');
+    await bootstrap.ensureDemoSelectorReady('operator');
 
     expect(progress[0]).toBe(0);
     expect(progress.at(-1)).toBe(100);
@@ -630,7 +674,9 @@ describe('Demo bootstrap seeding', () => {
       const tableWriteSpy = vi.spyOn(memoryDb, 'writeIndexedDbTableEntry');
       tableWriteSpy.mockClear();
 
-      await bootstrap.ensureUserReady('admin-demo-ava', 'admin');
+      const report = vi.fn();
+      await bootstrap.ensureUserReady('admin-demo-ava', 'admin', report);
+      expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ percent: 100 }));
 
       const state = memoryDb.read();
       const flushedTables = tableWriteSpy.mock.calls.map(([tableName]: [string, unknown]) => tableName);
@@ -685,7 +731,7 @@ describe('Demo bootstrap seeding', () => {
   it('builds two rated clusters while excluding blocked and deleted demo profiles', async () => {
     const usersSeed = TestBed.inject(SeedUsersRepository);
     const usersRatingsSeed = TestBed.inject(SeedUsersRatingsRepository);
-    const affinityGraphRepository = TestBed.inject(SeedAdminAffinityGraphRepository);
+    const affinityGraphRepository = TestBed.inject(LocalAdminAffinityGraphRepository);
 
     const seededUsers = usersSeed.seedDefaults();
     usersRatingsSeed.seedDefaults(seededUsers);

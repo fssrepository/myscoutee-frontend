@@ -1,3 +1,4 @@
+import { TestBed } from '@angular/core/testing';
 import {
   OperatorMenuStore,
   type OperatorMenuKind
@@ -5,7 +6,7 @@ import {
 
 describe('OperatorMenuStore', () => {
   it('opens only the simplified functional operator popups', () => {
-    const store = new OperatorMenuStore();
+    const store = TestBed.inject(OperatorMenuStore);
     const kinds: readonly OperatorMenuKind[] = [
       'updates',
       'registration',
@@ -26,7 +27,7 @@ describe('OperatorMenuStore', () => {
   });
 
   it('opens a deployment drilldown only for a claimed leaderboard group', () => {
-    const store = new OperatorMenuStore();
+    const store = TestBed.inject(OperatorMenuStore);
     const claimed = {
       id: 'claimed-group:opg_test',
       nodeId: null,

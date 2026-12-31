@@ -24,7 +24,7 @@ export class HttpAdminNotificationsService {
   private readonly http = inject(HttpClient);
   private readonly routeDelay = inject(RouteDelayService);
   private readonly sessionService = inject(SessionService);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
   async loadNotificationCenter(
     adminUserId?: string | null,
@@ -104,6 +104,7 @@ export class HttpAdminNotificationsService {
       }
       socket = new WebSocket(socketUrl);
       socket.onmessage = message => {
+        if (closed) return;
         try {
           const event = JSON.parse(`${message.data ?? ''}`) as AdminNotificationRuleLiveEvent;
           if (event?.type === 'rule-runtime' && `${event.ruleKey ?? ''}`.trim()) {
@@ -126,9 +127,6 @@ export class HttpAdminNotificationsService {
   }
 
   private async buildNotificationSocketUrl(adminUserId: string | null | undefined): Promise<string | null> {
-    if (typeof window === 'undefined') {
-      return null;
-    }
     const baseUrl = new URL(`${AppUtils.trimEndCharacters(this.apiBaseUrl, "/")}/admin/notifications/ws`, window.location.origin);
     baseUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const normalizedAdminUserId = `${adminUserId ?? ''}`.trim();

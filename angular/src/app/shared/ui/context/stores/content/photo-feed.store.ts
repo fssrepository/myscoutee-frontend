@@ -15,18 +15,17 @@ export class PhotoFeedStore {
   private readonly gallery = inject(ImageGalleryStore);
   private readonly i18n = inject(I18nService);
   private readonly seenOutbox = inject(FeedSeenOutboxRepository);
-  private readonly viewedPosts = new Map<string, Map<string, PhotoFeedPost>>();
-  private persistScheduled = false;
+  private persistScheduledFor: string | null = null;
   private readonly seenScheduler = new UiTaskScheduler({
     intervalMs: () => this.profile.activeUserId() ? 5000 : 0,
     state: () => this.profile.activeUserId(),
     task: async ({ state: userId }) => {
-      if (!userId) return;
       await this.seenOutbox.persist(userId);
-      const ids = (await this.seenOutbox.pending(userId)).slice(0, 50);
-      if (!ids.length || userId !== this.profile.activeUserId()) return;
-      const acknowledged = await this.service.seen(userId, ids);
-      await this.seenOutbox.acknowledge(userId, acknowledged);
+      await this.seenOutbox.withPending(userId, 50, async ids => {
+        if (!ids.length || userId !== this.profile.activeUserId()) return;
+        const acknowledged = await this.service.seen(userId, ids);
+        await this.seenOutbox.acknowledge(userId, acknowledged);
+      });
     }
   });
   readonly userId = signal<string | null>(null);
@@ -69,25 +68,31 @@ export class PhotoFeedStore {
     }
   }
   async page(query: ListQuery<PhotoFeedFilters>, signal?: AbortSignal) {
-    const userId = this.userId() ?? '';
-    // The popup opens immediately; its first lazy load awaits the small outbox
-    // read (normally preloaded at login), then syncs and loads in one request.
-    let openingSeen = query.filters?.status === 'public' && !query.cursor
-      ? (await this.seenOutbox.pending(userId)).slice(0, 5000) : [];
-    const excluded = new Set(this.seenOutbox.pendingNow(userId));
+    const userId = this.userId();
+    if (!userId) throw new DOMException('Feed closed', 'AbortError');
+    const checkOwner = () => {
+      signal?.throwIfAborted();
+      if (userId !== this.userId() || userId !== this.profile.activeUserId()) {
+        throw new DOMException('Feed profile changed', 'AbortError');
+      }
+    };
+    const discovery = query.filters?.status === 'public';
     const cursors = new Set([query.cursor]);
     let nextQuery = query;
+    const load = async (ids: string[]) => {
+      checkOwner();
+      const page = await this.service.page(userId, nextQuery, signal, ids);
+      if (ids.length) void this.seenOutbox.acknowledge(userId, ids).catch(() => {});
+      return page;
+    };
     for (;;) {
-      signal?.throwIfAborted();
-      const page = await this.service.page(userId, nextQuery, signal, openingSeen);
-      if (openingSeen.length) void this.seenOutbox.acknowledge(userId, openingSeen).catch(() => {});
-      openingSeen = [];
-      signal?.throwIfAborted();
+      const page = discovery && !nextQuery.cursor
+        ? await this.seenOutbox.withPending(userId, 5000, load)
+        : await load([]);
+      checkOwner();
       this.applyCounters(userId, page.context);
-      if (query.filters?.status !== 'public') return page;
-      for (const id of this.seenOutbox.pendingNow(userId)) excluded.add(id);
-      for (const id of this.viewedPosts.get(userId)?.keys() ?? []) excluded.add(id);
-      const items = page.items.filter(post => !excluded.has(post.id));
+      if (!discovery) return page;
+      const items = this.seenOutbox.unseen(userId, page.items);
       if (items.length || !page.nextCursor) return { ...page, items };
       // A locally filtered page is not the end of the public feed. Keep the
       // backend cursor advancing until SmartList can render an unseen row.
@@ -99,15 +104,12 @@ export class PhotoFeedStore {
   seen(post: PhotoFeedPost): void {
     const userId = this.userId();
     if (!userId || post.creatorUserId === userId || post.moderationStatus !== 'accepted') return;
-    let posts = this.viewedPosts.get(userId);
-    if (!posts) { posts = new Map(); this.viewedPosts.set(userId, posts); }
-    if (posts.has(post.id)) return;
-    posts.set(post.id, post);
-    this.seenOutbox.enqueue(userId, post.id);
-    if (this.persistScheduled) return;
-    this.persistScheduled = true;
+    if (!this.seenOutbox.enqueue(userId, post.id)) return;
+    if (this.persistScheduledFor === userId) return;
+    this.persistScheduledFor = userId;
     const persist = () => {
-      this.persistScheduled = false;
+      if (this.persistScheduledFor !== userId) return;
+      this.persistScheduledFor = null;
       void this.seenOutbox.persist(userId).catch(() => {});
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(persist, { timeout: 2000 });
@@ -122,7 +124,7 @@ export class PhotoFeedStore {
     const userId = this.userId();
     if (!userId) return;
     const id = crypto.randomUUID();
-    this.galleryToken = this.gallery.open({ images: [], imageDetails: {}, slotCount: 5, readOnly: false,
+    const token = this.gallery.open({ images: [], imageDetails: {}, slotCount: 5, readOnly: false,
       detailsConfig: { eventRequired: true, selectEvent: (current?: ImageEventReference | null) => new Promise<ImageEventReference | null>(resolve => {
         this.pickEvent(null);
         this.eventPicker.set({ initial: current, resolve });
@@ -131,8 +133,9 @@ export class PhotoFeedStore {
       onSave: async (imageUrls, imageDetails) => {
         const post = await this.service.create({ userId, id, imageUrls, imageDetails });
         this.applyCounters(userId, post.feedCounters);
-        if (this.userId() === userId) this.created.set(post);
+        if (this.galleryToken === token) this.created.set(post);
       } });
+    this.galleryToken = token;
   }
   pickEvent(event: ImageEventReference | null): void {
     const picker = this.eventPicker();

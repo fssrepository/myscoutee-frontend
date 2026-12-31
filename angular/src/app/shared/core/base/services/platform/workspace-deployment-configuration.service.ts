@@ -45,8 +45,10 @@ export class WorkspaceDeploymentConfigurationService extends DeploymentConfigura
   }
 
   protected override applyConfiguration(value: PaymentDeploymentConfigurationDto) {
-    const enabled = GROUP_TYPES.filter(type => value.enabledWorkspaceTypes?.includes(type));
-    this.workspace.enabledTypes.set(enabled.length ? enabled : GROUP_TYPES);
+    const types = GROUP_TYPES.filter(type => value.availableWorkspaceTypes?.includes(type));
+    const available = types.length ? types : GROUP_TYPES;
+    this.workspace.enabledTypes.set(available);
+    this.workspace.defaultType.set(available.find(type => type === value.defaultWorkspaceType) ?? available[0]);
     this.workspace.interfaceModeSwitchEnabled.set(value.interfaceModeSwitchEnabled !== false);
     this.applyPaymentProviderId(value.paymentProviderId);
     return super.applyConfiguration(value);

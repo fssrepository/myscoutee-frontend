@@ -1,6 +1,5 @@
-import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { CHAT_MESSAGES_TABLE_NAME, CHATS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
-import type { ChatMessageRecord, ChatRecord, ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
+import type { ChatMessageAvatarRecord, ChatMessageRecord, ChatRecord, ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { type UserChatCountersRecord } from '../../../source/entity/accounts/workspace-user.entity';
 import { Injectable, inject } from '@angular/core';
@@ -9,7 +8,7 @@ import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
 import { EventChatMessageMapper, EventChatThreadMapper } from '../../../source/mappers';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
-import type { ChatMessageDto, ChatReadAvatar } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
+import type { ChatMessageDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
 
@@ -22,6 +21,7 @@ import type { SeedChatRecordCollection } from '../../builders/chat/chats-seed.bu
 export class SeedChatsRepository {
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
   private initialized = false;
+  // Admin moderation uses the original transcript even after the demo user edits the live conversation.
   private seedRecords: SeedChatRecordCollection | null = null;
 
   seedDefaults(): void {
@@ -29,13 +29,9 @@ export class SeedChatsRepository {
       return;
     }
     const records = SeedChatsBuilder.buildSeedRecordCollection();
-    this.seedRecords = this.cloneSeedRecords(records);
+    this.seedRecords = records;
     const missing = this.onlyMissingThreads(records);
-    this.memoryDb.write(currentState => ({
-      ...currentState,
-      [CHATS_TABLE_NAME]: this.mergeChatTable(currentState[CHATS_TABLE_NAME], missing.chats),
-      [CHAT_MESSAGES_TABLE_NAME]: this.mergeChatMessagesTable(currentState[CHAT_MESSAGES_TABLE_NAME], missing.chatMessages)
-    }));
+    if (missing.chats.ids.length) this.writeThreads(missing);
     this.initialized = true;
   }
 
@@ -45,16 +41,14 @@ export class SeedChatsRepository {
     if (!normalizedUserId) {
       return false;
     }
-    const seeded = this.onlyMissingThreads(SeedChatsBuilder.buildContextualRecordCollectionForUser(normalizedUserId, eventRecords));
+    const seeded = SeedChatsBuilder.buildContextualRecordCollectionForUser(
+      normalizedUserId, eventRecords, this.memoryDb.read()[CHATS_TABLE_NAME].byId
+    );
     if (seeded.chats.ids.length === 0) {
       return false;
     }
     this.mergeSeedRecords(seeded);
-    this.memoryDb.write(currentState => ({
-      ...currentState,
-      [CHATS_TABLE_NAME]: this.mergeChatTable(currentState[CHATS_TABLE_NAME], seeded.chats),
-      [CHAT_MESSAGES_TABLE_NAME]: this.mergeChatMessagesTable(currentState[CHAT_MESSAGES_TABLE_NAME], seeded.chatMessages)
-    }));
+    this.writeThreads(seeded);
     return true;
   }
 
@@ -64,22 +58,20 @@ export class SeedChatsRepository {
     if (!ownerUserId || !chatId || messages.length === 0) {
       return;
     }
-    const normalizedMessages = this.applySeedUnreadState(chat, ownerUserId, messages);
-    const unread = this.countUnreadMessages(normalizedMessages, ownerUserId);
-    const messageRecords = normalizedMessages.map(message => EventChatMessageMapper.toRecord(ownerUserId, chatId, message));
-    const latest = [...normalizedMessages].sort((left, right) =>
-      UiDateUtils.toSortableDate(right.sentAtIso) - UiDateUtils.toSortableDate(left.sentAtIso)
-      || `${right.id ?? ''}`.localeCompare(`${left.id ?? ''}`)
-    )[0] ?? null;
+    const messageRecords = messages.map(message => EventChatMessageMapper.toRecord(ownerUserId, chatId, message));
+    const ordered = [...messageRecords].sort(EventChatMessageMapper.compareMessageRecordsAsc);
+    const unread = SeedChatsBuilder.applySeedUnreadState(ordered, chat.unread, this.seedReader(ownerUserId, messageRecords));
+    const latest = ordered[ordered.length - 1];
+    const messageIds = messageRecords.map(message => message.recordId);
     const recordKey = EventChatThreadMapper.buildRecordKey(ownerUserId, chatId);
     const chatRecord: ChatThreadRecord = {
       ...chat,
       id: chatId,
       memberIds: [...(chat.memberIds ?? [])],
       unread,
-      lastMessage: latest ? (latest.text || EventChatMessageMapper.attachmentSummary(latest) || chat.lastMessage) : chat.lastMessage,
-      lastSenderId: latest?.senderAvatar.id ?? chat.lastSenderId,
-      dateIso: latest?.sentAtIso ?? chat.dateIso,
+      lastMessage: latest.bodyText || EventChatMessageMapper.attachmentSummary(EventChatMessageMapper.toDto(latest)) || chat.lastMessage,
+      lastSenderId: latest.senderAvatar.userId,
+      dateIso: latest.sentAtIso,
       ownerUserId
     };
     const records: SeedChatRecordCollection = {
@@ -91,13 +83,17 @@ export class SeedChatsRepository {
       },
       chatMessages: {
         byId: Object.fromEntries(messageRecords.map(message => [message.recordId, message])),
-        ids: messageRecords.map(message => message.recordId),
+        ids: messageIds,
         idsByChatKey: {
-          [EventChatMessageMapper.chatKey(ownerUserId, chatId)]: messageRecords.map(message => message.recordId)
+          [EventChatMessageMapper.chatKey(ownerUserId, chatId)]: messageIds
         }
       }
     };
     this.mergeSeedRecords(records);
+    this.writeThreads(records);
+  }
+
+  private writeThreads(records: SeedChatRecordCollection): void {
     this.memoryDb.write(currentState => ({
       ...currentState,
       [CHATS_TABLE_NAME]: this.mergeChatTable(currentState[CHATS_TABLE_NAME], records.chats),
@@ -105,74 +101,21 @@ export class SeedChatsRepository {
     }));
   }
 
-  private applySeedUnreadState(
-    chat: ChatRecord,
-    ownerUserId: string,
-    messages: readonly ChatMessageDto[]
-  ): ChatMessageDto[] {
-    const unreadTarget = Math.max(0, Math.trunc(Number(chat.unread) || 0));
-    const incomingIndexes = messages
-      .map((message, index) => ({ message, index }))
-      .filter(entry => !entry.message.mine && `${entry.message.senderAvatar?.id ?? ''}`.trim() !== ownerUserId)
-      .sort((left, right) =>
-        UiDateUtils.toSortableDate(right.message.sentAtIso) - UiDateUtils.toSortableDate(left.message.sentAtIso)
-        || `${right.message.id ?? ''}`.localeCompare(`${left.message.id ?? ''}`)
-      )
-      .map(entry => entry.index);
-    const unreadIndexes = new Set(incomingIndexes.slice(0, unreadTarget));
-    const reader = this.seedReader(ownerUserId, messages);
-    return messages.map((message, index) => {
-      if (message.mine || `${message.senderAvatar?.id ?? ''}`.trim() === ownerUserId) {
-        return message;
+  private seedReader(ownerUserId: string, messages: readonly ChatMessageRecord[]): ChatMessageAvatarRecord {
+    let avatar: ChatMessageAvatarRecord | undefined;
+    for (const message of messages) {
+      if (message.senderAvatar.userId === ownerUserId) {
+        avatar = message.senderAvatar;
+        break;
       }
-      return unreadIndexes.has(index)
-        ? this.withoutMessageReader(message, ownerUserId)
-        : this.withMessageReader(message, reader);
-    });
-  }
-
-  private seedReader(ownerUserId: string, messages: readonly ChatMessageDto[]): ChatReadAvatar {
-    const avatar = messages
-      .map(message => message.senderAvatar)
-      .find(candidate => `${candidate?.id ?? ''}`.trim() === ownerUserId)
-      ?? messages
-        .flatMap(message => message.readBy ?? [])
-        .find(candidate => `${candidate?.id ?? ''}`.trim() === ownerUserId)
-      ?? null;
+      avatar ??= message.readBy.find(reader => reader.userId === ownerUserId);
+    }
     return {
-      id: ownerUserId,
-      initials: `${avatar?.initials ?? ''}`.trim() || AppUtils.initialsFromText(ownerUserId),
+      userId: ownerUserId,
+      initials: avatar?.initials || AppUtils.initialsFromText(ownerUserId),
       gender: avatar?.gender ?? 'man',
       imageUrl: avatar?.imageUrl ?? null
     };
-  }
-
-  private withoutMessageReader(message: ChatMessageDto, ownerUserId: string): ChatMessageDto {
-    const readBy = (message.readBy ?? []).filter(reader => `${reader.id ?? ''}`.trim() !== ownerUserId);
-    return readBy.length === (message.readBy ?? []).length
-      ? message
-      : {
-          ...message,
-          readBy
-        };
-  }
-
-  private withMessageReader(message: ChatMessageDto, reader: ChatReadAvatar): ChatMessageDto {
-    if ((message.readBy ?? []).some(entry => `${entry.id ?? ''}`.trim() === reader.id)) {
-      return message;
-    }
-    return {
-      ...message,
-      readBy: [...(message.readBy ?? []), reader]
-    };
-  }
-
-  private countUnreadMessages(messages: readonly ChatMessageDto[], ownerUserId: string): number {
-    return messages.filter(message =>
-      !message.mine
-      && `${message.senderAvatar?.id ?? ''}`.trim() !== ownerUserId
-      && !(message.readBy ?? []).some(reader => `${reader.id ?? ''}`.trim() === ownerUserId)
-    ).length;
   }
 
   queryChatItemById(userId: string, chatId: string): ChatThreadRecord | null {
@@ -185,10 +128,8 @@ export class SeedChatsRepository {
     return record ? EventChatThreadMapper.cloneRecord(record) : null;
   }
 
-  queryChatMessagesPage(chat: ChatRecord, page: number, pageSize: number): ChatMessageDto[] {
-    const ownerUserId = typeof (chat as { ownerUserId?: unknown }).ownerUserId === 'string'
-      ? `${(chat as { ownerUserId?: string }).ownerUserId ?? ''}`.trim()
-      : '';
+  queryChatMessagesPage(chat: ChatRecord & { ownerUserId?: string }, page: number, pageSize: number): ChatMessageDto[] {
+    const ownerUserId = chat.ownerUserId?.trim();
     const sourceId = `${chat.id ?? ''}`.trim();
     if (!ownerUserId || !sourceId || !this.seedRecords) {
       return [];
@@ -203,10 +144,10 @@ export class SeedChatsRepository {
     const chatKey = EventChatMessageMapper.chatKey(ownerUserId, sourceId);
     const snapshot = this.seedRecords.chatMessages;
     const orderedIds = snapshot.idsByChatKey[chatKey] ?? [];
+    const end = Math.max(0, orderedIds.length - start);
     const pageRecords = orderedIds
-      .slice()
+      .slice(Math.max(0, end - normalizedPageSize), end)
       .reverse()
-      .slice(start, start + normalizedPageSize)
       .map(id => snapshot.byId[id])
       .filter((message): message is ChatMessageRecord => Boolean(message));
     return EventChatMessageMapper.toDtoList(pageRecords);
@@ -231,13 +172,8 @@ export class SeedChatsRepository {
     const ids = [...current.ids];
     for (const id of incoming.ids) {
       const record = incoming.byId[id];
-      if (!record) {
-        continue;
-      }
+      if (!byId[id]) ids.push(id);
       byId[id] = EventChatThreadMapper.cloneRecord(record);
-      if (!ids.includes(id)) {
-        ids.push(id);
-      }
     }
     return { byId, ids };
   }
@@ -271,29 +207,28 @@ export class SeedChatsRepository {
     for (const id of state[CHATS_TABLE_NAME].ids) {
       const chat = state[CHATS_TABLE_NAME].byId[id];
       const counters = chat && byUser.get(chat.ownerUserId);
-      if (counters) this.addChatUnread(counters, chat, 1);
+      if (counters) this.addChatUnread(counters, chat);
     }
     const users = state[USERS_TABLE_NAME];
-    const byId = { ...users.byId };
-    let changed = false;
+    let byId = users.byId;
     for (const [id, counters] of byUser) {
       const user = users.byId[id];
       if (!user || (user.activities.chats === counters.all
         && Object.entries(counters).every(([key, value]) =>
           user.activities.chat?.[key as keyof UserChatCountersRecord] === value))) continue;
+      if (byId === users.byId) byId = { ...users.byId };
       byId[id] = { ...user, activities: { ...user.activities, chats: counters.all, chat: { ...user.activities.chat, ...counters } } };
-      changed = true;
     }
+    const changed = byId !== users.byId;
     if (changed) this.memoryDb.write(current => ({ ...current, [USERS_TABLE_NAME]: { ...users, byId } }));
     return changed;
   }
 
   private addChatUnread(
     counters: Required<Omit<UserChatCountersRecord, 'supportCases'>>,
-    chat: ChatThreadRecord,
-    direction: -1 | 1
+    chat: ChatThreadRecord
   ): void {
-    const delta = direction * Math.max(0, Math.trunc(Number(chat.unread) || 0));
+    const delta = Math.max(0, Math.trunc(Number(chat.unread) || 0));
     counters.all = Math.max(0, counters.all + delta);
     const key = EventChatThreadMapper.counterKey(chat.channelType);
     if (key) {
@@ -305,20 +240,19 @@ export class SeedChatsRepository {
     current: WorkspaceMemorySchema[typeof CHAT_MESSAGES_TABLE_NAME],
     incoming: WorkspaceMemorySchema[typeof CHAT_MESSAGES_TABLE_NAME]
   ): WorkspaceMemorySchema[typeof CHAT_MESSAGES_TABLE_NAME] {
-    let next = current;
+    if (!incoming.ids.length) return current;
+    const byId = { ...current.byId };
+    const ids = [...current.ids];
+    const idsByChatKey = { ...current.idsByChatKey };
     for (const id of incoming.ids) {
-      const record = incoming.byId[id];
-      if (record) {
-        next = EventChatMessageMapper.upsertMessageRecord(next, record);
-      }
+      if (!byId[id]) ids.push(id);
+      byId[id] = incoming.byId[id];
     }
-    return next;
-  }
-
-  private cloneSeedRecords(records: SeedChatRecordCollection): SeedChatRecordCollection {
-    return {
-      chats: this.mergeChatTable({ byId: {}, ids: [] }, records.chats),
-      chatMessages: this.mergeChatMessagesTable({ byId: {}, ids: [], idsByChatKey: {} }, records.chatMessages)
-    };
+    for (const [key, additions] of Object.entries(incoming.idsByChatKey)) {
+      const merged = new Set(idsByChatKey[key]);
+      additions.forEach(id => merged.add(id));
+      idsByChatKey[key] = Array.from(merged).sort((a, b) => EventChatMessageMapper.compareMessageRecordsAsc(byId[a], byId[b]));
+    }
+    return { byId, ids, idsByChatKey };
   }
 }

@@ -140,4 +140,50 @@ describe('OperatorLeaderboardSingleRowConverter', () => {
       })
     ]));
   });
+
+  it('formats fractional shares across locale changes and keeps the first two initials', () => {
+    const converter = new OperatorLeaderboardSingleRowConverter();
+    const entry = {
+      id: 'one',
+      nodeId: null,
+      label: 'A',
+      verifiedWeight: 1234,
+      sharePercent: 0.21,
+      claimed: true,
+      group: 'CLAIMED' as const,
+      eligibilityStatus: 'ACTIVE' as const,
+      claimantName: ' Alice  Baker Cook ',
+      claimantAvatarUrl: ' /avatar.png '
+    };
+    expect(converter.convert(entry, { locale: 'en' })).toMatchObject({
+      avatarInitials: 'AB',
+      avatarUrl: '/avatar.png',
+      subtitle: '1 deployment',
+      badges: [{ label: '0.21%' }],
+      surfaceTone: 'success'
+    });
+    const german = converter.convert(entry, { locale: 'de' });
+    expect(german.detail).toBe('1.234 contribution units');
+    expect(german.badges?.[0]?.label).toBe('0,21%');
+    const without = converter.convert({ ...entry, claimantName: '', eligibilityStatus: 'INACTIVE' });
+    expect(without).toMatchObject({
+      icon: 'verified',
+      surfaceTone: 'muted',
+      badges: [{ label: 'Not eligible' }]
+    });
+    expect(converter.convert({ ...entry, claimantName: '', group: 'FOUNDER' })).toMatchObject({
+      surfaceTone: 'accent',
+      icon: 'favorite',
+      subtitle: 'contribution units'
+    });
+    expect(
+      converter.convert({ ...entry, claimantName: '', group: 'UNCLAIMED', claimed: false })
+    ).toMatchObject({ icon: 'dns', surfaceTone: 'muted' });
+    expect(
+      converter.convert(
+        { ...entry, claimantName: '', group: 'UNCLAIMED' },
+        { claimedNodeLabel: 'Claimed' }
+      ).subtitle
+    ).toBe('Claimed');
+  });
 });

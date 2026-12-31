@@ -13,6 +13,7 @@ import { ActivityEventInfoCardConverter } from './activity-event-info-card.conve
 import type { EventCheckoutState } from '../../../core/contracts/common/activity.interface';
 
 export type ActivityEventInfoCardMenuSubject = Record<string, unknown> & {
+  smartListKey?: InfoCardData['smartListKey'];
   menu: 'activity-event-card';
   id: string;
   status?: string | null;

@@ -43,7 +43,7 @@ export class ActivitiesService extends BaseRouteModeService {
       cursor: query.cursor ?? null
     });
     return {
-      items: result.records.map(record => this.cloneExploreRecord(record)),
+      items: result.records,
       total: result.total,
       nextCursor: result.nextCursor
     };
@@ -57,17 +57,7 @@ export class ActivitiesService extends BaseRouteModeService {
     query: ListQuery<ActivitiesFeedFilters>,
     options: { signal?: AbortSignal } = {}
   ): Promise<PageResult<ChatDTO, { chats?: number; chatCounters?: ContractTypes.UserChatCountersDto }>> {
-    const page = await this.chatsService.queryActivitiesChatPage(
-      this.resolveActiveUserId(),
-      query,
-      options.signal
-    );
-    return {
-      items: page.items,
-      total: page.total,
-      nextCursor: page.nextCursor ?? null,
-      context: page.context
-    };
+    return this.chatsService.queryActivitiesChatPage(this.resolveActiveUserId(), query, options.signal);
   }
 
   async loadActivityRates(
@@ -100,11 +90,12 @@ export class ActivitiesService extends BaseRouteModeService {
       order: this.normalizeEventExploreOrder(input?.order),
       view: this.normalizeEventExploreView(input?.view),
       followedOnly: input?.followedOnly === true,
+      ...(input?.followedOnly && input.followedOrganizerIds?.length ? { followedOrganizerIds: input.followedOrganizerIds } : {}),
       friendsOnly: input?.friendsOnly === true,
       openSpotsOnly: input?.openSpotsOnly === true,
-      topic: this.normalizeEventExploreTopic(input?.topic ?? ''),
+      topic: this.normalizeEventExploreTopic(input?.topic),
       mode: input?.mode ?? '',
-      excludedSourceIds: this.normalizeEventExploreExcludedSourceIds(input?.excludedSourceIds)
+      excludedSourceIds: input?.excludedSourceIds
     };
   }
 
@@ -125,27 +116,10 @@ export class ActivitiesService extends BaseRouteModeService {
     return ActivityUtils.normalizeText(`${value ?? ''}`.replace(/^#+\s*/, '').trim());
   }
 
-  private normalizeEventExploreExcludedSourceIds(value: readonly string[] | null | undefined): string[] {
-    if (!Array.isArray(value)) {
-      return [];
-    }
-    return [...new Set(value
-      .map(sourceId => `${sourceId ?? ''}`.trim())
-      .filter(sourceId => sourceId.length > 0))];
-  }
-
   private resolveExplorePageSize(value: number): number {
     if (!Number.isFinite(value)) {
       return 10;
     }
     return Math.max(1, Math.trunc(Number(value)));
   }
-
-  private cloneExploreRecord(record: ActivityEventRecord): ActivityEventRecord {
-    return {
-      ...record,
-      topics: [...record.topics]
-    };
-  }
-
 }

@@ -67,6 +67,8 @@ export class AssetAvailabilityPopupStore {
     if (!normalized) {
       return;
     }
+    const day = this.dayListPopupRef();
+    if (day && !this.sameAsset(day, normalized)) this.closeDayListPopup();
     this.availabilityPopupRef.set(normalized);
     this.availabilityHeaderRef.set(this.normalizeHeader(header, normalized));
   }
@@ -79,6 +81,8 @@ export class AssetAvailabilityPopupStore {
     if (!normalized) {
       return;
     }
+    const parent = this.availabilityPopupRef();
+    if (parent && !this.sameAsset(parent, normalized)) return;
     this.dayListPopupRef.set({
       ...normalized,
       view: 'day'
@@ -138,6 +142,10 @@ export class AssetAvailabilityPopupStore {
     }
     const module = await this.popupAdapters.load(POPUP_ADAPTER.ASSET_AVAILABILITY_POPUP);
     this.assetAvailabilityPopupComponentRef.set(module.AssetAvailabilityPopupComponent);
+  }
+
+  private sameAsset(a: AssetAvailabilityPopupRequest, b: AssetAvailabilityPopupRequest): boolean {
+    return a.assetId === b.assetId && a.ownerUserId === b.ownerUserId;
   }
 
   private normalizeRequest(

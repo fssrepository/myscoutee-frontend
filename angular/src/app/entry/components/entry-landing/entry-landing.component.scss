@@ -499,11 +499,6 @@
   --detail-card-title-font: Georgia, 'Times New Roman', serif;
 }
 
-// The horizontal scroll viewport clips the cards' shadows into a visible strip.
-.entry-ideas-carousel-smart-list {
-  --deployment-brand-shadow: transparent;
-}
-
 .entry-article-link {
   color: inherit;
   text-decoration: none;
@@ -1537,6 +1532,8 @@
   }
 
   .entry-ideas {
+    max-inline-size: 65ch;
+    margin-inline: auto;
     padding: 0.42rem 0.2rem 0.68rem;
   }
 

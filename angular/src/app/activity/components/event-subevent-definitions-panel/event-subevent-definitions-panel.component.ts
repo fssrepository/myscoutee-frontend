@@ -1,7 +1,5 @@
 import {
   clampNumber,
-  UiDateUtils,
-  type DateRangeDto,
   CARD_MENU_ACTIONS,
   InfoCardComponent,
   AppMenuComponent,
@@ -12,7 +10,6 @@ import {
   SmartListComponent,
   type AppMenuItemSelectEvent,
   type AppMenuTrigger,
-  type CardMenuActionEvent,
   type InfoCardData,
   type ListQuery,
   type CardMenuConfig,
@@ -59,18 +56,19 @@ interface SubEventDefinitionPalette {
 }
 
 type TimelineCard = Pick<TextCardComponent, 'tone' | 'icon' | 'accentHue' | 'badge' | 'statusBadge'> & {
+  index: number;
+  range: { startOffsetMinutes: number; endOffsetMinutes: number };
   menu: CardMenuConfig | null;
 };
 
 type SubEventDefinitionSmartListView = 'timeline' | 'list';
 
 interface SubEventDefinitionFormState {
-  index: number | null;
+  editing: boolean;
   id: string;
   icon: string | null;
   model: EventSubeventStageFormModel;
   insertPlacement: EventSubeventStageInsertPlacement;
-  insertTargetId: string | null;
 }
 
 @Component({
@@ -106,19 +104,17 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   private onChange: (value: SubEventDefinitionDTO[]) => void = () => undefined;
   private onTouched: () => void = () => undefined;
   private readonly revision = signal(0);
-  private boundsValue: DateRangeDto | null = null;
   private readonly tournamentLeaderboardTypeOptions: readonly EventSubeventTournamentLeaderboardType[] = ['Score', 'Fifa'];
   private readonly definitionTimelineStepMinutes = 60;
   private readonly definitionTimelineVisibleStepCount = 5;
   private readonly modeState = signal<EventContracts.EventMode>('Casual');
   private readonly mingleConfigurationState = signal<MingleConfigurationDTO | null>(null);
   private readonly mingleProjectedDefinitions = computed<readonly SubEventDefinitionDTO[]>(() => {
-    const source = this.mingleConfigurationState();
-    if (this.modeState() !== 'Mingle' || source === null) {
+    const configuration = this.mingleConfigurationState();
+    if (this.modeState() !== 'Mingle' || configuration === null) {
       return [];
     }
     this.i18n.revision();
-    const configuration = ActivityEventDetailDTO.normalizeMingleConfiguration(source);
     return Array.from({ length: configuration.plannedRounds }, (_, index): SubEventDefinitionDTO => ({
       id: `mingle-round-${index + 1}`,
       name: this.mingleRoundLabel(index),
@@ -156,6 +152,8 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     if (this.modeState() === next) {
       return;
     }
+    this.definitionForm = null;
+    this.mingleConfigurationPopupOpen.set(false);
     this.modeState.set(next);
     this.bumpList();
     this.cdr.markForCheck();
@@ -184,18 +182,12 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   @Input() minimumMinglePlannedRounds = 1;
   @Output() readonly modeChange = new EventEmitter<EventContracts.EventMode>();
   @Output() readonly mingleConfigurationChange = new EventEmitter<MingleConfigurationDTO>();
-  @Input()
-  set bounds(value: DateRangeDto | null | undefined) {
-    this.boundsValue = value ? ActivityEventDetailDTO.normalizeDateRange(value) : null;
-    this.refreshDefinitionFormView();
-  }
-
   protected definitions: SubEventDefinitionDTO[] = [];
   protected readonly disabledState = signal(false);
   @Input() set disabled(value: boolean) { this.disabledState.set(value); }
   protected definitionForm: SubEventDefinitionFormState | null = null;
   protected readonly mingleConfigurationPopupOpen = signal(false);
-  protected definitionFormModelValue: EventSubeventStageFormModel = this.createDefinitionFormModel(null, 1);
+  protected definitionFormModelValue: EventSubeventStageFormModel = this.createDefinitionFormModel(null);
   protected definitionView: SubEventDefinitionSmartListView = 'timeline';
   protected smartListQuery: Partial<ListQuery<SubEventDefinitionsPanelFilters>> = {
     view: 'timeline',
@@ -211,17 +203,17 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     emptyDescription: '',
     timeline: {
       stepMinutes: this.definitionTimelineStepMinutes,
-      visibleDurationMinutes: () => this.definitionTimelineVisibleDurationMinutes(),
-      pageStepMinutes: () => this.definitionTimelineVisibleDurationMinutes(),
+      visibleDurationMinutes: () => this.timeline().visibleDurationMinutes,
+      pageStepMinutes: () => this.timeline().visibleDurationMinutes,
       anchorRadius: 0,
       rowCount: 1,
       rowHeightPx: 104,
       minimumLaneDurationMinutes: this.definitionTimelineStepMinutes,
       useItemTemplate: true,
-      resolveRange: item => this.definitionTimelineRange(item),
+      resolveRange: item => this.timeline().cards[item.id]?.range ?? null,
       badgeLabel: item => item.name,
       badgeMeta: item => `Duration ${this.durationLabel(item.durationMinutes)}`,
-      badgeToneClass: item => `calendar-badge-tone-${((this.definitionIndex(item) + 6) % 6) + 1}`,
+      badgeToneClass: item => `calendar-badge-tone-${((this.timeline().cards[item.id]?.index ?? 0) % 6) + 1}`,
       offsetLabel: offset => this.minutesLabel(offset)
     },
     listLayout: 'card-grid',
@@ -270,7 +262,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     return this.canEdit() && this.enabled();
   });
 
-  protected definitionFormView: EventSubeventStageFormPopupView = this.createDefinitionFormPopupView(null, this.definitionFormModelValue);
+  protected definitionFormView: EventSubeventStageFormPopupView = this.createDefinitionFormPopupView(null);
 
   protected readonly panelSubtitle = computed<string>(() => {
     if (this.enabled() && this.mode === 'Mingle') {
@@ -288,10 +280,6 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       return;
     }
     this.enabled.update(value => !value);
-  }
-
-  protected modeLabel(): string {
-    return this.mode;
   }
 
   protected readonly modeMenuTrigger = computed<AppMenuTrigger>(() => {
@@ -315,8 +303,6 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       return;
     }
     this.mode = event.id === 'Tournament' || event.id === 'Mingle' ? event.id : 'Casual';
-    this.definitionForm = null;
-    this.mingleConfigurationPopupOpen.set(false);
     this.modeChange.emit(this.mode);
   }
 
@@ -435,7 +421,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       mediaTone: isMingle ? 'default' : 'neutral',
       mediaTitle: sequenceLabel,
       mediaSubtitle: this.mode,
-      mediaIcon: item.icon || (isTournament ? 'emoji_events' : isMingle ? 'table_restaurant' : 'inventory_2'),
+      mediaIcon: item.icon || (isTournament ? 'emoji_events' : 'inventory_2'),
       metaRows: [
         this.definitionStartLabel(item, index),
         ...(capacityMetaRow ? [capacityMetaRow] : [])
@@ -483,9 +469,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       const min = this.toNonNegativeInteger(item.tournamentGroupCapacityMin ?? 0);
       const max = Math.max(min, this.toNonNegativeInteger(item.tournamentGroupCapacityMax ?? min));
       if (this.mode === 'Mingle') {
-        return max > 0
-          ? this.i18n.translateParams('event.editor.mingle.table.size', { count: max })
-          : null;
+        return this.i18n.translateParams('event.editor.mingle.table.size', { count: max });
       }
       return min > 0 || max > 0 ? `Group capacity ${min} - ${max}` : null;
     }
@@ -515,7 +499,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     }
     return {
       label: 'mandatory',
-        icon: 'lock',
+      icon: 'lock',
       overlayTone: 'blocked',
       leadingTone: 'invitation',
       accessoryTone: 'negative'
@@ -579,11 +563,11 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     this.i18n.revision();
     const items = this.definitionView === 'list' ? this.displayDefinitions() : [];
     return new Map(items.map((item, index) => [item.id, {
-      card: this.definitionCard(item, index), context: this.definitionMenuContext(item)
+      index, card: this.definitionCard(item, index), context: this.definitionMenuContext(item)
     }]));
   });
 
-  protected readonly timelineCards = computed(() => {
+  protected readonly timeline = computed(() => {
     this.revision();
     this.i18n.revision();
     const items = this.definitionView === 'timeline' ? this.displayDefinitions() : [];
@@ -592,7 +576,15 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     const modeIcon = tournament ? 'emoji_events' : mingle ? 'table_restaurant' : null;
     const duration = this.i18n.translate('duration');
     const cards: Record<string, TimelineCard> = Object.create(null);
+    let startOffsetMinutes = 0;
+    let endOffsetMinutes = 0;
+    const step = this.definitionTimelineStepMinutes;
+    let furthest = step * (mingle ? 1 : this.definitionTimelineVisibleStepCount);
     items.forEach((item, index) => {
+      startOffsetMinutes = (item.timing === 'During' ? startOffsetMinutes : endOffsetMinutes)
+        + this.toNonNegativeInteger(item.offsetMinutes);
+      endOffsetMinutes = startOffsetMinutes + this.toPositiveInteger(item.durationMinutes);
+      furthest = Math.max(furthest, endOffsetMinutes);
       const status = this.definitionStatus(item);
       const label = tournament ? `Stage ${index + 1}` : mingle ? this.mingleRoundLabel(index) : status.label;
       const ariaLabel = mingle
@@ -600,6 +592,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
         : tournament ? `${label} definition` : `${label} sub event definition`;
       const context = this.definitionMenuContext(item);
       cards[item.id] = {
+        index, range: { startOffsetMinutes, endOffsetMinutes },
         icon: item.icon || modeIcon || 'inventory_2',
         tone: tournament ? 'stage' : !mingle && item.optional ? 'subevent-light' : 'subevent-strong',
         accentHue: this.definitionPalette(item, index, items.length).accentHue,
@@ -622,7 +615,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
         }
       };
     });
-    return cards;
+    return { cards, visibleDurationMinutes: Math.ceil(furthest / step) * step };
   });
 
   private mingleRoundLabel(index: number): string {
@@ -630,25 +623,8 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   }
 
   protected onDefinitionMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
-    if (!this.canConfigureDefinitions()) {
-      return;
-    }
-    const context = event.context as { definitionId?: unknown } | undefined;
-    const definitionId = `${context?.definitionId ?? ''}`.trim();
-    const item = this.definitions.find(definition => definition.id === definitionId);
-    if (!item) {
-      return;
-    }
-    this.onCardMenuAction(item, {
-      id: item.id,
-      actionId: event.id,
-      action: {
-        id: event.id,
-        label: `${event.item?.label ?? event.id}`,
-        icon: `${event.item?.icon ?? ''}`
-      },
-      card: this.definitionCard(item, this.definitions.indexOf(item))
-    });
+    const context = event.context as { definitionId?: string } | undefined;
+    this.onDefinitionAction(context?.definitionId?.trim(), event.id);
   }
 
   protected openCreateDefinitionForm(event?: Event): void {
@@ -656,78 +632,43 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     if (!this.canConfigureDefinitions()) {
       return;
     }
-    const nextIndex = this.definitions.length + 1;
-    const model = this.createDefinitionFormModel(null, nextIndex);
+    const model = this.createDefinitionFormModel(null);
     this.setDefinitionForm({
-      index: null,
+      editing: false,
       id: `subevent-definition-${Date.now()}`,
       icon: null,
       model,
-      insertPlacement: 'after',
-      insertTargetId: this.definitions[this.definitions.length - 1]?.id ?? null
+      insertPlacement: 'after'
     });
     this.onTouched();
     this.cdr.markForCheck();
   }
 
-  protected onCardMenuAction(item: SubEventDefinitionDTO, event: CardMenuActionEvent<InfoCardData>): void {
-    if (!this.canConfigureDefinitions()) {
-      return;
-    }
-    const index = this.definitions.findIndex(candidate => candidate.id === item.id);
-    if (index < 0) {
-      return;
-    }
-    if (event.actionId === 'edit') {
-      this.openEditDefinitionForm(index);
-      return;
-    }
-    if (event.actionId === 'delete') {
-      this.requestDeleteDefinition(index);
-    }
+  protected onDefinitionAction(id: string | undefined, action: string): void {
+    if (!id || !this.canConfigureDefinitions() || this.mode === 'Mingle') return;
+    const index = this.definitionIndex(id);
+    if (index === undefined) return;
+    if (action === 'edit') this.openEditDefinitionForm(this.definitions[index]);
+    if (action === 'delete') this.requestDeleteDefinition(index);
   }
 
   private createDefinitionFormPopupView(
-    state: SubEventDefinitionFormState | null,
-    model: EventSubeventStageFormModel
+    state: SubEventDefinitionFormState | null
   ): EventSubeventStageFormPopupView {
     const isTournament = this.mode === 'Tournament';
-    const isOptional = !isTournament && model.optional === true;
-    const insertOptions = this.definitionInsertOptions();
-    const leaderboardType = this.normalizedTournamentLeaderboardType(model.tournamentLeaderboardType);
-    const timingBounds = this.definitionTimingBounds();
-    const timingSummaryMeta = timingBounds
-      ? `Main event range ${UiDateUtils.dateTimeRangeLabel(timingBounds.startAt, timingBounds.endAt, 'Date unavailable')}`
-      : (isTournament ? 'event.editor.subevents.tournament.definition' : 'event.editor.subevents.casual.definition');
-
-    const insertPlacement = state?.insertPlacement ?? 'after';
+    const insertOptions = state && !state.editing ? this.definitionInsertOptions() : [];
     return {
       open: Boolean(state),
       parentTitle: 'event.editor.subevents.title',
       title: this.definitionFormTitle(state),
       readOnly: !this.canConfigureDefinitions(),
-      canSave: this.canSaveDefinitionForm(model),
-      invalidName: !this.hasText(model.name),
-      invalidDescription: !this.hasText(model.description),
       showOptionalToggle: !isTournament,
-      modeClass: isOptional ? 'subevent-mode-optional' : 'subevent-mode-mandatory',
-      modeIcon: isOptional ? 'toggle_on' : 'lock',
-      slotBoundTiming: Boolean(timingBounds),
-      timingSummaryTitle: timingBounds ? 'event.editor.subevents.main.event.range' : 'event.editor.subevents.definition',
-      timingSummaryText: '',
-      timingSummaryMeta,
-      timingInputMode: 'duration',
-      showInsertControls: state?.index === null && insertOptions.length > 0,
+      showInsertControls: insertOptions.length > 0,
       showDuringInsertPlacement: !isTournament,
-      insertPlacement: isTournament && insertPlacement === 'during' ? 'after' : insertPlacement,
-      insertTargetId: state?.insertTargetId ?? insertOptions[insertOptions.length - 1]?.id ?? null,
+      insertPlacement: state?.insertPlacement ?? 'after',
       insertOptions,
       showTournamentFields: isTournament,
-      tournamentLeaderboardTypeOptions: this.tournamentLeaderboardTypeOptions,
-      tournamentLeaderboardTypeValue: leaderboardType,
-      tournamentLeaderboardTypeClass: `tournament-leaderboard-${leaderboardType.toLowerCase()}`,
-      tournamentLeaderboardTypeIcon: leaderboardType === 'Fifa' ? 'sports_soccer' : 'leaderboard',
-      tournamentEstimatedGroupCountLabel: this.tournamentEstimatedGroupCountLabel(model)
+      tournamentLeaderboardTypeOptions: this.tournamentLeaderboardTypeOptions
     };
   }
 
@@ -741,17 +682,13 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     const submittedState: SubEventDefinitionFormState = {
       ...state,
       model: submit.model,
-      insertPlacement: submit.insertPlacement,
-      insertTargetId: submit.insertTargetId
+      insertPlacement: submit.insertPlacement
     };
-    const definition = this.definitionFromFormState(submittedState);
-    const next = [...this.definitions];
-    if (submittedState.index === null) {
-      next.splice(this.definitionInsertIndex(submittedState), 0, definition);
-    } else {
-      next[submittedState.index] = definition;
-    }
+    const index = state.editing ? this.definitionIndex(state.id) : this.definitionInsertIndex(submit);
     this.setDefinitionForm(null);
+    if (index === undefined) return;
+    const next = [...this.definitions];
+    next.splice(index, state.editing ? 1 : 0, this.definitionFromFormState(submittedState));
     this.commit(next);
   }
 
@@ -762,18 +699,13 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     this.cdr.markForCheck();
   }
 
-  private openEditDefinitionForm(index: number): void {
-    const item = this.definitions[index];
-    if (!item) {
-      return;
-    }
+  private openEditDefinitionForm(item: SubEventDefinitionDTO): void {
     this.setDefinitionForm({
-      index,
+      editing: true,
       id: item.id,
       icon: item.icon ?? null,
-      model: this.createDefinitionFormModel(item, index + 1),
-      insertPlacement: this.insertPlacementFromDefinitionTiming(item.timing),
-      insertTargetId: item.id
+      model: this.createDefinitionFormModel(item),
+      insertPlacement: this.insertPlacementFromDefinitionTiming(item.timing)
     });
     this.onTouched();
     this.cdr.markForCheck();
@@ -781,10 +713,8 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
 
   private requestDeleteDefinition(index: number): void {
     const item = this.definitions[index];
-    if (!item) {
-      return;
-    }
     const label = this.definitionSequenceLabel(index);
+    const mode = this.mode;
     this.dialogStore.open({
       title: this.mode === 'Tournament' ? 'event.editor.subevents.stage.delete.title' : 'event.editor.subevents.definition.delete.title',
       message: `Delete ${label} - ${item.name}?`,
@@ -794,15 +724,18 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       confirmTone: 'danger',
       failureMessage: 'event.editor.subevents.definition.delete.failure',
       onConfirm: () => {
-        if (this.definitionForm?.index === index) {
-          this.setDefinitionForm(null);
-        }
-        this.commit(this.definitions.filter((_, itemIndex) => itemIndex !== index));
+        if (!this.canConfigureDefinitions() || this.mode !== mode) return;
+        const current = this.definitionIndex(item.id);
+        if (current === undefined) return;
+        if (this.definitionForm?.id === item.id) this.setDefinitionForm(null);
+        const next = [...this.definitions];
+        next.splice(current, 1);
+        this.commit(next);
       }
     });
   }
 
-  private createDefinitionFormModel(item: SubEventDefinitionDTO | null, _fallbackIndex: number): EventSubeventStageFormModel {
+  private createDefinitionFormModel(item: SubEventDefinitionDTO | null): EventSubeventStageFormModel {
     const groupCapacityMin = this.optionalNonNegativeInteger(item?.tournamentGroupCapacityMin) ?? 0;
     const groupCapacityMax = Math.max(groupCapacityMin, this.optionalNonNegativeInteger(item?.tournamentGroupCapacityMax) ?? groupCapacityMin);
     const optional = this.mode === 'Tournament' ? false : item?.optional ?? true;
@@ -836,7 +769,7 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       timing: this.definitionTimingFromInsertPlacement(state.insertPlacement),
       offsetMinutes: this.toNonNegativeInteger(model.offsetMinutes ?? 0),
       durationMinutes: this.toPositiveInteger(model.durationMinutes),
-      location: `${model.location ?? ''}`.trim(),
+      location: model.location,
       tournamentGroupCapacityMin: groupCapacityMin,
       tournamentGroupCapacityMax: Math.max(groupCapacityMin ?? 0, groupCapacityMax ?? groupCapacityMin ?? 0),
       tournamentLeaderboardType: this.normalizedTournamentLeaderboardType(model.tournamentLeaderboardType),
@@ -851,12 +784,12 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
 
   private setDefinitionForm(state: SubEventDefinitionFormState | null): void {
     this.definitionForm = state;
-    this.definitionFormModelValue = state?.model ?? this.createDefinitionFormModel(null, this.definitions.length + 1);
-    this.definitionFormView = this.createDefinitionFormPopupView(state, this.definitionFormModelValue);
+    this.definitionFormModelValue = state?.model ?? this.createDefinitionFormModel(null);
+    this.definitionFormView = this.createDefinitionFormPopupView(state);
   }
 
   private definitionFormTitle(state: SubEventDefinitionFormState | null): string {
-    const verb = !state || state.index === null ? 'Create' : 'Edit';
+    const verb = state?.editing ? 'Edit' : 'Create';
     return this.mode === 'Tournament'
       ? `${verb} Stage`
       : `${verb} Sub Event`;
@@ -907,14 +840,14 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   }
 
   private definitionInsertOptionLabel(item: SubEventDefinitionDTO, index: number): string {
-    const name = `${item.name ?? ''}`.trim();
+    const name = item.name;
     const staleSubEventFallback = this.mode === 'Tournament' && /^Sub Event\s+\d+$/i.test(name);
-    return name && !staleSubEventFallback ? name : this.definitionSequenceLabel(index);
+    return staleSubEventFallback ? this.definitionSequenceLabel(index) : name;
   }
 
-  private definitionInsertIndex(state: SubEventDefinitionFormState): number {
-    const targetIndex = this.definitions.findIndex(item => item.id === state.insertTargetId);
-    if (targetIndex < 0) {
+  private definitionInsertIndex(state: EventSubeventStageFormSubmit): number {
+    const targetIndex = state.insertTargetId ? this.definitionIndex(state.insertTargetId) : undefined;
+    if (targetIndex === undefined) {
       return this.definitions.length;
     }
     return state.insertPlacement === 'before' ? targetIndex : targetIndex + 1;
@@ -923,39 +856,11 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
   private canSaveDefinitionForm(model: EventSubeventStageFormModel): boolean {
     return this.hasText(model.name)
       && this.hasText(model.description)
-      && this.toPositiveInteger(model.durationMinutes) > 0;
-  }
-
-  private tournamentEstimatedGroupCountLabel(model: EventSubeventStageFormModel): string {
-    const groupMin = Math.max(1, this.toNonNegativeInteger(model.tournamentGroupCapacityMin ?? 0) || 1);
-    const groupMax = Math.max(groupMin, this.toNonNegativeInteger(model.tournamentGroupCapacityMax ?? groupMin));
-    const stageMin = this.toNonNegativeInteger(model.capacityMin);
-    const stageMax = Math.max(stageMin, this.toNonNegativeInteger(model.capacityMax));
-    const estimateMin = Math.max(1, Math.ceil(stageMin / groupMax));
-    const estimateMax = Math.max(estimateMin, Math.ceil(stageMax / groupMin));
-    return `${estimateMin} - ${estimateMax}`;
+      && Number.isFinite(model.durationMinutes) && Number(model.durationMinutes) >= 1;
   }
 
   private normalizedTournamentLeaderboardType(value: EventSubeventTournamentLeaderboardType | string | null | undefined): EventSubeventTournamentLeaderboardType {
     return `${value ?? ''}`.trim() === 'Fifa' ? 'Fifa' : 'Score';
-  }
-
-  private definitionTimingBounds(): DateRangeDto | null {
-    const start = this.parseDate(this.boundsValue?.startAt);
-    const end = this.parseDate(this.boundsValue?.endAt);
-    if (!start || !end || end.getTime() <= start.getTime()) {
-      return null;
-    }
-    return {
-      startAt: UiDateUtils.toIsoDateTimeLocal(start),
-      endAt: UiDateUtils.toIsoDateTimeLocal(end),
-      precision: 'minute'
-    };
-  }
-
-  private refreshDefinitionFormView(): void {
-    this.definitionFormView = this.createDefinitionFormPopupView(this.definitionForm, this.definitionFormModelValue);
-    this.cdr.markForCheck();
   }
 
   private optionalNonNegativeInteger(value: unknown): number | undefined {
@@ -966,21 +871,12 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     return Number.isFinite(parsed) ? Math.max(0, parsed) : undefined;
   }
 
-  private parseDate(value: unknown): Date | null {
-    const raw = `${value ?? ''}`.trim();
-    if (!raw) {
-      return null;
-    }
-    const parsed = new Date(raw.replace(/\//g, '-'));
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-
   private hasText(value: unknown): boolean {
-    return `${value ?? ''}`.trim().length > 0;
+    return typeof value === 'string' && value.trim().length > 0;
   }
 
-  private commit(items: readonly SubEventDefinitionDTO[]): void {
-    this.definitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(items);
+  private commit(items: SubEventDefinitionDTO[]): void {
+    this.definitions = items;
     this.bumpList();
     this.onTouched();
     this.onChange(this.definitions.map(item => ({ ...item })));
@@ -1034,8 +930,8 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
     return this.minutesLabel(safeMinutes);
   }
 
-  private definitionIndex(item: SubEventDefinitionDTO): number {
-    return Math.max(0, this.displayDefinitions().findIndex(candidate => candidate.id === item.id));
+  private definitionIndex(id: string): number | undefined {
+    return this.definitionView === 'timeline' ? this.timeline().cards[id]?.index : this.listCards().get(id)?.index;
   }
 
   private definitionStartLabel(item: SubEventDefinitionDTO, index: number): string {
@@ -1069,46 +965,5 @@ export class EventSubeventDefinitionsPanelComponent implements ControlValueAcces
       return `${hours}h`;
     }
     return `${hours}h ${minutes}m`;
-  }
-
-  private definitionTimelineRange(item: SubEventDefinitionDTO): { startOffsetMinutes: number; endOffsetMinutes: number } | null {
-    const entry = this.definitionTimelineEntries().find(candidate => candidate.item === item);
-    if (!entry) {
-      return null;
-    }
-    return {
-      startOffsetMinutes: entry.startOffsetMinutes,
-      endOffsetMinutes: entry.startOffsetMinutes + entry.durationMinutes
-    };
-  }
-
-  private definitionTimelineVisibleDurationMinutes(): number {
-    const minimumDuration = this.definitionTimelineStepMinutes * (this.mode === 'Mingle'
-      ? 1
-      : this.definitionTimelineVisibleStepCount);
-    const furthestEndOffset = this.definitionTimelineEntries().reduce(
-      (furthest, entry) => Math.max(furthest, entry.startOffsetMinutes + entry.durationMinutes),
-      0
-    );
-    const renderedDuration = Math.ceil(furthestEndOffset / this.definitionTimelineStepMinutes)
-      * this.definitionTimelineStepMinutes;
-    return Math.max(minimumDuration, renderedDuration);
-  }
-
-  private definitionTimelineEntries(): Array<{ item: SubEventDefinitionDTO; startOffsetMinutes: number; durationMinutes: number }> {
-    let previousStartOffsetMinutes = 0;
-    let previousEndOffsetMinutes = 0;
-    return this.displayDefinitions().map((item, index) => {
-      const durationMinutes = this.toPositiveInteger(item.durationMinutes);
-      const offsetMinutes = this.toNonNegativeInteger(item.offsetMinutes);
-      const startOffsetMinutes = index <= 0
-        ? offsetMinutes
-        : item.timing === 'During'
-          ? previousStartOffsetMinutes + offsetMinutes
-          : previousEndOffsetMinutes + offsetMinutes;
-      previousStartOffsetMinutes = startOffsetMinutes;
-      previousEndOffsetMinutes = startOffsetMinutes + durationMinutes;
-      return { item, startOffsetMinutes, durationMinutes };
-    });
   }
 }

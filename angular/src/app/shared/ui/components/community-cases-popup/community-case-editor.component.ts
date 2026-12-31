@@ -65,7 +65,7 @@ export class CommunityCaseEditorComponent implements OnChanges, OnDestroy {
     && (this.caseValue()?.canManage ?? this.store.managedGroups().some(g => g.groupId === this.form().communityId)));
   protected audienceAction(event: FormFlowActionEvent): void {
     if (event.control.id === 'schedule-frequency') { this.scheduleInput?.openScheduleEditor(); return; }
-    if (event.control.id === 'audience-list') { this.store.openMemberProfile(event.sourceEvent.id); return; }
+    if (event.control.id === 'audience-list') { this.store.openMemberProfile(event.sourceEvent.item); return; }
     if (event.control.id !== 'audience' || !this.canSelectMembers()) return;
     const form = this.form();
     if (form.communityId) void this.store.chooseMembers(form.communityId,
@@ -82,7 +82,7 @@ export class CommunityCaseEditorComponent implements OnChanges, OnDestroy {
   });
   protected readonly flowModel = computed<FormFlowModel>(() => {
     const t = (key: string) => this.i18n.translate(key), form = this.form();
-    const selected = this.store.audienceMembers().filter(m => form.audienceAll || form.audienceAccountIds.includes(m.userId));
+    const selected = form.audienceAll ? this.store.audienceMembers() : CommunityCaseConverter.selectedMembers(this.store.audienceMembers(), form.audienceAccountIds);
     const model: FormFlowModel = { title: '', layout: 'grouped', header: false, save: null, summary: { enabled: false }, allowMenuOverflow: true,
       steps: [
         ...(form.communityId && !(this.editor().kind==='task'&&this.editor().readOnly) ? [{ id: 'audience', title: t('case.audience'), icon: 'groups', palette: 'teal' as const,

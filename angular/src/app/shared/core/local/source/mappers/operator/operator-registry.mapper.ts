@@ -1,4 +1,3 @@
-import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
 import { PaymentConfigurationMapper } from '../../../../base/mappers/operator/payment-configuration.mapper';
 import type {
@@ -17,7 +16,6 @@ import type {
   OperatorRevenueDto,
   OperatorTlsConfigurationDto,
   OperatorSettlementDto,
-  OperatorRegistryInspectionDto,
   OperatorRegistryStatusDto
 } from '../../../../contracts/operator/workspace-operator.interface';
 import type {
@@ -60,13 +58,11 @@ export class LocalOperatorRegistryMapper {
 
   static toRecord(
     status: OperatorRegistryStatusDto,
-    extras: OperatorRegistryRecordExtras,
-    inspectionToken: string | null = null
+    extras: OperatorRegistryRecordExtras
   ): OperatorRegistryStateRecord {
     return {
       seedVersion: extras.seedVersion.trim(),
       status: structuredClone(status),
-      inspectionToken: inspectionToken?.trim() || null,
       ledger: [...structuredClone(extras.ledger)],
       groupLinks: [...structuredClone(extras.groupLinks)],
       claimIdentity: structuredClone(extras.claimIdentity),
@@ -90,13 +86,11 @@ export class LocalOperatorRegistryMapper {
 
   static withStatus(
     record: OperatorRegistryStateRecord,
-    status: OperatorRegistryStatusDto,
-    inspectionToken: string | null = record.inspectionToken
+    status: OperatorRegistryStatusDto
   ): OperatorRegistryStateRecord {
     return {
-      ...structuredClone(record),
-      status: structuredClone(status),
-      inspectionToken: inspectionToken?.trim() || null
+      ...record,
+      status
     };
   }
 
@@ -131,7 +125,6 @@ export class LocalOperatorRegistryMapper {
           ? structuredClone(existing.status.registryOptions)
           : structuredClone(initialRecord.status.registryOptions)
       },
-      inspectionToken: existing.inspectionToken?.trim() || null,
       ledger,
       groupLinks,
       claimIdentity: structuredClone(
@@ -251,7 +244,6 @@ export class LocalOperatorRegistryMapper {
       provider => provider.id.trim().toLowerCase() === requestedProviderId
     )?.id ?? null;
     return {
-      enabledWorkspaceTypes: legacy.enabledWorkspaceTypes ?? initial.enabledWorkspaceTypes,
       capability: legacy.capability ?? initial.capability,
       unavailableReason: legacy.unavailableReason ?? initial.unavailableReason,
       adminEmails: PaymentConfigurationMapper.adminEmails(
@@ -281,6 +273,7 @@ export class LocalOperatorRegistryMapper {
       integration: structuredClone(legacy.integration ?? initial.integration),
       payment: {
         availableProviders,
+        exchangeRateUrl: payment.exchangeRateUrl ?? initial.payment.exchangeRateUrl,
         providerId,
         publicBaseUrl: providerId
           ? PaymentConfigurationMapper.publicBaseUrl(
@@ -328,9 +321,8 @@ export class LocalOperatorRegistryMapper {
     existing: OperatorTlsConfigurationDto | null | undefined,
     initial: OperatorTlsConfigurationDto | null | undefined
   ): OperatorTlsConfigurationDto {
-    const fallback = initial ?? this.defaultTlsConfiguration();
     if (!existing) {
-      return structuredClone(fallback);
+      return initial ? structuredClone(initial) : this.defaultTlsConfiguration();
     }
     return {
       capability: 'AVAILABLE',
@@ -386,61 +378,29 @@ export class LocalOperatorRegistryMapper {
     };
   }
 
-  static toInspectionDto(record: OperatorRegistryStateRecord): OperatorRegistryInspectionDto | null {
-    const draft = record.status.draftInspection;
-    const inspectionToken = record.inspectionToken?.trim() ?? '';
-    if (!draft || !inspectionToken) {
-      return null;
-    }
-    return {
-      inspectionToken,
-      expiresAt: draft.expiresAt,
-      baseUrl: draft.baseUrl,
-      simulation: true,
-      registryIdentity: {
-        identityEndpoint: `${AppUtils.trimEndCharacters(draft.baseUrl, "/")}/v1/registry/identity`,
-        protocolVersion: '1',
-        registryScope: draft.registryScope
-      }
-    };
-  }
-
   static toLeaderboardPage(
     record: OperatorRegistryStateRecord,
     query: ListQuery
   ): OperatorLeaderboardPageDto {
     const pageSize = Math.max(1, Math.min(100, Math.trunc(Number(query.pageSize) || 20)));
     const cursorOffset = this.cursorOffset(query.cursor);
-    const ordered = this.recalculateLeaderboard(
-      this.withCurrentClaimVerification(
-        record.leaderboard,
-        record.claimStatus
-      )
-    );
+    const ordered = this.recalculateLeaderboard(record.leaderboard, record.claimStatus);
     const items = ordered.slice(cursorOffset, cursorOffset + pageSize);
     const nextOffset = cursorOffset + items.length;
+    const groupSummaries = (['FOUNDER', 'CLAIMED', 'UNCLAIMED'] as const).map(group => ({
+      group, itemCount: 0, verifiedWeight: 0, sharePercent: 0
+    }));
+    for (const row of ordered) {
+      const summary = groupSummaries[this.GROUP_ORDER[row.group]];
+      summary.itemCount++;
+      summary.verifiedWeight += row.verifiedWeight;
+      summary.sharePercent += row.sharePercent;
+    }
     return {
-      items: structuredClone(items),
+      items,
       total: ordered.length,
       nextCursor: nextOffset < ordered.length ? `operator:${nextOffset}` : null,
-      context: {
-        snapshotBoundary: null,
-        groupSummaries: (['FOUNDER', 'CLAIMED', 'UNCLAIMED'] as const).map(group => {
-          const groupItems = ordered.filter(item => item.group === group);
-          return {
-            group,
-            itemCount: groupItems.length,
-            verifiedWeight: groupItems.reduce(
-              (total, item) => total + Math.max(0, item.verifiedWeight),
-              0
-            ),
-            sharePercent: groupItems.reduce(
-              (total, item) => total + Math.max(0, item.sharePercent),
-              0
-            )
-          };
-        })
-      }
+      context: { snapshotBoundary: null, groupSummaries }
     };
   }
 
@@ -458,7 +418,7 @@ export class LocalOperatorRegistryMapper {
       record.groupLinks.map(link => [link.nodeId, link.operatorGroupId])
     );
     const deployments = record.ledger
-      .filter(entry => {
+      .filter((entry): entry is OperatorLedgerNodeRecord & { nodeId: string } => {
         const nodeId = entry.nodeId?.trim() ?? '';
         return entry.active !== false
           && entry.claimed
@@ -472,16 +432,9 @@ export class LocalOperatorRegistryMapper {
       .sort((left, right) =>
         Math.max(0, Number(right.verifiedWeight) || 0)
           - Math.max(0, Number(left.verifiedWeight) || 0)
-        || `${left.nodeId ?? left.id}`.localeCompare(
-          `${right.nodeId ?? right.id}`
-        )
+        || left.nodeId.localeCompare(right.nodeId)
       );
-    const groupEntry = this.recalculateLeaderboard(
-      this.withCurrentClaimVerification(
-        record.leaderboard,
-        record.claimStatus
-      )
-    ).find(entry =>
+    const groupEntry = this.recalculateLeaderboard(record.leaderboard, record.claimStatus).find(entry =>
       entry.group === 'CLAIMED'
       && entry.operatorGroupId === normalizedGroupId
     );
@@ -509,8 +462,9 @@ export class LocalOperatorRegistryMapper {
       : deployments[0]?.nodeId?.trim() ?? '';
     const claimState =
       this.leaderboardDeploymentClaimState(record, normalizedGroupId);
-    const rows: OperatorLeaderboardDeploymentDto[] = deployments.map(entry => {
-      const deploymentId = entry.nodeId?.trim() || entry.id.trim();
+    const cursorOffset = this.deploymentCursorOffset(normalizedGroupId, query.cursor);
+    const items: OperatorLeaderboardDeploymentDto[] = deployments.slice(cursorOffset, cursorOffset + pageSize).map(entry => {
+      const deploymentId = entry.nodeId.trim();
       const verifiedWeight = Math.max(
         0,
         Number(entry.verifiedWeight) || 0
@@ -529,16 +483,11 @@ export class LocalOperatorRegistryMapper {
           : 0
       };
     });
-    const cursorOffset = this.deploymentCursorOffset(
-      normalizedGroupId,
-      query.cursor
-    );
-    const items = rows.slice(cursorOffset, cursorOffset + pageSize);
     const nextOffset = cursorOffset + items.length;
     return {
-      items: structuredClone(items),
-      total: rows.length,
-      nextCursor: nextOffset < rows.length
+      items,
+      total: deployments.length,
+      nextCursor: nextOffset < deployments.length
         ? `operator-deployments:${
             encodeURIComponent(normalizedGroupId)
           }:${nextOffset}`
@@ -547,92 +496,50 @@ export class LocalOperatorRegistryMapper {
   }
 
   static recalculateLeaderboard(
-    entries: readonly OperatorLeaderboardEntryDto[]
+    entries: readonly OperatorLeaderboardEntryDto[],
+    claimStatus?: OperatorClaimStatusDto
   ): OperatorLeaderboardEntryDto[] {
-    const cloned = structuredClone(entries);
-    const founderUnits = cloned
-      .filter(item => item.group === 'FOUNDER')
-      .reduce((total, item) => total + Math.max(0, Number(item.verifiedWeight) || 0), 0);
-    const deploymentWeight = cloned
-      .filter(item => item.group !== 'FOUNDER')
-      .reduce((total, item) => total + Math.max(0, Number(item.verifiedWeight) || 0), 0);
-    const claimedWeight = cloned
-      .filter(item =>
-        item.group === 'CLAIMED'
-        && (
-          item.claimVerificationStatus === 'PENDING_REVIEW'
-          || item.eligibilityStatus === 'ACTIVE'
-          || item.eligibilityStatus === 'PARTIALLY_SUSPENDED'
-        )
-        && item.claimVerificationStatus !== 'REJECTED'
-      )
-      .reduce(
-        (total, item) =>
-          total + this.displayLocalWeight(item),
-        0
-      );
+    const pendingGroup = claimStatus?.verificationStatus === 'PENDING_REVIEW'
+      ? claimStatus.operatorGroupId?.trim()
+      : null;
+    let founderUnits = 0;
+    let deploymentWeight = 0;
+    let claimedWeight = 0;
+    const rows = entries.map(entry => {
+      const row = { ...entry, verifiedWeight: Math.max(0, Number(entry.verifiedWeight) || 0) };
+      if (row.group === 'FOUNDER') {
+        founderUnits += row.verifiedWeight;
+      } else {
+        deploymentWeight += row.verifiedWeight;
+        if (row.group === 'CLAIMED' && pendingGroup && row.operatorGroupId === pendingGroup) {
+          row.claimVerificationStatus = 'PENDING_REVIEW';
+        }
+        claimedWeight += this.displayLocalWeight(row);
+      }
+      return row;
+    });
     const totalUnits = founderUnits + deploymentWeight;
     const founderShare = totalUnits > 0
       ? Math.max(10, (founderUnits / totalUnits) * 100)
       : 100;
     const operatorPool = Math.max(0, 100 - founderShare);
-
-    return cloned
-      .map(item => {
-        const weight = Math.max(0, Number(item.verifiedWeight) || 0);
-        const claimedShareEligible = item.group === 'CLAIMED'
-          && (
-            item.claimVerificationStatus === 'PENDING_REVIEW'
-            || item.eligibilityStatus === 'ACTIVE'
-            || item.eligibilityStatus === 'PARTIALLY_SUSPENDED'
-          )
-          && item.claimVerificationStatus !== 'REJECTED';
-        const sharePercent = item.group === 'FOUNDER'
-          ? founderUnits > 0
-            ? founderShare * weight / founderUnits
-            : 0
-          : claimedShareEligible && claimedWeight > 0
-            ? operatorPool * this.displayLocalWeight(item) / claimedWeight
-            : 0;
-        return {
-          ...item,
-          verifiedWeight: weight,
-          sharePercent
-        };
-      })
-      .sort((left, right) =>
-        this.GROUP_ORDER[left.group] - this.GROUP_ORDER[right.group]
-        || right.sharePercent - left.sharePercent
-        || right.verifiedWeight - left.verifiedWeight
-        || left.label.localeCompare(right.label)
-      );
-  }
-
-  static withCurrentClaimVerification(
-    entries: readonly OperatorLeaderboardEntryDto[],
-    claimStatus: OperatorClaimStatusDto
-  ): OperatorLeaderboardEntryDto[] {
-    const operatorGroupId = claimStatus.operatorGroupId?.trim() ?? '';
-    if (
-      !operatorGroupId
-      || claimStatus.verificationStatus !== 'PENDING_REVIEW'
-    ) {
-      return Array.from(entries, entry => structuredClone(entry));
+    for (const row of rows) {
+      row.sharePercent = row.group === 'FOUNDER'
+        ? founderUnits > 0 ? founderShare * row.verifiedWeight / founderUnits : 0
+        : claimedWeight > 0 ? operatorPool * this.displayLocalWeight(row) / claimedWeight : 0;
     }
-    return entries.map(entry =>
-      entry.group === 'CLAIMED'
-      && entry.operatorGroupId === operatorGroupId
-        ? {
-            ...structuredClone(entry),
-            claimVerificationStatus: 'PENDING_REVIEW'
-          }
-        : structuredClone(entry)
+    return rows.sort((left, right) =>
+      this.GROUP_ORDER[left.group] - this.GROUP_ORDER[right.group]
+      || right.sharePercent - left.sharePercent
+      || right.verifiedWeight - left.verifiedWeight
+      || left.label.localeCompare(right.label)
     );
   }
 
   static deriveLeaderboard(
     ledger: readonly OperatorLedgerNodeRecord[],
-    groupLinks: readonly OperatorNodeGroupLinkRecord[]
+    groupLinks: readonly OperatorNodeGroupLinkRecord[],
+    claimStatus?: OperatorClaimStatusDto
   ): OperatorLeaderboardEntryDto[] {
     const groupIdByNodeId = new Map(
       groupLinks.map(link => [link.nodeId, link.operatorGroupId])
@@ -671,24 +578,28 @@ export class LocalOperatorRegistryMapper {
 
     for (const [operatorGroupId, entries] of claimedGroups) {
       const primary = entries[0]!;
+      let verifiedWeight = 0;
+      let eligibleWeight = 0;
+      let active = false;
+      let suspended = false;
+      for (const entry of entries) {
+        const weight = Math.max(0, entry.verifiedWeight);
+        verifiedWeight += weight;
+        const status = this.ledgerEligibilityStatus(entry);
+        if (status === 'ACTIVE') {
+          active = true;
+          eligibleWeight += weight;
+        } else if (status === 'SUSPENDED') {
+          suspended = true;
+        }
+      }
       rows.push({
         id: `claimed-group:${operatorGroupId}`,
         nodeId: entries.length === 1 ? primary.nodeId : null,
         label: primary.claimantName || primary.label,
         group: 'CLAIMED',
-        verifiedWeight: entries.reduce(
-          (total, entry) => total + Math.max(0, entry.verifiedWeight),
-          0
-        ),
-        eligibleWeight: entries.reduce(
-          (total, entry) =>
-            total + (
-              this.ledgerEligibilityStatus(entry) === 'ACTIVE'
-                ? Math.max(0, entry.verifiedWeight)
-                : 0
-            ),
-          0
-        ),
+        verifiedWeight,
+        eligibleWeight,
         sharePercent: 0,
         claimed: true,
         claimantUserId: primary.claimantUserId,
@@ -696,11 +607,13 @@ export class LocalOperatorRegistryMapper {
         claimantAvatarUrl: primary.claimantAvatarUrl,
         operatorGroupId,
         deploymentCount: entries.length,
-        eligibilityStatus: this.groupEligibilityStatus(entries)
+        eligibilityStatus: active
+          ? suspended ? 'PARTIALLY_SUSPENDED' : 'ACTIVE'
+          : suspended ? 'SUSPENDED' : 'INACTIVE'
       });
     }
 
-    return this.recalculateLeaderboard(rows);
+    return this.recalculateLeaderboard(rows, claimStatus);
   }
 
   private static cursorOffset(cursor: string | null | undefined): number {
@@ -836,52 +749,16 @@ export class LocalOperatorRegistryMapper {
     }
   }
 
-  private static groupEligibilityStatus(
-    entries: readonly OperatorLedgerNodeRecord[]
-  ): OperatorLeaderboardEntryDto['eligibilityStatus'] {
-    const active = entries.filter(
-      entry => this.ledgerEligibilityStatus(entry) === 'ACTIVE'
-    ).length;
-    const suspended = entries.filter(
-      entry => this.ledgerEligibilityStatus(entry) === 'SUSPENDED'
-    ).length;
-    if (active > 0 && suspended > 0) {
-      return 'PARTIALLY_SUSPENDED';
-    }
-    if (active > 0) {
-      return 'ACTIVE';
-    }
-    if (suspended > 0) {
-      return 'SUSPENDED';
-    }
-    return 'INACTIVE';
-  }
-
-  private static eligibleLocalWeight(
-    entry: OperatorLeaderboardEntryDto
-  ): number {
-    if (entry.eligibilityStatus === 'ACTIVE') {
-      return Math.max(0, Number(entry.verifiedWeight) || 0);
-    }
-    if (entry.eligibilityStatus !== 'PARTIALLY_SUSPENDED') {
+  private static displayLocalWeight(entry: OperatorLeaderboardEntryDto): number {
+    if (entry.group !== 'CLAIMED' || entry.claimVerificationStatus === 'REJECTED') {
       return 0;
     }
-    return Math.max(
-      0,
-      Math.min(
-        Number(entry.verifiedWeight) || 0,
-        Number(entry.eligibleWeight) || 0
-      )
-    );
-  }
-
-  private static displayLocalWeight(
-    entry: OperatorLeaderboardEntryDto
-  ): number {
-    if (entry.claimVerificationStatus === 'PENDING_REVIEW') {
-      return Math.max(0, Number(entry.verifiedWeight) || 0);
+    if (entry.claimVerificationStatus === 'PENDING_REVIEW' || entry.eligibilityStatus === 'ACTIVE') {
+      return entry.verifiedWeight;
     }
-    return this.eligibleLocalWeight(entry);
+    return entry.eligibilityStatus === 'PARTIALLY_SUSPENDED'
+      ? Math.max(0, Math.min(entry.verifiedWeight, Number(entry.eligibleWeight) || 0))
+      : 0;
   }
 
   private static claimEligibilityStatus(

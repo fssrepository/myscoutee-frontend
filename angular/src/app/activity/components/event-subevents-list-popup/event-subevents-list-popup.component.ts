@@ -1,3 +1,4 @@
+import { patchVisibleRow } from '../../../shared/ui/smart-list-row';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { isMobileViewport } from '@fssrepository/myscoutee-components/foundation';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
@@ -31,6 +32,7 @@ import {
 import { HttpErrorResponse } from '@angular/common/http';
 import {
   signal,
+  type WritableSignal,
   DoCheck,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
@@ -60,7 +62,7 @@ import {
   type ActivityEventSubEventsQueryDTO,
   type SubEventsSlotDTO
 } from '../../../shared/core/contracts/common/activity.interface';
-import type { EventMode, EventSlotTemplateDTO, EventTournamentStageDTO, SubEventDTO } from '../../../shared/core/contracts/events/event.interface';
+import type { EventMode, EventTournamentStageDTO, SubEventDTO } from '../../../shared/core/contracts/events/event.interface';
 
 import {
   WorkspaceChatRowConverter,
@@ -107,6 +109,14 @@ interface EventSubeventsListFilters {
   revision: number;
 }
 
+interface SlotRows {
+  section: EventSubeventsSlotModel;
+  ordered?: SubEventDTO[];
+  lastBlockingStageIndex: number;
+  stageRevision: WritableSignal<number>;
+  loadPage?: SmartListLoadPage<SubEventDTO, EventSubeventsListFilters>;
+}
+
 const MINGLE_ACTION_ERROR_I18N_KEYS: Readonly<Record<string, string>> = {
   MINGLE_ACTION_FAILED: 'mingle.error.action.failed',
   MINGLE_STATE_CHANGED: 'mingle.error.state.changed',
@@ -134,12 +144,8 @@ interface EventSubeventsParentContext {
   pendingMembers?: number;
   capacityTotal?: number;
   creatorUserId?: string | null;
-  userId?: string | null;
-  adminIds?: string[];
   autoInviter?: boolean;
-  frequency?: string | null;
   mode?: EventMode | null;
-  slotTemplates?: EventSlotTemplateDTO[];
 }
 
 @Component({
@@ -223,7 +229,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     actionSizing: 'content'
   };
 
-  private readonly slotSectionLoaders = new Map<string, SmartListLoadPage<SubEventDTO, EventSubeventsListFilters>>();
+  private slotRows = new Map<string, SlotRows>();
 
   protected readonly smartListConfig: SmartListConfig<EventSubeventsSlotModel, EventSubeventsListFilters> = {
     pageSize: { list: 12, week: 240, month: 240 },
@@ -327,10 +333,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       this.activeDefinitionDraftUpdate = null;
       this.event.set(request && userId ? this.parentContextFromRequest(eventId) : null);
       this.mingleStore.observeRuntimeEvent(null);
-      this.items.set([]);
-      this.slotSections.set([]);
+      this.replaceSections([]);
       this.participantOnly.set(false);
-      this.slotSectionLoaders.clear();
       untracked(() => this.bumpQuery());
     });
 
@@ -391,34 +395,24 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     });
 
     effect(() => {
-      const request = this.resourcePopupStore.subEventResourcePopupRequest();
-      if (!request || !this.isOpen()) {
-        return;
-      }
-      void this.resourcePopupStore.ensureEventResourcePopupLoaded();
-    });
-
-    effect(() => {
       if (!this.shouldHostResourcePopup()) {
         return;
       }
-      void this.resourcePopupStore.ensureEventResourcePopupLoaded();
+      void untracked(() => this.resourcePopupStore.ensureEventResourcePopupLoaded());
     });
 
     effect(() => {
       if (!this.shouldHostResourcePopup() || !this.resourcePopupStore.assetExplorePopupRef()) {
         return;
       }
-      void this.resourcePopupStore.ensureEventResourceAssetExploreLoaded();
+      void untracked(() => this.resourcePopupStore.ensureEventResourceAssetExploreLoaded());
     });
 
     effect(() => {
-      if (!this.shouldHostResourcePopup()
-        || this.resourcePopupStore.assetExploreOnlyRef()
-        || !this.resourcePopupStore.supplyPopupRef()) {
+      if (!this.shouldHostSupplyContributionsPopup()) {
         return;
       }
-      void this.resourcePopupStore.ensureEventSupplyContributionsPopupLoaded();
+      void untracked(() => this.resourcePopupStore.ensureEventSupplyContributionsPopupLoaded());
     });
 
     effect(() => {
@@ -461,8 +455,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       if (!sync || !request || !this.isOpen()) {
         return;
       }
-      const savedEventId = `${sync.id ?? ''}`.trim();
-      const openEventId = `${request.eventId ?? ''}`.trim();
+      const savedEventId = sync.id.trim();
+      const openEventId = request.eventId;
       if (!savedEventId || savedEventId !== openEventId) {
         return;
       }
@@ -553,13 +547,13 @@ export class EventSubeventsListPopupComponent implements DoCheck {
         kind: 'menu',
         id: 'order',
         trigger: this.orderTrigger(),
-        items: this.orderMenuItems()
+        items: this.orderMenuItems
       },
       {
         kind: 'menu',
         id: 'view',
         trigger: this.viewTrigger(),
-        items: this.viewMenuItems()
+        items: this.viewMenuItems
       }
     ];
   }
@@ -596,36 +590,29 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     }
   }
 
-  protected orderTrigger(): AppMenuTrigger {
-    const item = this.orderMenuItems().find(option => option.id === this.order());
-    return {
-      icon: item?.icon ?? 'schedule',
-      label: (item?.label as string | null | undefined) ?? 'upcoming',
-      palette: item?.palette ?? 'blue',
-      layout: 'pill',
-      hideLabel: this.isMobileView()
-    };
-  }
+  private readonly orderOptions = {
+    upcoming: {
+      id: 'upcoming',
+      label: 'upcoming',
+      icon: 'schedule',
+      palette: 'blue',
+      surface: 'tinted',
+      context: { menu: 'order', order: 'upcoming' }
+    },
+    past: {
+      id: 'past',
+      label: 'past',
+      icon: 'history',
+      palette: 'slate',
+      surface: 'tinted',
+      context: { menu: 'order', order: 'past' }
+    }
+  } as const;
+  private readonly orderMenuItems = Object.values(this.orderOptions);
 
-  protected orderMenuItems(): readonly AppMenuItem<string, EventSubeventsListPopupMenuContext>[] {
-    return [
-      {
-        id: 'upcoming',
-        label: 'upcoming',
-        icon: 'schedule',
-        palette: 'blue',
-        surface: 'tinted',
-        context: { menu: 'order', order: 'upcoming' }
-      },
-      {
-        id: 'past',
-        label: 'past',
-        icon: 'history',
-        palette: 'slate',
-        surface: 'tinted',
-        context: { menu: 'order', order: 'past' }
-      }
-    ];
+  protected orderTrigger(): AppMenuTrigger {
+    const { icon, label, palette } = this.orderOptions[this.order()];
+    return { icon, label, palette, layout: 'pill', hideLabel: this.isMobileView() };
   }
 
   private selectOrder(order: EventSubeventsListOrder): void {
@@ -633,44 +620,37 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     this.bumpQuery();
   }
 
-  protected viewTrigger(): AppMenuTrigger {
-    const item = this.viewMenuItems().find(option => option.id === this.view);
-    return {
-      icon: item?.icon ?? 'today',
-      label: (item?.label as string | null | undefined) ?? 'day',
-      palette: item?.palette ?? 'blue',
-      layout: 'pill',
-      hideLabel: this.isMobileView()
-    };
-  }
+  private readonly viewOptions = {
+    month: {
+      id: 'month',
+      label: 'month',
+      icon: 'calendar_month',
+      palette: 'gold',
+      surface: 'tinted',
+      context: { menu: 'view', view: 'month' }
+    },
+    week: {
+      id: 'week',
+      label: 'week',
+      icon: 'date_range',
+      palette: 'green',
+      surface: 'tinted',
+      context: { menu: 'view', view: 'week' }
+    },
+    day: {
+      id: 'day',
+      label: 'day',
+      icon: 'today',
+      palette: 'blue',
+      surface: 'tinted',
+      context: { menu: 'view', view: 'day' }
+    }
+  } as const;
+  private readonly viewMenuItems = Object.values(this.viewOptions);
 
-  protected viewMenuItems(): readonly AppMenuItem<string, EventSubeventsListPopupMenuContext>[] {
-    return [
-      {
-        id: 'month',
-        label: 'month',
-        icon: 'calendar_month',
-        palette: 'gold',
-        surface: 'tinted',
-        context: { menu: 'view', view: 'month' }
-      },
-      {
-        id: 'week',
-        label: 'week',
-        icon: 'date_range',
-        palette: 'green',
-        surface: 'tinted',
-        context: { menu: 'view', view: 'week' }
-      },
-      {
-        id: 'day',
-        label: 'day',
-        icon: 'today',
-        palette: 'blue',
-        surface: 'tinted',
-        context: { menu: 'view', view: 'day' }
-      }
-    ];
+  protected viewTrigger(): AppMenuTrigger {
+    const { icon, label, palette } = this.viewOptions[this.view];
+    return { icon, label, palette, layout: 'pill', hideLabel: this.isMobileView() };
   }
 
   protected onCalendarItemSelect(event: SmartListItemSelectEvent<EventSubeventsSlotModel, EventSubeventsListFilters>): void {
@@ -747,7 +727,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     this.memberMenuStore.requestActivitiesNavigation({
       type: 'eventEditor',
       eventId: request.eventId,
-      target: request.target ?? 'events',
+      target: request.target,
       readOnly: request.editorAction === 'view'
     });
   }
@@ -779,17 +759,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     if (!event) {
       return 0;
     }
-    const eventId = `${event.id ?? ''}`.trim();
-    const sync = this.activityStore.activityMembersSyncByOwnerId()[eventId] ?? null;
-    const pendingRaw = sync
-      ? sync.pendingMembers
-      : (event as any).pendingMembersCount
-        ?? (event as any).pendingCount
-        ?? event.pendingMembers
-        ?? (event as any).pending
-        ?? (event as any).pendingInvites
-        ?? 0;
-    const pendingCount = Number(pendingRaw);
+    const sync = this.activityStore.activityMembersSyncByOwnerId()[event.id.trim()];
+    const pendingCount = Number(sync ? sync.pendingMembers : event.pendingMembers);
     if (!Number.isFinite(pendingCount) || pendingCount <= 0) {
       return 0;
     }
@@ -816,10 +787,11 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   }
 
   private readonly stageTime = signal(Date.now());
+  private readonly scheduledItems = signal<readonly SubEventDTO[]>([]);
   private readonly nextStageBoundary = computed(() => {
     const time = this.stageTime();
     let boundary = Infinity;
-    for (const item of this.items()) {
+    for (const item of this.scheduledItems()) {
       const start = Date.parse(item.startAt ?? '');
       const end = Date.parse(item.endAt ?? '');
       if (start > time) boundary = Math.min(boundary, start);
@@ -836,6 +808,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   protected readonly subEventRow = (item: SubEventDTO, groupLabel: string | null) => {
     this.i18n.revision();
     this.stageTime();
+    this.scheduledItems();
+    this.slotIndex.get(item)?.rows.stageRevision();
     return {
       card: this.cardFor(item, groupLabel),
       menuIds: this.subEventMenuItems(item).map(action => action.id).join('\n')
@@ -845,21 +819,24 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   protected subEventMenuItems(
     item: SubEventDTO
   ): readonly AppMenuItem<EventSubeventRuntimeMenuItemId, EventSubeventRuntimeMenuContext>[] {
-    if (this.event()?.canAccessResources !== true) {
+    const event = this.event();
+    if (event?.canAccessResources !== true) {
       return [];
     }
-    const section = this.slotSectionForItem(item);
     const sequence = this.subEventSequence(item);
+    const position = this.slotIndex.get(item);
+    const section = position?.rows.section;
+    if (position) this.orderSlotRows(position.rows);
     return EventSubeventRuntimeMenuConverter.convert(item, {
       event: this.event(),
       mode: this.event()?.mode,
       canManageTournament: this.canManageRuntimeActions(),
-      parentEventId: section?.slot.parentEventId ?? this.event()?.id ?? null,
+      parentEventId: section?.slot.parentEventId ?? event.id,
       slotId: section?.slot.slotSourceId ?? null,
-      sourceId: this.subEventOwnerId(item),
-      subEventIndex: this.subEventIndex(item),
+      sourceId: section ? EventSubeventsSlotConverter.slotOwnerId(section) : event.id,
+      subEventIndex: position?.rank ?? 0,
       stageNumber: sequence.number,
-      siblingItems: this.subEventSiblings(item),
+      lastBlockingStageIndex: position?.rows.lastBlockingStageIndex,
       mingleState: this.mingleStore.state(),
       nowMs: Date.now()
     });
@@ -868,7 +845,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   protected onSubEventMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
     const menuEvent = event as AppMenuItemSelectEvent<EventSubeventRuntimeMenuItemId, EventSubeventRuntimeMenuContext>;
     const context = menuEvent.context;
-    if (!context || this.event()?.canAccessResources !== true) {
+    const eventId = this.event()?.id;
+    if (!context || !eventId || this.event()?.canAccessResources !== true) {
       return;
     }
     menuEvent.sourceEvent.stopPropagation();
@@ -878,10 +856,10 @@ export class EventSubeventsListPopupComponent implements DoCheck {
         this.requestRuntimeAction(context);
         return;
       case 'stage-dashboard':
-        this.openTournamentGroupsPopup(context, menuEvent.sourceEvent);
+        this.openTournamentGroupsPopup(context, eventId, menuEvent.sourceEvent);
         return;
       case 'resource':
-        this.openSubEventResourcePopup(context, menuEvent.sourceEvent);
+        this.openSubEventResourcePopup(context, eventId, menuEvent.sourceEvent);
         return;
       default:
         return;
@@ -927,7 +905,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
             if (!result || result.stageStatus?.trim() !== context.nextStatus) {
               throw new Error('Stage action was not applied.');
             }
-            this.patchSubEventStageActionResult(context.item, result);
+            this.patchSubEventStageActionResult(context, result);
             return;
           }
           const next = await this.mingleStore.applyAction(
@@ -977,9 +955,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     context: Extract<EventSubeventRuntimeMenuContext, { scope: 'stage-status' }>,
     userId: string
   ): Promise<ActivityEventStageActionResultDTO | null> {
-    const section = this.slotSectionForItem(context.item);
-    const sourceId = `${context.parentEventId ?? section?.slot.parentEventId ?? this.event()?.id ?? context.sourceId ?? ''}`.trim();
-    const slotSourceId = `${context.slotId ?? section?.slot.slotSourceId ?? ''}`.trim() || null;
+    const sourceId = context.parentEventId.trim();
+    const slotSourceId = context.slotId;
     const action = `${context.action ?? ''}`.trim();
     if (!sourceId || !action) {
       throw new Error('Missing stage action target.');
@@ -996,49 +973,52 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   }
 
   private patchSubEventStageActionResult(
-    item: SubEventDTO,
+    context: Extract<EventSubeventRuntimeMenuContext, { scope: 'stage-status' }>,
     result: ActivityEventStageActionResultDTO
   ): void {
-    const resultId = `${result.subEventId ?? ''}`.trim();
-    const itemId = `${item.id ?? ''}`.trim();
-    const index = this.subEventIndex(item);
+    const resultId = result.subEventId?.trim();
+    const itemId = context.subEventId ?? resultId;
+    if (!itemId) return;
     if (resultId && itemId && resultId !== itemId) {
       return;
     }
-    if (!resultId && Number.isFinite(Number(result.subEventIndex)) && Math.trunc(Number(result.subEventIndex)) !== index) {
+    if (!resultId && Number.isFinite(Number(result.subEventIndex))
+      && Math.trunc(Number(result.subEventIndex)) !== context.subEventIndex) {
       return;
     }
-    item.stageStatus = `${result.stageStatus ?? ''}`.trim() || item.stageStatus;
-    item.stageStatusReason = `${result.stageStatusReason ?? ''}`.trim() || null;
-    item.stageStatusUpdatedAt = `${result.stageStatusUpdatedAt ?? ''}`.trim() || null;
-    item.stageFinalizedAt = `${result.stageFinalizedAt ?? ''}`.trim() || null;
-    item.stageFinalizedByUserId = `${result.stageFinalizedByUserId ?? ''}`.trim() || null;
-    item.stageResultRevision = Math.max(0, Math.trunc(Number(result.stageResultRevision) || 0));
-    const section = this.slotSectionForItem(item);
-    if (section) {
-      section.slot.currentStage = tournamentCurrentStageFromSubEvents(section.items);
-      Object.assign(section, EventSubeventsSlotConverter.convert(section.slot, 0, {event: this.event(), order: this.order()}));
-      this.slotSections.set([...this.slotSections()]);
+
+    // Live updates may already have replaced the card held by the confirmation.
+    const key = this.memberOwnerIdFromParts(context.sourceId, itemId);
+    const changed = this.patchSubEventItem(key, item => ({
+      ...item,
+      stageStatus: context.nextStatus,
+      stageStatusReason: result.stageStatusReason?.trim() || null,
+      stageStatusUpdatedAt: result.stageStatusUpdatedAt?.trim() || null,
+      stageFinalizedAt: result.stageFinalizedAt?.trim() || null,
+      stageFinalizedByUserId: result.stageFinalizedByUserId?.trim() || null,
+      stageResultRevision: this.nonNegativeInteger(result.stageResultRevision)
+    }));
+    if (!changed) {
+      return;
     }
     const event = this.event();
     if (event && result.autoInviter !== undefined && result.autoInviter !== null) {
       this.event.set({ ...event, autoInviter: result.autoInviter === true });
     }
-    const eventId = `${this.event()?.id ?? result.sourceId ?? ''}`.trim();
-    if (eventId) {
-      this.activityStore.emitActivityEventRuntimeSync({
-        eventId,
-        subEventId: resultId || itemId,
-        activityDelta: 0,
-        currentStage: tournamentCurrentStageFromSubEvents(this.items()),
-        source: 'stage'
-      });
-    }
+    this.activityStore.emitActivityEventRuntimeSync({
+      eventId: changed.slot.parentEventId,
+      subEventId: resultId || itemId,
+      activityDelta: 0,
+      // Generated slots persist their own runtime, independently of the parent event.
+      currentStage: changed.isSlot ? undefined : changed.slot.currentStage,
+      source: 'stage'
+    });
     this.cdr.markForCheck();
   }
 
   private openSubEventResourcePopup(
     context: Extract<EventSubeventRuntimeMenuContext, { scope: 'resource' }>,
+    eventId: string,
     event: Event
   ): void {
     event.stopPropagation();
@@ -1058,13 +1038,13 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       type: context.resourceType,
       ownerId,
       runtimeKind: item.runtimeKind,
-      eventId: `${item.eventId ?? this.event()?.id ?? ownerId}`.trim() || ownerId,
+      eventId: `${item.eventId ?? eventId}`.trim() || ownerId,
       assetOwnerUserId: this.event()?.creatorUserId ?? null,
       parentTitle,
       subEventId: `${item.id ?? ''}`.trim(),
       subEventIndex: context.subEventIndex,
       popupHeader: {
-        title: this.joinDistinctResourcePopupHeaderLabels([parentTitle, itemTitle]) || parentTitle || itemTitle || 'Event',
+        title: ActivityUtils.joinDistinctResourcePopupHeaderLabels([parentTitle, itemTitle]),
         subtitle: timeframe || null
       },
       subEventHeader: {
@@ -1108,33 +1088,22 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       acceptedMembers,
       pendingMembers,
       capacityTotal,
-      metricIdentity: this.chatMetricIdentityFromParts(ownerId, subEventId)
+      metricIdentity: ownerId && subEventId
+        ? WorkspaceChatRowConverter.smartListKeyForIdentity('optionalSubEvent', memberOwnerId, memberOwnerId)
+        : ''
     });
   }
 
   private memberOwnerIdFromParts(
-    ownerIdValue: string | null | undefined,
+    ownerIdValue: string,
     subEventIdValue: string | null | undefined
   ): string {
-    const ownerId = `${ownerIdValue ?? ''}`.trim();
+    const ownerId = ownerIdValue.trim();
     const subEventId = `${subEventIdValue ?? ''}`.trim();
     if (ownerId && subEventId) {
       return `${ownerId}:${subEventId}`;
     }
     return subEventId || ownerId;
-  }
-
-  private chatMetricIdentityFromParts(
-    ownerIdValue: string | null | undefined,
-    subEventIdValue: string | null | undefined
-  ): string {
-    const ownerId = `${ownerIdValue ?? ''}`.trim();
-    const subEventId = `${subEventIdValue ?? ''}`.trim();
-    if (!ownerId || !subEventId) {
-      return '';
-    }
-    const chatOwnerId = `${ownerId}:${subEventId}`;
-    return WorkspaceChatRowConverter.smartListKeyForIdentity('optionalSubEvent', chatOwnerId, chatOwnerId);
   }
 
   private nonNegativeInteger(value: unknown): number {
@@ -1144,14 +1113,13 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     return Math.max(0, Math.trunc(Number(value)));
   }
 
-  private joinDistinctResourcePopupHeaderLabels(parts: readonly string[]): string { return ActivityUtils.joinDistinctResourcePopupHeaderLabels(parts); }
-
   private openTournamentGroupsPopup(
     context: Extract<EventSubeventRuntimeMenuContext, { scope: 'stage-dashboard' }>,
+    parentId: string,
     event: Event
   ): void {
     event.stopPropagation();
-    const eventId = `${context.parentEventId ?? this.event()?.id ?? ''}`.trim();
+    const eventId = `${context.parentEventId ?? parentId}`.trim();
     if (!eventId) {
       return;
     }
@@ -1183,38 +1151,51 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     };
   }
 
-  private subEventOwnerId(item: SubEventDTO): string {
-    const section = this.slotSectionForItem(item);
-    return section
-      ? EventSubeventsSlotConverter.slotOwnerId(section)
-      : `${this.event()?.id ?? ''}`.trim();
-  }
-
-  private patchSubEventItems(patch: (item: SubEventDTO, ownerId: string) => SubEventDTO): boolean {
+  private patchSubEventItem(key: string, patch: (item: SubEventDTO) => SubEventDTO): EventSubeventsSlotModel | null {
+    const position = this.slotIndex.get(key);
+    if (!position) {
+      return null;
+    }
+    const { sectionIndex, index, flatIndex } = position;
     const sections = this.slotSections();
-    let nextSections: EventSubeventsSlotModel[] | undefined;
-    for (const [index, section] of sections.entries()) {
-      const ownerId = EventSubeventsSlotConverter.slotOwnerId(section);
-      let items: SubEventDTO[] | undefined;
-      for (const [position, item] of section.items.entries()) {
-        const updated = patch(item, ownerId);
-        if (updated !== item) {
-          items ??= section.items.slice();
-          items[position] = updated;
-        }
-      }
-      if (items) {
-        nextSections ??= sections.slice();
-        nextSections[index] = { ...section, items, slot: { ...section.slot, subEventItems: items } };
-      }
+    const section = sections[sectionIndex];
+    const current = section.items[index];
+    const next = patch(current);
+    if (next === current) {
+      return null;
     }
-    if (!nextSections) {
-      return false;
+
+    const items = section.items.slice();
+    items[index] = next;
+    const slot = { ...section.slot, subEventItems: items };
+    const nextSection = next.stageStatus === current.stageStatus
+      ? { ...section, items, slot }
+      : EventSubeventsSlotConverter.convert(
+          { ...slot, currentStage: tournamentCurrentStageFromSubEvents(items) },
+          sectionIndex
+        );
+    const nextSections = sections.slice();
+    nextSections[sectionIndex] = nextSection;
+    const flat = sections.length === 1 ? items : this.items().slice();
+    flat[flatIndex] = next;
+    const rows = position.rows;
+    rows.section = nextSection;
+    if (next.stageStatus !== current.stageStatus || next.stageStatusUpdatedAt !== current.stageStatusUpdatedAt
+        || next.stageFinalizedAt !== current.stageFinalizedAt) {
+      rows.ordered = undefined;
+      rows.stageRevision.update(revision => revision + 1);
+    } else if (rows.ordered) {
+      rows.ordered[position.rank] = next;
     }
+    this.slotIndex.set(next, position);
     this.slotSections.set(nextSections);
-    this.items.set(nextSections.flatMap(section => section.items));
-    this.syncSubEventSmartListCaches(nextSections, sections);
-    return true;
+    this.items.set(flat);
+
+    patchVisibleRow(this.subeventsSmartList, section.id, section, nextSection);
+    patchVisibleRow(this.slotSectionSmartLists?.get(sectionIndex),
+      EventSubeventsSlotConverter.itemKey(section, current, index), current, next);
+    this.slotIndex.delete(current);
+    return nextSection;
   }
 
   private applyTournamentGroupsUpdate(update: {
@@ -1225,18 +1206,15 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     groupsPending: number;
     groupsPendingDelta: number;
   }): void {
-    const openEventId = `${this.eventSubeventsStore.eventSubeventsListPopup()?.eventId ?? ''}`.trim();
-    const eventId = `${update.eventId ?? ''}`.trim();
+    const openEventId = this.eventSubeventsStore.eventSubeventsListPopup()?.eventId;
+    const eventId = update.eventId.trim();
     const ownerId = `${update.slotId ?? eventId}`.trim();
-    const stageId = `${update.stageId ?? ''}`.trim();
+    const stageId = update.stageId.trim();
     if (!eventId || eventId !== openEventId || !ownerId || !stageId) {
       return;
     }
     let matched = false;
-    this.patchSubEventItems((item, itemOwnerId) => {
-      if (itemOwnerId !== ownerId || item.id?.trim() !== stageId) {
-        return item;
-      }
+    this.patchSubEventItem(this.memberOwnerIdFromParts(ownerId, stageId), item => {
       matched = true;
       const groupsCount = this.nonNegativeInteger(update.groupsCount);
       const groupsPending = this.nonNegativeInteger(update.groupsPending);
@@ -1262,22 +1240,26 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     if (update.action !== 'preview' || update.slotsEnabled) {
       return;
     }
-    const eventId = `${update.eventId ?? ''}`.trim();
-    const openEventId = `${this.eventSubeventsStore.eventSubeventsListPopup()?.eventId ?? ''}`.trim();
-    if (!eventId || eventId !== openEventId) {
+    const eventId = update.eventId.trim();
+    const active = this.event();
+    if (!eventId || eventId !== active?.id) {
       return;
     }
 
-    const definitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(update.definitions ?? []);
-    const existingItemsById = new Map(this.items().map(item => [`${item.id ?? ''}`.trim(), item]));
+    const definitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(update.definitions);
+    const sections = this.slotSections();
+    const previous = sections.length === 1 ? sections[0] : null;
+    const previousOwnerId = previous ? EventSubeventsSlotConverter.slotOwnerId(previous) : '';
+    // Switching from several slots to a flat draft keeps the last occurrence of each definition.
+    const byId = sections.length > 1
+      ? new Map(this.items().map(item => [item.id.trim(), item]))
+      : null;
     const anchor = UiDateUtils.parseDate(update.startAtIso ?? this.event()?.startAtIso);
     let previousStartOffsetMinutes = 0;
     let previousEndOffsetMinutes = 0;
     let hasPrevious = false;
-    const items = definitions.map((definition, index): SubEventDTO => {
-      const durationMinutes = Math.max(0, Math.trunc(Number(definition.durationMinutes) || 0));
-      const offsetMinutes = Math.max(0, Math.trunc(Number(definition.offsetMinutes) || 0));
-      const timing = ActivityEventDetailDTO.normalizeSubEventDefinitionTiming(definition.timing);
+    const items = definitions.map((definition): SubEventDTO => {
+      const { id, durationMinutes, offsetMinutes, timing } = definition;
       const startOffsetMinutes = !hasPrevious
         ? offsetMinutes
         : timing === 'During'
@@ -1287,8 +1269,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       previousEndOffsetMinutes = startOffsetMinutes + durationMinutes;
       hasPrevious = true;
 
-      const id = `${definition.id ?? ''}`.trim() || `subevent-${index + 1}`;
-      const existing = existingItemsById.get(id);
+      const position = previous ? this.slotIndex.get(this.memberOwnerIdFromParts(previousOwnerId, id)) : null;
+      const existing = position ? position.rows.section.items[position.index] : byId?.get(id);
       const start = anchor
         ? new Date(anchor.getTime() + (startOffsetMinutes * 60 * 1000))
         : UiDateUtils.parseDate(existing?.startAt);
@@ -1299,11 +1281,11 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       return {
         ...existing,
         id,
-        name: `${definition.name ?? `Sub Event ${index + 1}`}`.trim() || `Sub Event ${index + 1}`,
-        description: `${definition.description ?? ''}`.trim(),
+        name: definition.name,
+        description: definition.description,
         startAt: start?.toISOString() ?? '',
         endAt: end?.toISOString() ?? '',
-        location: `${definition.location ?? ''}`.trim(),
+        location: definition.location,
         tournamentGroupCapacityMin: definition.tournamentGroupCapacityMin,
         tournamentGroupCapacityMax: definition.tournamentGroupCapacityMax,
         tournamentLeaderboardType: definition.tournamentLeaderboardType,
@@ -1329,13 +1311,13 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     });
 
     const nextEvent: EventSubeventsParentContext = {
-      ...(this.event() ?? this.parentContextFromRequest(eventId)),
+      ...active,
       id: eventId,
       mode: update.mode,
       startAtIso: update.startAtIso,
       endAtIso: update.endAtIso
     };
-    const existingFlatSection = this.slotSections().find(section => !section.isSlot) ?? null;
+    const existingFlatSection = sections.find(section => !section.isSlot);
     const slots: SubEventsSlotDTO[] = items.length === 0
       ? []
       : [{
@@ -1348,13 +1330,9 @@ export class EventSubeventsListPopupComponent implements DoCheck {
           endAt: update.endAtIso,
           subEventItems: items
         }];
-    const nextSections = EventSubeventsSlotConverter.convertList(slots, {
-      event: nextEvent,
-      order: this.order()
-    });
+    const nextSections = EventSubeventsSlotConverter.convertList(slots, this.order());
     this.event.set(nextEvent);
-    this.slotSections.set(nextSections);
-    this.items.set(items);
+    this.replaceSections(nextSections);
     this.loadedPageTotal = nextSections.length;
     this.loadedPageNextCursor = null;
     this.syncSubEventSmartListCaches(nextSections);
@@ -1362,21 +1340,16 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   }
 
   private syncSubEventSmartListCaches(
-    sections: readonly EventSubeventsSlotModel[],
-    previous?: readonly EventSubeventsSlotModel[]
+    sections: readonly EventSubeventsSlotModel[]
   ): void {
     this.subeventsSmartList?.syncVisibleItems(sections, {
-      total: this.loadedPageTotal ?? sections.length,
+      total: sections.length,
       nextCursor: this.loadedPageNextCursor,
       trackBy: (_index, section) => section.id,
       equals: (current, next) => current === next
     });
-    const sectionLists = this.slotSectionSmartLists?.toArray() ?? [];
     sections.forEach((section, index) => {
-      if (previous?.[index] === section) {
-        return;
-      }
-      sectionLists[index]?.syncVisibleItems(section.items, {
+      this.slotSectionSmartLists?.get(index)?.syncVisibleItems(section.items, {
         total: section.items.length,
         trackBy: (itemIndex, item) => this.subEventItemKey(item, itemIndex),
         equals: (current, next) => current === next
@@ -1385,19 +1358,16 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   }
 
   private applySubEventResourceMetricsUpdate(update: SubEventResourceMetricsUpdate): void {
-    const ownerId = `${update.ownerId ?? ''}`.trim();
-    const subEventId = `${update.subEventId ?? ''}`.trim();
-    if (!ownerId || !subEventId) {
+    const ownerId = update.ownerId.trim();
+    const subEventId = update.subEventId.trim();
+    const eventId = this.event()?.id;
+    if (!eventId || !ownerId || !subEventId) {
       return;
     }
 
     let matched = false;
     let inferredActivityDelta = 0;
-    const changed = this.patchSubEventItems((item, itemOwnerId) => {
-      const itemId = `${item.id ?? ''}`.trim();
-      if (itemOwnerId !== ownerId || itemId !== subEventId) {
-        return item;
-      }
+    const changed = this.patchSubEventItem(this.memberOwnerIdFromParts(ownerId, subEventId), item => {
       matched = true;
       const metricsUnchanged = item.carsAccepted === update.subEvent.carsAccepted
         && item.carsPending === update.subEvent.carsPending
@@ -1439,7 +1409,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
         : 0;
     if (activityDelta !== 0) {
       this.activityStore.emitActivityEventRuntimeSync({
-        eventId: `${this.event()?.id ?? ''}`.trim(),
+        eventId,
         subEventId,
         activityDelta,
         source: 'resources'
@@ -1451,25 +1421,21 @@ export class EventSubeventsListPopupComponent implements DoCheck {
   }
 
   private applySubEventMembersSync(sync: ActivityMembersSyncState): void {
-    const memberOwnerId = `${sync.id ?? ''}`.trim();
+    const memberOwnerId = sync.id.trim();
     if (!memberOwnerId) {
       return;
     }
 
     let activityDelta = 0;
     let changedSubEventId = '';
-    const changed = this.patchSubEventItems((item, ownerId) => {
-      const itemMemberOwnerId = this.memberOwnerIdFromParts(ownerId, item.id);
-      if (itemMemberOwnerId !== memberOwnerId) {
-        return item;
-      }
+    const changed = this.patchSubEventItem(memberOwnerId, item => {
       const membersAccepted = this.nonNegativeInteger(sync.acceptedMembers);
       const membersPending = this.nonNegativeInteger(sync.pendingMembers);
       if (item.membersAccepted === membersAccepted && item.membersPending === membersPending) {
         return item;
       }
       const nextItem = { ...item, membersAccepted, membersPending };
-      changedSubEventId = `${item.id ?? ''}`.trim();
+      changedSubEventId = item.id.trim();
       activityDelta += this.runtimeBadgeCount(nextItem) - this.runtimeBadgeCount(item);
       return nextItem;
     });
@@ -1477,7 +1443,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       return;
     }
     this.activityStore.emitActivityEventRuntimeSync({
-      eventId: `${this.event()?.id ?? ''}`.trim(),
+      eventId: changed.slot.parentEventId,
       subEventId: changedSubEventId,
       activityDelta,
       source: 'members'
@@ -1505,12 +1471,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       return;
     }
 
-    let matched = false;
-    const changed = this.patchSubEventItems((item, itemOwnerId) => {
-      if (matched || itemOwnerId !== ownerId || item.id?.trim() !== subEventId) {
-        return item;
-      }
-      matched = true;
+    const changed = this.patchSubEventItem(this.memberOwnerIdFromParts(ownerId, subEventId), item => {
       switch (sync.resourceType) {
         case AppConstants.ASSET_TYPE_TRANSPORT:
           return {
@@ -1543,7 +1504,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       return;
     }
     this.activityStore.emitActivityEventRuntimeSync({
-      eventId: `${this.event()?.id ?? ''}`.trim(),
+      eventId: changed.slot.parentEventId,
       subEventId,
       activityDelta: pendingMemberDelta,
       source: 'resources'
@@ -1558,17 +1519,24 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     });
   }
 
-  private subEventIndex(item: SubEventDTO): number {
-    const siblings = this.subEventSiblings(item);
-    const index = siblings.findIndex(candidate => candidate === item);
-    return index >= 0 ? index : 0;
+  private subEventSiblings(item: SubEventDTO): readonly SubEventDTO[] {
+    const rows = this.slotIndex.get(item)?.rows;
+    return rows ? this.orderSlotRows(rows) : [];
   }
 
-  private subEventSiblings(item: SubEventDTO): readonly SubEventDTO[] {
-    const position = this.slotIndex().get(item);
-    if (position) return position.siblings;
-    const sourceId = this.subEventOwnerId(item);
-    return this.byStartTime(this.items().filter(candidate => this.subEventOwnerId(candidate) === sourceId));
+  private orderSlotRows(rows: SlotRows): readonly SubEventDTO[] {
+    if (!rows.ordered) {
+      // The display order can differ from the server's chronological action indices.
+      rows.ordered = this.byStartTime(rows.section.items);
+      rows.lastBlockingStageIndex = -1;
+      rows.ordered.forEach((stage, rank) => {
+        this.slotIndex.get(stage)!.rank = rank;
+        if (EventSubeventRuntimeMenuConverter.blocksEarlierScoreChanges(stage)) {
+          rows.lastBlockingStageIndex = rank;
+        }
+      });
+    }
+    return rows.ordered;
   }
 
   private canManageRuntimeActions(): boolean {
@@ -1580,10 +1548,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     if (!event || !activeUserId) {
       return false;
     }
-    const creatorId = `${event.creatorUserId ?? event.userId ?? ''}`.trim();
-    const ownerId = `${event.userId ?? ''}`.trim();
-    const adminIds = Array.isArray(event.adminIds) ? event.adminIds.map(id => `${id}`.trim()) : [];
-    return activeUserId === creatorId || activeUserId === ownerId || adminIds.includes(activeUserId);
+    return activeUserId === event.creatorUserId?.trim();
   }
 
   private activeUserId(): string {
@@ -1596,13 +1561,11 @@ export class EventSubeventsListPopupComponent implements DoCheck {
 
   private slotSectionLoadPage(section: EventSubeventsSlotModel): SmartListLoadPage<SubEventDTO, EventSubeventsListFilters> {
     const sectionId = section.id;
-    const existing = this.slotSectionLoaders.get(sectionId);
-    if (existing) {
-      return existing;
-    }
+    const rows = this.slotRows.get(sectionId);
+    if (rows?.loadPage) return rows.loadPage;
     const loader: SmartListLoadPage<SubEventDTO, EventSubeventsListFilters> = query =>
       of(this.slotSectionPageResult(sectionId, query));
-    this.slotSectionLoaders.set(sectionId, loader);
+    if (rows) rows.loadPage = loader;
     return loader;
   }
 
@@ -1637,8 +1600,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     const { userId } = loadQuery;
     if (!userId) {
       this.event.set(null);
-      this.items.set([]);
-      this.slotSections.set([]);
+      this.replaceSections([]);
       this.resetPage();
       return { items: [], total: 0, nextCursor: null };
     }
@@ -1705,10 +1667,10 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       mode: result?.mode ?? null
     };
     const slots = result?.slots ?? [];
-    const sections = EventSubeventsSlotConverter.convertList(slots, { event, order: query.order });
+    const sections = EventSubeventsSlotConverter.convertList(slots, query.order);
     for (const cell of result?.calendarCells ?? []) {
       const section = EventSubeventsSlotConverter.convert({id: `calendar:${cell.startAt}`, parentEventId: eventId,
-        startAt: cell.startAt, endAt: cell.endAt, subEventItems: []}, 0, {event});
+        startAt: cell.startAt, endAt: cell.endAt, subEventItems: []}, 0);
       sections.push({...section, calendarCount: cell.count});
     }
     const total = Number.isFinite(result?.total) ? this.nonNegativeInteger(result?.total) : null;
@@ -1718,8 +1680,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     }
     this.event.set(event);
     this.mingleStore.observeRuntimeEvent(event.mode === 'Mingle' ? eventId : null);
-    this.slotSections.set(sections);
-    this.items.set(sections.flatMap(section => section.items));
+    this.replaceSections(sections);
     this.loadedPageTotal = total;
     this.loadedPageNextCursor = cursor;
     this.loadedQueryKey = key;
@@ -1740,9 +1701,9 @@ export class EventSubeventsListPopupComponent implements DoCheck {
       startAtIso: request?.startAtIso ?? null,
       endAtIso: request?.endAtIso ?? null,
       mode: request?.mode ?? null,
-      acceptedMembers: request?.acceptedMembers ?? 0,
-      pendingMembers: request?.pendingMembers ?? 0,
-      capacityTotal: request?.capacityTotal ?? 0,
+      acceptedMembers: request?.acceptedMembers,
+      pendingMembers: request?.pendingMembers,
+      capacityTotal: request?.capacityTotal,
       creatorUserId: request?.resourceOwnerUserId ?? null
     };
   }
@@ -1751,8 +1712,7 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     sectionId: string,
     query: ListQuery<EventSubeventsListFilters>
   ): PageResult<SubEventDTO> {
-    const section = this.slotSections().find(candidate => candidate.id === sectionId) ?? null;
-    const items = section?.items ?? [];
+    const items = this.slotRows.get(sectionId)?.section.items ?? [];
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 120));
     const start = page * pageSize;
@@ -1763,47 +1723,66 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     };
   }
 
-  // The card, menu and sticky header share the same position for a given DTO.
-  private readonly slotIndex = computed(() => {
-    const positions = new Map<SubEventDTO, {
-      section: EventSubeventsSlotModel;
-      index: number;
-      header: string;
-      siblings: SubEventDTO[];
-    }>();
-    for (const section of this.slotSections()) {
-      const header = EventSubeventsSlotConverter.headerLabel(section);
-      const siblings = this.byStartTime(section.items);
+  // Full pages and drafts establish positions. Live changes keep those positions stable.
+  private readonly slotIndex = new Map<SubEventDTO | string, {
+    sectionIndex: number;
+    index: number;
+    flatIndex: number;
+    rows: SlotRows;
+    rank: number;
+  }>();
+
+  private replaceSections(sections: EventSubeventsSlotModel[]): void {
+    this.slotIndex.clear();
+    const previous = this.slotRows;
+    this.slotRows = new Map();
+    const flat: SubEventDTO[] = [];
+    sections.forEach((section, sectionIndex) => {
+      const ownerId = EventSubeventsSlotConverter.slotOwnerId(section);
+      const rows: SlotRows = {
+        section, stageRevision: signal(0), lastBlockingStageIndex: -1,
+        loadPage: previous.get(section.id)?.loadPage
+      };
+      this.slotRows.set(section.id, rows);
       section.items.forEach((item, index) => {
-        if (!positions.has(item)) positions.set(item, { section, index, header, siblings });
+        const position = { sectionIndex, index, flatIndex: flat.length, rows, rank: index };
+        flat.push(item);
+        this.slotIndex.set(item, position);
+        this.slotIndex.set(this.memberOwnerIdFromParts(ownerId, item.id), position);
       });
-    }
-    return positions;
-  });
+    });
+    this.slotSections.set(sections);
+    const items = sections.length === 1 ? sections[0].items : flat;
+    this.items.set(items);
+    // Membership and resource counts do not change the schedule.
+    this.scheduledItems.set(items);
+  }
 
   private byStartTime(items: readonly SubEventDTO[]): SubEventDTO[] {
     return [...items].sort((left, right) => this.dateMs(left.startAt) - this.dateMs(right.startAt));
   }
 
   private subEventSequence(item: SubEventDTO): { number: number; total: number } {
-    const position = this.slotIndex().get(item);
-    const index = position?.index ?? this.items().indexOf(item);
-    return { number: Math.max(0, index) + 1, total: Math.max(position?.section.items.length ?? this.items().length, 1) };
+    const position = this.slotIndex.get(item);
+    const index = position?.index ?? 0;
+    return { number: Math.max(0, index) + 1, total: Math.max(position?.rows.section.items.length ?? this.items().length, 1) };
   }
 
   private slotSectionForItem(item: SubEventDTO): EventSubeventsSlotModel | null {
-    return this.slotIndex().get(item)?.section ?? null;
+    const position = this.slotIndex.get(item);
+    return position?.rows.section ?? null;
   }
 
   private subEventItemKey(item: SubEventDTO, fallbackIndex = 0): string {
-    const position = this.slotIndex().get(item);
+    const position = this.slotIndex.get(item);
     return position
-      ? EventSubeventsSlotConverter.itemKey(position.section, item, position.index)
+      ? EventSubeventsSlotConverter.itemKey(position.rows.section, item, position.index)
       : `${item.id ?? ''}`.trim() || `subevent-${fallbackIndex + 1}`;
   }
 
   private slotHeaderLabel(item: SubEventDTO): string {
-    return this.slotIndex().get(item)?.header ?? 'Sub events';
+    const section = this.slotSectionForItem(item);
+    return section ? EventSubeventsSlotConverter.headerLabel(section) : 'Sub events';
   }
 
   private syncMobileViewFromViewport(): void {
@@ -1872,8 +1851,8 @@ export class EventSubeventsListPopupComponent implements DoCheck {
     return [
       loadQuery.userId,
       loadQuery.eventId,
-      loadQuery.order ?? '',
-      loadQuery.view ?? '',
+      loadQuery.order,
+      loadQuery.view,
       loadQuery.anchorDate ?? '',
       loadQuery.rangeStart ?? '',
       loadQuery.rangeEnd ?? '',

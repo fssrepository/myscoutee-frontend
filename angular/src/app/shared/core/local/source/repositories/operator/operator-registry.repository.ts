@@ -16,7 +16,7 @@ export class LocalOperatorRegistryRepository extends DeploymentStore<OperatorReg
   }
 
   protected project(configuration: OperatorRegistryStateRecord['configuration']) {
-    return { ...this.branding(configuration), enabledWorkspaceTypes: configuration.enabledWorkspaceTypes,
+    return { ...this.branding(configuration),
       paymentProviderId: configuration.payment.providerId };
   }
 }

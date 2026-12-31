@@ -1,7 +1,6 @@
 import { PROFILE_EXPERIENCES_TABLE_NAME } from '../../../source/entity/accounts/workspace-profile.entity';
 import { Injectable, inject } from '@angular/core';
 
-import type { ExperienceEntry } from '../../../../contracts/accounts/profile.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 
 import { SeedProfileExperienceBuilder } from '../../builders';
@@ -29,7 +28,7 @@ export class SeedProfileExperiencesRepository {
       if (!normalizedUserId || Object.prototype.hasOwnProperty.call(nextByUserId, normalizedUserId)) {
         continue;
       }
-      nextByUserId[normalizedUserId] = this.cloneEntries(entries);
+      nextByUserId[normalizedUserId] = entries;
       nextUserIds.push(normalizedUserId);
       changed = true;
     }
@@ -45,9 +44,5 @@ export class SeedProfileExperiencesRepository {
     }
 
     this.initialized = true;
-  }
-
-  private cloneEntries(entries: readonly ExperienceEntry[]): ExperienceEntry[] {
-    return entries.map(entry => ({ ...entry }));
   }
 }

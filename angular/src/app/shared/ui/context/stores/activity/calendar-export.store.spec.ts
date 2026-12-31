@@ -1,6 +1,6 @@
 import '@angular/compiler';
 import { DOCUMENT } from '@angular/common';
-import { createEnvironmentInjector, runInInjectionContext, signal, type EnvironmentInjector } from '@angular/core';
+import { createEnvironmentInjector, signal, type EnvironmentInjector } from '@angular/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventsService } from '../../../../core/base/services/events/events.service';
 import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
@@ -23,12 +23,13 @@ describe('Calendar download request lifecycle', () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:calendar');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     injector = createEnvironmentInjector([
+      CalendarExportStore,
       { provide: EventsService, useValue: { exportCalendar } },
       { provide: WorkspaceUserProfileStore, useValue: { activeUserId: actor } },
       { provide: DialogStore, useValue: { openInfo, openNotice } },
       { provide: DOCUMENT, useValue: { body: { appendChild }, createElement: () => anchor } }
     ], null as unknown as EnvironmentInjector);
-    store = runInInjectionContext(injector, () => new CalendarExportStore());
+    store = injector.get(CalendarExportStore);
   });
   afterEach(() => { injector.destroy(); vi.runOnlyPendingTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -69,6 +70,19 @@ describe('Calendar download request lifecycle', () => {
     }));
     const pending = store.download(); vi.advanceTimersByTime(30_000); await pending;
     expect(openInfo).toHaveBeenCalledOnce(); expect(click).not.toHaveBeenCalled();
+    expect(store.downloading()).toBe(false);
+  });
+
+  it('skips signed-out downloads and ignores failures from an earlier profile', async () => {
+    actor.set('');
+    await store.download();
+    expect(exportCalendar).not.toHaveBeenCalled();
+    actor.set('viewer');
+    exportCalendar.mockRejectedValueOnce(new Error('offline'));
+    const pending = store.download();
+    actor.set('other');
+    await pending;
+    expect(openInfo).not.toHaveBeenCalled();
     expect(store.downloading()).toBe(false);
   });
 });

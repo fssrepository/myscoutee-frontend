@@ -48,15 +48,16 @@ export class CommunityAnnouncementEditorComponent implements OnChanges, OnDestro
  protected readonly uploading = this.documents.uploading;
  protected readonly error = signal('');
 
- ngOnChanges():void {this.documents.reset();this.unregister??=this.guide.registerContext('community.announcement.editor');const a=this.editor().value;
+ ngOnChanges():void {this.documents.reset();this.error.set('');this.unregister??=this.guide.registerContext('community.announcement.editor');const a=this.editor().value;
    const iso=a?.deadlineIso??new Date(Date.now()+7*86400000).toISOString();const date=new Date(iso);
-   this.form.set({userId:this.store.userId(),communityId:this.store.groupId(),id:a?.id,version:a?.version,title:a?.title??'',body:a?.body??'',attachments:[...(a?.attachments??[])],voting:a?.voting??this.editor().defaultVoting??false,deadlineIso:iso,
+   this.form.set({userId:this.store.userId(),communityId:this.store.groupId(),id:a?.id,version:a?.version,title:a?.title??'',body:a?.body??'',attachments:[...(a?.attachments??[])],voting:a?.voting??false,deadlineIso:iso,
      deadline:new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)}); }
  ngOnDestroy():void {this.documents.reset();this.unregister?.();}
  protected readonly popup = computed<PopupModel>(() => {return {errorMessage:this.error()||this.documents.error()||this.store.error(),title:this.editor().view==='voting'?(this.deadlinePassed()?'announcement.results':'announcement.voting'):this.editor().readOnly?'announcement.view':'announcement.edit',size:'wide',height:'full',onClose:()=>this.store.closeEditor(),
    subtitle:!this.editor().readOnly&&(!this.editor().value||this.editor().value?.status==='draft')?'announcement.draft.hint':null,
    headerControls:this.editor().readOnly?[]:[{id:'save',icon:'done',ariaLabel:'save',palette:'success',disabled:this.store.busy()||this.uploading()||!this.form().title.trim()}],
    onAction:()=>{if(this.form().voting&&!Number.isFinite(Date.parse(this.form().deadline))){this.error.set('announcement.failed');return;}
+     this.error.set('');
      void this.store.save({...this.form(),deadlineIso:this.form().voting?new Date(this.form().deadline).toISOString():null});}};});
  protected readonly flow = computed<FormFlowModel>(() => {
    if(this.editor().view==='voting')return this.votingFlow();
@@ -70,10 +71,10 @@ export class CommunityAnnouncementEditorComponent implements OnChanges, OnDestro
      ...this.documents.steps(t)
    ]};
  });
- protected readonly deadlinePassed = computed(() => {
+ private deadlinePassed(): boolean {
    const deadline=this.editor().value?.deadlineIso;
    return this.editor().value?.closed === true || !!deadline && Date.parse(deadline)<=Date.now();
- });
+ }
  protected readonly votingFlow = computed<FormFlowModel>(() => {
    const a=this.editor().value,t=(key:string)=>this.i18n.translate(key),ended=this.deadlinePassed();
    if(!a)return {title:'',steps:[]};
@@ -103,7 +104,7 @@ export class CommunityAnnouncementEditorComponent implements OnChanges, OnDestro
    const action=event.sourceEvent.id;
    if(event.control.id.startsWith('vote-')){
      const a=this.editor().value;
-     if(a&&this.editor().view==='voting'&&!this.deadlinePassed()&&!a.closed&&a.status==='published'&&VOTE_CHOICES.includes(action as VoteChoice))void this.store.command(a,'vote',action as VoteChoice,this.voteMenu().groups?.[0]?.items?.find(item=>item.id===action)?.palette);
+     if(a&&this.editor().view==='voting'&&!this.deadlinePassed()&&a.status==='published'&&a.canVote&&!a.myBallot&&VOTE_CHOICES.includes(action as VoteChoice))void this.store.command(a,'vote',action as VoteChoice,this.voteMenu().groups?.[0]?.items?.find(item=>item.id===action)?.palette);
      return;
    }
    this.documents.action(event,input);

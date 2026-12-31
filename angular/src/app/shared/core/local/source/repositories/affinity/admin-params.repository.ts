@@ -1,7 +1,10 @@
 import { Injectable, inject } from '@angular/core';
 
+import type { AdminParamsDemoStore } from '../../../../contracts/administration/admin.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { APP_INDEXED_DB_KEYS } from '../../../../common/product-storage';
+
+type ParamsStore = AdminParamsDemoStore & { baseGroups?: Record<string, AdminParamsDemoStore> };
 
 @Injectable({
   providedIn: 'root'
@@ -9,29 +12,35 @@ import { APP_INDEXED_DB_KEYS } from '../../../../common/product-storage';
 export class LocalAdminParamsRepository {
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
 
-  async whenReady(): Promise<void> {
+  async readStore(adminUserId?: string | null): Promise<AdminParamsDemoStore> {
     await this.memoryDb.whenReady();
+    const group = this.groupForAdmin(adminUserId);
+    const store = await this.memoryDb.readIndexedDbTableEntry<ParamsStore>(APP_INDEXED_DB_KEYS.adminParams);
+    return this.scopedStore(store, group);
   }
 
-  async readStore<T>(adminUserId?: string | null): Promise<T | null> {
-    const groupId = this.memoryDb.read().users.byId[adminUserId ?? '']?.workspaceGroupId;
-    const store = await this.memoryDb.readIndexedDbTableEntry<T & { baseGroups?: Record<string, T> }>(APP_INDEXED_DB_KEYS.adminParams);
-    if (groupId) return store?.baseGroups?.[groupId] ?? null;
-    if (!store) return null;
-    const { baseGroups: _baseGroups, ...baseStore } = store;
-    return baseStore as T;
-  }
-
-  async writeStore<T>(store: T, adminUserId?: string | null): Promise<void> {
-    const groupId = this.memoryDb.read().users.byId[adminUserId ?? '']?.workspaceGroupId;
-    await this.memoryDb.updateIndexedDbTableEntry<T & { baseGroups?: Record<string, T> }>(APP_INDEXED_DB_KEYS.adminParams, current => {
-      if (!current) throw new Error('Demo params store is not bootstrapped.');
-      return groupId ? { ...current, baseGroups: { ...current.baseGroups, [groupId]: store } }
-        : { ...store, baseGroups: current.baseGroups };
+  async updateStore(
+    adminUserId: string | null | undefined,
+    update: (store: AdminParamsDemoStore) => AdminParamsDemoStore
+  ): Promise<AdminParamsDemoStore> {
+    await this.memoryDb.whenReady();
+    const group = this.groupForAdmin(adminUserId);
+    const saved = await this.memoryDb.updateIndexedDbTableEntry<ParamsStore>(APP_INDEXED_DB_KEYS.adminParams, root => {
+      const next = update(this.scopedStore(root, group));
+      return group ? { ...root!, baseGroups: { ...root!.baseGroups, [group]: next } }
+        : { ...next, baseGroups: root!.baseGroups };
     });
+    return this.scopedStore(saved, group);
   }
 
-  async clearStore(): Promise<void> {
-    await this.memoryDb.deleteIndexedDbTableEntry(APP_INDEXED_DB_KEYS.adminParams);
+  private groupForAdmin(adminUserId?: string | null): string | null | undefined {
+    return this.memoryDb.read().users.byId[adminUserId ?? '']?.workspaceGroupId;
+  }
+
+  private scopedStore(root: ParamsStore | null, group: string | null | undefined): AdminParamsDemoStore {
+    const current = group ? root?.baseGroups?.[group] : root;
+    if (!current?.sections?.length) throw new Error('Demo params store is not bootstrapped.');
+    const { sections, updatedDate, historyBySection } = current;
+    return { sections, updatedDate, historyBySection: historyBySection ?? {} };
   }
 }

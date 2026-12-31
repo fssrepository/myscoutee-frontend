@@ -1,5 +1,4 @@
 import { AdminConfigurationBuilder } from '../../../../base/builders/administration/admin-configuration.builder';
-import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import type {
   AdminSeedParamFieldDto,
   AdminSeedParamOptionDto,
@@ -111,7 +110,7 @@ export class AdminParamsSeedBuilder {
           changedDate,
           changedBy: 'system',
           summary: 'Initial parameter seed.',
-          summaryKey: this.paramSummaryKey('Initial parameter seed.', section.key),
+          summaryKey: AdminConfigurationBuilder.paramSummaryKey('Initial parameter seed.', section.key),
           active: section.version === 1,
           fields: section.fields.map(field => ({ ...field }))
         }
@@ -137,12 +136,12 @@ export class AdminParamsSeedBuilder {
     return {
       key,
       label,
-      labelKey: this.paramSectionLabelKey(key),
+      labelKey: AdminConfigurationBuilder.paramSectionLabelKey(key),
       version,
       changedDate,
       changedBy,
       summary,
-      summaryKey: this.paramSummaryKey(summary, key),
+      summaryKey: AdminConfigurationBuilder.paramSummaryKey(summary, key),
       fields
     };
   }
@@ -159,16 +158,16 @@ export class AdminParamsSeedBuilder {
     return {
       key,
       label,
-      labelKey: this.paramFieldLabelKey(key),
+      labelKey: AdminConfigurationBuilder.paramFieldLabelKey(key),
       group,
-      groupKey: this.paramGroupLabelKey(group),
+      groupKey: AdminConfigurationBuilder.paramGroupLabelKey(group),
       valueType: 'number',
       numberValue,
       textValue: null,
       unit,
       options: [],
       strategy,
-      strategyKey: this.paramStrategyLabelKey(strategy),
+      strategyKey: AdminConfigurationBuilder.paramStrategyLabelKey(strategy),
       readOnly
     };
   }
@@ -184,64 +183,28 @@ export class AdminParamsSeedBuilder {
     return {
       key,
       label,
-      labelKey: this.paramFieldLabelKey(key),
+      labelKey: AdminConfigurationBuilder.paramFieldLabelKey(key),
       group,
-      groupKey: this.paramGroupLabelKey(group),
+      groupKey: AdminConfigurationBuilder.paramGroupLabelKey(group),
       valueType: 'text',
       numberValue: null,
       textValue,
       unit: null,
       options: this.paramOptionsFor(key),
       strategy,
-      strategyKey: this.paramStrategyLabelKey(strategy),
+      strategyKey: AdminConfigurationBuilder.paramStrategyLabelKey(strategy),
       readOnly
     };
   }
 
-  private static paramSectionLabelKey(sectionKey: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramSectionLabelKey(sectionKey);
-  }
-
-  private static paramFieldLabelKey(fieldKey: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramFieldLabelKey(fieldKey);
-  }
-
-  private static paramGroupLabelKey(group: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramGroupLabelKey(group);
-  }
-
-  private static paramStrategyLabelKey(strategy: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramStrategyLabelKey(strategy);
-  }
-
-  private static paramOptionsFor(fieldKey: string | null | undefined): AdminSeedParamOptionDto[] {
-    if (`${fieldKey ?? ''}`.trim() !== 'distance.strategy') {
+  private static paramOptionsFor(fieldKey: string): AdminSeedParamOptionDto[] {
+    if (fieldKey !== 'distance.strategy') {
       return [];
     }
     return ['linear', 'exponential', 'bucketed'].map(value => ({
       value,
       label: value.charAt(0).toUpperCase() + value.slice(1),
-      labelKey: this.paramStrategyLabelKey(value)
+      labelKey: AdminConfigurationBuilder.paramStrategyLabelKey(value)
     }));
-  }
-
-  private static paramSummaryKey(summary: string | null | undefined, sectionKey: string | null | undefined): string {
-    const normalizedSummary = `${summary ?? ''}`.trim();
-    const normalizedSection = `${sectionKey ?? ''}`.trim();
-    if (!normalizedSummary || !normalizedSection) {
-      return '';
-    }
-    if (/^Updated .+ parameters\.$/i.test(normalizedSummary.replace(/\s+/g, ' '))) {
-      return `admin.params.summary.updated.${normalizedSection}`;
-    }
-    return '';
-  }
-
-  private static paramsI18nSegment(value: string | null | undefined): string {
-    return AppUtils.trimCharacters(`${value ?? ''}`
-      .trim()
-      .replace(/([a-z0-9])([A-Z])/g, '$1.$2')
-      .replace(/[^a-zA-Z0-9]+/g, '.'), ".")
-      .toLocaleLowerCase('en-US');
   }
 }

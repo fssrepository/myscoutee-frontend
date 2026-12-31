@@ -7,7 +7,6 @@ import {
   AppMenuDispatcher,
   AppMenuOutletComponent,
   type AppMenuItemSelectEvent,
-  type SingleRowData,
   PopupComponent,
   type PopupControl,
   type PopupMenuSelectEvent,
@@ -41,8 +40,7 @@ import {
 
 import {
   FormFlowPopupStore,
-  type FormFlowPolicyEditorPopupActionRequest,
-  type FormFlowPolicyEditorPopupState
+  type FormFlowPolicyEditorPopupActionRequest
 } from '../../flow/form-flow-popup.store';
 
 type PolicyInputModel = EventContracts.EventPolicyDTO;
@@ -115,9 +113,6 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
 
   private idSequence = 0;
   private readonly policies = signal<PolicyInputModel[]>([]);
-  private readonly workingPolicies = signal<PolicyInputModel[]>([]);
-  protected workingPolicyDraft: PolicyInputModel = this.createEmptyPolicyDraft();
-  protected editingPolicyDraftIndex: number | null = null;
   protected showPoliciesPopup = false;
 
   protected readonly rowMenus = inject(AppMenuDispatcher);
@@ -133,7 +128,6 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
 
   private onModelChange: (value: PolicyInputModel[]) => void = () => {};
   private onModelTouched: () => void = () => {};
-  private lastPolicyEditorActionRequestId = 0;
   private readonly destroyEffects: Array<{ destroy: () => void }> = [];
 
   constructor(private readonly cdr: ChangeDetectorRef) {
@@ -145,11 +139,7 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
       }),
       effect(() => {
         const request = this.formFlowPopupStore.policyEditorPopupActionRequest();
-        if (!request || request.requestId <= this.lastPolicyEditorActionRequestId) {
-          return;
-        }
-        this.lastPolicyEditorActionRequestId = request.requestId;
-        untracked(() => this.handlePolicyEditorActionRequest(request));
+        if (request) untracked(() => this.handlePolicyEditorActionRequest(request));
       })
     );
   }
@@ -162,10 +152,8 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
   }
 
   writeValue(value: readonly PolicyInputModel[] | null | undefined): void {
-    this.policies.set(this.normalizePolicies(value ?? []));
-    if (this.showPoliciesPopup) {
-      this.workingPolicies.set(this.clonePolicies(this.policies()));
-    }
+    if (this.policyEditorIsOpen()) this.closePolicyEditor();
+    this.policies.set(ActivityEventDetailDTO.normalizePolicies(value ?? []));
     this.cdr.markForCheck();
   }
 
@@ -225,19 +213,12 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
     const nextEnabled = !this.enabled();
     this.enabled.set(nextEnabled);
     this.onModelTouched();
-    if (!nextEnabled) {
-      this.showPoliciesPopup = false;
-      this.formFlowPopupStore.closePolicyEditorPopup(this.ownerId);
-      this.workingPolicies.set([]);
-      this.workingPolicyDraft = this.createEmptyPolicyDraft();
-      this.editingPolicyDraftIndex = null;
-    }
+    if (!nextEnabled) this.closePoliciesPopup();
     this.cdr.markForCheck();
   }
 
   protected openPoliciesPopup(event?: Event): void {
     event?.preventDefault();
-    this.workingPolicies.set(this.clonePolicies(this.policies()));
     this.showPoliciesPopup = true;
     this.formFlowPopupStore.closePolicyEditorPopup(this.ownerId);
     this.onModelTouched();
@@ -245,31 +226,27 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
   }
 
   protected closePoliciesPopup(): void {
-    if (this.showPoliciesPopup || this.policyEditorIsOpen()) {
-      this.syncPoliciesFromWorkingPolicies();
-    }
     this.showPoliciesPopup = false;
-    this.formFlowPopupStore.closePolicyEditorPopup(this.ownerId);
-    this.workingPolicies.set([]);
-    this.workingPolicyDraft = this.createEmptyPolicyDraft();
-    this.editingPolicyDraftIndex = null;
-    this.cdr.markForCheck();
+    this.closePolicyEditor();
   }
 
-  protected openPolicyEditor(index?: number, event?: Event): void {
+  protected openPolicyEditor(index: number | null = null, event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
-    if (!this.showPoliciesPopup) {
-      return;
-    }
-    const existing = Number.isInteger(index) && index !== undefined
-      ? this.workingPolicies()[index] ?? null
-      : null;
-    this.editingPolicyDraftIndex = existing ? (index ?? null) : null;
-    this.workingPolicyDraft = existing
-      ? { ...existing }
-      : this.createEmptyPolicyDraft();
-    this.formFlowPopupStore.openPolicyEditorPopup(this.buildPolicyEditorPopupState());
+    if (!this.showPoliciesPopup) return;
+    const existing = index === null ? null : this.policies()[index];
+    if (index !== null && !existing) return;
+    this.formFlowPopupStore.openPolicyEditorPopup({
+      ownerId: this.ownerId,
+      title: this.locked() ? 'event.editor.policy.view'
+        : existing ? 'event.editor.policy.edit' : 'event.editor.policy.create',
+      subtitle: this.editorSubtitle(),
+      zIndex: 12700,
+      index,
+      value: existing ?? { id: this.createPolicyId(), title: '', description: '', required: true },
+      requiredCheckboxLabel: this.requiredCheckboxLabel(),
+      readOnly: this.locked()
+    });
     this.cdr.markForCheck();
   }
 
@@ -277,46 +254,14 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
     event?.preventDefault();
     event?.stopPropagation();
     this.formFlowPopupStore.closePolicyEditorPopup(this.ownerId);
-    this.workingPolicyDraft = this.createEmptyPolicyDraft();
-    this.editingPolicyDraftIndex = null;
     this.cdr.markForCheck();
   }
 
-  protected removePolicyDraft(index: number, event?: Event): void {
-    event?.preventDefault();
-    event?.stopPropagation();
-    if (this.locked() || index < 0 || index >= this.workingPolicies().length) {
-      return;
-    }
-    this.workingPolicies.set(this.workingPolicies().filter((_, itemIndex) => itemIndex !== index));
-    if (this.editingPolicyDraftIndex === index) {
-      this.closePolicyEditor();
-    }
-    this.syncPoliciesFromWorkingPolicies();
-  }
-
-  protected savePolicyDraft(value: unknown, event?: Event): void {
-    event?.preventDefault();
-    event?.stopPropagation();
-    this.workingPolicyDraft = this.policyDraftFromValue(value);
-    if (this.locked() || !this.canSavePolicyDraft()) {
-      return;
-    }
-    const nextItem = this.normalizedWorkingPolicyDraft();
-    if (this.editingPolicyDraftIndex !== null && this.editingPolicyDraftIndex >= 0 && this.editingPolicyDraftIndex < this.workingPolicies().length) {
-      this.workingPolicies.set(this.workingPolicies().map((item, index) => (
-        index === this.editingPolicyDraftIndex ? nextItem : item
-      )));
-    } else {
-      this.workingPolicies.set([...this.workingPolicies(), nextItem]);
-    }
-    this.syncPoliciesFromWorkingPolicies();
+  private commitPolicies(next: PolicyInputModel[]): void {
     this.closePolicyEditor();
-  }
-
-  protected policyPopupTitle(): string {
-    if (this.locked()) return 'event.editor.policy.view';
-    return this.editingPolicyDraftIndex === null ? 'event.editor.policy.create' : 'event.editor.policy.edit';
+    this.policies.set(next);
+    this.onModelChange(next.map(item => ({ ...item })));
+    this.onModelTouched();
   }
 
   protected readonly policySetupPopupModel = computed<PopupModel<PolicyPopupMenuContext>>(() => {
@@ -337,22 +282,6 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
   });
 
   protected readonly policySetupPopupZIndex: number = 12600;
-
-  private policyEditorPopupZIndex(): number {
-    return 12700;
-  }
-
-  private buildPolicyEditorPopupState(): FormFlowPolicyEditorPopupState {
-    return {
-      ownerId: this.ownerId,
-      title: this.policyPopupTitle(),
-      subtitle: this.editorSubtitle(),
-      zIndex: this.policyEditorPopupZIndex(),
-      value: { ...this.workingPolicyDraft },
-      requiredCheckboxLabel: this.requiredCheckboxLabel(),
-      readOnly: this.locked()
-    };
-  }
 
   protected readonly policyEditorPopupComponent = computed<Type<unknown> | null>(() => {
     return this.policyEditorIsOpen()
@@ -376,7 +305,7 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
   });
 
   protected readonly workingRows = computed(() =>
-    EventPolicySingleRowConverter.convertList(this.workingPolicies(), { ...this.labels(), locked: this.locked() })
+    EventPolicySingleRowConverter.convertList(this.policies(), { ...this.labels(), locked: this.locked() })
   );
 
   private policySetupHeaderControls(): readonly PopupControl<PolicyPopupMenuContext>[] {
@@ -405,15 +334,17 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
   private onPolicyPopupMenuSelect(event: PopupMenuSelectEvent<PolicyPopupMenuContext>): void {
     const context = event.itemSelect.context;
     if (context?.menu === 'policy-setup' && context.action === 'add') {
-      this.openPolicyEditor(undefined, event.itemSelect.sourceEvent);
+      this.openPolicyEditor(null, event.itemSelect.sourceEvent);
     }
   }
 
   protected onPolicyRowMenuSelect(event: AppMenuItemSelectEvent): void {
     if (event.id !== 'delete' || this.locked()) return;
-    const row = (event.context as { card: SingleRowData<PolicyInputModel> } | undefined)?.card;
-    const index = this.workingPolicies().findIndex(policy => policy.id === row?.id);
-    if (index >= 0) this.removePolicyDraft(index);
+    const row = (event.context as { card?: { policyIndex: number } } | undefined)?.card;
+    if (!row || this.workingRows()[row.policyIndex] !== row) return;
+    const next = this.policies().slice();
+    next.splice(row.policyIndex, 1);
+    this.commitPolicies(next);
   }
 
   protected openPoliciesLabel(): string {
@@ -449,11 +380,6 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
     return this.resolveConfigValue(this.config().requiredCheckboxLabel, 'event.editor.policy.required.checkbox');
   }
 
-  protected canSavePolicyDraft(): boolean {
-    return `${this.workingPolicyDraft.title ?? ''}`.trim().length > 0
-      && `${this.workingPolicyDraft.description ?? ''}`.trim().length > 0;
-  }
-
   protected readonly approval = computed(() => {
     const config = this.config().approval;
     return {
@@ -466,14 +392,14 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
   protected readonly summaries = computed(() => {
     const labels = this.labels();
     const approval = this.approval();
-    return this.policies().map((policy, index) => {
-      const id = policy.id?.trim();
+    return this.policies().map(policy => {
+      const id = policy.id;
       const required = policy.required !== false;
       return {
-        policy, required, key: id || `policy-${index}`,
+        policy, required, key: id,
         label: required ? labels.requiredApprovalLabel : labels.optionalPolicyLabel,
-        description: policy.description?.trim() || (required ? labels.requiredPreview : labels.optionalPreview),
-        accepted: !!id && approval.accepted.has(id)
+        description: policy.description || (required ? labels.requiredPreview : labels.optionalPreview),
+        accepted: approval.accepted.has(id)
       };
     });
   });
@@ -483,7 +409,7 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
     if (this.approval().disabled || policy.required !== false) {
       return;
     }
-    const policyId = `${policy.id ?? ''}`.trim();
+    const policyId = policy.id.trim();
     if (!policyId) {
       return;
     }
@@ -491,71 +417,27 @@ export class PoliciesInputComponent implements ControlValueAccessor, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  private syncPoliciesFromWorkingPolicies(): void {
-    this.policies.set(this.normalizePolicies(this.workingPolicies()));
-    this.emitPolicies();
-  }
-
-  private emitPolicies(): void {
-    const nextPolicies = this.clonePolicies(this.policies());
-    this.onModelChange(nextPolicies);
-    this.onModelTouched();
-    this.cdr.markForCheck();
-  }
-
-  private normalizedWorkingPolicyDraft(): PolicyInputModel {
-    return {
-      id: `${this.workingPolicyDraft.id ?? ''}`.trim() || this.createPolicyId(),
-      title: `${this.workingPolicyDraft.title ?? ''}`.trim(),
-      description: `${this.workingPolicyDraft.description ?? ''}`.trim(),
-      required: this.workingPolicyDraft.required !== false
-    };
-  }
-
-  private normalizePolicies(items: readonly PolicyInputModel[]): PolicyInputModel[] { return ActivityEventDetailDTO.normalizePolicies(items); }
-
-  private clonePolicies(items: readonly PolicyInputModel[]): PolicyInputModel[] {
-    return items.map(item => ({ ...item }));
-  }
-
-  private createEmptyPolicyDraft(): PolicyInputModel {
-    return {
-      id: this.createPolicyId(),
-      title: '',
-      description: '',
-      required: true
-    };
-  }
-
   private createPolicyId(): string {
     this.idSequence += 1;
     return `policy-${Date.now()}-${this.idSequence}`;
   }
 
-  private policyDraftFromValue(value: unknown): PolicyInputModel {
-    const record = value && typeof value === 'object'
-      ? value as Record<string, unknown>
-      : {};
-    return {
-      id: `${record['id'] ?? this.workingPolicyDraft.id ?? ''}`.trim() || this.createPolicyId(),
-      title: `${record['title'] ?? ''}`,
-      description: `${record['description'] ?? ''}`,
-      required: record['required'] !== false
-    };
-  }
-
   private handlePolicyEditorActionRequest(request: FormFlowPolicyEditorPopupActionRequest): void {
-    if (request.ownerId !== this.ownerId) {
+    const popup = this.policyEditorPopupOutletInputs().popup;
+    if (!popup || request.ownerId !== this.ownerId) return;
+    if (request.kind === 'close') {
+      this.closePolicyEditor(request.event);
       return;
     }
-    switch (request.kind) {
-      case 'close':
-        this.closePolicyEditor(request.event);
-        return;
-      case 'save':
-        this.savePolicyDraft(request.value, request.event);
-        return;
-    }
+    request.event?.preventDefault();
+    request.event?.stopPropagation();
+    const { id, required } = request.value;
+    const title = request.value.title.trim();
+    const description = request.value.description.trim();
+    if (this.locked() || popup.readOnly || id !== popup.value.id || !title || !description) return;
+    const next = this.policies().slice();
+    next[popup.index ?? next.length] = { id, title, description, required };
+    this.commitPolicies(next);
   }
 
   private nextOwnerId(): string {

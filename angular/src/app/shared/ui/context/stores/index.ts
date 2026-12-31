@@ -44,10 +44,7 @@ export {
   type LoadState,
   type LoadStatus
 } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
-export {
-  EventEditorPopupStore,
-  type EventEditorState
-} from './event/event-editor-popup.store';
+export { EventEditorPopupStore } from './event/event-editor-popup.store';
 export {
   EventSubeventsPopupStore,
   type EventSubeventsListPopupRequest,
@@ -129,6 +126,5 @@ export {
   WorkspaceUserProfileStore,
   DEFAULT_USER_IMPRESSION_CHANGE_FLAGS,
   type UserProfileAdminUserDto,
-  type UserImpressionChangeFlags,
-  type UserRealtimeProfilePatch
+  type UserImpressionChangeFlags
 } from './profile/workspace-user-profile.store';

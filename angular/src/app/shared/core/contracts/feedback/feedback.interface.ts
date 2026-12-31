@@ -8,11 +8,10 @@ export interface FeedbackEvaluation {
   criteria:Record<string,number>; average:number|null; comment:string; createdAtIso:string; submittedAtIso:string|null;
 }
 export interface FeedbackEvaluationItem { feedback:FeedbackEvaluation; providerName:string; reviewerName:string; serviceTitle?:string|null; serviceImageUrl?:string|null; }
+export type FeedbackEvaluationKey = Pick<FeedbackEvaluation, 'caseId' | 'id'>;
 export interface FeedbackCommand { userId:string; action:'submit'|'remove'|'restore'; criteria?:Record<string,number>; comment?:string; }
 export interface FeedbackStats { count:number; average:number; criteria:Record<string,number>; }
 export interface IFeedbackService {
-  queryStates(userId: string): Promise<FeedbackStateDto[]>;
-  queryReceived(userId: string): Promise<FeedbackReceivedEventDto[]>;
   loadPage(query: FeedbackPageQueryDto): Promise<FeedbackPageResultDto>;
   loadStatistics(query: FeedbackStatQueryDto): Promise<FeedbackStatDto>;
   loadDetail(query: FeedbackQueryDto): Promise<FeedbackDetailDto>;
@@ -20,7 +19,7 @@ export interface IFeedbackService {
   saveNote(request: FeedbackNoteRequestDto): Promise<void>;
   remove(userId: string, eventId: string): Promise<void>;
   restore(userId: string, eventId: string): Promise<void>;
-  action(id:string,command:FeedbackCommand):Promise<void>;
+  action(target: FeedbackEvaluationKey, command: FeedbackCommand): Promise<void>;
   stats(userId:string,provider:string,signal?:AbortSignal):Promise<FeedbackStats>;
 }
 
@@ -168,7 +167,12 @@ export interface FeedbackReceivedEventDto {
 
 export type FeedbackFilterCountDelta = Partial<Record<AppConstants.FeedbackListFilter, number>>;
 
+type FeedbackListName = 'items' | 'allItems' | 'organizerItems';
+type FeedbackPositions = Partial<Record<FeedbackListName, number[]>> & { received?: FeedbackReceivedEntryDto[] };
+
 export class FeedbackPageResultDto {
+  #positions = new Map<string, FeedbackPositions>();
+
 
   static feedbackRoleForAttendee(eventId: string, attendeeUserId: string): ActivityMemberRole {
     const seed = AppUtils.hashText(`feedback-role:${eventId}:${attendeeUserId}`);
@@ -187,20 +191,23 @@ export class FeedbackPageResultDto {
     id: string;
     acceptedMemberUserIds?: string[];
     pendingMemberUserIds?: string[];
-  }, hostId: string, users: readonly T[], activeUserId: string): T[] {
-    const attendeeIds = [...new Set([
-      ...(event.acceptedMemberUserIds ?? []),
-      ...(event.pendingMemberUserIds ?? [])
-    ].map(userId => `${userId}`.trim()).filter(Boolean))]
-      .filter(userId => userId !== activeUserId && userId !== hostId);
-    if (attendeeIds.length > 0) {
-      const usersById = new Map(users.map(user => [user.id, user]));
-      const resolved = attendeeIds
-        .map(userId => usersById.get(userId))
-        .filter((user): user is T => Boolean(user));
-      return resolved.slice(0, 5);
+  }, hostId: string, users: ReadonlyMap<string, T>, activeUserId: string): T[] {
+    const resolved: T[] = [];
+    let hasParticipant = false;
+    for (const ids of [event.acceptedMemberUserIds, event.pendingMemberUserIds]) {
+      for (const id of ids ?? []) {
+        const userId = id.trim();
+        if (!userId) continue;
+        hasParticipant = true;
+        if (userId === activeUserId || userId === hostId) continue;
+        const user = users.get(userId);
+        if (user && !resolved.includes(user)) resolved.push(user);
+        if (resolved.length === 5) return resolved;
+      }
     }
-    const candidates = users.filter(user => user.id !== activeUserId && user.id !== hostId);
+    // Hidden or missing participants must never be replaced with demo users.
+    if (hasParticipant || !users.has(hostId)) return resolved;
+    const candidates = [...users.values()].filter(user => user.id !== activeUserId && user.id !== hostId);
     if (candidates.length === 0) {
       return [];
     }
@@ -209,7 +216,7 @@ export class FeedbackPageResultDto {
     const picked: T[] = [];
     for (let index = 0; index < candidates.length && picked.length < desired; index += 1) {
       const candidate = candidates[(seed + (index * 3)) % candidates.length];
-      if (!candidate || candidate.id === activeUserId || picked.some(item => item.id === candidate.id)) {
+      if (picked.includes(candidate)) {
         continue;
       }
       picked.push(candidate);
@@ -232,20 +239,18 @@ export class FeedbackPageResultDto {
   readonly total: number;
   readonly allItems: FeedbackDto[];
   readonly organizerItems: FeedbackDto[];
-  readonly receivedEvents: FeedbackReceivedEventDto[];
+  readonly receivedEvents: readonly FeedbackReceivedEventDto[];
   readonly state: FeedbackPageStateSnapshotDto;
   readonly counts: FeedbackPageCountsDto;
 
   constructor(result: Partial<FeedbackPageResultDto> | null | undefined = null) {
     this.evaluations = structuredClone(result?.evaluations ?? []);
     this.evaluationCounts = { ...result?.evaluationCounts };
-    const allItems = FeedbackPageResultDto.clonePageItems(result?.allItems);
-    const organizerItems = FeedbackPageResultDto.clonePageItems(result?.organizerItems);
-    this.items = FeedbackPageResultDto.clonePageItems(result?.items);
+    this.items = this.clonePageItems('items', result?.items);
+    this.allItems = this.clonePageItems('allItems', result?.allItems);
+    this.organizerItems = this.clonePageItems('organizerItems', result?.organizerItems);
     this.total = Math.max(0, Math.trunc(Number(result?.total) || 0));
-    this.allItems = allItems;
-    this.organizerItems = organizerItems;
-    this.receivedEvents = FeedbackPageResultDto.cloneReceivedEvents(result?.receivedEvents);
+    this.receivedEvents = this.cloneReceivedEvents(result?.receivedEvents);
     this.state = FeedbackPageResultDto.cloneStateSnapshot(result?.state);
     this.counts = {
       ownEvents: Math.max(0, Math.trunc(Number(result?.counts?.ownEvents) || 0)),
@@ -256,15 +261,16 @@ export class FeedbackPageResultDto {
   }
 
   itemById(eventId: string): FeedbackDto | null {
-    const normalizedEventId = eventId.trim();
-    if (!normalizedEventId) {
-      return null;
-    }
-    return [
-      ...this.items,
-      ...this.allItems,
-      ...this.organizerItems
-    ].find(item => item.eventId === normalizedEventId) ?? null;
+    const positions = this.#positions.get(eventId.trim());
+    if (!positions) return null;
+    if (positions.items) return this.items[positions.items[0]];
+    if (positions.allItems) return this.allItems[positions.allItems[0]];
+    return positions.organizerItems ? this.organizerItems[positions.organizerItems[0]] : null;
+  }
+
+  organizerItemById(eventId: string): FeedbackDto | null {
+    const index = this.#positions.get(eventId.trim())?.organizerItems?.[0];
+    return index === undefined ? null : this.organizerItems[index];
   }
 
   eventTitleById(eventId: string): string {
@@ -343,7 +349,7 @@ export class FeedbackPageResultDto {
   filterCountDelta(
     before: FeedbackDto,
     after: FeedbackDto
-  ): FeedbackFilterCountDelta {
+  ): Required<FeedbackFilterCountDelta> {
     return {
       pending: this.filterMembershipDelta(before, after, 'pending'),
       feedbacked: this.filterMembershipDelta(before, after, 'feedbacked'),
@@ -352,14 +358,28 @@ export class FeedbackPageResultDto {
     };
   }
 
+  // Edits preserve event IDs and positions, so successive snapshots can share the index.
+  private withChanges(changes: Partial<Pick<FeedbackPageResultDto, FeedbackListName | 'state'>>): FeedbackPageResultDto {
+    const next = Object.assign(new FeedbackPageResultDto(), this, changes);
+    next.#positions = this.#positions;
+    return next;
+  }
+
   patchItem(item: FeedbackDto): FeedbackPageResultDto {
-    const patchList = (items: readonly FeedbackDto[]) =>
-      items.map(current => current.eventId === item.eventId ? { ...item } : { ...current });
-    return new FeedbackPageResultDto({
-      ...this,
-      items: patchList(this.items),
-      allItems: patchList(this.allItems),
-      organizerItems: patchList(this.organizerItems)
+    const positions = this.#positions.get(item.eventId);
+    if (!positions?.items && !positions?.allItems && !positions?.organizerItems) return this;
+    const updated = this.clonePageItem(item);
+    const patchList = (name: FeedbackListName) => {
+      const indices = positions[name];
+      if (!indices) return this[name];
+      const rows = this[name].slice();
+      indices.forEach(index => { rows[index] = updated; });
+      return rows;
+    };
+    return this.withChanges({
+      items: patchList('items'),
+      allItems: patchList('allItems'),
+      organizerItems: patchList('organizerItems')
     });
   }
 
@@ -375,8 +395,7 @@ export class FeedbackPageResultDto {
     } else {
       delete organizerNotesByEventId[normalizedEventId];
     }
-    return new FeedbackPageResultDto({
-      ...this,
+    return this.withChanges({
       state: {
         ...this.state,
         organizerNotesByEventId
@@ -385,19 +404,10 @@ export class FeedbackPageResultDto {
   }
 
   receivedEntries(eventId: string): readonly FeedbackReceivedEntryDto[] {
-    const normalizedEventId = eventId.trim();
-    if (!normalizedEventId) {
-      return [];
-    }
-    return this.receivedEvents.find(item => item.eventId === normalizedEventId)?.entries ?? [];
+    return this.#positions.get(eventId.trim())?.received ?? [];
   }
 
-  organizerEntries(eventId: string): FeedbackReceivedEntryDto[] {
-    return [...this.receivedEntries(eventId)]
-      .sort((left, right) => this.entryTimestampMs(right) - this.entryTimestampMs(left));
-  }
-
-  entriesLatestAtMs(entries: readonly FeedbackReceivedEntryDto[]): number | null {
+  static entriesLatestAtMs(entries: readonly FeedbackReceivedEntryDto[]): number | null {
     let latestAtMs: number | null = null;
     for (const entry of entries) {
       const candidateMs = this.entryTimestampMs(entry);
@@ -412,18 +422,39 @@ export class FeedbackPageResultDto {
   groupTimestampMs(item: FeedbackDto, filter: AppConstants.FeedbackListFilter): number | null {
     switch (filter) {
       case 'feedbacked':
-        return this.numberOrNull(item.feedbackedAtMs ?? item.startAtMs);
+        return FeedbackPageResultDto.numberOrNull(item.feedbackedAtMs ?? item.startAtMs);
       case 'removed':
-        return this.numberOrNull(item.removedAtMs ?? item.feedbackedAtMs ?? item.startAtMs);
+        return FeedbackPageResultDto.numberOrNull(item.removedAtMs ?? item.feedbackedAtMs ?? item.startAtMs);
       case 'own-events':
       case 'pending':
       default:
-        return this.numberOrNull(item.startAtMs);
+        return FeedbackPageResultDto.numberOrNull(item.startAtMs);
     }
   }
 
-  private static clonePageItems(items: readonly FeedbackDto[] | undefined): FeedbackDto[] {
-    return (items ?? []).map(item => ({
+  private eventPositions(eventId: string): FeedbackPositions {
+    let positions = this.#positions.get(eventId);
+    if (!positions) {
+      positions = {};
+      this.#positions.set(eventId, positions);
+    }
+    return positions;
+  }
+
+  private clonePageItems(name: FeedbackListName, items: readonly FeedbackDto[] = []): FeedbackDto[] {
+    const rows: FeedbackDto[] = [];
+    items?.forEach(item => {
+      const row = this.clonePageItem(item);
+      if (!row.eventId) return;
+      const positions = this.eventPositions(row.eventId);
+      (positions[name] ??= []).push(rows.length);
+      rows.push(row);
+    });
+    return rows;
+  }
+
+  private clonePageItem(item: FeedbackDto): FeedbackDto {
+    return {
       eventId: item.eventId?.trim() ?? '',
       title: item.title?.trim() ?? '',
       subtitle: item.subtitle?.trim() ?? '',
@@ -434,35 +465,35 @@ export class FeedbackPageResultDto {
       totalCards: Math.max(0, Math.trunc(Number(item.totalCards) || 0)),
       isRemoved: item.isRemoved === true,
       isFeedbacked: item.isFeedbacked === true,
-      feedbackedAtMs: FeedbackPageResultDto.numberOrNullStatic(item.feedbackedAtMs),
-      removedAtMs: FeedbackPageResultDto.numberOrNullStatic(item.removedAtMs),
+      feedbackedAtMs: FeedbackPageResultDto.numberOrNull(item.feedbackedAtMs),
+      removedAtMs: FeedbackPageResultDto.numberOrNull(item.removedAtMs),
       isOwnEvent: item.isOwnEvent === true
-    })).filter(item => item.eventId.length > 0);
+    };
   }
 
-  private static cloneReceivedEvents(
+  private cloneReceivedEvents(
     events: readonly FeedbackReceivedEventDto[] | undefined
   ): FeedbackReceivedEventDto[] {
-    return (events ?? [])
-      .map(item => {
-        const eventId = item.eventId?.trim() ?? '';
-        return {
-          eventId,
-          entries: (item.entries ?? []).map(entry => ({
-            viewerUserId: entry.viewerUserId?.trim() ?? '',
-            viewerName: entry.viewerName?.trim() ?? '',
-            viewerInitials: entry.viewerInitials?.trim() ?? '',
-            viewerGender: (entry.viewerGender === 'woman' ? 'woman' : 'man') as AppConstants.UserGender,
-            viewerImageUrl: entry.viewerImageUrl?.trim() ?? '',
-            eventId: entry.eventId?.trim() || eventId,
-            submittedAtIso: entry.submittedAtIso?.trim() ?? '',
-            updatedAtIso: entry.updatedAtIso?.trim() ?? '',
-            organizerNote: entry.organizerNote?.trim() ?? '',
-            answers: (entry.answers ?? []).map(answer => FeedbackPageResultDto.cloneSubmittedAnswer(answer))
-          })).filter(entry => entry.viewerUserId.length > 0)
-        };
-      })
-      .filter(item => item.eventId.length > 0);
+    const result: FeedbackReceivedEventDto[] = [];
+    for (const item of events ?? []) {
+      const eventId = item.eventId?.trim();
+      if (!eventId) continue;
+      const entries = (item.entries ?? []).map(entry => ({
+        viewerUserId: entry.viewerUserId?.trim() ?? '',
+        viewerName: entry.viewerName?.trim() ?? '',
+        viewerInitials: entry.viewerInitials?.trim() ?? '',
+        viewerGender: (entry.viewerGender === 'woman' ? 'woman' : 'man') as AppConstants.UserGender,
+        viewerImageUrl: entry.viewerImageUrl?.trim() ?? '',
+        eventId: entry.eventId?.trim() || eventId,
+        submittedAtIso: entry.submittedAtIso?.trim() ?? '',
+        updatedAtIso: entry.updatedAtIso?.trim() ?? '',
+        organizerNote: entry.organizerNote?.trim() ?? '',
+        answers: (entry.answers ?? []).map(answer => FeedbackPageResultDto.cloneSubmittedAnswer(answer))
+      })).filter(entry => entry.viewerUserId.length > 0);
+      result.push({ eventId, entries });
+      this.eventPositions(eventId).received ??= entries;
+    }
+    return result;
   }
 
   private static cloneStateSnapshot(
@@ -535,8 +566,8 @@ export class FeedbackPageResultDto {
     };
   }
 
-  private static numberOrNullStatic(value: number | null | undefined): number | null {
-    return Number.isFinite(value) && (value ?? 0) > 0 ? Number(value) : null;
+  private static numberOrNull(value: number | null | undefined): number | null {
+    return typeof value === 'number' && value > 0 && Number.isFinite(value) ? value : null;
   }
 
   private submitTimestampMs(dto: FeedbackDetailDto): number {
@@ -555,18 +586,15 @@ export class FeedbackPageResultDto {
     return wasVisible === isVisible ? 0 : wasVisible ? -1 : 1;
   }
 
-  private entryTimestampMs(entry: FeedbackReceivedEntryDto): number {
+  private static entryTimestampMs(entry: FeedbackReceivedEntryDto): number {
     const iso = entry.updatedAtIso?.trim()
       || entry.submittedAtIso?.trim()
-      || (entry.answers ?? []).map(answer => answer.submittedAtIso?.trim() ?? '').find(Boolean)
+      || entry.answers?.find(answer => answer.submittedAtIso?.trim())?.submittedAtIso.trim()
       || '';
     const value = iso ? new Date(iso).getTime() : 0;
     return Number.isNaN(value) ? 0 : value;
   }
 
-  private numberOrNull(value: number | null | undefined): number | null {
-    return FeedbackPageResultDto.numberOrNullStatic(value);
-  }
 }
 
 export interface FeedbackDetailPendingOptions {
@@ -610,17 +638,25 @@ export class FeedbackDetailDto {
 
   withPersistedState(state: FeedbackStateDto | null | undefined): FeedbackDetailDto {
     const answersByCardId = state?.answersByCardId ?? {};
-    const answers = Object.values(answersByCardId);
+    let byTarget: Map<string | null, SubmittedFeedbackAnswer> | undefined;
+    let eventAnswer: SubmittedFeedbackAnswer | undefined;
+    // Legacy cards may have new IDs. Match the first answer for each target only when needed.
+    const legacyAnswer = (card: FeedbackCardDto) => {
+      if (!byTarget) {
+        byTarget = new Map();
+        for (const answer of Object.values(answersByCardId)) {
+          if (answer.kind === 'event') eventAnswer ??= answer;
+          else if (answer.kind === 'attendee' && !byTarget.has(answer.targetUserId)) byTarget.set(answer.targetUserId, answer);
+        }
+      }
+      return card.kind === 'event' ? eventAnswer : byTarget.get(card.targetUserId ?? null);
+    };
     return new FeedbackDetailDto({
       ...this,
       submittedAtIso: state?.submittedAtIso?.trim() || this.submittedAtIso,
       organizerNote: state ? state.organizerNote?.trim() ?? '' : this.organizerNote,
       cards: this.cards.map(card => {
-        const answer = answersByCardId[card.id]
-          ?? answers.find(item =>
-            item.kind === card.kind
-            && (card.kind === 'event' || item.targetUserId === (card.targetUserId ?? null))
-          );
+        const answer = answersByCardId[card.id] ?? legacyAnswer(card);
         if (!answer) {
           return card;
         }
@@ -680,7 +716,7 @@ export class FeedbackDetailDto {
     });
   }
 
-  private static cloneCards(cards: readonly FeedbackCardDto[] | undefined): FeedbackCardDto[] {
+  static cloneCards(cards: readonly FeedbackCardDto[] | undefined) {
     return (cards ?? []).map(card => ({
       id: card.id?.trim() ?? '',
       eventId: card.eventId?.trim() ?? '',

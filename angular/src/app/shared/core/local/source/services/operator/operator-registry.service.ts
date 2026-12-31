@@ -1,7 +1,6 @@
 import { LocalDeploymentActions } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/operator/local-deployment-actions';
 import { OperatorSettlementBuilder } from '../../../../base/builders/operator/operator-settlement.builder';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { WorkspaceRoleNotificationsService } from '../notifications/workspace-role-notifications.service';
 import { Injectable, inject } from '@angular/core';
 
@@ -14,7 +13,6 @@ import type {
   OperatorClaimOverviewDto,
   OperatorClaimRequestDto,
   OperatorClaimStatusDto,
-  OperatorCommunityAvailability,
   OperatorCommunityStatusDto,
   OperatorConfigurationDto,
   OperatorConfigurationSaveRequestDto,
@@ -33,8 +31,6 @@ import type {
   OperatorRevenueSyncDto,
   OperatorSettlementFilters,
   OperatorSettlementPageDto,
-  OperatorRegistryInspectRequestDto,
-  OperatorRegistryInspectionDto,
   OperatorRegistryMutationResultDto,
   OperatorRegistryRegisterRequestDto,
   OperatorRegistryServiceContract,
@@ -42,6 +38,7 @@ import type {
 } from '../../../../contracts/operator/workspace-operator.interface';
 import {
   normalizeOperatorRegistryBaseUrl,
+  normalizeOperatorWebsite,
   validateOperatorRegistryScope
 } from '../../../../base/operator-registry-candidate';
 import { LocalOperatorRegistryMapper } from '../../mappers/operator/operator-registry.mapper';
@@ -52,10 +49,7 @@ import type {
 } from '../../entity/operator/operator.entity';
 
 const OPERATOR_REGISTRY_ROUTE = '/operator/registry';
-const OPERATOR_REGISTRY_INSPECT_ROUTE = '/operator/registry/inspect';
-const OPERATOR_REGISTRY_CONFIRM_ROUTE = '/operator/registry/confirm';
 const OPERATOR_REGISTRY_REGISTER_ROUTE = '/operator/registry/register';
-const OPERATOR_REGISTRY_RETRY_ROUTE = '/operator/registry/retry';
 const OPERATOR_REGISTRY_DISCONNECT_ROUTE = '/operator/registry/disconnect';
 const OPERATOR_MEASUREMENTS_SYNCHRONIZE_ROUTE =
   '/operator/measurements/synchronize';
@@ -83,85 +77,17 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
   protected readonly roleNotifications = inject(WorkspaceRoleNotificationsService);
   protected readonly repository = inject(LocalOperatorRegistryRepository);
 
-  async loadStatus(): Promise<OperatorRegistryStatusDto> {
+  async loadStatus(workspace = false): Promise<OperatorRegistryStatusDto> {
     const [, response] = await Promise.all([
       this.waitForOperatorRouteDelay(OPERATOR_REGISTRY_ROUTE),
       (async (): Promise<OperatorRegistryStatusDto> => {
-        return LocalOperatorRegistryMapper.toStatusDto(await this.readStored());
+        const record = await this.readStored();
+        const status = LocalOperatorRegistryMapper.toStatusDto(record);
+        if (workspace) status.claimOverview = structuredClone({ status: record.claimStatus, submission: record.claimVerificationRequest });
+        return status;
       })()
     ]);
     return response;
-  }
-
-  async inspect(request: OperatorRegistryInspectRequestDto): Promise<OperatorRegistryInspectionDto> {
-    await this.waitForOperatorRouteDelay(OPERATOR_REGISTRY_INSPECT_ROUTE);
-    const current = await this.readStored();
-    const baseUrl = this.requireBaseUrl(request.baseUrl);
-    const registryScope = this.requireRegistryScope(
-      request.expectedScope,
-      this.scopeForBaseUrl(current, baseUrl)
-    );
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
-    const inspectionToken = this.createToken('inspection');
-    const next = LocalOperatorRegistryMapper.withStatus(current, {
-      ...current.status,
-      lifecycle: 'INSPECTED',
-      enabled: false,
-      simulation: true,
-      draftInspection: {
-        baseUrl,
-        registryScope,
-        inspectedAt: now.toISOString(),
-        expiresAt
-      },
-      lastError: null,
-      audit: this.updatedAudit(current.status, now)
-    }, inspectionToken);
-    await this.repository.write(this.appendAudit(
-      next,
-      'INSPECT',
-      `Registry candidate inspected: ${baseUrl}`
-    ));
-    const inspection = LocalOperatorRegistryMapper.toInspectionDto(next);
-    if (!inspection) {
-      throw new Error('operator.registration.error.inspection.missing');
-    }
-    return inspection;
-  }
-
-  async confirm(inspectionToken: string): Promise<OperatorRegistryStatusDto> {
-    await this.waitForOperatorRouteDelay(OPERATOR_REGISTRY_CONFIRM_ROUTE);
-    const current = await this.readStored();
-    const draft = current.status.draftInspection;
-    if (!draft || !current.inspectionToken || current.inspectionToken !== inspectionToken.trim()) {
-      throw new Error('operator.registration.error.inspection.expired');
-    }
-    if (!draft.expiresAt || Date.parse(draft.expiresAt) <= Date.now()) {
-      throw new Error('operator.registration.error.inspection.expired');
-    }
-    const now = new Date();
-    const next = this.appendAudit(LocalOperatorRegistryMapper.withStatus(current, {
-      ...current.status,
-      lifecycle: 'CONFIGURED',
-      enabled: false,
-      draftInspection: null,
-      selection: {
-        baseUrl: draft.baseUrl,
-        registryScope: draft.registryScope,
-        registryIdentity: {
-          identityEndpoint: `${AppUtils.trimEndCharacters(draft.baseUrl, "/")}/v1/registry/identity`,
-          protocolVersion: '1',
-          registryScope: draft.registryScope
-        },
-        confirmedAt: now.toISOString()
-      },
-      registryOptions: this.selectRegistryOption(current.status, draft.baseUrl),
-      audit: this.updatedAudit(current.status, now),
-      lastError: null
-    }, null), 'CONFIGURE', `Registry configured: ${draft.baseUrl}`);
-    await this.repository.write(next);
-    return LocalOperatorRegistryMapper.toStatusDto(next);
   }
 
   async register(
@@ -169,7 +95,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
   ): Promise<OperatorRegistryMutationResultDto> {
     await this.waitForOperatorRouteDelay(OPERATOR_REGISTRY_REGISTER_ROUTE);
     const current = await this.readStored();
-    const baseUrl = this.requireBaseUrl(request.registryBaseUrl);
+    const baseUrl = normalizeOperatorRegistryBaseUrl(request.registryBaseUrl, false);
     const registryScope = this.requireRegistryScope(
       request.expectedRegistryScope,
       this.scopeForBaseUrl(current, baseUrl)
@@ -186,6 +112,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       }
     }), 'REGISTER', `Node registration requested: ${baseUrl}`);
     await this.repository.write(registering);
+    const deploymentCode = `dep_${seed.slice(0, 32)}`;
     const nextStatus = LocalOperatorRegistryMapper.withStatus(registering, {
       ...current.status,
       lifecycle: 'REGISTERED',
@@ -196,7 +123,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         baseUrl,
         registryScope,
         registryIdentity: {
-          identityEndpoint: `${AppUtils.trimEndCharacters(baseUrl, "/")}/v1/registry/identity`,
+          identityEndpoint: `${baseUrl}/v1/registry/identity`,
           protocolVersion: '1',
           registryScope
         },
@@ -208,7 +135,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         initializedAt: now.toISOString()
       },
       enrollment: {
-        deploymentCode: `dep_${seed.slice(0, 32)}`,
+        deploymentCode,
         installationTestBatchId: `batch_${seed.slice(32, 64)}`,
         installationTestAcceptedAt: now.toISOString(),
         installationTestLedgerIndex: 1,
@@ -221,8 +148,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         disabledAt: null
       },
       lastError: null
-    }, null);
-    const deploymentCode = nextStatus.status.enrollment?.deploymentCode ?? '';
+    });
     const previousNodeId = current.claimIdentity.nodeId.trim();
     const existingDeployment = current.ledger.find(item =>
       item.nodeId === deploymentCode
@@ -298,25 +224,6 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
     };
   }
 
-  async retry(): Promise<OperatorRegistryStatusDto> {
-    await this.waitForOperatorRouteDelay(OPERATOR_REGISTRY_RETRY_ROUTE);
-    const current = await this.readStored();
-    if (current.status.lifecycle !== 'PENDING' && current.status.lifecycle !== 'REGISTERING') {
-      return LocalOperatorRegistryMapper.toStatusDto(current);
-    }
-    const now = new Date();
-    const next = this.appendAudit(LocalOperatorRegistryMapper.withStatus(current, {
-      ...current.status,
-      audit: {
-        ...this.updatedAudit(current.status, now),
-        lastAttemptAt: now.toISOString()
-      },
-      lastError: null
-    }), 'REGISTER', 'Explicit registration retry requested.');
-    await this.repository.write(next);
-    return LocalOperatorRegistryMapper.toStatusDto(next);
-  }
-
   async disconnect(): Promise<OperatorRegistryMutationResultDto> {
     await this.waitForOperatorRouteDelay(OPERATOR_REGISTRY_DISCONNECT_ROUTE);
     const current = await this.readStored();
@@ -331,7 +238,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         disabledAt: now.toISOString()
       },
       lastError: null
-    }, null);
+    });
     const activeNodeId = current.status.enrollment?.deploymentCode?.trim()
       || current.claimIdentity.nodeId.trim();
     const hadClaim = current.claimStatus.claimed
@@ -502,11 +409,8 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
   ): Promise<OperatorClaimMutationResultDto> {
     await this.waitForOperatorRouteDelay(OPERATOR_CLAIM_APPLY_ROUTE);
     const current = await this.readStored();
-    if (current.claimStatus.claimed) {
-      return this.claimMutation(current, current.claimStatus);
-    }
-    if (current.claimStatus.verificationStatus === 'PENDING_REVIEW') {
-      return this.claimMutation(current, current.claimStatus);
+    if (current.claimStatus.claimed || current.claimStatus.verificationStatus === 'PENDING_REVIEW') {
+      return this.claimMutation(current);
     }
     if (!current.status.enabled || current.status.lifecycle !== 'REGISTERED') {
       throw new Error('operator.claim.error.registration.required');
@@ -536,10 +440,6 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         linkedAt: submittedAt
       }
     ];
-    const provisionalLeaderboard = LocalOperatorRegistryMapper.deriveLeaderboard(
-      ledger,
-      groupLinks
-    );
     const claimStatus: OperatorClaimStatusDto = {
       ...current.claimStatus,
       claimed: true,
@@ -556,14 +456,9 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       legalName: verificationRequest.legalName,
       eligibilityStatus: 'INACTIVE'
     };
-    const leaderboard = LocalOperatorRegistryMapper.recalculateLeaderboard(
-      LocalOperatorRegistryMapper.withCurrentClaimVerification(
-        provisionalLeaderboard,
-        claimStatus
-      )
-    );
+    const leaderboard = LocalOperatorRegistryMapper.deriveLeaderboard(ledger, groupLinks, claimStatus);
     const next = this.appendAudit({
-      ...structuredClone(current),
+      ...current,
       ledger,
       groupLinks,
       leaderboard,
@@ -571,7 +466,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       claimVerificationRequest: verificationRequest
     }, 'CLAIM', 'Company verification submitted for review.', current.claimIdentity.nodeId);
     await this.repository.write(next);
-    return this.claimMutation(next, claimStatus, current.leaderboard);
+    return this.claimMutation(next, current.leaderboard);
   }
 
   async issueGroupingToken(): Promise<OperatorGroupingTokenDto> {
@@ -595,7 +490,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       expiresAt: new Date(now.getTime() + 5 * 60 * 1000).toISOString()
     };
     await this.repository.write(this.appendAudit({
-      ...structuredClone(current),
+      ...current,
       groupingTokens: [
         ...current.groupingTokens.filter(item => Date.parse(item.expiresAt) > now.getTime()),
         {
@@ -619,7 +514,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
     }
     const token = request.clientToken.trim();
     const tokenRecord = current.groupingTokens.find(item => item.token === token);
-    if (!tokenRecord || tokenRecord.redeemedAt || Date.parse(tokenRecord.expiresAt) <= Date.now()) {
+    if (!tokenRecord || tokenRecord.redeemedAt || !(Date.parse(tokenRecord.expiresAt) > Date.now())) {
       throw new Error('operator.group.error.token.invalid');
     }
     const nowIso = new Date().toISOString();
@@ -628,7 +523,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       && current.claimStatus.operatorGroupId === tokenRecord.operatorGroupId
     ) {
       const updated = this.appendAudit({
-        ...structuredClone(current),
+        ...current,
         groupingTokens: current.groupingTokens.map(item =>
           item.token === token ? { ...item, redeemedAt: nowIso } : item
         )
@@ -636,11 +531,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       'Temporary client code redeemed by an already linked deployment.',
       current.claimIdentity.nodeId);
       await this.repository.write(updated);
-      return this.claimMutation(
-        updated,
-        updated.claimStatus,
-        current.leaderboard
-      );
+      return this.claimMutation(updated);
     }
     const groupNodeIds = new Set(
       current.groupLinks
@@ -679,10 +570,6 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         linkedAt: nowIso
       }
     ];
-    const provisionalLeaderboard = LocalOperatorRegistryMapper.deriveLeaderboard(
-      ledger,
-      groupLinks
-    );
     const provisionalClaimStatus: OperatorClaimStatusDto = {
       ...current.claimStatus,
       claimed: true,
@@ -714,12 +601,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         ? current.claimStatus.eligibilityStatus
         : 'INACTIVE'
     };
-    const leaderboard = LocalOperatorRegistryMapper.recalculateLeaderboard(
-      LocalOperatorRegistryMapper.withCurrentClaimVerification(
-        provisionalLeaderboard,
-        provisionalClaimStatus
-      )
-    );
+    const leaderboard = LocalOperatorRegistryMapper.deriveLeaderboard(ledger, groupLinks, provisionalClaimStatus);
     const claimedGroup = leaderboard.find(
       item => item.group === 'CLAIMED'
         && item.operatorGroupId === tokenRecord.operatorGroupId
@@ -729,7 +611,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       sharePercent: claimedGroup?.sharePercent ?? 0
     };
     const updated = this.appendAudit({
-      ...structuredClone(current),
+      ...current,
       ledger,
       groupLinks,
       leaderboard,
@@ -744,11 +626,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       : 'Client code claim submitted for registry review.',
     current.claimIdentity.nodeId);
     await this.repository.write(updated);
-    return this.claimMutation(
-      updated,
-      claimStatus,
-      current.leaderboard
-    );
+    return this.claimMutation(updated, current.leaderboard);
   }
 
   protected override configurationFields(current: OperatorRegistryStateRecord, request: OperatorConfigurationSaveRequestDto) {
@@ -796,7 +674,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         merchantAccount: paymentMerchantAccount,
         credentialConfigured: paymentCredentialConfigured,
         credentialMask: paymentCredentialInput
-          ? this.maskCredential(paymentCredentialInput)
+          ? `••••${paymentCredentialInput.slice(-4)}`
           : paymentProvider === previousPaymentProvider
             ? current.configuration.payment.credentialMask
             : null
@@ -876,7 +754,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
         const items = filtered.slice(0, pageSize);
         const last = items.at(-1) ?? null;
         const nextCursor = filtered.length > items.length && last
-          ? this.encodeSettlementCursor(last.period, last.settlementId)
+          ? OperatorSettlementBuilder.encodeSettlementCursor(last.period, last.settlementId)
           : null;
         const pageOffset = Math.max(0, Math.trunc(Number(query.page) || 0)) * pageSize;
         return {
@@ -903,38 +781,14 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
     return response;
   }
 
-  async setCommunityAvailability(
-    availability: OperatorCommunityAvailability
-  ): Promise<OperatorCommunityStatusDto> {
-    await this.waitForOperatorRouteDelay(OPERATOR_COMMUNITY_ROUTE);
-    const current = await this.readStored();
-    const community: OperatorCommunityStatusDto = {
-      ...current.community,
-      availability,
-      updatedAt: new Date().toISOString()
-    };
-    await this.repository.write(this.appendAudit({
-      ...structuredClone(current),
-      community
-    }, 'COMMUNITY', `Community availability changed to ${availability}.`));
-    return structuredClone(community);
-  }
-
-  private requireBaseUrl(value: string): string {
-    return normalizeOperatorRegistryBaseUrl(value, false);
-  }
-
   private claimMutation(
     record: OperatorRegistryStateRecord,
-    status: OperatorClaimStatusDto,
-    previousLeaderboard: readonly OperatorLeaderboardEntryDto[] = record.leaderboard
+    previousLeaderboard?: readonly OperatorLeaderboardEntryDto[]
   ): OperatorClaimMutationResultDto {
-    const currentLeaderboard = LocalOperatorRegistryMapper.recalculateLeaderboard(
-      LocalOperatorRegistryMapper.withCurrentClaimVerification(
-        record.leaderboard,
-        status
-      )
-    );
+    const status = record.claimStatus;
+    const currentLeaderboard = previousLeaderboard
+      ? record.leaderboard
+      : LocalOperatorRegistryMapper.recalculateLeaderboard(record.leaderboard, status);
     const operatorGroupId = status.operatorGroupId?.trim() ?? '';
     const leaderboardEntry = operatorGroupId
       ? currentLeaderboard.find(item =>
@@ -946,7 +800,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       status,
       submission: record.claimVerificationRequest,
       ...this.leaderboardMutation(
-        previousLeaderboard,
+        previousLeaderboard ?? record.leaderboard,
         currentLeaderboard,
         leaderboardEntry
       )
@@ -990,7 +844,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
       registrationNumber: `${request.registrationNumber ?? ''}`.trim().slice(0, 80),
       jurisdiction: `${request.jurisdiction ?? ''}`.trim().slice(0, 80),
       registeredAddress: `${request.registeredAddress ?? ''}`.trim().slice(0, 500),
-      website: this.normalizedPublicWebsite(request.website),
+      website: normalizeOperatorWebsite(request.website),
       verificationContactName:
         `${request.verificationContactName ?? ''}`.trim().slice(0, 120),
       verificationContactRole:
@@ -1015,29 +869,6 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
     return normalized;
   }
 
-  private normalizedPublicWebsite(value: string | null | undefined): string {
-    const source = `${value ?? ''}`.trim();
-    if (!source || source.length > 2048) {
-      throw new Error('operator.claim.verification.error.website');
-    }
-    try {
-      const url = new URL(source);
-      if (url.protocol === 'http:') {
-        url.protocol = 'https:';
-      }
-      if (
-        url.protocol === 'https:'
-        && !url.username
-        && !url.password
-      ) {
-        return url.toString();
-      }
-    } catch {
-      // Fall through to the public website validation error.
-    }
-    throw new Error('operator.claim.verification.error.website');
-  }
-
   private operatorPaymentProvider(
     value: string | null | undefined,
     availableProviders: OperatorConfigurationDto['payment']['availableProviders']
@@ -1049,12 +880,6 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
     return availableProviders.some(provider => provider.id.trim().toLowerCase() === providerId)
       ? providerId
       : null;
-  }
-
-  private maskCredential(value: string): string {
-    const normalized = value.trim();
-    const suffix = normalized.slice(-4);
-    return suffix ? `••••${suffix}` : '••••';
   }
 
   private requireScope(value: string | null | undefined): string {
@@ -1103,31 +928,6 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
     }
   }
 
-  private encodeSettlementCursor(
-    afterPeriod: string,
-    afterSettlementId: string
-  ): string {
-    return `operator-settlement:${
-      encodeURIComponent(JSON.stringify({
-        afterPeriod,
-        afterSettlementId
-      }))
-    }`;
-  }
-
-  private decodeSettlementCursor(
-    cursor: string | null | undefined
-  ): {
-    afterPeriod: string;
-    afterSettlementId: string;
-  } | null {
-    return OperatorSettlementBuilder.decodeSettlementCursor(cursor);
-  }
-
-  private validSettlementPeriod(value: string): boolean {
-    return OperatorSettlementBuilder.validSettlementPeriod(value);
-  }
-
   private updatedAudit(status: OperatorRegistryStatusDto, now: Date): OperatorRegistryStatusDto['audit'] {
     return {
       ...status.audit,
@@ -1144,7 +944,7 @@ export class LocalOperatorRegistryService extends LocalDeploymentActions<Operato
   ): OperatorRegistryStateRecord {
     const at = new Date().toISOString();
     return {
-      ...structuredClone(record),
+      ...record,
       auditHistory: [
         ...record.auditHistory,
         {

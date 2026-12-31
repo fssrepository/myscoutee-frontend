@@ -1,10 +1,14 @@
-import { clampNumber, UiDateUtils } from '@fssrepository/myscoutee-components';
+import { isSlotParentRecord } from '../../../source/repositories/events/event-record-index';
+import { generatedSlotSourceId, mapEventSlots } from '../../../common/event-slots';
+import { UiDateUtils } from '@fssrepository/myscoutee-components';
 
 import type { ActivityEventRecordCollection } from '../../../source/entity/events/event.entity';
 import { environment } from '../../../../../../../environments/environment';
 import { APP_STATIC_DATA } from '../../../../common/app-static-data';
 import { SeedEventBuilder } from './event-seed.builder';
 import { SeedPricingBuilder } from '../payments/pricing-seed.builder';
+import { UserAffinityBuilder } from '../../../../base/builders/accounts/user-affinity.builder';
+import { DEMO_MEMBERS, DEMO_MEMBERS_BY_ID } from '../accounts/demo-members';
 import { SeedUserBuilder } from '../accounts/user-seed.builder';
 import { SEED_SCHEDULE_REFERENCE_DATE } from '../../seed-constants';
 import type * as ContractTypes from '../../../../contracts';
@@ -20,7 +24,9 @@ import {
 import { demoEventPlaceholder, demoEventPlaceholderUrl } from '../media/demo-image-pool';
 import { tournamentCurrentStageFromSubEvents } from '../../../../common/tournament-group-count';
 
-const DEMO_EVENT_MEMBER_USERS = SeedUserBuilder.buildExpandedDemoUsers(50);
+const LIFECYCLE_STATUS = new Map<string, ActivityEventRecord['status']>([
+  ['h1', 'UR'], ['e13', 'B'], ['e2', 'D'], ['e14', 'I']
+]);
 
 function buildCheckoutDemoPolicies(): ContractTypes.EventPolicyDTO[] {
   return [
@@ -224,10 +230,16 @@ function buildTournamentDemoStageDefinition(options: {
   leaderboardType: ContractTypes.TournamentLeaderboardType;
   advancePerGroup: number;
 }): ContractTypes.SubEventDefinitionDTO {
-  const capacityMin = options.groups.reduce((total, group) => total + Math.max(0, Number(group.min) || 0), 0);
-  const capacityMax = options.groups.reduce((total, group) => total + Math.max(0, Number(group.max) || 0), 0);
-  const groupCapacityMin = Math.max(0, ...options.groups.map(group => Number(group.min) || 0));
-  const groupCapacityMax = Math.max(groupCapacityMin, ...options.groups.map(group => Number(group.max) || 0));
+  let capacityMin = 0;
+  let capacityMax = 0;
+  let groupCapacityMin = 0;
+  let groupCapacityMax = 0;
+  for (const { min, max } of options.groups) {
+    capacityMin += Math.max(0, min);
+    capacityMax += Math.max(0, max);
+    groupCapacityMin = Math.max(groupCapacityMin, min);
+    groupCapacityMax = Math.max(groupCapacityMax, min, max);
+  }
   return {
     id: `${options.sourceId}-stage-${options.index + 1}`,
     name: options.name,
@@ -393,60 +405,6 @@ const SEED_EVENTS_BY_USER: Record<string, ActivityEventSeedItem[]> = {
       isAdmin: true
     },
     {
-      id: 'e2',
-      avatar: 'SY',
-      title: 'Urban Photo Marathon',
-      shortDescription: 'Creative city walk with checkpoints and mini challenges.',
-      timeframe: 'Mar 8 · 10:00 AM - 7:00 PM',
-      activity: 1,
-      isAdmin: false,
-      creatorUserId: 'u10',
-      acceptedMemberUserIds: ['u10', 'u14', 'u15'],
-      pendingMemberUserIds: ['u1', 'u16']
-    },
-    {
-      id: 'e3',
-      avatar: 'SY',
-      title: 'Night Food League',
-      shortDescription: 'Three-spot tasting route with ranking and vibe voting.',
-      timeframe: 'Mar 12 · 7:30 PM - 11:30 PM',
-      activity: 3,
-      isAdmin: false,
-      creatorUserId: 'u3',
-      startAt: '2026-02-21T19:30:00',
-      endAt: '2026-02-21T23:30:00'
-    },
-    {
-      id: 'e6',
-      avatar: 'SY',
-      title: 'Sunset Beach Volley',
-      shortDescription: 'Casual teams, rotation rounds, and post-game snacks.',
-      timeframe: 'Every Sun · 5:00 PM - 8:30 PM',
-      activity: 2,
-      isAdmin: false,
-      creatorUserId: 'u4',
-      startAt: '2026-02-22T17:00:00',
-      endAt: '2026-05-17T20:30:00',
-      frequency: 'Weekly',
-      ticketing: true,
-      slotsEnabled: true,
-      slotTemplates: [
-        {
-          id: 'sunset-beach-volley-sunday-evening',
-          startAt: '2026-02-22T17:00:00'
-        }
-      ],
-      pricing: buildCheckoutDemoPricing(24, [
-        {
-          id: 'sunset-beach-volley-sunday-evening',
-          startAt: '2026-02-22T17:00:00'
-        }
-      ]),
-      policiesEnabled: true,
-      policies: buildCheckoutDemoPolicies(),
-      subEventDefinitions: buildSunsetBeachVolleySubEventDefinitions()
-    },
-    {
       id: 'e7',
       avatar: 'SY',
       title: 'Coffee and Book Swap',
@@ -456,18 +414,6 @@ const SEED_EVENTS_BY_USER: Record<string, ActivityEventSeedItem[]> = {
       isAdmin: true,
       startAt: '2026-02-26T09:30:00',
       endAt: '2026-02-26T11:30:00'
-    },
-    {
-      id: 'e8',
-      avatar: 'SY',
-      title: 'Lakeside Walk Lab',
-      shortDescription: 'Guided walk with paired mini-conversations.',
-      timeframe: 'Feb 27 · 11:15 AM - 1:00 PM',
-      activity: 2,
-      isAdmin: false,
-      creatorUserId: 'u12',
-      startAt: '2026-02-25T11:15:00',
-      endAt: '2026-02-25T13:00:00'
     },
     {
       id: 'e9',
@@ -869,12 +815,7 @@ const SEED_EVENTS_BY_USER: Record<string, ActivityEventSeedItem[]> = {
       topics: ['Tournament', 'Games', 'Competition'],
       rating: 9.6,
       boost: 100
-    }
-  ]
-};
-
-const SEED_FEEDBACK_SHOWCASE_EVENTS_BY_USER: Record<string, ActivityEventSeedItem[]> = {
-  u3: [
+    },
     {
       id: 'feedback-showcase-nagy-eszter-studio',
       avatar: 'NE',
@@ -912,6 +853,82 @@ const SEED_FEEDBACK_SHOWCASE_EVENTS_BY_USER: Record<string, ActivityEventSeedIte
       acceptedMemberUserIds: ['u3', 'u1', 'u2'],
       pendingMemberUserIds: [],
       topics: ['Feedback', 'Social', 'Demo']
+    },
+    {
+      id: 'e3',
+      avatar: 'SY',
+      title: 'Night Food League',
+      shortDescription: 'Three-spot tasting route with ranking and vibe voting.',
+      timeframe: 'Mar 12 · 7:30 PM - 11:30 PM',
+      activity: 3,
+      isAdmin: true,
+      visibility: 'Public',
+      creatorUserId: 'u3',
+      startAt: '2026-02-21T19:30:00',
+      endAt: '2026-02-21T23:30:00'
+    }
+  ],
+  u10: [
+    {
+      id: 'e2',
+      avatar: 'SY',
+      title: 'Urban Photo Marathon',
+      shortDescription: 'Creative city walk with checkpoints and mini challenges.',
+      timeframe: 'Mar 8 · 10:00 AM - 7:00 PM',
+      activity: 1,
+      isAdmin: true,
+      visibility: 'Public',
+      creatorUserId: 'u10',
+      acceptedMemberUserIds: ['u10', 'u14', 'u15'],
+      pendingMemberUserIds: ['u1', 'u16']
+    }
+  ],
+  u4: [
+    {
+      id: 'e6',
+      avatar: 'SY',
+      title: 'Sunset Beach Volley',
+      shortDescription: 'Casual teams, rotation rounds, and post-game snacks.',
+      timeframe: 'Every Sun · 5:00 PM - 8:30 PM',
+      activity: 2,
+      isAdmin: true,
+      visibility: 'Public',
+      creatorUserId: 'u4',
+      startAt: '2026-02-22T17:00:00',
+      endAt: '2026-05-17T20:30:00',
+      frequency: 'Weekly',
+      ticketing: true,
+      slotsEnabled: true,
+      slotTemplates: [
+        {
+          id: 'sunset-beach-volley-sunday-evening',
+          startAt: '2026-02-22T17:00:00'
+        }
+      ],
+      pricing: buildCheckoutDemoPricing(24, [
+        {
+          id: 'sunset-beach-volley-sunday-evening',
+          startAt: '2026-02-22T17:00:00'
+        }
+      ]),
+      policiesEnabled: true,
+      policies: buildCheckoutDemoPolicies(),
+      subEventDefinitions: buildSunsetBeachVolleySubEventDefinitions()
+    }
+  ],
+  u12: [
+    {
+      id: 'e8',
+      avatar: 'SY',
+      title: 'Lakeside Walk Lab',
+      shortDescription: 'Guided walk with paired mini-conversations.',
+      timeframe: 'Feb 27 · 11:15 AM - 1:00 PM',
+      activity: 2,
+      isAdmin: true,
+      visibility: 'Public',
+      creatorUserId: 'u12',
+      startAt: '2026-02-25T11:15:00',
+      endAt: '2026-02-25T13:00:00'
     }
   ]
 };
@@ -970,9 +987,8 @@ const SEED_STATUS_BY_ID: Record<string, ActivityEventRecord['status']> = {
   h4: 'DR'
 };
 
-const SEED_EXPLORE_REBALANCE_BY_OWNER_USER: Record<string, readonly string[]> = {
-  u1: ['e2', 'e3', 'e6', 'e8']
-};
+type SeedEventRecord = ActivityEventRecord & Required<Pick<ActivityEventRecord,
+  'adminIds' | 'acceptedMemberUserIds' | 'pendingMemberUserIds'>>;
 
 interface ActivityEventSeedOverrides {
   startAt?: string;
@@ -1014,143 +1030,72 @@ export class SeedEventsBuilder {
 
   static buildSeedInvitationItemsByUser(): Record<string, ActivityInvitationSeedItem[]> {
     return Object.fromEntries(
-      Object.entries(SEED_INVITATIONS_BY_USER).map(([userId, items]) => [userId, items.map(item => {
-        const demo = demoEventPlaceholder(`demo-event-invitations:${userId}:${item.id}`);
-        return {
-          ...item,
-          description: demo.title,
-          shortDescription: demo.subtitle,
-          imageUrl: demo.imageUrl,
-          location: demo.location,
-          topics: [...demo.topics],
-          pricing: item.pricing ? SeedPricingBuilder.clonePricingConfig(item.pricing) : item.pricing,
-          acceptedMemberUserIds: item.acceptedMemberUserIds ? [...item.acceptedMemberUserIds] : item.acceptedMemberUserIds,
-          pendingMemberUserIds: item.pendingMemberUserIds ? [...item.pendingMemberUserIds] : item.pendingMemberUserIds,
-          policiesEnabled: item.policiesEnabled === true,
-          policies: item.policies ? item.policies.map(policy => ({ ...policy })) : item.policies
-        };
-      })])
+      Object.keys(SEED_INVITATIONS_BY_USER).map(userId => [userId, this.buildSeedInvitations(userId)])
     );
+  }
+
+  static buildSeedInvitations(userId: string): ActivityInvitationSeedItem[] {
+    return (SEED_INVITATIONS_BY_USER[userId] ?? []).map(item => {
+      const demo = demoEventPlaceholder(`demo-event-invitations:${userId}:${item.id}`);
+      return {
+        ...item,
+        description: demo.title,
+        shortDescription: demo.subtitle,
+        imageUrl: demo.imageUrl,
+        location: demo.location,
+        topics: [...demo.topics],
+        pricing: item.pricing && SeedPricingBuilder.clonePricingConfig(item.pricing),
+        acceptedMemberUserIds: item.acceptedMemberUserIds?.slice(),
+        pendingMemberUserIds: item.pendingMemberUserIds?.slice(),
+        policiesEnabled: item.policiesEnabled === true,
+        policies: this.clonePolicies(item.policies)
+      };
+    });
   }
 
   static buildSeedEventItemsByUser(): Record<string, ActivityEventSeedItem[]> {
-    const seeded = Object.fromEntries(
-      Object.entries(this.mergeSeedEventItemGroups(
-        SEED_EVENTS_BY_USER,
-        SEED_FEEDBACK_SHOWCASE_EVENTS_BY_USER
-      )).map(([userId, items]) => [
-        userId,
-        items.map(item => ({
-          ...item,
-          pricing: item.pricing ? SeedPricingBuilder.clonePricingConfig(item.pricing) : item.pricing,
-          policiesEnabled: item.policiesEnabled === true,
-          policies: item.policies ? item.policies.map(policy => ({ ...policy })) : item.policies,
-          slotTemplates: this.cloneSlotTemplates(item.slotTemplates) ?? item.slotTemplates,
-          subEventsEnabled: item.subEventsEnabled,
-          subEventDefinitions: this.cloneSubEventDefinitions(item.subEventDefinitions) ?? item.subEventDefinitions,
-          mingleConfiguration: item.mingleConfiguration
-            ? ActivityEventDetailDTO.normalizeMingleConfiguration(item.mingleConfiguration)
-            : item.mingleConfiguration,
-          topics: item.topics ? [...item.topics] : item.topics,
-          acceptedMemberUserIds: item.acceptedMemberUserIds ? [...item.acceptedMemberUserIds] : item.acceptedMemberUserIds,
-          pendingMemberUserIds: item.pendingMemberUserIds ? [...item.pendingMemberUserIds] : item.pendingMemberUserIds
-        }))
-      ])
-    ) as Record<string, ActivityEventSeedItem[]>;
-
-    this.rebalanceSeedExploreItems(seeded);
-    for (const [userId, items] of Object.entries(seeded)) {
-      seeded[userId] = items.map(item => {
-        const demo = demoEventPlaceholder(`demo-event-events:${userId}:${item.id}`);
-        if (item.mode === 'Mingle') {
-          return {
-            ...item,
-            imageUrl: demo.imageUrl
-          };
-        }
-        return {
-          ...item,
-          title: demo.title,
-          shortDescription: demo.subtitle,
-          imageUrl: demo.imageUrl,
-          location: demo.location,
-          topics: [...demo.topics]
-        };
-      });
-    }
-    return seeded;
-  }
-
-  private static mergeSeedEventItemGroups(
-    ...groups: ReadonlyArray<Record<string, readonly ActivityEventSeedItem[]>>
-  ): Record<string, ActivityEventSeedItem[]> {
-    const merged: Record<string, ActivityEventSeedItem[]> = {};
-    for (const group of groups) {
-      for (const [userId, items] of Object.entries(group)) {
-        merged[userId] = [...(merged[userId] ?? []), ...items];
-      }
-    }
-    return merged;
-  }
-
-  private static rebalanceSeedExploreItems(seedItemsByUser: Record<string, ActivityEventSeedItem[]>): void {
-    for (const [ownerUserId, eventIds] of Object.entries(SEED_EXPLORE_REBALANCE_BY_OWNER_USER)) {
-      const ownerItems = seedItemsByUser[ownerUserId];
-      if (!ownerItems || ownerItems.length === 0) {
-        continue;
-      }
-      const movedEventIds = new Set(eventIds);
-      const itemsToMove = ownerItems.filter(item => movedEventIds.has(item.id));
-      if (itemsToMove.length === 0) {
-        continue;
-      }
-      seedItemsByUser[ownerUserId] = ownerItems.filter(item => !movedEventIds.has(item.id));
-      for (const item of itemsToMove) {
-        const creatorUserId = item.creatorUserId?.trim() || ownerUserId;
-        const creatorItems = seedItemsByUser[creatorUserId] ?? [];
-        if (creatorItems.some(existing => existing.id === item.id)) {
-          continue;
-        }
-        creatorItems.push({
-          ...item,
-          isAdmin: creatorUserId === ownerUserId ? item.isAdmin : true,
-          visibility: 'Public',
-          acceptedMemberUserIds: item.acceptedMemberUserIds ? [...item.acceptedMemberUserIds] : undefined,
-          pendingMemberUserIds: item.pendingMemberUserIds ? [...item.pendingMemberUserIds] : undefined,
-          subEventsEnabled: item.subEventsEnabled,
-          subEventDefinitions: this.cloneSubEventDefinitions(item.subEventDefinitions) ?? item.subEventDefinitions,
-          topics: item.topics ? [...item.topics] : item.topics
-        });
-        seedItemsByUser[creatorUserId] = creatorItems;
-      }
-    }
+    return this.buildSeedItemsByOwner('events', SEED_EVENTS_BY_USER);
   }
 
   static buildSeedHostingItemsByUser(): Record<string, ActivityHostingSeedItem[]> {
-    return Object.fromEntries(
-      Object.entries(SEED_HOSTING_BY_USER).map(([userId, items]) => [
-        userId,
-        items.map(item => {
-          const demo = demoEventPlaceholder(`demo-event-hosting:${userId}:${item.id}`);
+    return this.buildSeedItemsByOwner('hosting', SEED_HOSTING_BY_USER);
+  }
+
+  private static buildSeedItemsByOwner(
+    type: 'events' | 'hosting',
+    source: Record<string, ActivityEventSeedItem[]>
+  ): Record<string, ActivityEventSeedItem[]> {
+    return Object.fromEntries(Object.entries(source).map(([userId, items]) => [
+      userId,
+      items.map(item => {
+        const demo = demoEventPlaceholder(`demo-event-${type}:${userId}:${item.id}`);
+        const copy = {
+          ...item,
+          imageUrl: demo.imageUrl,
+          pricing: item.pricing && SeedPricingBuilder.clonePricingConfig(item.pricing),
+          policiesEnabled: item.policiesEnabled === true,
+          policies: this.clonePolicies(item.policies),
+          slotTemplates: this.cloneSlotTemplates(item.slotTemplates),
+          subEventDefinitions: this.cloneSubEventDefinitions(item.subEventDefinitions),
+          acceptedMemberUserIds: item.acceptedMemberUserIds?.slice(),
+          pendingMemberUserIds: item.pendingMemberUserIds?.slice()
+        };
+        if (type === 'events' && item.mode === 'Mingle') {
           return {
-            ...item,
-            title: demo.title,
-            shortDescription: demo.subtitle,
-            imageUrl: demo.imageUrl,
-            location: demo.location,
-            topics: [...demo.topics],
-            pricing: item.pricing ? SeedPricingBuilder.clonePricingConfig(item.pricing) : item.pricing,
-            policiesEnabled: item.policiesEnabled === true,
-            policies: item.policies ? item.policies.map(policy => ({ ...policy })) : item.policies,
-            slotTemplates: this.cloneSlotTemplates(item.slotTemplates) ?? item.slotTemplates,
-            subEventsEnabled: item.subEventsEnabled,
-            subEventDefinitions: this.cloneSubEventDefinitions(item.subEventDefinitions) ?? item.subEventDefinitions,
-            acceptedMemberUserIds: item.acceptedMemberUserIds ? [...item.acceptedMemberUserIds] : item.acceptedMemberUserIds,
-            pendingMemberUserIds: item.pendingMemberUserIds ? [...item.pendingMemberUserIds] : item.pendingMemberUserIds
+            ...copy,
+            topics: item.topics?.slice(),
+            mingleConfiguration: ActivityEventDetailDTO.normalizeMingleConfiguration(item.mingleConfiguration)
           };
-        })
-      ])
-    );
+        }
+        return {
+          ...copy,
+          title: demo.title,
+          shortDescription: demo.subtitle,
+          location: demo.location,
+          topics: [...demo.topics]
+        };
+      })
+    ]));
   }
 
   static buildSeedStatusById(): Record<string, ActivityEventRecord['status']> {
@@ -1163,7 +1108,7 @@ export class SeedEventsBuilder {
     hostingByUser: Record<string, readonly ActivityHostingSeedItem[]>;
     statusById?: Record<string, ActivityEventRecord['status']>;
   }): ActivityEventRecordCollection {
-    const byId: Record<string, ActivityEventRecord> = {};
+    const byId: Record<string, SeedEventRecord> = {};
     const ids: string[] = [];
     const creatorUserIdByEventId = this.buildCreatorUserIdByEventId(options);
 
@@ -1209,11 +1154,11 @@ export class SeedEventsBuilder {
           status: item.status ?? options.statusById?.[item.id] ?? 'A',
           trashedAtIso: null,
           creatorUserId,
-          adminIds: this.normalizeUserIds([
+          adminIds: [
             ...(item.adminIds ?? []),
             creatorUserId,
             ...(item.isAdmin || creatorUserId === userId ? [userId] : [])
-          ]),
+          ],
           seed: this.extractSeedOverrides(item)
         });
         ids.push(recordKey);
@@ -1223,6 +1168,7 @@ export class SeedEventsBuilder {
     for (const [userId, items] of Object.entries(options.hostingByUser)) {
       for (const item of items) {
         const recordKey = this.buildRecordKey(userId, 'hosting', item.id);
+        const creatorUserId = creatorUserIdByEventId.get(item.id)!;
         byId[recordKey] = this.buildRecord({
           id: item.id,
           userId,
@@ -1236,64 +1182,27 @@ export class SeedEventsBuilder {
           activity: item.activity,
           status: item.status ?? options.statusById?.[item.id] ?? 'A',
           trashedAtIso: null,
-          creatorUserId: creatorUserIdByEventId.get(item.id) ?? userId,
-          adminIds: this.normalizeUserIds([
+          creatorUserId,
+          adminIds: [
             ...(item.adminIds ?? []),
-            creatorUserIdByEventId.get(item.id) ?? userId,
+            creatorUserId,
             userId
-          ]),
+          ],
           seed: this.extractSeedOverrides(item)
         });
         ids.push(recordKey);
       }
     }
 
-    this.applyLifecycleDemoStatuses(byId);
     return this.materializeSeedSlotRecords(
       this.rebalanceVisibleActiveEventParticipation({ byId, ids })
     );
   }
 
-  private static applyLifecycleDemoStatuses(byId: Record<string, ActivityEventRecord>): void {
-    const lifecycleSeeds: readonly {
-      sourceId: string;
-      status: ActivityEventRecord['status'];
-      statusBeforeSuppression: ActivityEventRecord['status'];
-    }[] = [
-      { sourceId: 'h1', status: 'UR', statusBeforeSuppression: 'A' },
-      { sourceId: 'e13', status: 'B', statusBeforeSuppression: 'A' },
-      { sourceId: 'e2', status: 'D', statusBeforeSuppression: 'A' },
-      { sourceId: 'e14', status: 'I', statusBeforeSuppression: 'A' }
-    ];
-
-    for (const seed of lifecycleSeeds) {
-      this.applyLifecycleDemoStatusToSource(byId, seed.sourceId, seed.status, seed.statusBeforeSuppression);
-    }
-  }
-
-  private static applyLifecycleDemoStatusToSource(
-    byId: Record<string, ActivityEventRecord>,
-    sourceId: string,
-    status: ActivityEventRecord['status'],
-    statusBeforeSuppression: ActivityEventRecord['status']
-  ): void {
-    for (const [recordKey, record] of Object.entries(byId)) {
-      if (!record || record.id !== sourceId || record.type === 'invitations') {
-        continue;
-      }
-      byId[recordKey] = {
-        ...record,
-        status,
-        statusBeforeSuppression,
-        trashedAtIso: null
-      };
-    }
-  }
-
   private static rebalanceVisibleActiveEventParticipation(
-    collection: ActivityEventRecordCollection
+    collection: { byId: Record<string, SeedEventRecord>; ids: string[] }
   ): ActivityEventRecordCollection {
-    const recordsByEventId = new Map<string, ActivityEventRecord[]>();
+    const recordsByEventId = new Map<string, SeedEventRecord[]>();
     for (const id of collection.ids) {
       const record = collection.byId[id];
       if (!record?.id) {
@@ -1339,7 +1248,7 @@ export class SeedEventsBuilder {
     const existingIds = new Set(ids);
     const parents = ids
       .map(id => byId[id])
-      .filter((record): record is ActivityEventRecord => this.isSeedSlotParentRecord(record));
+      .filter((record): record is ActivityEventRecord => isSlotParentRecord(record));
 
     for (const parent of parents) {
       for (const record of this.buildSeedGeneratedSlotRecordsForParent(parent)) {
@@ -1356,66 +1265,15 @@ export class SeedEventsBuilder {
   }
 
   private static buildSeedGeneratedSlotRecordsForParent(parent: ActivityEventRecord): ActivityEventRecord[] {
-    const parentStart = this.parseSeedDateTime(parent.startAtIso);
-    const parentEnd = this.parseSeedDateTime(parent.endAtIso);
+    const parentStart = UiDateUtils.parseDate(parent.startAtIso);
+    const parentEnd = UiDateUtils.parseDate(parent.endAtIso);
     if (!parentStart || !parentEnd) {
       return [];
     }
 
-    const records: ActivityEventRecord[] = [];
-    const templates = parent.slotTemplates ?? [];
-    const overrideDates = new Set(
-      templates
-        .map(template => this.seedSlotOverrideDateKey(template.overrideDate))
-        .filter((value): value is string => Boolean(value))
-    );
-
-    for (const template of templates) {
-      if (this.seedSlotOverrideDateKey(template.overrideDate) || template.closed === true) {
-        continue;
-      }
-      records.push(...this.buildSeedGeneratedSlotRecordsForTemplate(parent, template, parentStart, parentEnd, overrideDates));
-    }
-
-    for (const template of templates) {
-      if (!this.seedSlotOverrideDateKey(template.overrideDate) || template.closed === true) {
-        continue;
-      }
-      records.push(...this.buildSeedGeneratedSlotRecordsForTemplate(parent, template, parentStart, parentEnd, new Set(), true));
-    }
-
-    return records;
-  }
-
-  private static buildSeedGeneratedSlotRecordsForTemplate(
-    parent: ActivityEventRecord,
-    template: ContractTypes.EventSlotTemplateDTO,
-    parentStart: Date,
-    parentEnd: Date,
-    overrideDates: ReadonlySet<string>,
-    overrideOnly = false
-  ): ActivityEventRecord[] {
-    const templateStart = this.parseSeedDateTime(template.startAt);
-    if (!templateStart) {
-      return [];
-    }
-    const definitions = this.seedSlotTemplateSubEventDefinitions(parent, template);
-    const durationMs = Math.max(0, this.seedSubEventDefinitionsDurationMinutes(definitions)) * 60 * 1000;
-    const starts = overrideOnly
-      ? [new Date(templateStart)]
-      : this.generateSeedSlotOccurrenceStarts(parent.frequency ?? 'One-time', templateStart, parentStart, parentEnd);
-
-    return starts.flatMap(startAt => {
-      const occurrenceDateKey = this.seedSlotOccurrenceAnchorDateKey(startAt, templateStart, parentStart);
-      if (!overrideOnly && occurrenceDateKey && overrideDates.has(occurrenceDateKey)) {
-        return [];
-      }
-      const endAt = new Date(startAt.getTime() + durationMs);
-      if (startAt.getTime() < parentStart.getTime() || endAt.getTime() > parentEnd.getTime()) {
-        return [];
-      }
-      return [this.buildSeedGeneratedSlotRecord(parent, template, startAt, endAt, definitions)];
-    });
+    return mapEventSlots(parent, parentStart, parentEnd, { start: parentStart, end: parentEnd },
+      (template, start, end, definitions) =>
+        this.buildSeedGeneratedSlotRecord(parent, template, start, end, definitions));
   }
 
   private static buildSeedGeneratedSlotRecord(
@@ -1425,7 +1283,7 @@ export class SeedEventsBuilder {
     endAt: Date,
     definitions: readonly ContractTypes.SubEventDefinitionDTO[]
   ): ActivityEventRecord {
-    const sourceId = this.buildGeneratedSlotSourceId(parent.id, template.id, startAt);
+    const sourceId = generatedSlotSourceId(parent.id, template.id, startAt);
     return {
       ...this.cloneRecord(parent),
       id: sourceId,
@@ -1433,7 +1291,7 @@ export class SeedEventsBuilder {
       type: 'events',
       title: parent.title,
       subtitle: parent.subtitle,
-      timeframe: this.buildGeneratedSlotTimeframe(startAt, endAt),
+      timeframe: ActivityEventDetailDTO.formatTimeframeLabel(startAt, endAt, 'One-time'),
       inviter: null,
       unread: 0,
       activity: 0,
@@ -1461,17 +1319,6 @@ export class SeedEventsBuilder {
     };
   }
 
-  private static seedSubEventDefinitionTimeline(
-    items: readonly ContractTypes.SubEventDefinitionDTO[] | undefined
-  ): Array<{ item: ContractTypes.SubEventDefinitionDTO; startOffsetMinutes: number; durationMinutes: number }> {
-    return ActivityEventDetailDTO.subEventDefinitionTimeline(items);
-  }
-
-  private static seedSubEventDefinitionsDurationMinutes(items: readonly ContractTypes.SubEventDefinitionDTO[] | undefined): number {
-    return this.seedSubEventDefinitionTimeline(items)
-      .reduce((total, entry) => Math.max(total, entry.startOffsetMinutes + entry.durationMinutes), 0);
-  }
-
   private static buildSeededSubEventsFromDefinitions(
     definitions: readonly ContractTypes.SubEventDefinitionDTO[],
     record: Pick<ActivityEventRecord, 'id' | 'startAtIso' | 'endAtIso' | 'acceptedMembers' | 'pendingMembers' | 'capacityMax' | 'creatorUserId'>
@@ -1480,7 +1327,7 @@ export class SeedEventsBuilder {
       return [];
     }
     const slotStartMs = UiDateUtils.toSortableDate(record.startAtIso);
-    const items = this.seedSubEventDefinitionTimeline(definitions)
+    const items = ActivityEventDetailDTO.subEventDefinitionTimeline(definitions)
       .map(({ item, startOffsetMinutes, durationMinutes }, index): ContractTypes.SubEventDTO => {
         const subEventId = `${item.id ?? ''}`.trim() || `${record.id}-subevent-${index + 1}`;
         const startAt = Number.isFinite(slotStartMs) && slotStartMs > 0
@@ -1508,11 +1355,11 @@ export class SeedEventsBuilder {
         const groupsNeededForMaximum = normalizedTournamentGroupCapacityMax > 0
           ? Math.ceil(incomingGroupCapacity / normalizedTournamentGroupCapacityMax)
           : 0;
-        const groupsAllowedByMinimum = (tournamentGroupCapacityMin ?? 0) > 0
-          ? Math.max(1, Math.floor(incomingGroupCapacity / (tournamentGroupCapacityMin ?? 1)))
+        const groupsAllowedByMinimum = tournamentGroupCapacityMin
+          ? Math.max(1, Math.floor(incomingGroupCapacity / tournamentGroupCapacityMin))
           : groupsNeededForMaximum;
         const acceptedSeed = item.optional
-          ? Math.min(Math.max(1, capacityMax || 1), Math.max(1, record.acceptedMembers))
+          ? Math.min(Math.max(1, capacityMax), Math.max(1, record.acceptedMembers))
           : Math.min(Math.max(0, capacityMax), Math.max(0, record.acceptedMembers));
         const pendingSeed = Math.max(
           1,
@@ -1552,126 +1399,39 @@ export class SeedEventsBuilder {
     return ActivityEventDetailDTO.normalizeSubEvents(items);
   }
 
-  private static seedSlotTemplateSubEventDefinitions(
-    parent: ActivityEventRecord,
-    template: ContractTypes.EventSlotTemplateDTO
-  ): ContractTypes.SubEventDefinitionDTO[] {
-    if (parent.subEventsEnabled !== true) {
-      return [];
-    }
-    const overrideDefinitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(template.subEventDefinitions ?? []);
-    return overrideDefinitions.length > 0
-      ? overrideDefinitions
-      : ActivityEventDetailDTO.normalizeSubEventDefinitions(parent.subEventDefinitions ?? []);
-  }
-
-  private static generateSeedSlotOccurrenceStarts(
-    frequency: string,
-    templateStart: Date,
-    parentStart: Date,
-    parentEnd: Date
-  ): Date[] {
-    const normalizedFrequency = `${frequency ?? ''}`.trim().toLowerCase();
-    if (normalizedFrequency === 'one-time' || normalizedFrequency === 'custom' || !normalizedFrequency) {
-      return templateStart.getTime() >= parentStart.getTime() && templateStart.getTime() <= parentEnd.getTime()
-        ? [new Date(templateStart)]
-        : [];
-    }
-
-    const starts: Date[] = [];
-    const cursor = new Date(parentStart);
-    cursor.setHours(0, 0, 0, 0);
-    const endDate = new Date(parentEnd);
-    endDate.setHours(0, 0, 0, 0);
-    while (cursor.getTime() <= endDate.getTime()) {
-      if (this.matchesSeedSlotFrequency(cursor, templateStart, normalizedFrequency)) {
-        const next = new Date(cursor);
-        next.setHours(templateStart.getHours(), templateStart.getMinutes(), templateStart.getSeconds(), templateStart.getMilliseconds());
-        if (next.getTime() >= parentStart.getTime() && next.getTime() <= parentEnd.getTime()) {
-          starts.push(next);
-        }
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-    return starts;
-  }
-
-  private static matchesSeedSlotFrequency(date: Date, templateStart: Date, frequency: string): boolean {
-    return ActivityEventDetailDTO.matchesSlotFrequency(date, templateStart, frequency);
-  }
-
-  private static isGeneratedSeedSlotRecord(record: ActivityEventRecord | null | undefined): boolean {
-    return Boolean(record?.generated) || record?.eventType === 'slot' || Boolean(record?.parentEventId);
-  }
-
-  private static isSeedSlotParentRecord(record: ActivityEventRecord | null | undefined): boolean {
-    return Boolean(record?.slotsEnabled) && !this.isGeneratedSeedSlotRecord(record) && (record?.slotTemplates?.length ?? 0) > 0;
-  }
-
-  private static buildGeneratedSlotSourceId(parentEventId: string, slotTemplateId: string, startAt: Date): string {
-    return `${parentEventId}:slot:${slotTemplateId}:${startAt.toISOString()}`;
-  }
-
-  private static buildGeneratedSlotTimeframe(startAt: Date, endAt: Date): string {
-    const dateLabel = startAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const startLabel = startAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    const endLabel = endAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    return `${dateLabel} · ${startLabel} - ${endLabel}`;
-  }
-
-  private static seedSlotOverrideDateKey(value: string | null | undefined): string | null {
-    const parsed = this.parseSeedDateTime(value?.includes('T') ? value : `${value ?? ''}T00:00`);
-    if (!parsed) {
-      return null;
-    }
-    const year = parsed.getFullYear();
-    const month = `${parsed.getMonth() + 1}`.padStart(2, '0');
-    const day = `${parsed.getDate()}`.padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  private static seedSlotOccurrenceAnchorDateKey(occurrenceStart: Date, templateStart: Date, parentStart: Date): string | null {
-    const templateOffsetMs = templateStart.getTime() - parentStart.getTime();
-    return this.seedSlotOverrideDateKey(new Date(occurrenceStart.getTime() - templateOffsetMs).toISOString());
-  }
-
-  private static buildCanonicalEventRecord(records: readonly ActivityEventRecord[]): ActivityEventRecord {
+  private static buildCanonicalEventRecord(records: readonly SeedEventRecord[]): ActivityEventRecord {
     const preferred = records.reduce((current, next) =>
       this.shouldPreferParticipationCanonicalRecord(next, current) ? next : current
     );
-    const creatorUserId = preferred.creatorUserId?.trim()
-      || records.find(record => record.creatorUserId?.trim())?.creatorUserId?.trim()
-      || preferred.userId.trim();
-    const adminIds = this.normalizeUserIds([
+    const creatorUserId = preferred.creatorUserId;
+    const adminIds = this.uniqueStrings([
       creatorUserId,
-      ...records.flatMap(record => record.adminIds ?? []),
+      ...records.flatMap(record => record.adminIds),
       ...records
         .filter(record => this.isRecordAdmin(record) || record.type === 'hosting' || record.userId === record.creatorUserId)
         .map(record => record.userId)
     ]);
-    const acceptedMemberUserIds = this.normalizeUserIds([
-      ...records.flatMap(record => record.acceptedMemberUserIds ?? []),
+    const acceptedMemberUserIds = this.uniqueStrings([
+      ...records.flatMap(record => record.acceptedMemberUserIds),
       ...adminIds
     ]);
-    const invitedMemberUserIds = this.normalizeUserIds(records
+    const accepted = new Set(acceptedMemberUserIds);
+    const invitedMemberUserIds = this.uniqueStrings(records
       .filter(record => record.type === 'invitations')
-      .flatMap(record => [
-        record.userId,
-        ...(record.pendingMemberUserIds ?? [])
-      ])
-    ).filter(userId => !acceptedMemberUserIds.includes(userId));
-    const pendingRequestMemberUserIds = this.normalizeUserIds(records
+      .flatMap(record => [record.userId, ...record.pendingMemberUserIds])
+    ).filter(userId => !accepted.has(userId));
+    const invited = new Set(invitedMemberUserIds);
+    const pendingRequestMemberUserIds = this.uniqueStrings(records
       .filter(record => record.type !== 'invitations')
-      .flatMap(record => record.pendingMemberUserIds ?? [])
-    ).filter(userId => !acceptedMemberUserIds.includes(userId) && !invitedMemberUserIds.includes(userId));
-    const pendingMemberUserIds = this.normalizeUserIds([...invitedMemberUserIds, ...pendingRequestMemberUserIds]);
-    const userId = adminIds[0] ?? creatorUserId;
+      .flatMap(record => record.pendingMemberUserIds)
+    ).filter(userId => !accepted.has(userId) && !invited.has(userId));
+    const pendingMemberUserIds = [...invitedMemberUserIds, ...pendingRequestMemberUserIds];
     return {
       ...this.cloneRecord(preferred),
-      userId,
+      userId: creatorUserId,
       type: 'events',
       adminIds,
-      creatorUserId: userId,
+      creatorUserId,
       acceptedMembers: acceptedMemberUserIds.length,
       pendingMembers: pendingMemberUserIds.length,
       acceptedMemberUserIds,
@@ -1683,19 +1443,9 @@ export class SeedEventsBuilder {
     };
   }
 
-  private static shouldPreferParticipationCanonicalRecord(next: ActivityEventRecord, current: ActivityEventRecord): boolean {
-    if (next.type === 'invitations' && current.type !== 'invitations') {
-      return false;
-    }
-    if (next.type !== 'invitations' && current.type === 'invitations') {
-      return true;
-    }
-    if (next.type === 'hosting' && current.type !== 'hosting') {
-      return true;
-    }
-    if (next.type !== 'hosting' && current.type === 'hosting') {
-      return false;
-    }
+  private static shouldPreferParticipationCanonicalRecord(next: SeedEventRecord, current: SeedEventRecord): boolean {
+    // The collection is built in invitation, event, hosting order.
+    if (next.type !== current.type) return true;
     const nextAdmin = this.isRecordAdmin(next);
     const currentAdmin = this.isRecordAdmin(current);
     if (nextAdmin !== currentAdmin) {
@@ -1704,11 +1454,11 @@ export class SeedEventsBuilder {
     return UiDateUtils.toSortableDate(next.startAtIso) < UiDateUtils.toSortableDate(current.startAtIso);
   }
 
-  private static isRecordAdmin(record: Pick<ActivityEventRecord, 'userId' | 'creatorUserId' | 'adminIds'>): boolean {
+  private static isRecordAdmin(record: Pick<SeedEventRecord, 'userId' | 'creatorUserId' | 'adminIds'>): boolean {
     const userId = record.userId.trim();
     return !!userId && (
       record.creatorUserId === userId
-      || (record.adminIds ?? []).includes(userId)
+      || record.adminIds.includes(userId)
     );
   }
 
@@ -1785,12 +1535,12 @@ export class SeedEventsBuilder {
     }
     const normalizedInviter = ActivityUtils.normalizeText(item.inviter);
     if (normalizedInviter) {
-      const exactMatch = DEMO_EVENT_MEMBER_USERS.find(user => ActivityUtils.normalizeText(user.name) === normalizedInviter);
+      const exactMatch = DEMO_MEMBERS.find(user => ActivityUtils.normalizeText(user.name) === normalizedInviter);
       if (exactMatch) {
         return exactMatch.id;
       }
-      const firstNameMatch = DEMO_EVENT_MEMBER_USERS.find(user =>
-        ActivityUtils.normalizeText(user.name.split(/\s+/)[0] ?? '') === normalizedInviter
+      const firstNameMatch = DEMO_MEMBERS.find(user =>
+        ActivityUtils.normalizeText(user.name.split(/\s+/, 1)[0]) === normalizedInviter
       );
       if (firstNameMatch) {
         return firstNameMatch.id;
@@ -1798,18 +1548,15 @@ export class SeedEventsBuilder {
     }
     const avatarInitials = item.avatar?.trim() || ActivityUtils.initialsFromText(item.inviter);
     if (avatarInitials) {
-      const initialsMatch = DEMO_EVENT_MEMBER_USERS.find(user => user.initials === avatarInitials && user.id !== inviteeUserId);
+      const initialsMatch = DEMO_MEMBERS.find(user => user.initials === avatarInitials && user.id !== inviteeUserId);
       if (initialsMatch) {
         return initialsMatch.id;
       }
     }
-    const fallbackCandidates = DEMO_EVENT_MEMBER_USERS.filter(user => user.id !== inviteeUserId);
-    if (fallbackCandidates.length === 0) {
-      return inviteeUserId;
-    }
+    const fallbackCandidates = DEMO_MEMBERS.filter(user => user.id !== inviteeUserId);
     const fallbackIndex = Math.abs(ActivityUtils.hashText(`invitation-creator:${inviteeUserId}:${item.id}:${item.inviter}`))
       % fallbackCandidates.length;
-    return fallbackCandidates[fallbackIndex]?.id ?? inviteeUserId;
+    return fallbackCandidates[fallbackIndex].id;
   }
 
   private static buildRecord(record: Pick<
@@ -1827,17 +1574,18 @@ export class SeedEventsBuilder {
     | 'status'
     | 'trashedAtIso'
     | 'creatorUserId'
-    | 'adminIds'
   > & {
-    seed?: ActivityEventSeedOverrides;
-  }): ActivityEventRecord {
+    adminIds: string[];
+    seed: ActivityEventSeedOverrides;
+  }): SeedEventRecord {
     const decorations = this.buildRecordDecorations(record);
+    const lifecycle = record.type === 'invitations' ? undefined : LIFECYCLE_STATUS.get(record.id);
     return {
       ...record,
       ...decorations,
-      adminIds: this.normalizeUserIds([...(record.adminIds ?? []), decorations.creatorUserId]),
-      status: this.resolveLifecycleStatus(record),
-      statusBeforeSuppression: null,
+      adminIds: this.uniqueStrings([...record.adminIds, decorations.creatorUserId]),
+      status: lifecycle ?? record.status ?? 'A',
+      statusBeforeSuppression: lifecycle ? 'A' : null,
       timeframe: this.buildSeededTimeframeLabel({
         hint: record.timeframe,
         startAtIso: decorations.startAtIso,
@@ -1846,10 +1594,6 @@ export class SeedEventsBuilder {
         slotTemplates: decorations.slotTemplates
       })
     };
-  }
-
-  private static resolveLifecycleStatus(record: Pick<ActivityEventRecord, 'status'>): ActivityEventRecord['status'] {
-    return record.status ?? 'A';
   }
 
   private static buildRecordDecorations(record: Pick<
@@ -1864,9 +1608,10 @@ export class SeedEventsBuilder {
     | 'creatorUserId'
     | 'timeframe'
   > & {
-    seed?: ActivityEventSeedOverrides;
+    seed: ActivityEventSeedOverrides;
   }): Omit<
-    ActivityEventRecord,
+    SeedEventRecord,
+    | 'adminIds'
     | 'id'
     | 'userId'
     | 'type'
@@ -1880,32 +1625,30 @@ export class SeedEventsBuilder {
     | 'status'
     | 'trashedAtIso'
   > {
-    const creator = this.resolveCreatorUser(record.creatorUserId, record.title);
-    const requestedFrequency = record.seed?.frequency?.trim() || this.parseFrequencyFromTimeframe(record.timeframe ?? '');
-    const isGeneratedSeed = record.seed?.generated === true;
+    const creator = this.resolveCreatorUser(record.creatorUserId);
+    const requestedFrequency = record.seed.frequency?.trim() || this.parseFrequencyFromTimeframe(record.timeframe ?? '');
+    const isGeneratedSeed = record.seed.generated === true;
     const startAtIso = isGeneratedSeed
-      ? (this.normalizeGeneratedSeedDateTime(record.seed?.startAt) || this.resolveStartAtIso(record))
-      : (this.rebaseSeedDateTime(record.seed?.startAt) || this.resolveStartAtIso(record));
+      ? (this.normalizeGeneratedSeedDateTime(record.seed.startAt) || this.resolveStartAtIso(record))
+      : (this.rebaseSeedDateTime(record.seed.startAt) || this.resolveStartAtIso(record));
     const endAtIso = isGeneratedSeed
-      ? (this.normalizeGeneratedSeedDateTime(record.seed?.endAt) || this.resolveEndAtIso(record, startAtIso))
-      : (this.rebaseSeedDateTime(record.seed?.endAt) || this.resolveEndAtIso(record, startAtIso));
-    const distanceKm = Number.isFinite(record.seed?.distanceKm)
-      ? Math.max(0, Number(record.seed?.distanceKm))
+      ? (this.normalizeGeneratedSeedDateTime(record.seed.endAt) || this.resolveEndAtIso(record, startAtIso))
+      : (this.rebaseSeedDateTime(record.seed.endAt) || this.resolveEndAtIso(record, startAtIso));
+    const distanceKm = Number.isFinite(record.seed.distanceKm)
+      ? Math.max(0, Number(record.seed.distanceKm))
       : this.resolveDistanceKm(record);
-    const visibility = record.seed?.visibility ?? this.resolveVisibility(record);
-    const blindMode = record.seed?.blindMode ?? this.resolveBlindMode(record);
+    const visibility = record.seed.visibility ?? this.resolveVisibility(record);
+    const blindMode = record.seed.blindMode ?? this.resolveBlindMode(record);
     const capacityRange = this.resolveCapacityRange(record);
-    const seededMembers = this.buildSeededMemberIds(record, startAtIso, distanceKm, creator);
-    const acceptedMemberUserIds = this.normalizeUserIds(record.seed?.acceptedMemberUserIds);
-    const pendingMemberUserIds = this.normalizeUserIds(record.seed?.pendingMemberUserIds);
-    const rawMembers = this.normalizeDirectEventMembers(record, creator.id, {
-      acceptedMemberUserIds: acceptedMemberUserIds.length > 0
-        ? acceptedMemberUserIds
-        : seededMembers.acceptedMemberUserIds,
-      pendingMemberUserIds: pendingMemberUserIds.length > 0
-        ? pendingMemberUserIds
-        : seededMembers.pendingMemberUserIds
-    });
+    const acceptedMemberUserIds = this.uniqueStrings(record.seed.acceptedMemberUserIds);
+    const pendingMemberUserIds = this.uniqueStrings(record.seed.pendingMemberUserIds);
+    const candidates = { acceptedMemberUserIds, pendingMemberUserIds };
+    if (!acceptedMemberUserIds.length || !pendingMemberUserIds.length) {
+      const seeded = this.buildSeededMemberIds(record, startAtIso, distanceKm, creator);
+      if (!acceptedMemberUserIds.length) candidates.acceptedMemberUserIds = seeded.acceptedMemberUserIds;
+      if (!pendingMemberUserIds.length) candidates.pendingMemberUserIds = seeded.pendingMemberUserIds;
+    }
+    const rawMembers = this.normalizeDirectEventMembers(record, candidates);
     const compactMemberCounts = this.resolveCompactSeedMemberCounts(record, rawMembers);
     const preserveExplicitAcceptedMembers = acceptedMemberUserIds.length > 0;
     const preserveExplicitPendingMembers = pendingMemberUserIds.length > 0;
@@ -1915,36 +1658,33 @@ export class SeedEventsBuilder {
     const members = {
       acceptedMemberUserIds: compactAcceptedMemberUserIds,
       pendingMemberUserIds: rawMembers.pendingMemberUserIds
-        .filter(userId => !compactAcceptedMemberUserIds.includes(userId))
         .slice(0, preserveExplicitPendingMembers
           ? rawMembers.pendingMemberUserIds.length
           : compactMemberCounts.pendingMembers)
     };
     const acceptedMembers = members.acceptedMemberUserIds.length;
     const pendingMembers = members.pendingMemberUserIds.length;
-    const capacityMin = this.normalizeCount(record.seed?.capacityMin) ?? this.normalizeCount(capacityRange.min);
-    const capacityMax = this.normalizeCount(record.seed?.capacityMax) ?? this.normalizeCount(capacityRange.max);
-    const compactCapacityTotal = this.normalizeCount(record.seed?.capacityTotal) == null
-      ? this.resolveCompactSeedCapacityTotal(record, acceptedMembers, pendingMembers)
-      : null;
+    const capacityMin = this.normalizeCount(record.seed.capacityMin) ?? this.normalizeCount(capacityRange.min);
+    const capacityMax = this.normalizeCount(record.seed.capacityMax) ?? this.normalizeCount(capacityRange.max);
     const capacityTotal = Math.max(
       acceptedMembers,
-      this.normalizeCount(record.seed?.capacityTotal) ?? compactCapacityTotal ?? capacityMax ?? acceptedMembers
+      this.normalizeCount(record.seed.capacityTotal) ?? this.resolveCompactSeedCapacityTotal(record, acceptedMembers, pendingMembers)
     );
-    const slotTemplates = this.cloneRebasedSlotTemplates(record.seed?.slotTemplates) ?? [];
-    const slotsEnabled = record.seed?.slotsEnabled === true && slotTemplates.length > 0;
+    const slotTemplates = this.cloneRebasedSlotTemplates(record.seed.slotTemplates) ?? [];
+    const slotsEnabled = record.seed.slotsEnabled === true && slotTemplates.length > 0;
     const frequency = slotsEnabled ? requestedFrequency : 'One-time';
-    const topics = this.normalizeTopics(record.seed?.topics).length > 0
-      ? this.normalizeTopics(record.seed?.topics)
+    const explicitTopics = this.uniqueStrings(record.seed.topics);
+    const topics = explicitTopics.length > 0
+      ? explicitTopics
       : this.buildSeededTopics(record.id, record.title, record.subtitle);
-    const mode = record.seed?.mode;
-    const explicitSubEventDefinitions = this.cloneSubEventDefinitions(record.seed?.subEventDefinitions) ?? [];
+    const mode = record.seed.mode;
+    const explicitSubEventDefinitions = this.cloneSubEventDefinitions(record.seed.subEventDefinitions) ?? [];
     const subEventDefinitions = mode === 'Mingle'
       ? []
       : (explicitSubEventDefinitions.length > 0
         ? explicitSubEventDefinitions
-        : this.buildSeededSubEventDefinitions(record, startAtIso, endAtIso, capacityRange));
-    const subEventsEnabled = record.seed?.subEventsEnabled ?? subEventDefinitions.length > 0;
+        : SeedEventBuilder.buildSeededSubEventDefinitionsForEvent(record, startAtIso, endAtIso, capacityRange.max));
+    const subEventsEnabled = record.seed.subEventsEnabled ?? subEventDefinitions.length > 0;
     const subEvents = subEventsEnabled
       ? this.buildSeededSubEventsFromDefinitions(subEventDefinitions, {
           id: record.id,
@@ -1956,15 +1696,12 @@ export class SeedEventsBuilder {
           creatorUserId: creator.id
         })
       : [];
-    const rating = Number.isFinite(record.seed?.rating)
-      ? Number(record.seed?.rating)
+    const rating = Number.isFinite(record.seed.rating)
+      ? Number(record.seed.rating)
       : this.buildSeededRating(record.id, record.title, record.type);
-    const acceptedUsers = members.acceptedMemberUserIds
-      .map(userId => DEMO_EVENT_MEMBER_USERS.find(user => user.id === userId) ?? null)
-      .filter((user): user is UserDto => Boolean(user));
-    const location = record.seed?.location?.trim() || this.buildSeededLocation(record, creator);
-    const ticketing = record.seed?.ticketing ?? this.resolveTicketing(record);
-    const approvalRequired = record.seed?.approvalRequired === true;
+    const location = record.seed.location?.trim() || this.buildSeededLocation(record, creator);
+    const ticketing = record.seed.ticketing ?? this.resolveTicketing(record);
+    const approvalRequired = record.seed.approvalRequired === true;
     return {
       creatorUserId: creator.id,
       creatorName: creator.name,
@@ -1976,24 +1713,24 @@ export class SeedEventsBuilder {
       startAtIso,
       endAtIso,
       distanceKm,
-      imageUrl: record.seed?.imageUrl?.trim() || this.buildRecordImageUrl(record),
-      sourceLink: record.seed?.sourceLink?.trim() || this.buildRecordSourceLink(record),
+      imageUrl: record.seed.imageUrl?.trim() || this.buildRecordImageUrl(record),
+      sourceLink: record.seed.sourceLink?.trim() || this.buildRecordSourceLink(record),
       location,
-      locationCoordinates: this.cloneLocationCoordinates(record.seed?.locationCoordinates)
+      locationCoordinates: this.cloneLocationCoordinates(record.seed.locationCoordinates)
         ?? this.cloneLocationCoordinates(creator.locationCoordinates)
         ?? this.resolveRecordLocationCoordinates(record, creator, location),
       capacityMin,
       capacityMax,
       capacityTotal,
-      autoInviter: record.seed?.autoInviter ?? this.resolveAutoInviter(record),
+      autoInviter: record.seed.autoInviter ?? this.resolveAutoInviter(record),
       frequency,
       ticketing,
       approvalRequired,
-      pricing: record.seed?.pricing
+      pricing: record.seed.pricing
         ? this.rebasePricingConfig(record.seed.pricing)
         : SeedPricingBuilder.createSamplePricingConfig(ticketing ? 'hybrid' : 'fixed'),
-      policiesEnabled: record.seed?.policiesEnabled === true,
-      policies: this.clonePolicies(record.seed?.policies) ?? [],
+      policiesEnabled: record.seed.policiesEnabled === true,
+      policies: this.clonePolicies(record.seed.policies) ?? [],
       slotsEnabled,
       slotTemplates,
       parentEventId: null,
@@ -2018,15 +1755,15 @@ export class SeedEventsBuilder {
       subEvents,
       mode: mode ?? SeedEventBuilder.inferredEventModeFromDefinitions(subEventDefinitions),
       mingleConfiguration: mode === 'Mingle'
-        ? ActivityEventDetailDTO.normalizeMingleConfiguration(record.seed?.mingleConfiguration)
+        ? ActivityEventDetailDTO.normalizeMingleConfiguration(record.seed.mingleConfiguration)
         : null,
       currentStage: tournamentCurrentStageFromSubEvents(subEvents),
       rating,
-      boost: Number.isFinite(record.seed?.boost)
-        ? Number(record.seed?.boost)
+      boost: Number.isFinite(record.seed.boost)
+        ? Number(record.seed.boost)
         : this.buildSeededBoost(record.id, record.title, record.type),
-      affinity: Number.isFinite(record.seed?.affinity)
-        ? Math.max(0, Math.trunc(Number(record.seed?.affinity)))
+      affinity: Number.isFinite(record.seed.affinity)
+        ? Math.max(0, Math.trunc(Number(record.seed.affinity)))
         : this.resolveEventAffinity({
           id: record.id,
           title: record.title,
@@ -2034,98 +1771,33 @@ export class SeedEventsBuilder {
           topics,
           visibility,
           blindMode,
-          creator,
-          acceptedUsers,
           rating,
           acceptedMembers,
           capacityTotal
-        })
+        }, creator, members.acceptedMemberUserIds)
     };
   }
 
-  static resolveEventAffinity(options: {
-    id: string;
-    title: string;
-    subtitle?: string | null;
-    topics: readonly string[];
-    visibility: string;
-    blindMode: string;
-    creator?: Partial<UserDto> | null;
-    acceptedUsers?: ReadonlyArray<Partial<UserDto> | null | undefined>;
-    rating?: number | null;
-    acceptedMembers?: number | null;
-    capacityTotal?: number | null;
-  }): number {
-    const participantUsers = [options.creator ?? null, ...(options.acceptedUsers ?? [])]
-      .filter((user): user is Partial<UserDto> => Boolean(user));
-    const participantAffinities = participantUsers
-      .filter(user => typeof user.id === 'string' && user.id.trim().length > 0)
-      .map(user => SeedUserBuilder.resolveUserAffinity({
-        id: `${user.id}`,
-        name: `${user.name ?? 'Unknown User'}`,
-        age: Math.max(18, Math.trunc(Number(user.age) || 30)),
-        city: `${user.city ?? ''}`,
-        height: `${user.height ?? '170 cm'}`,
-        physique: `${user.physique ?? ''}`,
-        languages: [...(user.languages ?? [])],
-        horoscope: `${user.horoscope ?? ''}`,
-        gender: user.gender === 'woman' ? 'woman' : 'man',
-        hostTier: `${user.hostTier ?? ''}`,
-        traitLabel: `${user.traitLabel ?? ''}`,
-        completion: Math.max(0, Math.trunc(Number(user.completion) || 0))
-      }));
-    const averageParticipantAffinity = participantAffinities.length > 0
-      ? Math.round(participantAffinities.reduce((total, value) => total + value, 0) / participantAffinities.length)
-      : 0;
-    const tokens = this.uniqueAffinityTokens([
-      options.title,
-      options.subtitle ?? '',
-      ...options.topics,
-      options.visibility,
-      options.blindMode,
-      ...participantUsers.flatMap(user => [
-        `${user.city ?? ''}`,
-        `${user.physique ?? ''}`,
-        ...((user.languages ?? []) as string[]),
-        `${user.horoscope ?? ''}`,
-        `${user.gender ?? ''}`,
-        `${user.hostTier ?? ''}`,
-        `${user.traitLabel ?? ''}`
-      ])
+  private static resolveEventAffinity(
+    event: Parameters<typeof ActivityUtils.resolveEventAffinity>[0],
+    creator: UserDto,
+    acceptedIds: readonly string[]
+  ): number {
+    // The host contributes separately, including when also in the accepted roster.
+    const participants = [creator];
+    for (const id of acceptedIds) {
+      const member = DEMO_MEMBERS_BY_ID.get(id);
+      if (member) participants.push(member);
+    }
+    const total = participants.reduce((sum, user) => sum + (user.affinity ?? UserAffinityBuilder.resolveUserAffinity(user)), 0);
+    const tokens = participants.flatMap(user => [
+      user.city, user.physique, ...user.languages, user.horoscope, user.gender, user.hostTier, user.traitLabel
     ]);
-    return (
-      this.resolveAffinityTokenScore(tokens, `event:${options.id}`) * 89
-      + averageParticipantAffinity
-      + Math.round(clampNumber(Number(options.rating) || 0, 0, 10) * 100) * 29
-      + Math.max(0, Math.trunc(Number(options.acceptedMembers) || 0)) * 19
-      + Math.max(0, Math.trunc(Number(options.capacityTotal) || 0)) * 7
-    );
+    return ActivityUtils.resolveEventAffinity(event, tokens) + Math.round(total / participants.length);
   }
 
-  private static resolveCreatorUser(userId: string, fallbackTitle: string): UserDto {
-    return DEMO_EVENT_MEMBER_USERS.find(user => user.id === userId)
-      ?? DEMO_EVENT_MEMBER_USERS[0]
-      ?? {
-        id: userId,
-        name: fallbackTitle || 'Unknown Host',
-        age: 30,
-        birthday: '1996-01-01',
-        city: 'Austin',
-        height: '175 cm',
-        physique: 'Athletic',
-        languages: ['English'],
-        horoscope: 'Aries',
-        initials: ActivityUtils.initialsFromText(fallbackTitle || 'Unknown Host'),
-        gender: 'man',
-        statusText: 'Recently Active',
-        hostTier: 'Host',
-        traitLabel: 'Reliable',
-        completion: 60,
-        headline: '',
-        about: '',
-        profileStatus: 'public',
-        activities: { game: 0, chats: 0, invitations: 0, events: 0, hosting: 0 }
-      };
+  private static resolveCreatorUser(userId: string): UserDto {
+    return DEMO_MEMBERS_BY_ID.get(userId) ?? DEMO_MEMBERS[0];
   }
 
   private static recordSeedKey(
@@ -2144,8 +1816,8 @@ export class SeedEventsBuilder {
     const hourSpan = record.type === 'hosting' ? 5 : record.type === 'invitations' ? 6 : 10;
     const hour = hourBase + ((seed >> 3) % hourSpan);
     const minute = ((seed >> 7) % 4) * 15;
-    return this.rebaseSeedDateTime(new Date(2026, monthIndex, day, hour, minute, 0, 0))
-      ?? UiDateUtils.toIsoDateTimeLocal(new Date(2026, monthIndex, day, hour, minute, 0, 0));
+    const start = new Date(2026, monthIndex, day, hour, minute);
+    return this.rebaseSeedDateTime(start) ?? UiDateUtils.toIsoDateTimeLocal(start);
   }
 
   private static resolveEndAtIso(
@@ -2178,7 +1850,7 @@ export class SeedEventsBuilder {
       return seed % 4 === 0 ? 'Friends only' : 'Invitation only';
     }
     const variants: ActivityEventRecord['visibility'][] = ['Public', 'Friends only', 'Invitation only'];
-    return variants[seed % variants.length] ?? 'Public';
+    return variants[seed % variants.length];
   }
 
   private static resolveBlindMode(
@@ -2248,26 +1920,25 @@ export class SeedEventsBuilder {
 
   private static normalizeDirectEventMembers(
     record: Pick<ActivityEventRecord, 'type' | 'userId'>,
-    _creatorUserId: string,
     members: { acceptedMemberUserIds: string[]; pendingMemberUserIds: string[] }
   ): { acceptedMemberUserIds: string[]; pendingMemberUserIds: string[] } {
     const ownerUserId = record.userId.trim();
-    const normalizedAcceptedMemberUserIds = this.normalizeUserIds(members.acceptedMemberUserIds);
-    const normalizedPendingMemberUserIds = this.normalizeUserIds(members.pendingMemberUserIds)
-      .filter(userId => !normalizedAcceptedMemberUserIds.includes(userId));
+    const normalizedAcceptedMemberUserIds = members.acceptedMemberUserIds;
+    const accepted = new Set(normalizedAcceptedMemberUserIds);
+    const normalizedPendingMemberUserIds = members.pendingMemberUserIds.filter(userId => !accepted.has(userId));
     if (record.type === 'invitations') {
       return {
         acceptedMemberUserIds: normalizedAcceptedMemberUserIds,
         pendingMemberUserIds: normalizedPendingMemberUserIds
       };
     }
-    const ownerHasExplicitAcceptedMembership = normalizedAcceptedMemberUserIds.includes(ownerUserId);
+    const ownerHasExplicitAcceptedMembership = accepted.has(ownerUserId);
     const ownerHasExplicitPendingMembership = !ownerHasExplicitAcceptedMembership
       && normalizedPendingMemberUserIds.includes(ownerUserId);
     const acceptedMemberUserIds = normalizedAcceptedMemberUserIds
       .filter(userId => userId !== ownerUserId);
     const pendingMemberUserIds = normalizedPendingMemberUserIds
-      .filter(userId => userId !== ownerUserId && !acceptedMemberUserIds.includes(userId));
+      .filter(userId => userId !== ownerUserId);
     if (record.type !== 'events' || !ownerUserId) {
       return {
         acceptedMemberUserIds,
@@ -2349,35 +2020,21 @@ export class SeedEventsBuilder {
     creator: UserDto
   ): { acceptedMemberUserIds: string[]; pendingMemberUserIds: string[] } {
     if (record.type === 'invitations') {
-      const invitee = this.resolveCreatorUser(record.userId, record.title);
+      const invitee = this.resolveCreatorUser(record.userId);
       const seed = ActivityUtils.hashText(`invitation-members:${this.recordSeedKey(record)}:${creator.id}:${invitee.id}`);
       const acceptedTarget = 1 + (seed % 3);
       const pendingTarget = Math.max(1, 1 + ((seed >> 3) % 2));
-      const orderedCandidates = DEMO_EVENT_MEMBER_USERS
-        .filter(user => user.id !== invitee.id)
-        .sort((left, right) =>
-          ActivityUtils.hashText(`invitation-member:${record.id}:${left.id}`)
-          - ActivityUtils.hashText(`invitation-member:${record.id}:${right.id}`)
-        );
-      const acceptedMemberUserIds = Array.from(new Set([
-        creator.id,
-        ...orderedCandidates
-          .filter(user => user.id !== creator.id)
-          .slice(0, Math.max(0, acceptedTarget - 1))
-          .map(user => user.id)
-      ])).slice(0, acceptedTarget);
-      const pendingMemberUserIds = Array.from(new Set([
-        invitee.id,
-        ...orderedCandidates
-          .filter(user => user.id !== creator.id && !acceptedMemberUserIds.includes(user.id))
-          .slice(0, Math.max(0, pendingTarget - 1))
-          .map(user => user.id)
-      ]))
-        .filter(userId => !acceptedMemberUserIds.includes(userId))
-        .slice(0, pendingTarget);
+      const candidates = DEMO_MEMBERS
+        .filter(user => user.id !== invitee.id && user.id !== creator.id)
+        .map(({ id }) => ({ id, rank: ActivityUtils.hashText(`invitation-member:${record.id}:${id}`) }))
+        .sort((left, right) => left.rank - right.rank)
+        .slice(0, acceptedTarget + pendingTarget - 2)
+        .map(user => user.id);
       return {
-        acceptedMemberUserIds,
-        pendingMemberUserIds
+        acceptedMemberUserIds: [creator.id, ...candidates.slice(0, acceptedTarget - 1)],
+        pendingMemberUserIds: [
+          ...(invitee.id === creator.id ? [] : [invitee.id]), ...candidates.slice(acceptedTarget - 1)
+        ]
       };
     }
     const seed = ActivityUtils.hashText(`event-members:${this.recordSeedKey(record)}:${startAtIso}:${Math.round(distanceKm)}`);
@@ -2385,20 +2042,16 @@ export class SeedEventsBuilder {
     const pendingTarget = (seed % 9) === 0 ? 1 : 0;
     const activeUserId = record.type === 'events'
       ? record.userId || creator.id
-      : creator.id || record.userId;
+      : creator.id;
     const members = SeedEventBuilder.seededEventMemberIds(
       record.id,
       Math.max(acceptedTarget + pendingTarget, 1),
-      DEMO_EVENT_MEMBER_USERS,
+      DEMO_MEMBERS,
       activeUserId
     );
-    const acceptedMemberUserIds = this.normalizeUserIds(members)
-      .slice(0, acceptedTarget);
     return {
-      acceptedMemberUserIds,
-      pendingMemberUserIds: this.normalizeUserIds(members)
-        .filter(userId => !acceptedMemberUserIds.includes(userId))
-        .slice(0, pendingTarget)
+      acceptedMemberUserIds: members.slice(0, acceptedTarget),
+      pendingMemberUserIds: members.slice(acceptedTarget, acceptedTarget + pendingTarget)
     };
   }
 
@@ -2409,52 +2062,11 @@ export class SeedEventsBuilder {
     }
     const seed = ActivityUtils.hashText(`${id}:${title}:${subtitle}`);
     const count = 2 + (seed % 2);
-    const topics: string[] = [];
-    for (let index = 0; index < pool.length && topics.length < count; index += 1) {
-      const candidate = pool[(seed + (index * 3)) % pool.length];
-      if (!topics.includes(candidate)) {
-        topics.push(candidate);
-      }
+    const topics = new Set<string>();
+    for (let index = 0; index < pool.length && topics.size < count; index += 1) {
+      topics.add(pool[(seed + index * 3) % pool.length]);
     }
-    return topics;
-  }
-
-  private static buildSeededSubEventDefinitions(
-    record: Pick<ActivityEventRecord, 'id' | 'title' | 'subtitle' | 'activity' | 'type' | 'userId' | 'creatorUserId' | 'adminIds'> & { timeframe?: string },
-    startAtIso: string,
-    endAtIso: string,
-    capacityRange: { min: number; max: number }
-  ): ContractTypes.SubEventDefinitionDTO[] {
-    const source = {
-      id: record.id,
-      avatar: ActivityUtils.initialsFromText(record.title),
-      title: record.title,
-      shortDescription: record.subtitle,
-      timeframe: record.timeframe ?? startAtIso,
-      activity: record.activity,
-      ...(record.type === 'events' ? { isAdmin: this.isRecordAdmin(record) } : {})
-    } as ActivityEventSeedItem | ActivityHostingSeedItem;
-
-    return SeedEventBuilder.buildSeededSubEventDefinitionsForEvent(source, {
-      isHosting: record.type === 'hosting',
-      activityDateTimeRangeById: {
-        [record.id]: {
-          startIso: startAtIso,
-          endIso: endAtIso
-        }
-      },
-      hostingDatesById: record.type === 'hosting'
-        ? { [record.id]: startAtIso }
-        : {},
-      eventDatesById: record.type === 'events'
-        ? { [record.id]: startAtIso }
-        : {},
-      eventCapacityById: {
-        [record.id]: capacityRange
-      },
-      activityCapacityById: {},
-      defaultStartIso: startAtIso
-    });
+    return [...topics];
   }
 
   private static buildSeededRating(id: string, title: string, type: ActivityEventRepositoryItemType): number {
@@ -2467,17 +2079,17 @@ export class SeedEventsBuilder {
     return 50 + (seed % 51);
   }
 
-  private static extractSeedOverrides(item: ActivityEventSeedItem | ActivityHostingSeedItem | ActivityInvitationSeedItem): ActivityEventSeedOverrides | undefined {
-    const overrides: ActivityEventSeedOverrides = {
+  private static extractSeedOverrides(item: Partial<ActivityEventSeedItem>): ActivityEventSeedOverrides {
+    return {
       startAt: item.startAt,
       endAt: item.endAt,
       distanceKm: item.distanceKm,
-      autoInviter: 'autoInviter' in item ? item.autoInviter : undefined,
-      frequency: 'frequency' in item ? item.frequency : undefined,
-      ticketing: 'ticketing' in item ? item.ticketing : undefined,
-      approvalRequired: 'approvalRequired' in item ? item.approvalRequired : undefined,
-      visibility: 'visibility' in item ? item.visibility : undefined,
-      blindMode: 'blindMode' in item ? item.blindMode : undefined,
+      autoInviter: item.autoInviter,
+      frequency: item.frequency,
+      ticketing: item.ticketing,
+      approvalRequired: item.approvalRequired,
+      visibility: item.visibility,
+      blindMode: item.blindMode,
       imageUrl: item.imageUrl,
       sourceLink: item.sourceLink,
       location: item.location,
@@ -2487,47 +2099,25 @@ export class SeedEventsBuilder {
       capacityTotal: item.capacityTotal,
       acceptedMemberUserIds: item.acceptedMemberUserIds ? [...item.acceptedMemberUserIds] : undefined,
       pendingMemberUserIds: item.pendingMemberUserIds ? [...item.pendingMemberUserIds] : undefined,
-      pricing: 'pricing' in item && item.pricing ? SeedPricingBuilder.clonePricingConfig(item.pricing) : ('pricing' in item ? item.pricing : undefined),
+      pricing: item.pricing && SeedPricingBuilder.clonePricingConfig(item.pricing),
       policiesEnabled: item.policiesEnabled === true,
       policies: this.clonePolicies(item.policies) ?? undefined,
-      slotsEnabled: 'slotsEnabled' in item ? item.slotsEnabled : undefined,
-      slotTemplates: 'slotTemplates' in item ? this.cloneSlotTemplates(item.slotTemplates) ?? undefined : undefined,
-      topics: 'topics' in item ? item.topics : undefined,
-      subEventsEnabled: 'subEventsEnabled' in item ? item.subEventsEnabled : undefined,
-      subEventDefinitions: 'subEventDefinitions' in item ? this.cloneSubEventDefinitions(item.subEventDefinitions) ?? undefined : undefined,
-      mode: 'mode' in item ? item.mode : undefined,
-      mingleConfiguration: 'mingleConfiguration' in item
-        ? item.mingleConfiguration
-          ? ActivityEventDetailDTO.normalizeMingleConfiguration(item.mingleConfiguration)
-          : item.mingleConfiguration
-        : undefined,
-      rating: 'rating' in item ? item.rating : undefined,
-      boost: 'boost' in item ? item.boost : undefined,
-      affinity: 'affinity' in item ? item.affinity : undefined,
-      generated: 'generated' in item ? item.generated : undefined
+      slotsEnabled: item.slotsEnabled,
+      slotTemplates: this.cloneSlotTemplates(item.slotTemplates),
+      topics: item.topics,
+      subEventsEnabled: item.subEventsEnabled,
+      subEventDefinitions: this.cloneSubEventDefinitions(item.subEventDefinitions),
+      mode: item.mode,
+      mingleConfiguration: item.mingleConfiguration && ActivityEventDetailDTO.normalizeMingleConfiguration(item.mingleConfiguration),
+      rating: item.rating,
+      boost: item.boost,
+      affinity: item.affinity,
+      generated: item.generated
     };
-    if (Object.values(overrides).every(value => value === undefined)) {
-      return undefined;
-    }
-    return overrides;
   }
 
-  private static normalizeTopics(topics: readonly string[] | undefined): string[] {
-    if (!Array.isArray(topics)) {
-      return [];
-    }
-    return Array.from(new Set(topics
-      .map(topic => `${topic ?? ''}`.trim())
-      .filter(topic => topic.length > 0)));
-  }
-
-  private static normalizeUserIds(userIds: readonly string[] | undefined): string[] {
-    if (!Array.isArray(userIds)) {
-      return [];
-    }
-    return Array.from(new Set(userIds
-      .map(userId => `${userId ?? ''}`.trim())
-      .filter(userId => userId.length > 0)));
+  private static uniqueStrings(values: readonly string[] | undefined): string[] {
+    return Array.from(new Set((values ?? []).map(value => value?.trim()).filter(Boolean)));
   }
 
   private static cloneSubEventDefinitions(
@@ -2557,7 +2147,7 @@ export class SeedEventsBuilder {
   }
 
   private static normalizeGeneratedSeedDateTime(value: string | Date | null | undefined): string | undefined {
-    const parsed = this.parseSeedDateTime(value);
+    const parsed = UiDateUtils.parseDate(value);
     if (!parsed) {
       return undefined;
     }
@@ -2571,40 +2161,38 @@ export class SeedEventsBuilder {
     frequency?: string | null;
     slotTemplates?: readonly ContractTypes.EventSlotTemplateDTO[] | null;
   }): string {
-    const startAt = this.parseSeedDateTime(options.startAtIso);
-    const endAt = this.parseSeedDateTime(options.endAtIso);
+    const startAt = UiDateUtils.parseDate(options.startAtIso);
+    const endAt = UiDateUtils.parseDate(options.endAtIso);
     if (!startAt || !endAt) {
       return `${options.hint ?? ''}`.trim() || 'Date unavailable';
     }
     const frequency = `${options.frequency ?? this.parseFrequencyFromTimeframe(options.hint ?? '')}`.trim();
     const normalizedFrequency = frequency.toLowerCase();
     const hasMultipleSlots = (options.slotTemplates?.length ?? 0) > 1;
-    const dateLabel = this.formatSeedMonthDay(startAt);
-    const startTimeLabel = this.formatSeedTime(startAt);
-    const endTimeLabel = this.formatSeedTime(endAt);
+    const dateLabel = UiDateUtils.shortMonthDayLabel(startAt);
 
     if (normalizedFrequency === 'weekly') {
       const weekdayLabel = startAt.toLocaleDateString('en-US', { weekday: 'short' });
       return hasMultipleSlots
-        ? `Every ${weekdayLabel} · ${this.formatSeedMonthDay(startAt)} - ${this.formatSeedMonthDay(endAt)}`
-        : `Every ${weekdayLabel} · ${startTimeLabel}`;
+        ? `Every ${weekdayLabel} · ${dateLabel} - ${UiDateUtils.shortMonthDayLabel(endAt)}`
+        : `Every ${weekdayLabel} · ${UiDateUtils.clockTimeLabel(startAt)}`;
     }
 
     if (normalizedFrequency === 'bi-weekly' || normalizedFrequency === 'biweekly') {
       const weekdayLabel = startAt.toLocaleDateString('en-US', { weekday: 'short' });
-      return `Every 2nd ${weekdayLabel} · ${startTimeLabel}`;
+      return `Every 2nd ${weekdayLabel} · ${UiDateUtils.clockTimeLabel(startAt)}`;
     }
 
     if (normalizedFrequency === 'monthly') {
-      return `Monthly · ${this.describeMonthlyOccurrence(startAt)} · ${startTimeLabel}`;
+      return `Monthly · ${this.describeMonthlyOccurrence(startAt)} · ${UiDateUtils.clockTimeLabel(startAt)}`;
     }
 
     if (normalizedFrequency === 'daily') {
-      return `Daily · ${startTimeLabel}`;
+      return `Daily · ${UiDateUtils.clockTimeLabel(startAt)}`;
     }
 
     if (normalizedFrequency === 'yearly' || normalizedFrequency === 'annual') {
-      return `Yearly · ${this.formatSeedMonthDay(startAt)}`;
+      return `Yearly · ${dateLabel}`;
     }
 
     if (hasMultipleSlots) {
@@ -2612,10 +2200,10 @@ export class SeedEventsBuilder {
     }
 
     if (endAt.getTime() - startAt.getTime() >= (24 * 60 * 60 * 1000)) {
-      return `${this.formatSeedMonthDay(startAt)} - ${this.formatSeedMonthDay(endAt)}`;
+      return `${dateLabel} - ${UiDateUtils.shortMonthDayLabel(endAt)}`;
     }
 
-    return `${dateLabel} · ${startTimeLabel} - ${endTimeLabel}`;
+    return `${dateLabel} · ${UiDateUtils.clockTimeLabel(startAt)} - ${UiDateUtils.clockTimeLabel(endAt)}`;
   }
 
   private static cloneRebasedSlotTemplates(
@@ -2634,7 +2222,7 @@ export class SeedEventsBuilder {
 
   private static rebasePricingConfig(value: ContractTypes.PricingConfig): ContractTypes.PricingConfig {
     const pricing = SeedPricingBuilder.clonePricingConfig(value);
-    pricing.slotOverrides = (pricing.slotOverrides ?? []).map(item => ({
+    pricing.slotOverrides = pricing.slotOverrides.map(item => ({
       ...item,
       startAt: this.rebaseSeedDateTime(item.startAt) ?? item.startAt,
       endAt: this.rebaseSeedDateTime(item.endAt) ?? item.endAt
@@ -2658,12 +2246,6 @@ export class SeedEventsBuilder {
     return Math.max(0, Math.trunc(Number(value)));
   }
 
-  private static uniqueAffinityTokens(values: readonly string[]): string[] { return ActivityUtils.uniqueAffinityTokens(values); }
-
-  private static resolveAffinityTokenScore(tokens: readonly string[], seedPrefix: string): number {
-    return tokens.reduce((total, token) => total + ((ActivityUtils.hashText(`${seedPrefix}:${token}`) % 997) + 1), 0);
-  }
-
   private static parseFrequencyFromTimeframe(timeframe: string): string {
     const normalized = timeframe.toLowerCase();
     if (normalized.includes('2nd') || normalized.includes('bi-weekly') || normalized.includes('biweekly')) {
@@ -2684,29 +2266,11 @@ export class SeedEventsBuilder {
     return 'One-time';
   }
 
-  private static parseSeedDateTime(value: string | Date | null | undefined): Date | null {
-    if (value instanceof Date) {
-      return Number.isNaN(value.getTime()) ? null : new Date(value);
-    }
-    if (!value?.trim()) {
-      return null;
-    }
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-  private static formatSeedMonthDay(value: Date): string {
-    return value.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  }
-
-  private static formatSeedTime(value: Date): string {
-    return value.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  }
-
   private static describeMonthlyOccurrence(value: Date): string {
     const weekday = value.toLocaleDateString('en-US', { weekday: 'short' });
     const occurrence = Math.floor((value.getDate() - 1) / 7);
     const labels = ['First', 'Second', 'Third', 'Fourth', 'Fifth'] as const;
-    return `${labels[occurrence] ?? 'Last'} ${weekday}`;
+    return `${labels[occurrence]} ${weekday}`;
   }
 
   private static cloneLocationCoordinates(

@@ -1,7 +1,4 @@
-import { updateCollectionRecords } from '../../../common/record-collection';
-import { subEventDeletionSelection } from '../../../common/record-collection';
-import { upsertOwnerCollection } from '../../../common/record-collection';
-import { normalizeOwnerCollection } from '../../../common/record-collection';
+import { subEventDeletionSelection, upsertOwnerCollection } from '../../../common/record-collection';
 import { Injectable, inject } from '@angular/core';
 
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
@@ -29,69 +26,38 @@ export class LocalActivitySubEventStageRuntimeRepository {
   queryRecordsByRefs(
     refs: readonly AppDTOs.ActivitySubEventStageRuntimeStateRefDTO[]
   ): ActivitySubEventStageRuntimeRecord[] {
-    const normalizedRefs = (refs ?? [])
-      .map(ref => LocalActivitySubEventStageRuntimeMapper.normalizeRef(ref))
-      .filter((ref): ref is AppDTOs.ActivitySubEventStageRuntimeStateRefDTO => Boolean(ref));
-    if (normalizedRefs.length === 0) {
-      return [];
+    const ids = new Set<string>();
+    for (const ref of refs ?? []) {
+      const normalized = LocalActivitySubEventStageRuntimeMapper.normalizeRef(ref);
+      if (normalized) ids.add(LocalActivitySubEventStageRuntimeMapper.recordId(normalized));
     }
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
-    const recordIds = new Set(normalizedRefs.map(ref => LocalActivitySubEventStageRuntimeMapper.recordId(ref)));
-    const ids = Array.from(new Set(
-      normalizedRefs.flatMap(ref => table.idsByOwnerKey[LocalActivitySubEventStageRuntimeMapper.ownerKey(ref)] ?? [])
-    ));
-    return ids
-      .map(id => table.byId[id])
-      .filter((record): record is ActivitySubEventStageRuntimeRecord =>
-        Boolean(record) && recordIds.has(record.id) && !LocalActivitySubEventStageRuntimeMapper.isDeleted(record))
-      .map(record => LocalActivitySubEventStageRuntimeMapper.cloneRecord(record));
+    const table = this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
+    return this.activeRecords(table, ids);
   }
 
   queryRecordsByOwnerIds(ownerIds: readonly string[]): ActivitySubEventStageRuntimeRecord[] {
-    const normalizedOwnerIds = new Set(
-      (ownerIds ?? []).map(ownerId => `${ownerId ?? ''}`.trim()).filter(Boolean)
-    );
-    if (normalizedOwnerIds.size === 0) {
-      return [];
+    const table = this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
+    const owners = new Set((ownerIds ?? []).map(id => id?.trim()).filter(Boolean));
+    const ids = new Set<string>();
+    for (const owner of owners) {
+      for (const id of table.idsByOwnerKey[owner] ?? []) {
+        if (table.byId[id]?.ownerId === owner) ids.add(id);
+      }
     }
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
-    return table.ids
-      .map(id => table.byId[id])
-      .filter((record): record is ActivitySubEventStageRuntimeRecord =>
-        Boolean(record)
-        && normalizedOwnerIds.has(`${record.ownerId ?? ''}`.trim())
-        && !LocalActivitySubEventStageRuntimeMapper.isDeleted(record))
-      .map(record => LocalActivitySubEventStageRuntimeMapper.cloneRecord(record));
+    return this.activeRecords(table, ids);
   }
 
-  resourcePendingReadByParentEventIds(
-    parentEventIds: readonly string[],
-    userId: string
-  ): Record<string, number> {
-    const normalizedParentEventIds = new Set(parentEventIds.map(id => id.trim()).filter(Boolean));
-    const normalizedUserId = userId.trim();
-    if (normalizedParentEventIds.size === 0 || !normalizedUserId) {
-      return {};
-    }
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
-    const result: Record<string, number> = {};
-    for (const id of table.ids) {
+  private activeRecords(
+    table: ActivitySubEventStageRuntimeRecordCollection, ids: ReadonlySet<string>
+  ): ActivitySubEventStageRuntimeRecord[] {
+    const records: ActivitySubEventStageRuntimeRecord[] = [];
+    for (const id of ids) {
       const record = table.byId[id];
-      if (!record || LocalActivitySubEventStageRuntimeMapper.isDeleted(record)) {
-        continue;
-      }
-      const runtimeOwnerId = `${record.ownerId ?? ''}`.trim();
-      const slotMarker = runtimeOwnerId.indexOf(':slot:');
-      const parentEventId = slotMarker > 0 ? runtimeOwnerId.slice(0, slotMarker) : runtimeOwnerId;
-      if (!normalizedParentEventIds.has(parentEventId)) {
-        continue;
-      }
-      const readPending = LocalActivitySubEventStageRuntimeMapper.resourcePendingRead(record, normalizedUserId);
-      if (readPending > 0) {
-        result[parentEventId] = (result[parentEventId] ?? 0) + readPending;
+      if (record && !LocalActivitySubEventStageRuntimeMapper.isDeleted(record)) {
+        records.push(LocalActivitySubEventStageRuntimeMapper.cloneRecord(record));
       }
     }
-    return result;
+    return records;
   }
 
   peekRecord(
@@ -101,7 +67,7 @@ export class LocalActivitySubEventStageRuntimeRepository {
     if (!normalizedRef) {
       return null;
     }
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
+    const table = this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
     const record = table.byId[LocalActivitySubEventStageRuntimeMapper.recordId(normalizedRef)];
     return record && !LocalActivitySubEventStageRuntimeMapper.isDeleted(record)
       ? LocalActivitySubEventStageRuntimeMapper.cloneRecord(record)
@@ -117,10 +83,10 @@ export class LocalActivitySubEventStageRuntimeRepository {
     }
     const recordClone = LocalActivitySubEventStageRuntimeMapper.cloneRecord(record);
     this.memoryDb.write(currentState => {
-      const table = this.normalizeCollection(currentState[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
+      const table = currentState[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
       return {
         ...currentState,
-        [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: this.upsertRecordCollection(table, recordClone)
+        [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: upsertOwnerCollection(table, recordClone)
       };
     });
     return this.peekRecord(normalizedRef);
@@ -149,63 +115,50 @@ export class LocalActivitySubEventStageRuntimeRepository {
     if (!record || !normalizedGroupId || !normalizedUserId || types.size === 0) {
       return null;
     }
-    const byGroup = LocalActivitySubEventStageRuntimeMapper.cloneGroupResourceReadAt(
-      record.groupResourceReadAtByUserId
-    );
-    const byUser = { ...(byGroup[normalizedGroupId] ?? {}) };
-    const byType = { ...(byUser[normalizedUserId] ?? {}) };
-    for (const resourceType of types) {
-      byType[resourceType] = readAtIso;
-    }
-    byUser[normalizedUserId] = byType;
-    byGroup[normalizedGroupId] = byUser;
-    this.replaceRecord({
-      ...record,
-      groupResourceReadAtByUserId: byGroup,
-      updatedMs: Date.now(),
-      updatedAtIso: readAtIso
-    });
+    this.setReadAt(record, normalizedGroupId, normalizedUserId, types, readAtIso);
+    this.replaceRecord(record);
     return readAtIso;
   }
 
-  clearResourceTypeReads(
-    ref: AppDTOs.ActivitySubEventStageRuntimeStateRefDTO,
+  private setReadAt(
+    record: ActivitySubEventStageRuntimeRecord,
     groupId: string,
-    resourceTypes: readonly AssetType[]
+    userId: string,
+    types: Iterable<AssetType>,
+    readAtIso: string
+  ): void {
+    const byUser = record.groupResourceReadAtByUserId[groupId];
+    const byType = { ...byUser?.[userId] };
+    for (const type of types) byType[type] = readAtIso;
+    record.groupResourceReadAtByUserId = {
+      ...record.groupResourceReadAtByUserId, [groupId]: { ...byUser, [userId]: byType }
+    };
+    record.updatedMs = Date.now();
+    record.updatedAtIso = readAtIso;
+  }
+
+  // Commit the detached stage snapshot and its read receipts in one write.
+  replaceGroupResources(
+    record: ActivitySubEventStageRuntimeRecord,
+    groupId: string,
+    changedTypes: readonly AssetType[],
+    actorUserId?: string | null
   ): ActivitySubEventStageRuntimeRecord | null {
-    const record = this.peekRecord(ref);
-    const normalizedGroupId = groupId.trim();
-    const types = new Set(resourceTypes);
-    if (!record || !normalizedGroupId || types.size === 0) {
-      return record;
-    }
-    const byGroup = LocalActivitySubEventStageRuntimeMapper.cloneGroupResourceReadAt(
-      record.groupResourceReadAtByUserId
-    );
-    const byUser = { ...(byGroup[normalizedGroupId] ?? {}) };
-    for (const [userId, sourceByType] of Object.entries(byUser)) {
-      const byType = { ...(sourceByType ?? {}) };
-      for (const type of types) {
-        delete byType[type];
+    if (!changedTypes.length) return this.replaceRecord(record);
+    const byGroup = record.groupResourceReadAtByUserId;
+    const byUser = byGroup[groupId];
+    if (byUser) {
+      for (const [userId, byType] of Object.entries(byUser)) {
+        for (const type of changedTypes) delete byType[type];
+        if (!Object.keys(byType).length) delete byUser[userId];
       }
-      if (Object.keys(byType).length === 0) {
-        delete byUser[userId];
-      } else {
-        byUser[userId] = byType;
-      }
+      if (!Object.keys(byUser).length) delete byGroup[groupId];
+      record.updatedMs = Date.now();
+      record.updatedAtIso = new Date(record.updatedMs).toISOString();
     }
-    if (Object.keys(byUser).length === 0) {
-      delete byGroup[normalizedGroupId];
-    } else {
-      byGroup[normalizedGroupId] = byUser;
-    }
-    const nowMs = Date.now();
-    return this.replaceRecord({
-      ...record,
-      groupResourceReadAtByUserId: byGroup,
-      updatedMs: nowMs,
-      updatedAtIso: new Date(nowMs).toISOString()
-    });
+    const actor = actorUserId?.trim();
+    if (actor) this.setReadAt(record, groupId, actor, changedTypes, new Date().toISOString());
+    return this.replaceRecord(record);
   }
 
   markRecordsDeletedByParentSubEventIds(parentEventId: string, subEventIds: readonly string[]): number {
@@ -215,40 +168,28 @@ export class LocalActivitySubEventStageRuntimeRepository {
     const { normalizedParentEventId, normalizedSubEventIds, nowMs, nowIso } = selection;
     let changedCount = 0;
     this.memoryDb.write(currentState => {
-      const table = this.normalizeCollection(currentState[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
-      const updated = updateCollectionRecords(table, record => !(LocalActivitySubEventStageRuntimeMapper.isDeleted(record)
-        || !this.isRuntimeOwnerRecord(record.ownerId, normalizedParentEventId)
-        || !normalizedSubEventIds.has(`${record.subEventId ?? ''}`.trim())), record => ({
-          ...record,
-          status: LocalActivitySubEventStageRuntimeRepository.STATUS_DELETED,
-          updatedMs: nowMs,
-          updatedAtIso: nowIso
-        }));
-      changedCount = updated.changedCount;
-      return {
-        ...currentState,
-        [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: {
-          ...table,
-          byId: updated.byId
+      const table = currentState[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
+      let byId = table.byId;
+      for (const owner of Object.keys(table.idsByOwnerKey)) {
+        if (owner !== normalizedParentEventId && !owner.startsWith(`${normalizedParentEventId}:`)) continue;
+        for (const subEventId of normalizedSubEventIds) {
+          const id = LocalActivitySubEventStageRuntimeMapper.recordId({ ownerId: owner, subEventId });
+          const record = byId[id];
+          if (!record || LocalActivitySubEventStageRuntimeMapper.isDeleted(record)) continue;
+          if (byId === table.byId) byId = { ...byId };
+          byId[id] = {
+            ...record,
+            status: LocalActivitySubEventStageRuntimeRepository.STATUS_DELETED,
+            updatedMs: nowMs,
+            updatedAtIso: nowIso
+          };
+          changedCount += 1;
         }
-      };
+      }
+      return changedCount
+        ? { ...currentState, [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: { ...table, byId } }
+        : currentState;
     });
     return changedCount;
-  }
-
-  private normalizeCollection(value: unknown): ActivitySubEventStageRuntimeRecordCollection {
-    return normalizeOwnerCollection<ActivitySubEventStageRuntimeRecord>(value);
-  }
-
-  private upsertRecordCollection(
-    table: ActivitySubEventStageRuntimeRecordCollection,
-    record: ActivitySubEventStageRuntimeRecord
-  ): ActivitySubEventStageRuntimeRecordCollection {
-    return upsertOwnerCollection(table, record);
-  }
-
-  private isRuntimeOwnerRecord(ownerId: string | null | undefined, parentEventId: string): boolean {
-    const normalizedOwnerId = `${ownerId ?? ''}`.trim();
-    return normalizedOwnerId === parentEventId || normalizedOwnerId.startsWith(`${parentEventId}:`);
   }
 }

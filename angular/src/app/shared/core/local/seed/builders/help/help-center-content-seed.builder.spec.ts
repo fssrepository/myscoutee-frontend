@@ -1,3 +1,6 @@
+import documents from '../../data/help-center-documents.json';
+import fields from '../../data/help-center-guide-fields.json';
+import versions from '../../data/help-center-guide-versions.json';
 import { describe, expect, it } from 'vitest';
 import { SeedHelpCenterContentBuilder } from './help-center-content-seed.builder';
 import en from '../../../../../../../assets/i18n/en.json';
@@ -13,6 +16,42 @@ describe('localized default help seeds', () => {
     expect(sections[0].blurb).toBe('');
     expect(sections[0].contentHtml).toContain('CSAM');
     expect(sections[0].contentHtml?.match(/<p>/g)).toHaveLength(3);
+  });
+
+  it('uses the home explanation for unknown contexts and localizes the fallback', () => {
+    const english = SeedHelpCenterContentBuilder.defaultRevision('explanation');
+    const german = SeedHelpCenterContentBuilder.defaultRevision('explanation', 'de', 'missing', key => 'de-' + key);
+    expect(german.lang).toBe('de');
+    expect(german.title).toBe('de-' + english.title);
+    expect(german.sections).toEqual(english.sections.map(section => ({
+      ...section, title: 'de-' + section.title, blurb: 'de-' + section.blurb, contentHtml: 'de-' + section.contentHtml
+    })));
+    expect(SeedHelpCenterContentBuilder.defaultRevision('explanation', 'hu').lang).toBe('hu');
+  });
+
+  it('reports the missing translated document and language', () => {
+    const index = documents.findIndex(document => document.documentKind === 'privacy' && document.lang === 'es');
+    const [removed] = documents.splice(index, 1);
+    try {
+      expect(() => SeedHelpCenterContentBuilder.defaultRevision('privacy', 'es')).toThrow('privacy:es');
+    } finally {
+      documents.splice(index, 0, removed);
+    }
+  });
+
+  it('uses the original tour version for unversioned guides but rejects a missing field list', () => {
+    const key = 'home.game';
+    const original = fields[key];
+    const version = versions[key];
+    try {
+      Reflect.deleteProperty(versions, key);
+      expect(SeedHelpCenterContentBuilder.defaultRevision('explanation', 'en', key).version).toBe(4);
+      Reflect.deleteProperty(fields, key);
+      expect(() => SeedHelpCenterContentBuilder.defaultRevision('explanation', 'en', key)).toThrow('No guide fields');
+    } finally {
+      fields[key] = original;
+      versions[key] = version;
+    }
   });
 
   for (const bundle of [de, es]) {

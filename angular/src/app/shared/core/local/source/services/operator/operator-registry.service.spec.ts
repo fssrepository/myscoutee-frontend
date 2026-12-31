@@ -27,17 +27,30 @@ describe('LocalOperatorRegistryService', () => {
     TestBed.resetTestingModule();
   });
 
+  async function seedRegistry() {
+    const seed = TestBed.inject(SeedOperatorRegistryRepository);
+    const context = await seed.prepareBootstrap();
+    await seed.seedUsers(context);
+    await seed.seedRegistry(context);
+  }
+
+  it('hydrates the local workspace claim from the same registry read', async () => {
+    await seedRegistry();
+    const service = TestBed.inject(LocalOperatorRegistryService);
+    const initial = await service.loadStatus(true);
+    expect(waitForRouteDelay).toHaveBeenCalledOnce();
+    expect(initial.claimOverview).toEqual(await service.loadClaimStatus());
+  });
+
   it('hydrates once and keeps the seeded ledger, audit, leaderboard, and mutations coherent', async () => {
     const diskReadSpy = vi.spyOn(memoryDb, 'readIndexedDbTableEntry');
     const diskWriteSpy = vi.spyOn(memoryDb, 'writeIndexedDbTableEntry');
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
 
     const repository = TestBed.inject(LocalOperatorRegistryRepository);
     const service = TestBed.inject(LocalOperatorRegistryService);
     const initial = await service.loadStatus();
+    expect(initial.claimOverview).toBeUndefined();
     const registered = await service.register({
       registryBaseUrl: 'https://registry.myscoutee.invalid',
       expectedRegistryScope: 'demo:primary'
@@ -219,10 +232,7 @@ describe('LocalOperatorRegistryService', () => {
   });
 
   it('keeps explicit local fallback revenue delivery dormant and write-free', async () => {
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
     const repository = TestBed.inject(LocalOperatorRegistryRepository);
     const service = TestBed.inject(LocalOperatorRegistryService);
     const before = await repository.read();
@@ -249,10 +259,7 @@ describe('LocalOperatorRegistryService', () => {
   });
 
   it('cursor-pages deterministic settlement history with the protocol valuation formula', async () => {
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
     const service = TestBed.inject(LocalOperatorRegistryService);
 
     const first = await service.settlementPage({
@@ -296,10 +303,7 @@ describe('LocalOperatorRegistryService', () => {
   });
 
   it('keeps explicit local fallback QMAU delivery dormant and write-free', async () => {
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
     const repository = TestBed.inject(LocalOperatorRegistryRepository);
     const service = TestBed.inject(LocalOperatorRegistryService);
     const before = await repository.read();
@@ -326,10 +330,7 @@ describe('LocalOperatorRegistryService', () => {
   });
 
   it('withdraws the current claim when the registered deployment is disabled', async () => {
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
 
     const repository = TestBed.inject(LocalOperatorRegistryRepository);
     const service = TestBed.inject(LocalOperatorRegistryService);
@@ -393,10 +394,7 @@ describe('LocalOperatorRegistryService', () => {
   });
 
   it('submits an unclaimed client-code claim with provisional leaderboard grouping', async () => {
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
 
     const repository = TestBed.inject(LocalOperatorRegistryRepository);
     const service = TestBed.inject(LocalOperatorRegistryService);
@@ -474,10 +472,7 @@ describe('LocalOperatorRegistryService', () => {
   });
 
   it('regroups an already claimed deployment without replacing its verification', async () => {
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
 
     const repository = TestBed.inject(LocalOperatorRegistryRepository);
     const service = TestBed.inject(LocalOperatorRegistryService);
@@ -601,10 +596,7 @@ describe('LocalOperatorRegistryService', () => {
 
   it('streams update phases from the service and exposes seeded release metadata', async () => {
     const diskWriteSpy = vi.spyOn(memoryDb, 'writeIndexedDbTableEntry');
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
     const service = TestBed.inject(LocalOperatorRegistryService);
     const phases: string[] = [];
 
@@ -663,10 +655,7 @@ describe('LocalOperatorRegistryService', () => {
   });
 
   it('persists deployment branding and write-only integration registration in Explore', async () => {
-    const seedRepository = TestBed.inject(SeedOperatorRegistryRepository);
-    const seedContext = await seedRepository.prepareBootstrap();
-    await seedRepository.seedUsers(seedContext);
-    await seedRepository.seedRegistry(seedContext);
+    await seedRegistry();
     const service = TestBed.inject(LocalOperatorRegistryService);
 
     const initial = await service.loadConfiguration();
@@ -686,7 +675,7 @@ describe('LocalOperatorRegistryService', () => {
         palette: 'blue'
       }
     ]);
-    const saved = await service.saveConfiguration({
+    const request: Parameters<typeof service.saveConfiguration>[0] = {
       adminEmails: ['operator@example.test'],
       privacyContact: {
         dataControllerName: '  Example Explore Operator  ',
@@ -723,7 +712,8 @@ describe('LocalOperatorRegistryService', () => {
         authenticationCredential: 'firebase-auth-secret',
         messagingCredential: 'firebase-messaging-secret'
       }
-    });
+    };
+    const saved = await service.saveConfiguration(request);
     const authentication = await service.testConfiguration({
       kind: 'FIREBASE_AUTHENTICATION'
     });
@@ -771,14 +761,222 @@ describe('LocalOperatorRegistryService', () => {
     expect(persisted.firebase.readyToActivate).toBe(true);
     expect(persisted.firebase.active).toBe(false);
     expect(activated.firebase.active).toBe(true);
-    expect(JSON.stringify(await TestBed.inject(LocalOperatorRegistryRepository).read()))
-      .not.toContain('stripe-explore-secret');
-    expect(JSON.stringify(await TestBed.inject(LocalOperatorRegistryRepository).read()))
-      .not.toContain('firebase-auth-secret');
+    const payment = { ...request.payment, credential: '', exchangeRateUrl: 'https://rates.example.test' };
+    const reused = await service.saveConfiguration({ ...request, payment });
+    expect(reused.payment).toMatchObject({ credentialConfigured: true, credentialMask: '••••cret' });
+    await expect(
+      service.saveConfiguration({ ...request, payment: { ...payment, providerId: 'barion' } })
+    ).rejects.toThrow('merchant.account.required');
+    for (const providerId of ['barion', 'unknown', null]) {
+      const updated = await service.saveConfiguration({
+        ...request,
+        payment: {
+          ...payment,
+          providerId,
+          merchantAccount: 'payment@example.test',
+          credential: undefined!
+        }
+      });
+      expect(updated.payment).toMatchObject({
+        providerId: providerId === 'barion' ? 'barion' : null,
+        credentialConfigured: false,
+        credentialMask: null
+      });
+    }
+    expect(JSON.stringify(await TestBed.inject(LocalOperatorRegistryRepository).read())).not.toContain(
+      'stripe-explore-secret'
+    );
+    expect(JSON.stringify(await TestBed.inject(LocalOperatorRegistryRepository).read())).not.toContain(
+      'firebase-auth-secret'
+    );
     expect(waitForRouteDelay).toHaveBeenCalledWith(
       expect.stringMatching(/^\/operator\//),
       undefined,
       'operator.request.aborted'
     );
+  });
+
+  const baseUrl = 'https://registry.myscoutee.invalid';
+  const registration = { registryBaseUrl: baseUrl, expectedRegistryScope: 'demo:primary' };
+  const submission = {
+    legalName: 'Demo Operator',
+    registrationNumber: '123',
+    jurisdiction: 'UK',
+    registeredAddress: 'Main Street',
+    website: 'http://operator.example.test',
+    verificationContactName: 'Operator',
+    verificationContactRole: 'Director',
+    verificationContactEmail: 'demo@example.test',
+    authorityAttested: true
+  };
+
+  async function seededRegistry() {
+    await seedRegistry();
+    const service = TestBed.inject(LocalOperatorRegistryService);
+    const repository = TestBed.inject(LocalOperatorRegistryRepository);
+    const stored = (await repository.read())!;
+    return { service, repository, stored };
+  }
+
+  it('uses the catalog scope and rejects invalid candidates before writing', async () => {
+    const { service, repository, stored } = await seededRegistry();
+    await expect(service.register({ registryBaseUrl: baseUrl, expectedRegistryScope: '?' })).rejects.toThrow('scope.invalid');
+    await expect(service.register({ registryBaseUrl: 'https://unknown.example.test' })).rejects.toThrow('scope.required');
+    const registryOptions = [{ ...stored.status.registryOptions![0], baseUrl: 'bad' },
+      { ...stored.status.registryOptions![0], baseUrl, registryScope: 'demo:primary' }];
+    await repository.write({ ...stored, status: { ...stored.status, registryOptions } });
+    const registration = await service.register({ registryBaseUrl: baseUrl });
+    expect(registration.status.selection?.registryScope).toBe('demo:primary');
+    expect(registration.status.registryOptions?.map(row => row.selected)).toEqual([false, true]);
+  });
+
+  it('rejects unavailable report actions and missing group identifiers', async () => {
+    const { service } = await seededRegistry();
+    await expect(service.requeueMeasurementReport('unknown')).rejects.toThrow(
+      'measurements.report.requeue.unavailable'
+    );
+    await expect(service.requeueRevenueReport('unknown')).rejects.toThrow(
+      'revenue.delivery.requeue.unavailable'
+    );
+    await expect(service.leaderboardDeploymentPage(' ', { page: 0, pageSize: 1 })).rejects.toThrow(
+      'group.invalid'
+    );
+  });
+
+  it('requires an active approved group and prevents replay of a redeemed code', async () => {
+    const { service, repository } = await seededRegistry();
+    await expect(service.claimShare(submission)).rejects.toThrow('registration.required');
+    await expect(service.linkOperatorGroup({ clientToken: 'x' })).rejects.toThrow('registration.required');
+    await expect(service.issueGroupingToken()).rejects.toThrow('claim.required');
+    await service.register(registration);
+    await expect(service.linkOperatorGroup({ clientToken: 'x' })).rejects.toThrow('token.invalid');
+    await expect(service.claimShare({ website: submission.website } as typeof submission)).rejects.toThrow(
+      'verification.error.required'
+    );
+    const submitted = await service.claimShare(submission);
+    expect(submitted.submission?.website).toBe('https://operator.example.test/');
+    const current = (await repository.read())!;
+    const write = vi.spyOn(repository, 'write');
+    expect((await service.claimShare(submission)).status).toEqual(submitted.status);
+    expect(write).not.toHaveBeenCalled();
+    const valid = {
+      ...current.claimStatus,
+      claimed: true,
+      eligibilityStatus: 'ACTIVE' as const,
+      verificationStatus: 'APPROVED' as const
+    };
+    for (const overrides of [
+      { operatorGroupId: null },
+      { verificationStatus: 'PENDING_REVIEW' },
+      { eligibilityStatus: 'INACTIVE' }
+    ] as const) {
+      await repository.write({ ...current, claimStatus: { ...valid, ...overrides } });
+      await expect(service.issueGroupingToken()).rejects.toThrow('claim.required');
+    }
+    await repository.write({ ...current, claimStatus: valid });
+    const first = await service.issueGroupingToken();
+    const second = await service.issueGroupingToken();
+    expect(second.clientToken).not.toBe(first.clientToken);
+    const linked = await service.linkOperatorGroup(first);
+    expect(linked.status.operatorGroupId).toBe(valid.operatorGroupId);
+    await expect(service.linkOperatorGroup(first)).rejects.toThrow('token.invalid');
+    expect((await service.linkOperatorGroup(second)).status).toEqual(linked.status);
+  });
+
+  it('creates a new node in an empty ledger and preserves the group on repeat registration', async () => {
+    const { service, repository, stored } = await seededRegistry();
+    await repository.write({
+      ...stored,
+      status: { ...stored.status, registryOptions: undefined },
+      ledger: [],
+      leaderboard: [],
+      groupLinks: []
+    });
+    const first = await service.register(registration);
+    expect(first.created).toBe(true);
+    expect(first.status.registryOptions).toEqual([]);
+    const claim = await service.claimShare(submission);
+    const second = await service.register(registration);
+    expect(second.created).toBe(false);
+    expect(second.leaderboardEntry?.operatorGroupId).toBe(claim.status.operatorGroupId);
+    const updated = (await repository.read())!;
+    expect(updated.ledger).toHaveLength(1);
+    expect(updated.groupLinks[0].operatorGroupId).toBe(claim.status.operatorGroupId);
+    expect(updated.ledger[0].eligibilityStatus).toBe(claim.status.eligibilityStatus);
+    const other = { ...updated.ledger[0], id: 'other', nodeId: 'other' };
+    await repository.write({
+      ...updated,
+      ledger: [...updated.ledger, other],
+      groupLinks: [...updated.groupLinks, { ...updated.groupLinks[0], nodeId: other.nodeId }]
+    });
+    const combined = await service.register(registration);
+    expect(combined.leaderboardEntry).toBeNull();
+    expect((await repository.read())?.leaderboard[0].deploymentCount).toBe(2);
+  });
+
+  it('does not withdraw a non-existent claim or resubmit a pending review', async () => {
+    const { service, repository, stored } = await seededRegistry();
+    await repository.write({
+      ...stored,
+      claimStatus: {
+        ...stored.claimStatus,
+        claimed: false,
+        verificationStatus: 'NOT_SUBMITTED',
+        operatorGroupId: null
+      }
+    });
+    expect((await service.disconnect()).leaderboardEntry).toBeNull();
+    expect((await service.loadClaimStatus()).status.verificationStatus).toBe('NOT_SUBMITTED');
+    for (const operatorGroupId of [null, 'missing']) {
+      const claimStatus = {
+        ...stored.claimStatus,
+        claimed: false,
+        operatorGroupId,
+        verificationStatus: 'PENDING_REVIEW' as const
+      };
+      await repository.write({ ...stored, claimStatus });
+      const result = await service.claimShare(submission);
+      expect(result.status).toEqual(claimStatus);
+      expect(result.leaderboardEntry).toBeNull();
+    }
+  });
+
+  it('rejects invalid client code dates and falls back to local identity when the target group has no claimant', async () => {
+    const { service, repository } = await seededRegistry();
+    await service.register(registration);
+    const current = (await repository.read())!;
+    const groupingTokens = ['bad', '2000-01-01', '2100-01-01'].map(expiresAt => ({
+      expiresAt,
+      token: expiresAt,
+      operatorGroupId: 'empty-group',
+      redeemedAt: null
+    }));
+    await repository.write({ ...current, groupingTokens });
+    for (const clientToken of ['bad', '2000-01-01']) {
+      await expect(service.linkOperatorGroup({ clientToken })).rejects.toThrow('token.invalid');
+    }
+    const result = await service.linkOperatorGroup({ clientToken: '2100-01-01' });
+    expect(result.status.claimantName).toBe(current.claimIdentity.claimantName);
+    expect(result.status.claimantUserId).toBe(current.claimIdentity.claimantUserId);
+    expect(result.status.legalName).toBeNull();
+    expect((await repository.read())?.groupingTokens[0].redeemedAt).toBeNull();
+    await repository.write({ ...current, groupingTokens, ledger: [] });
+    expect((await service.linkOperatorGroup({ clientToken: '2100-01-01' })).status.sharePercent).toBe(0);
+  });
+
+  it('keeps open-ended period filters inclusive and handles old records without settlements', async () => {
+    const { service, repository, stored } = await seededRegistry();
+    const query = { page: 0, pageSize: 10 };
+    const period = stored.settlements[0].period;
+    const ranged = await service.settlementPage({
+      ...query,
+      filters: { fromPeriod: period, throughPeriod: period }
+    });
+    expect(ranged.items.length).toBeGreaterThan(0);
+    expect(ranged.items.every(row => row.period === period)).toBe(true);
+    await repository.write({ ...stored, settlements: undefined! });
+    const empty = await service.settlementPage(query);
+    expect(empty.items).toEqual([]);
+    expect(empty.context?.generatedAtIso).toBe(new Date(0).toISOString());
   });
 });

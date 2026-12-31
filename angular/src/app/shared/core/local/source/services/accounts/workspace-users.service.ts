@@ -8,6 +8,7 @@ import { LocalContentModerationRepository } from '../../repositories/content/con
 import { PartnerIntegrationRepository } from '../../repositories/integrations/partner-integration.repository';
 import { Injectable, inject } from '@angular/core';
 
+import type { WorkspaceUserRecord } from '../../entity/accounts/workspace-user.entity';
 import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
 import { LocalOperatorRegistryRepository } from '../../repositories/operator/operator-registry.repository';
 import { LocalProfileExperiencesRepository } from '../../repositories/accounts/profile-experiences.repository';
@@ -20,14 +21,6 @@ import type {
   UserByIdQueryResponse,
   UserDeleteRequestDto,
   UserFeedbackSubmitRequestDto,
-  UserAssetCountersDto,
-  UserAssetCounterDeltasDto,
-  UserChatCountersDto,
-  UserChatCounterDeltasDto,
-  UserEventCountersDto,
-  UserEventCounterDeltasDto,
-  UserFeedbackCountersDto,
-  UserFeedbackCounterDeltasDto,
   UserReportUserSubmitRequestDto,
   UserMenuCounterDeltasDto,
   UserMenuCountersDto,
@@ -39,7 +32,7 @@ import type {
 } from '../../../../contracts/accounts/workspace-user.interface';
 import {
   defaultUserGameFilterPreferences,
-  type EventExploreFilterPreferences,
+  type EventExploreFilterDraft, type EventExploreFilterPreferences,
   type UserGameFilterPreferencesDto
 } from '../../../../contracts/common/activity.interface';
 import type { LocationCoordinates } from '../../../../contracts/accounts/workspace-user.interface';
@@ -51,6 +44,17 @@ import { LocalAssetTicketsRepository } from '../../repositories/assets/asset-tic
 import { UserProfileState } from '../../../../common/user-profile-state';
 import { LocalAdminSupportSessionService } from './admin-support-session.service';
 import { LocalAdminModerationRepository } from '../../repositories/content/admin-moderation.repository';
+
+const PROFILE_COUNTERS = [
+  'game', 'chats', 'invitations', 'events', 'hosting', 'cars', 'accommodation', 'supplies',
+  'tickets', 'contacts', 'feedback', 'notifications', 'paymentRefundsPending', 'contactRequestsPending',
+  'adminJobs', 'adminMetrics'
+] as const;
+
+function normalizeCounter(value: unknown): number {
+  const count = Number(value);
+  return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+}
 
 @Injectable({
   providedIn: 'root'
@@ -123,8 +127,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       };
     }
     const loadedRecord = this.usersRepository.queryUserById(normalizedUserId);
-    const loadedUser = loadedRecord ? WorkspaceUsersMapper.toDto(loadedRecord) : null;
-    if (loadedUser?.profileStatus === 'deleted' && this.isDeletedAccountPastPurgeWindow(loadedUser)) {
+    if (loadedRecord?.profileStatus === 'deleted' && this.isDeletedAccountPastPurgeWindow(loadedRecord)) {
       this.usersRepository.purgeUser(normalizedUserId);
       this.clearRealtimeState(normalizedUserId);
       await this.usersRepository.flushToIndexedDb();
@@ -133,28 +136,20 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
         filterPreferences: null
       };
     }
-    const counterOverrides = loadedUser ? this.buildInitialMenuCounterOverrides(loadedUser) : null;
-    const user = loadedUser
-      ? this.withActivityCounts(loadedUser, counterOverrides)
-      : null;
-    if (user) {
-      this.primeLocalRealtimeState(user);
-    }
-    const allUsers = this.usersRepository.queryGameStackUsers(normalizedUserId);
-    const filterCount = allUsers.length;
+    if (!loadedRecord) return { user: null, filterPreferences: null };
+    const account = loadedRecord.accountUserId ? this.usersRepository.queryUserById(loadedRecord.accountUserId) : null;
+    const counterOverrides = this.buildInitialMenuCounterOverrides(loadedRecord, account);
+    const user = WorkspaceUsersMapper.toDto(loadedRecord);
+    user.activities = { ...user.activities, ...counterOverrides, menuCounters: { ...counterOverrides.menuCounters } };
+    this.primeLocalRealtimeState(user);
     const persistedFilterPreferences = this.usersRepository.queryUserFilterPreferences(normalizedUserId);
     return {
       user,
-      filterCount,
       counterOverrides,
-      gameSettings: user?.gameSettings,
-      filterPreferences: user
-        ? (
-            persistedFilterPreferences
-              ? LocalUserFilterPreferencesMapper.toDto(persistedFilterPreferences)
-              : defaultUserGameFilterPreferences(user.gender)
-          )
-        : null
+      gameSettings: user.gameSettings,
+      filterPreferences: persistedFilterPreferences
+        ? LocalUserFilterPreferencesMapper.toDto(persistedFilterPreferences)
+        : defaultUserGameFilterPreferences(user.gender)
     };
   }
 
@@ -203,7 +198,6 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
             )
           }
         : null,
-      filterCount: response.filterCount,
       counterOverrides: response.counterOverrides,
       gameSettings: response.gameSettings,
       filterPreferences: response.filterPreferences
@@ -229,16 +223,14 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     if (parsedCursor === null) {
       this.resetLocalRealtimeCursor(normalizedUserId);
     }
-    let state = this.getPrimedLocalRealtimeState(normalizedUserId);
+    let state = this.realtimeStateByUserId[normalizedUserId];
     if (!state) {
       return null;
     }
     const currentUser = this.usersRepository.queryUserById(normalizedUserId);
-    if (currentUser) {
-      state = LocalUserRealtimeSnapshotBuilder.rebaseState(
-        state,
-        WorkspaceUsersMapper.toDto(currentUser)
-      );
+    const profile = currentUser ? WorkspaceUsersMapper.toDto(currentUser) : null;
+    if (profile) {
+      state = LocalUserRealtimeSnapshotBuilder.rebaseState(state, profile);
       this.realtimeStateByUserId[normalizedUserId] = state;
     }
     const previousCursor = state.cursor;
@@ -251,10 +243,11 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     const snapshot = LocalUserRealtimeSnapshotBuilder.snapshotForState(state, {
       suppressImpressionChangeFlags: !advanced
     });
+    const account = currentUser?.accountUserId ? this.usersRepository.queryUserById(currentUser.accountUserId) : null;
     if (currentUser) {
       snapshot.counters = {
         ...snapshot.counters,
-        ...this.buildInitialMenuCounterOverrides(WorkspaceUsersMapper.toDto(currentUser))
+        ...this.buildInitialMenuCounterOverrides(currentUser, account)
       };
     }
     snapshot.contentModeration = currentUser?.admin ? this.contentModeration.snapshot() : null;
@@ -275,27 +268,20 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       pageSize: WorkspaceLocalUsersService.OFFLINE_TICKET_SNAPSHOT_PAGE_SIZE,
       order: 'upcoming'
     });
-    const account = currentUser?.accountUserId ? this.usersRepository.queryUserById(currentUser.accountUserId) : null;
     return {
       ...snapshot,
       accountCounters: account
-        ? this.buildInitialMenuCounterOverrides(WorkspaceUsersMapper.toDto(account))
+        ? this.buildInitialMenuCounterOverrides(account, null)
         : null,
-      locationCoordinates: currentUser ? WorkspaceUsersMapper.toDto(currentUser).locationCoordinates ?? null : undefined,
+      locationCoordinates: profile ? profile.locationCoordinates ?? null : undefined,
       offlineTicketSnapshot
     };
   }
 
   private primeLocalRealtimeState(user: UserDto): void {
     const normalizedUserId = user.id.trim();
-    if (!normalizedUserId) {
-      return;
-    }
+    if (!normalizedUserId) return;
     this.realtimeStateByUserId[normalizedUserId] = LocalUserRealtimeSnapshotBuilder.buildInitialState(user);
-  }
-
-  private getPrimedLocalRealtimeState(userId: string): LocalUserRealtimeSnapshotState | null {
-    return this.realtimeStateByUserId[userId] ?? null;
   }
 
   syncRealtimeNotificationCount(userId: string, count: number): void {
@@ -327,7 +313,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     return Math.trunc(parsed);
   }
 
-  private isDeletedAccountPastPurgeWindow(user: UserDto): boolean {
+  private isDeletedAccountPastPurgeWindow(user: WorkspaceUserRecord): boolean {
     const deletedAtMs = Date.parse(`${user.deletedAtIso ?? ''}`.trim());
     if (!Number.isFinite(deletedAtMs)) {
       return false;
@@ -360,9 +346,12 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     return nextCursor;
   }
 
-  async loadPageFilterPreferences(userId: string, pageKey: 'event-explore'): Promise<EventExploreFilterPreferences> {
+  async loadPageFilterPreferences(userId: string, pageKey: 'event-explore'): Promise<EventExploreFilterDraft> {
     const stored = this.usersRepository.queryUserFilterPreferences(userId)?.pageFilters?.[pageKey];
-    return stored ? { ...stored } : { friendsOnly: false, openSpotsOnly: false, topic: '', mode: '' };
+    if (!stored) return { friendsOnly: false, openSpotsOnly: false, topic: '', mode: '' };
+    const { followedOrganizerIds, ...filters } = stored;
+    if (!followedOrganizerIds?.length) return filters;
+    return { ...filters, followedOrganizers: this.usersRepository.followedMembers(userId, followedOrganizerIds) };
   }
 
   async savePageFilterPreferences(userId: string, pageKey: 'event-explore', filters: EventExploreFilterPreferences): Promise<void> {
@@ -412,44 +401,55 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     });
   }
 
-  async patchUserActivityCounters(userId: string, patch: UserMenuCountersDto): Promise<UserDto | null> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return null;
-    }
-    await this.usersRepository.whenReady();
-    const currentRecord = this.usersRepository.queryUserById(normalizedUserId);
-    if (!currentRecord) {
-      return null;
-    }
-    const currentUser = WorkspaceUsersMapper.toDto(currentRecord);
-    const savedUser = this.upsertUser({
-      ...currentUser,
-      activities: this.applyUserActivityCounterPatch(currentUser.activities, patch)
-    });
-    this.primeLocalRealtimeState(savedUser);
-    await this.usersRepository.flushToIndexedDb();
-    return savedUser;
+  patchUserActivityCounters(userId: string, patch: UserMenuCountersDto): Promise<UserDto | null> {
+    return this.updateActivityCounters(userId, patch, 'set');
   }
 
-  async patchUserActivityCounterDeltas(userId: string, deltas: UserMenuCounterDeltasDto): Promise<UserDto | null> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return null;
-    }
+  patchUserActivityCounterDeltas(userId: string, deltas: UserMenuCounterDeltasDto): Promise<UserDto | null> {
+    return this.updateActivityCounters(userId, deltas, 'add');
+  }
+
+  private async updateActivityCounters(
+    userId: string, patch: UserMenuCountersDto, mode: 'set' | 'add'
+  ): Promise<UserDto | null> {
+    const id = userId.trim();
+    if (!id) return null;
     await this.usersRepository.whenReady();
-    const currentRecord = this.usersRepository.queryUserById(normalizedUserId);
-    if (!currentRecord) {
-      return null;
+    const record = this.usersRepository.queryUserById(id);
+    if (!record) return null;
+
+    const user = WorkspaceUsersMapper.toDto(record);
+    const next = user.activities;
+    const updated = (current: number | undefined, value: number) =>
+      normalizeCounter(mode === 'add' ? normalizeCounter(current) + value : value);
+    for (const key of PROFILE_COUNTERS) {
+      const value = patch[key];
+      if (Object.hasOwn(patch, key) && Number.isFinite(value)) next[key] = updated(next[key], Number(value));
     }
-    const currentUser = WorkspaceUsersMapper.toDto(currentRecord);
-    const savedUser = this.upsertUser({
-      ...currentUser,
-      activities: this.applyUserActivityCounterDeltas(currentUser.activities, deltas)
-    });
-    this.primeLocalRealtimeState(savedUser);
+    if (mode === 'set') next.menuCounters = { ...(patch.menuCounters ?? next.menuCounters) };
+
+    const bucket = <T extends object>(current: T | undefined, changes: T, keys: (keyof T)[]): T => {
+      const result = { ...current } as Record<keyof T, number>;
+      for (const key of keys) {
+        const value = changes[key];
+        result[key] = Object.hasOwn(changes, key) && Number.isFinite(value)
+          ? updated(result[key], Number(value)) : normalizeCounter(result[key]);
+      }
+      return result as T;
+    };
+    if (patch.chat) next.chat = bucket(next.chat, patch.chat,
+      ['all', 'event', 'subEvent', 'group', 'service', 'appSupport', 'contacts', 'groupSupport', 'campaign', 'cases']);
+    if (patch.event) next.event = bucket(next.event, patch.event,
+      ['all', 'active', 'pending', 'invitations', 'hosting', 'drafts', 'watchlist', 'trash']);
+    if (patch.asset) next.asset = bucket(next.asset, patch.asset,
+      ['cars', 'accommodation', 'supplies', 'tickets', 'carsPending', 'accommodationPending', 'suppliesPending']);
+    if (patch.feedbackCounts) next.feedbackCounts = bucket(next.feedbackCounts, patch.feedbackCounts,
+      ['ownEvents', 'pending', 'feedbacked', 'removed']);
+
+    const saved = this.upsertUser(user);
+    this.primeLocalRealtimeState(saved);
     await this.usersRepository.flushToIndexedDb();
-    return savedUser;
+    return saved;
   }
 
   async saveUserProfileExt(request: ProfileExtDto, _requestTimeoutMs?: number): Promise<UserDto | null> {
@@ -657,233 +657,9 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     return WorkspaceUsersMapper.toDto(savedUser);
   }
 
-  private applyUserActivityCounterPatch(
-    current: UserDto['activities'],
-    patch: UserMenuCountersDto
-  ): UserDto['activities'] {
-    const next = { ...current, menuCounters: { ...(patch.menuCounters ?? current.menuCounters) } } as UserDto['activities'] & Record<string, unknown>;
-    const scalarKeys = [
-      'game',
-      'chats',
-      'invitations',
-      'events',
-      'hosting',
-      'cars',
-      'accommodation',
-      'supplies',
-      'tickets',
-      'contacts',
-      'feedback',
-      'notifications',
-      'paymentRefundsPending',
-      'contactRequestsPending',
-      'adminJobs',
-      'adminMetrics'
-    ];
-    const scalarPatch = patch as Record<string, unknown>;
-    for (const key of scalarKeys) {
-      if (!Object.prototype.hasOwnProperty.call(scalarPatch, key) || !Number.isFinite(scalarPatch[key])) {
-        continue;
-      }
-      next[key] = this.normalizeUserCounter(scalarPatch[key]);
-    }
-    if (patch.chat) {
-      next.chat = this.applyUserChatCounterPatch(current.chat, patch.chat);
-    }
-    if (patch.event) {
-      next.event = this.applyUserEventCounterPatch(current.event, patch.event);
-    }
-    if (patch.asset) {
-      next.asset = this.applyUserAssetCounterPatch(current.asset, patch.asset);
-    }
-    if (patch.feedbackCounts) {
-      next.feedbackCounts = this.applyUserFeedbackCounterPatch(current.feedbackCounts, patch.feedbackCounts);
-    }
-    return next;
-  }
-
-  private applyUserActivityCounterDeltas(
-    current: UserDto['activities'],
-    deltas: UserMenuCounterDeltasDto
-  ): UserDto['activities'] {
-    const next = { ...current } as UserDto['activities'] & Record<string, unknown>;
-    const scalarKeys = [
-      'game',
-      'chats',
-      'invitations',
-      'events',
-      'hosting',
-      'cars',
-      'accommodation',
-      'supplies',
-      'tickets',
-      'contacts',
-      'feedback',
-      'notifications',
-      'paymentRefundsPending',
-      'contactRequestsPending',
-      'adminJobs',
-      'adminMetrics'
-    ];
-    const deltaRecord = deltas as Record<string, unknown>;
-    for (const key of scalarKeys) {
-      if (!Object.prototype.hasOwnProperty.call(deltaRecord, key) || !Number.isFinite(deltaRecord[key])) {
-        continue;
-      }
-      next[key] = this.normalizeUserCounter(this.normalizeUserCounter(next[key]) + Number(deltaRecord[key]));
-    }
-    if (deltas.chat) {
-      next.chat = this.applyUserChatCounterDeltas(current.chat, deltas.chat);
-    }
-    if (deltas.event) {
-      next.event = this.applyUserEventCounterDeltas(current.event, deltas.event);
-    }
-    if (deltas.asset) {
-      next.asset = this.applyUserAssetCounterDeltas(current.asset, deltas.asset);
-    }
-    if (deltas.feedbackCounts) {
-      next.feedbackCounts = this.applyUserFeedbackCounterDeltas(current.feedbackCounts, deltas.feedbackCounts);
-    }
-    return next;
-  }
-
-  private applyUserChatCounterPatch(
-    current: UserDto['activities']['chat'],
-    patch: UserChatCountersDto
-  ): UserChatCountersDto {
-    return this.applyNestedCounterPatch(
-      current,
-      patch,
-      ['all', 'event', 'subEvent', 'group', 'service', 'appSupport', 'contacts', 'groupSupport', 'campaign', 'cases']
-    );
-  }
-
-  private applyUserChatCounterDeltas(
-    current: UserDto['activities']['chat'],
-    deltas: UserChatCounterDeltasDto
-  ): UserChatCountersDto {
-    return this.applyNestedCounterDeltas(
-      current,
-      deltas,
-      ['all', 'event', 'subEvent', 'group', 'service', 'appSupport', 'contacts', 'groupSupport', 'campaign', 'cases']
-    );
-  }
-
-  private applyUserEventCounterPatch(
-    current: UserDto['activities']['event'],
-    patch: UserEventCountersDto
-  ): UserEventCountersDto {
-    return this.applyNestedCounterPatch(
-      current,
-      patch,
-      ['all', 'active', 'pending', 'invitations', 'hosting', 'drafts', 'watchlist', 'trash']
-    );
-  }
-
-  private applyUserEventCounterDeltas(
-    current: UserDto['activities']['event'],
-    deltas: UserEventCounterDeltasDto
-  ): UserEventCountersDto {
-    return this.applyNestedCounterDeltas(
-      current,
-      deltas,
-      ['all', 'active', 'pending', 'invitations', 'hosting', 'drafts', 'watchlist', 'trash']
-    );
-  }
-
-  private applyUserAssetCounterPatch(
-    current: UserDto['activities']['asset'],
-    patch: UserAssetCountersDto
-  ): UserAssetCountersDto {
-    return this.applyNestedCounterPatch(
-      current,
-      patch,
-      ['cars', 'accommodation', 'supplies', 'tickets', 'carsPending', 'accommodationPending', 'suppliesPending']
-    );
-  }
-
-  private applyUserAssetCounterDeltas(
-    current: UserDto['activities']['asset'],
-    deltas: UserAssetCounterDeltasDto
-  ): UserAssetCountersDto {
-    return this.applyNestedCounterDeltas(
-      current,
-      deltas,
-      ['cars', 'accommodation', 'supplies', 'tickets', 'carsPending', 'accommodationPending', 'suppliesPending']
-    );
-  }
-
-  private applyUserFeedbackCounterPatch(
-    current: UserDto['activities']['feedbackCounts'],
-    patch: UserFeedbackCountersDto
-  ): UserFeedbackCountersDto {
-    return this.applyNestedCounterPatch(
-      current,
-      patch,
-      ['ownEvents', 'pending', 'feedbacked', 'removed']
-    );
-  }
-
-  private applyUserFeedbackCounterDeltas(
-    current: UserDto['activities']['feedbackCounts'],
-    deltas: UserFeedbackCounterDeltasDto
-  ): UserFeedbackCountersDto {
-    return this.applyNestedCounterDeltas(
-      current,
-      deltas,
-      ['ownEvents', 'pending', 'feedbacked', 'removed']
-    );
-  }
-
-  private applyNestedCounterPatch<T extends object>(
-    current: T | undefined,
-    patch: T,
-    keys: string[]
-  ): T {
-    const next = { ...(current ?? {}) } as Record<string, number>;
-    const patchRecord = patch as Record<string, unknown>;
-    const currentRecord = (current ?? {}) as Record<string, unknown>;
-    for (const key of keys) {
-      next[key] = Object.prototype.hasOwnProperty.call(patchRecord, key) && Number.isFinite(patchRecord[key])
-        ? this.normalizeUserCounter(patchRecord[key])
-        : this.normalizeUserCounter(currentRecord[key]);
-    }
-    return next as T;
-  }
-
-  private applyNestedCounterDeltas<T extends object>(
-    current: T | undefined,
-    deltas: Partial<Record<keyof T, number>>,
-    keys: string[]
-  ): T {
-    const next = { ...(current ?? {}) } as Record<string, number>;
-    const deltaRecord = deltas as Record<string, unknown>;
-    for (const key of keys) {
-      if (!Object.prototype.hasOwnProperty.call(deltaRecord, key) || !Number.isFinite(deltaRecord[key])) {
-        next[key] = this.normalizeUserCounter(next[key]);
-        continue;
-      }
-      next[key] = this.normalizeUserCounter(this.normalizeUserCounter(next[key]) + Number(deltaRecord[key]));
-    }
-    return next as T;
-  }
-
-  private normalizeUserCounter(value: unknown): number {
-    const count = Number(value);
-    return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
-  }
-
-  private buildInitialMenuCounterOverrides(user: UserDto): UserMenuCountersDto {
-    const normalizeCounter = (value: unknown): number => {
-      const count = Number(value);
-      return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
-    };
-
-    const activities = user.activities;
-    const profile = this.usersRepository.queryUserById(user.id);
-    const accountId = profile?.accountUserId;
-    const account = accountId ? this.usersRepository.queryUserById(accountId) : null;
-    const notificationActivities = accountId ? account?.activities : activities;
+  private buildInitialMenuCounterOverrides(profile: WorkspaceUserRecord, account: WorkspaceUserRecord | null) {
+    const activities = profile.activities;
+    const notificationActivities = profile.accountUserId ? account?.activities : activities;
     const events = normalizeCounter(activities?.events);
     const invitations = normalizeCounter(activities?.invitations);
     const hosting = normalizeCounter(activities?.hosting);
@@ -901,10 +677,10 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     const paymentRefundsPending = normalizeCounter(activities?.paymentRefundsPending);
     const contactRequestsPending = normalizeCounter(notificationActivities?.contactRequestsPending);
     const eventTotal = normalizeCounter(event?.all ?? events + invitations + hosting);
-    const menuCounters = { ...account?.menuCounters, ...profile?.menuCounters };
-    const feed = Object.values(profile?.feedCounters?.counts ?? {}).reduce<number>((sum, count) => sum + normalizeCounter(count), 0);
+    const menuCounters = { ...account?.menuCounters, ...profile.menuCounters };
+    const feed = Object.values(profile.feedCounters?.counts ?? {}).reduce<number>((sum, count) => sum + normalizeCounter(count), 0);
     const assets = cars + accommodation + supplies;
-    const followed = normalizeCounter(profile?.following?.eventCount);
+    const followed = normalizeCounter(profile.following?.eventCount);
     const datingAdvanced = eventTotal + assets + tickets + paymentRefundsPending
       + normalizeCounter(menuCounters['groups_hosting']) + normalizeCounter(menuCounters['groups_participation'])
       + followed + feed
@@ -926,7 +702,7 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
       menuCounters: { ...menuCounters, feed, followed, datingAdvanced: Math.min(2147483647, datingAdvanced) },
       paymentRefundsPending,
       contactRequestsPending,
-      blockedCount: (account ?? profile)?.blockedUserIds?.length ?? 0,
+      blockedCount: (account ?? profile).blockedUserIds?.length ?? 0,
       chat: {
         all: normalizeCounter(chat?.all ?? activities?.chats),
         event: normalizeCounter(chat?.event),
@@ -970,48 +746,8 @@ export class WorkspaceLocalUsersService extends LocalAccounts<UserByIdQueryRespo
     };
   }
 
-  private withActivityCounts(
-    user: UserDto,
-    counters: ReturnType<WorkspaceLocalUsersService['buildInitialMenuCounterOverrides']> | null
-  ): UserDto {
-    if (!counters) {
-      return user;
-    }
-    return {
-      ...user,
-      activities: {
-        ...user.activities,
-        game: counters.game ?? user.activities.game,
-        chats: counters.chats ?? user.activities.chats,
-        invitations: counters.invitations ?? user.activities.invitations,
-        events: counters.events ?? user.activities.events,
-        hosting: counters.hosting ?? user.activities.hosting,
-        cars: counters.cars ?? user.activities.cars,
-        accommodation: counters.accommodation ?? user.activities.accommodation,
-        supplies: counters.supplies ?? user.activities.supplies,
-        tickets: counters.tickets ?? user.activities.tickets,
-        contacts: counters.contacts ?? user.activities.contacts,
-        feedback: counters.feedback ?? user.activities.feedback,
-        notifications: counters.notifications ?? user.activities.notifications,
-        menuCounters: { ...(counters.menuCounters ?? user.activities.menuCounters) },
-        paymentRefundsPending: counters.paymentRefundsPending ?? user.activities.paymentRefundsPending,
-        contactRequestsPending: counters.contactRequestsPending ?? user.activities.contactRequestsPending,
-        blockedCount: counters.blockedCount ?? user.activities.blockedCount,
-        chat: counters.chat ?? user.activities.chat,
-        event: counters.event ?? user.activities.event,
-        asset: counters.asset ?? user.activities.asset,
-        feedbackCounts: counters.feedbackCounts ?? user.activities.feedbackCounts,
-        adminJobs: counters.adminJobs ?? user.activities.adminJobs,
-        adminMetrics: counters.adminMetrics ?? user.activities.adminMetrics
-      }
-    };
-  }
-
   private clearRealtimeState(userId: string): void {
     const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
     delete this.realtimeStateByUserId[normalizedUserId];
     delete this.realtimeCursorByUserId[normalizedUserId];
     delete this.realtimeLastAdvanceAtByUserId[normalizedUserId];

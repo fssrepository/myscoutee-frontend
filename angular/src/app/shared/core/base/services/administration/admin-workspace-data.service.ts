@@ -4,9 +4,7 @@ import { Injectable, inject } from '@angular/core';
 import { isFirebaseLoginEnabled } from '@fssrepository/myscoutee-base/app/shared/core/common/firebase-login-mode';
 
 import type {
-  AdminBootstrapProcessState,
   AdminDashboardDto,
-  AdminFeedbackDto,
   AdminReportedUserDto
 } from '../../../contracts/administration/admin.interface';
 import type { ShareTokenResolvedItem } from '../../../contracts/content/share.interface';
@@ -52,18 +50,10 @@ export class AdminWorkspaceDataService extends BaseRouteModeService {
     }
   }
 
-  async loadDashboard(
-    adminUserId?: string,
-    _onProgress?: (state: AdminBootstrapProcessState) => void
-  ): Promise<AdminDashboardDto> {
+  async loadDashboard(adminUserId?: string): Promise<AdminDashboardDto> {
     return this.isLocalAdminWorkspace()
       ? await this.localService.loadDashboard(adminUserId)
       : await this.httpService.loadDashboard(adminUserId);
-  }
-
-  async loadReportedUsers(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminReportedUserDto[]> {
-    const service = this.resolveRouteService(ADMIN_REPORTS_ROUTE, this.localService, this.httpService);
-    return await service.loadReportedUsers(adminUserId, status);
   }
 
   async loadReportedUsersDashboard(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminDashboardDto> {
@@ -74,11 +64,6 @@ export class AdminWorkspaceDataService extends BaseRouteModeService {
   async loadBlockedUsers(adminUserId?: string): Promise<AdminReportedUserDto[]> {
     const service = this.resolveRouteService(ADMIN_BLOCKED_USERS_ROUTE, this.localService, this.httpService);
     return await service.loadBlockedUsers(adminUserId);
-  }
-
-  async loadFeedback(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminFeedbackDto[]> {
-    const service = this.resolveRouteService(ADMIN_FEEDBACK_ROUTE, this.localService, this.httpService);
-    return await service.loadFeedback(adminUserId, status);
   }
 
   async loadFeedbackDashboard(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminDashboardDto> {

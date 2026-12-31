@@ -12,30 +12,34 @@ interface StoredPaymentCardArtwork {
 export class LocalPaymentCardArtworkRepository {
   private static readonly PREFIX = 'mediaImage:payment-card-artwork:';
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
-  private readonly objectUrls = new Map<string, string>();
+  private readonly objectUrls = new Map<string, Promise<string>>();
 
-  async resolveUrl(key: string): Promise<string> {
+  resolveUrl(key: string): Promise<string> {
     const normalizedKey = key.trim();
     const cached = this.objectUrls.get(normalizedKey);
-    if (cached) {
-      return cached;
-    }
+    if (cached) return cached;
+    const url = this.loadUrl(normalizedKey).catch(error => {
+      this.objectUrls.delete(normalizedKey);
+      throw error;
+    });
+    this.objectUrls.set(normalizedKey, url);
+    return url;
+  }
+
+  private async loadUrl(normalizedKey: string): Promise<string> {
     await this.memoryDb.whenReady();
     const storageKey = `${LocalPaymentCardArtworkRepository.PREFIX}${normalizedKey}`;
     const stored = await this.memoryDb.readIndexedDbTableEntry<StoredPaymentCardArtwork>(storageKey);
-    const blob = stored?.blob instanceof Blob
-      ? stored.blob
-      : new Blob([this.svgFor(normalizedKey)], { type: 'image/svg+xml' });
-    if (!(stored?.blob instanceof Blob)) {
+    let blob = stored?.blob;
+    if (!(blob instanceof Blob)) {
+      blob = new Blob([this.svgFor(normalizedKey)], { type: 'image/svg+xml' });
       await this.memoryDb.writeIndexedDbTableEntry(storageKey, {
         key: normalizedKey,
         contentType: blob.type,
         blob
       } satisfies StoredPaymentCardArtwork);
     }
-    const url = URL.createObjectURL(blob);
-    this.objectUrls.set(normalizedKey, url);
-    return url;
+    return URL.createObjectURL(blob);
   }
 
   private svgFor(key: string): string {
@@ -47,7 +51,7 @@ export class LocalPaymentCardArtworkRepository {
       orbit: ['#32155e', '#7936a8', '#dc4da5'],
       aurora: ['#083f82', '#087fba', '#42d5cf']
     };
-    const [start, middle, end] = palettes[key] ?? palettes['midnight'];
+    const [start, middle, end] = Object.hasOwn(palettes, key) ? palettes[key] : palettes['midnight'];
     const safeId = key.replace(/[^a-z0-9-]/gi, '') || 'card';
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 756">
       <defs>

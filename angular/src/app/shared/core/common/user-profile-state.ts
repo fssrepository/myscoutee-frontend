@@ -6,15 +6,13 @@ export class UserProfileState {
   private static readonly INSIDE_NETWORK_GAME_PROFILE_STATUSES = new Set(['public', 'friends only']);
 
   static isFriendOfActiveUser(userId: string, activeUserId: string): boolean {
-    if (
-      !userId
-      || userId === activeUserId
-    ) {
-      return false;
-    }
-    const [firstId, secondId] = [activeUserId.trim(), userId.trim()].sort(AppUtils.compareCodeUnits);
-    const seed = AppUtils.hashText(`friend-pair:${firstId}:${secondId}`);
-    return (seed % 100) < 32;
+    const owner = activeUserId.trim();
+    const candidate = userId?.trim();
+    return !!candidate && candidate !== owner && this.friendPairSeed(owner, candidate) % 100 < 32;
+  }
+
+  private static friendPairSeed(left: string, right: string): number {
+    return AppUtils.hashText(left < right ? `friend-pair:${left}:${right}` : `friend-pair:${right}:${left}`);
   }
 
   static isPublicGameProfile(
@@ -93,38 +91,32 @@ export class UserProfileState {
   static friendUsersForActiveUser<T extends Pick<UserDto, 'id' | 'city' | 'gender'>>(
     users: readonly T[],
     activeUserId: string,
-    limit = 12
+    limit: number,
+    activeUser: T | undefined
   ): T[] {
-    const normalizedActiveUserId = activeUserId.trim();
-    if (!normalizedActiveUserId || limit <= 0) {
-      return [];
+    const owner = activeUserId.trim();
+    if (!owner || limit <= 0) return [];
+    const active = activeUser && !this.isEmptyOnboardingProfile(activeUser) ? activeUser : undefined;
+    const seedId = active?.id.trim() ?? '';
+    const city = active?.city?.trim() && active.city;
+    // Seeding needs one fallback. Explore needs at most eight prioritized owners.
+    const best: { user: T; score: number }[] = [];
+    for (const user of users) {
+      const id = user.id.trim();
+      if (!id || id === owner || this.isEmptyOnboardingProfile(user)) continue;
+      const cityBonus = city && city === user.city ? 220 : 0;
+      const genderBonus = active?.gender && active.gender === user.gender ? 40 : 0;
+      const score = cityBonus + genderBonus - this.friendPairSeed(seedId, id);
+      let index = best.length;
+      while (index > 0) {
+        const previous = best[index - 1];
+        if (previous.score > score || (previous.score === score && previous.user.id.localeCompare(user.id) <= 0)) break;
+        index--;
+      }
+      if (index >= limit) continue;
+      best.splice(index, 0, { user, score });
+      if (best.length > limit) best.pop();
     }
-    const seedableUsers = users.filter(user => !this.isEmptyOnboardingProfile(user));
-    const activeUser = seedableUsers.find(user => user.id === normalizedActiveUserId) ?? null;
-    return seedableUsers
-      .filter(user => user.id.trim().length > 0 && user.id !== normalizedActiveUserId)
-      .map(user => ({
-        user,
-        score: this.friendAffinityScore(activeUser, user)
-      }))
-      .sort((left, right) => right.score - left.score || left.user.id.localeCompare(right.user.id))
-      .slice(0, Math.max(0, Math.trunc(limit)))
-      .map(entry => entry.user);
-  }
-
-  private static friendAffinityScore<T extends Pick<UserDto, 'id' | 'city' | 'gender'>>(
-    activeUser: T | null,
-    candidate: T
-  ): number {
-    const normalizedCandidateId = candidate.id.trim();
-    if (!normalizedCandidateId) {
-      return Number.NEGATIVE_INFINITY;
-    }
-    const normalizedActiveUserId = activeUser?.id?.trim() ?? '';
-    const [firstId, secondId] = [normalizedActiveUserId, normalizedCandidateId].sort(AppUtils.compareCodeUnits);
-    const pairSeed = AppUtils.hashText(`friend-pair:${firstId}:${secondId}`);
-    const cityBonus = activeUser?.city?.trim() && activeUser.city === candidate.city ? 220 : 0;
-    const genderBonus = activeUser?.gender && activeUser.gender === candidate.gender ? 40 : 0;
-    return 10_000 - pairSeed + cityBonus + genderBonus;
+    return best.map(entry => entry.user);
   }
 }

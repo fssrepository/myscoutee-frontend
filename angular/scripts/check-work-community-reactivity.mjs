@@ -33,6 +33,7 @@ Object.assign(store,{historyTarget:signal(null),selectedId:signal(null),selected
 const otherStores = new Map(['CommunityCasesStore','ServiceOfferingsStore','CommunityAnnouncementsStore'].map(name => [name, {...store, changed: signal(null)}]));
 const i18n={currentLanguage:signal('en'),translate:k=>k};
 let guide;
+const homeActivities={homeChatItem:()=>({id:'home-chat'}),homeRatingsItem:()=>({id:'rates'})};
 const injector={get(token,fallback){
  const name=(token.name??'').replace(/^_/, '');
  if(token===core.Injector)return injector;
@@ -44,6 +45,7 @@ const injector={get(token,fallback){
  if(name==='I18nService')return i18n;
  if(name==='ExplanationGuideService')return guide;
  if(name==='CampaignsStore')return store;
+ if(name==='ActivitiesPopupStore')return homeActivities;
  if(otherStores.has(name))return otherStores.get(name);
  if(['WorkspaceProfileStore','AttachmentService'].includes(name))return {};
  if(fallback!==undefined)return fallback;
@@ -56,8 +58,8 @@ flush();
 const instances=[];
 for(const C of [CampaignsPopupComponent,CommunityCasesPopupComponent,ServiceOfferingsPopupComponent,CommunityAnnouncementsComponent]){
  const c=runInInjectionContext(injector,()=>new C());instances.push(c);flush();
- const get=c.model??c.popupModel;
- const a=get();for(let i=0;i<100;i++)assert.strictEqual(get(),a,C.name+' must preserve popup model identity');
+ const get=c.model??c.popupModel??c.headerItems;
+ const a=get();for(let i=0;i<100;i++)assert.strictEqual(get(),a,C.name+' must preserve model identity');
  if(c.query){const q=c.query();for(let i=0;i<100;i++)assert.strictEqual(c.query(),q,C.name+' must preserve list query identity');}
  console.log('PASS',C.name,'stable model/query and settled guide effects');
 }
@@ -99,36 +101,35 @@ const listState=signal(0);let patches=0;
 instances[0].list={patchVisibleItem(){listState();listState.update(n=>n+1);patches++;return true}};
 store.changed.set({id:'campaign-a',title:'Demo',description:'',kind:'work',category:'technology',imageUrls:[],status:'published',ownerUserId:'work-member',service:{id:'service-a',status:'published'},communityId:'other'});
 flush();assert.equal(patches,1);listState.update(n=>n+1);assert.equal(flush(),0);assert.equal(patches,1);
-for(const c of instances){const fn=c.model??c.popupModel;assert.strictEqual(fn(),fn());}
+for(const c of instances){const fn=c.model??c.popupModel??c.headerItems;assert.strictEqual(fn(),fn());}
 console.log('PASS nested guide open/close and mutation effect do not resubscribe to internal state; effects executed:',runs);
 
-const announcementsPopup=instances[3],announcementStore=otherStores.get('CommunityAnnouncementsStore');
+const announcementsHome=instances[3],announcementStore=otherStores.get('CommunityAnnouncementsStore');
 announcementStore.canManage.set(false);flush();
-assert.deepEqual(announcementsPopup.headerItems(),[],'Residents have no redundant Published selector on Home');
-assert.equal(announcementsPopup.popupModel().showToolbar,false,'Residents have no empty toolbar in Voting');
-assert.deepEqual(announcementsPopup.popupModel().toolbarControls,[]);
-assert.equal(announcementsPopup.query().filters.voting,true,'Voting filters before pagination');
+assert.deepEqual(announcementsHome.headerItems().map(item=>item.id),['home-chat']);
+assert.deepEqual(announcementsHome.query().filters,{communityId:'homes',status:'published'},'Home includes notices and votes in one list');
 announcementStore.canManage.set(true);flush();
-assert.deepEqual(announcementsPopup.headerItems()[0].items.map(x=>x.id),['published','draft','trash']);
-const dated=announcementsPopup.row({id:'notice',title:'Notice',body:'Body',voting:false,status:'published',publishedAtIso:'2026-10-05T09:15:00Z',createdAtIso:'2026-10-05T08:00:00Z'});
+assert.deepEqual(announcementsHome.headerItems().map(item=>item.id),['status','home-chat','create']);
+assert.deepEqual(announcementsHome.headerItems()[0].items.map(x=>x.id),['published','draft','trash']);
+const dated=announcementsHome.row({id:'notice',title:'Notice',body:'Body',voting:false,status:'published',publishedAtIso:'2026-10-05T09:15:00Z',createdAtIso:'2026-10-05T08:00:00Z'});
 assert.equal(dated.detail,new Date('2026-10-05T09:15:00Z').toLocaleString('en',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));
 i18n.currentLanguage.set('hu');
-assert.equal(announcementsPopup.row(dated.eagerDetail).detail,new Date('2026-10-05T09:15:00Z').toLocaleString('hu',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));
+assert.equal(announcementsHome.row(dated.eagerDetail).detail,new Date('2026-10-05T09:15:00Z').toLocaleString('hu',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));
 i18n.currentLanguage.set('en');
 const futureVote={...dated.eagerDetail,voting:true,deadlineIso:'2099-01-01T18:00:00Z',closed:false,canVote:true,myBallot:null};
-assert.ok(announcementsPopup.menu(futureVote).some(m=>m.id==='vote'));
-assert.ok(!announcementsPopup.menu(futureVote).some(m=>m.id==='results'));
+assert.ok(announcementsHome.menu(futureVote).some(m=>m.id==='vote'));
+assert.ok(!announcementsHome.menu(futureVote).some(m=>m.id==='results'));
 for(const unavailable of [{status:'draft'},{status:'trash'},{canVote:false},{myBallot:'yes'},{voting:false}]){
- assert.ok(!announcementsPopup.menu({...futureVote,...unavailable}).some(m=>m.id==='vote'),JSON.stringify(unavailable)+' hides Vote');
+ assert.ok(!announcementsHome.menu({...futureVote,...unavailable}).some(m=>m.id==='vote'),JSON.stringify(unavailable)+' hides Vote');
 }
 const expiredVote={...futureVote,deadlineIso:'2020-01-01T18:00:00Z',closed:true};
-assert.ok(announcementsPopup.menu(expiredVote).some(m=>m.id==='results'));
-assert.ok(!announcementsPopup.menu(expiredVote).some(m=>m.id==='vote'));
-assert.equal(announcementsPopup.row(futureVote).badges[0].palette,'blue');
-assert.equal(announcementsPopup.row(expiredVote).badges[0].palette,'violet');
+assert.ok(announcementsHome.menu(expiredVote).some(m=>m.id==='results'));
+assert.ok(!announcementsHome.menu(expiredVote).some(m=>m.id==='vote'));
+assert.equal(announcementsHome.row(futureVote).badges[0].palette,'blue');
+assert.equal(announcementsHome.row(expiredVote).badges[0].palette,'violet');
 let viewedVote;announcementStore.viewVoting=a=>viewedVote=a;
-for(const [id,context] of [['vote',futureVote],['results',expiredVote]]){announcementsPopup.action({id,context});assert.equal(viewedVote,context);}
-console.log('PASS resident/admin announcement navigation, voting-only query and localized timestamps with minute precision');
+for(const [id,context] of [['vote',futureVote],['results',expiredVote]]){announcementsHome.action({id,context});assert.equal(viewedVote,context);}
+console.log('PASS resident/admin announcement navigation, combined Home query and localized timestamps with minute precision');
 
 const compiledSymbol=compiled.symbol;
 const AppMenuComponent=await compiledSymbol('AppMenuComponent');
@@ -174,7 +175,7 @@ servicesPopup.view.set('month');assert.deepEqual(servicesPopup.model().toolbarCo
 console.log('PASS case lifecycle menus, category colors, category and contextual status badges, aggregate bucket/type counts and service navigation controls');
 
 // Exercise the real selection stores: toggling never submits; only the header tick applies.
-const providers={ExplanationGuideService:guide,WorkspaceUserProfileStore:{activeUserId:()=> 'work-member'},GroupWorkspaceContextService:{isWork:()=>true,isCommunity:()=>true,accountId:id=>id}};
+const providers={ActivitiesPopupStore:homeActivities,ExplanationGuideService:guide,WorkspaceUserProfileStore:{activeUserId:()=> 'work-member'},GroupWorkspaceContextService:{isWork:()=>true,isCommunity:()=>true,accountId:id=>id}};
 const domainInjector={get(token,fallback){const name=(token.name??'').replace(/^_/,'');if(token===core.Injector)return domainInjector;
  if(providers[name])return providers[name];if(name.endsWith('Service')||name.endsWith('Store'))return {};
  return injector.get(token,fallback);}};
@@ -303,7 +304,7 @@ assert.equal(httpUsers.buildInitialMenuCounterOverrides({activities:{menuCounter
 assert.equal(httpUsers.buildInitialMenuCounterOverrides({activities:{menuCounters:{communityCases:1}}},null).menuCounters.communityCases,1);
 const WorkspaceLocalUsersService=await compiledSymbol('LocalUsersService');
 for(const db of ['demo_db','e2e_db']){
- const readSeed=name=>JSON.parse(readFileSync(new URL('../../server/docker/conf/mongodb/'+db+'/'+name+'.json',import.meta.url),'utf8'));
+ const readSeed=name=>JSON.parse(readFileSync(new URL('../../../server/docker/conf/mongodb/'+db+'/'+name+'.json',import.meta.url),'utf8'));
  const id=value=>typeof value==='object'?value.$oid:value;
  const seedUsers=readSeed('users').map(u=>({...u,id:id(u._id)})),seedGroups=readSeed('communityGroups').map(g=>({...g,id:id(g._id)})),seedMembers=readSeed('activityMembers');
  const seedRepo=Object.create(LocalCommunityCasesRepository.prototype);seedRepo.cases=()=>readSeed('serviceCases').map(c=>({...c,id:id(c._id)}));
@@ -340,14 +341,19 @@ console.log('PASS case audience hydration, shared picker preselection, clear and
 const EventMembersPopupComponent=await compiledSymbol('EventMembersPopupComponent');
 for(const localMode of [false,true]){
  const membersPopup=Object.create(EventMembersPopupComponent.prototype),snapshot=[{userId:'resident',status:'accepted',role:'Member'}];
- Object.assign(membersPopup,{membersCacheByOwnerId:new Map(),pendingInitialMembersDelayOwnerIds:new Set(),
+ Object.assign(membersPopup,{
+   navigationParentZIndex:signal(null),communityOwnerUserId:signal(''),communityUnderReview:signal(false),
+   followedOrganizers:signal(false),memberAssetOwnerUserId:signal(''),canTakeOverAssetResponsibility:signal(false),
+   ownerRecord:signal(null),title:signal(''),subtitle:signal(''),pendingOnly:signal(false),mingleLive:signal(false),
+   canManageMembers:signal(false),canShowInviteButton:signal(false),
+   membersCacheByOwnerId:new Map(),pendingInitialMembersDelayOwnerIds:new Set(),
    membersListPollScheduler:{stop(){}},explanationGuide:{registerContext:()=>()=>{}},cdr:{markForCheck(){}},
    resetSummaryState(){},applySummaryFromMembers(){},activityMembersService:{usesLocalDataSource:()=>localMode},
    usersService:{warmCachedUsers(){throw Error('snapshot must not warm profiles');}},runtimeStore:{isDataSourceAvailable:()=>true},
    resolveOwnerPresentation(){throw Error('snapshot must not fetch an event owner');}});
  membersPopup.openMembersPopup('case-snapshot',{snapshotOnly:true,canManage:true,subtitle:'Inspection',initialMembers:snapshot});
  await new Promise(resolve=>setTimeout(resolve,0));
- assert.equal(membersPopup.ownerRef,null);assert.equal(membersPopup.canManageMembers,false);assert.equal(membersPopup.canShowInviteButton,false);
+ assert.equal(membersPopup.ownerRef,null);assert.equal(membersPopup.canManageMembers(),false);assert.equal(membersPopup.canShowInviteButton(),false);
  membersPopup.membersListReady=true;assert.equal(membersPopup.shouldPollMembersList(),false);
  assert.deepEqual((await membersPopup.loadMembersPage({pageSize:20,filters:{ownerId:'case-snapshot'}})).items,snapshot);
  assert.deepEqual((await membersPopup.loadMembersPage({pageSize:20,filters:{ownerId:'case-snapshot',pendingOnly:true}})).items,[]);
@@ -358,6 +364,7 @@ const CashReceiptPopupComponent=paymentModule.PaymentMethodsPopupComponent.ɵcmp
 assert.ok(CashReceiptPopupComponent);
 const receipt=runInInjectionContext(domainInjector,()=>new CashReceiptPopupComponent());
 receipt.deployment={paymentCurrencies:()=>['EUR','HUF']};
+receipt.explanationGuide=guide;receipt.userId='recipient';receipt.ngOnInit();
 assert.strictEqual(receipt.formModel(),receipt.formModel());assert.strictEqual(receipt.popupModel(),receipt.popupModel());
 assert.equal(receipt.popupModel().headerControls[0].items[0].disabled,true);
 receipt.payer.set({userId:'payer',name:'Payer'});
@@ -407,9 +414,11 @@ for(const Home of [WorkHomeComponent,CommunityServicesHomeComponent]){
  assert.equal(list.shouldRenderPaginationRatingBar(),false,'empty '+Home.name+' uses shared empty state without a rating dock');
  if(Home===WorkHomeComponent){
   home.i18n=i18n;
-  home.store={filters:signal({kind:'both',category:null}),page:async()=>({items:[{id:'ad',title:'Ad',description:'Details',kind:'work',category:'creative',imageUrls:[],ownerUserId:'organizer'}]})};
+  home.store={query:signal({filters:{kind:'both',category:null}}),page:async()=>({items:[{id:'ad',title:'Ad',description:'Details',kind:'work',category:'creative',imageUrls:[],ownerUserId:'organizer'}]})};
   home.profile={activeUserProfile:()=>null};
-  assert.deepEqual(home.headerItems().map(item=>item.id),['kind','category','rates']);
+  assert.deepEqual(home.headerItems().map(item=>item.id),['home-filter','rates','home-chat']);
+  let requests=0;home.filterRequested.subscribe(()=>requests++);
+  home.headerAction({id:'home-filter'});assert.equal(requests,1);
   assert.equal(home.config.menuItems,undefined);
   const page=await new Promise((resolve,reject)=>home.loadPage({}).subscribe({next:resolve,error:reject}));
   assert.equal(page.items[0].contextBadge.label,'campaign.category.creative','Home retains its category badge');
@@ -419,7 +428,7 @@ for(const Home of [WorkHomeComponent,CommunityServicesHomeComponent]){
   assert.deepEqual(opened,[page.items[0].eagerDetail,true],'Eye opens campaign details read-only');
  }
  if(Home===CommunityServicesHomeComponent){
-  assert.deepEqual(home.items().map(item=>item.id),['category','rates']);
+  assert.deepEqual(home.items().map(item=>item.id),['category','rates','home-chat']);
   assert.equal(home.config.menuItems,undefined,'Service photo card has no three-dot menu');
   let openedProfile;home.profiles={openProfileView:options=>openedProfile=options};
   home.openProfile('provider');assert.deepEqual(openedProfile,{userId:'provider'});
@@ -429,14 +438,21 @@ for(const Home of [WorkHomeComponent,CommunityServicesHomeComponent]){
 }
 flush();
 console.log('PASS Work/Community Home use shared pagination/loading configuration and suppress rating controls for empty data');
-console.log('PASS Community Home exposes only category/Ratings and uses the existing profile eye action without a three-dot menu');
+console.log('PASS Community Services Home exposes category/Ratings/Chats and uses the existing profile eye action without a three-dot menu');
 
 const homeHeaderReady=Object.getOwnPropertyDescriptor(HomeComponent.prototype,'homeHeaderControlsReady').get;
-const readyState={userProfileStore:{datingLite:()=>false},isAccountReactivationPending:false,memberActionsAvailable:true,isAvatarProfileSettled:true,isBlockedUser:false,isGameVisibilityPaused:false,homeSmartListQueryReady:true};
+const readyState={isAccountReactivationPending:false,memberActionsAvailable:true,isAvatarProfileSettled:true};
 assert.equal(homeHeaderReady.call(readyState),true);
-for(const key of ['memberActionsAvailable','isAvatarProfileSettled','homeSmartListQueryReady'])assert.equal(homeHeaderReady.call({...readyState,[key]:false}),false,key+' must settle before Home actions appear');
-for(const key of ['isAccountReactivationPending','isBlockedUser','isGameVisibilityPaused'])assert.equal(homeHeaderReady.call({...readyState,[key]:true}),false,key+' suppresses Home actions');
-console.log('PASS Home actions wait for the active profile and existing query readiness');
+for(const key of Object.keys(readyState))assert.equal(homeHeaderReady.call({...readyState,[key]:!readyState[key]}),false,key);
+const homeActions=overrides=>HomeComponent.prototype.homeHeaderMenuItems.call({
+ ...readyState,homeHeaderControlsReady:true,canOpenHistory:true,homeSmartListQueryReady:()=>true,
+ activitiesStore:homeActivities,...overrides
+}).map(item=>item.id);
+assert.deepEqual(homeActions({}),['home-game','home-filter','home-history','home-chat']);
+assert.deepEqual(homeActions({homeSmartListQueryReady:()=>false}),['home-game','home-history','home-chat']);
+assert.deepEqual(homeActions({isGameVisibilityPaused:true}),['home-game','home-history','home-chat']);
+assert.deepEqual(homeActions({isBlockedUser:true}),['home-chat']);
+console.log('PASS Home waits for the profile and shows Filters only when the query is ready');
 const menu=Object.create(AppMenuComponent.prototype);
 menu.kind='inline';
 const modeItem={id:'mode',kind:'select-trigger',layout:'pill',compactOnMobile:true,label:'group.type.work',icon:'work'};
@@ -453,7 +469,7 @@ const GroupWorkspaceStore=await compiledSymbol('GroupWorkspaceStore');
 const UiPollCoordinator=await compiledSymbol('UiPollCoordinator');
 const PopupPresenceStore=await compiledSymbol('PopupPresenceStore');
 const popupVisible=signal(true);
-const context={accountUserId:signal(''),active:signal(null),switching:signal(false),revision:signal(0)};
+const context={enabledTypes:signal(['dating','work','community']),accountUserId:signal(''),active:signal(null),switching:signal(false),revision:signal(0)};
 const adminProfile={id:'admin-demo-noel',admin:true,activities:{}};
 const workspaceRows=['myscoutee-work','myscoutee-community'].map(groupId=>({groupId,profileId:`group:${groupId}:${adminProfile.id}`,
   name:groupId,role:'Admin',membershipStatus:'accepted',activity:0,policy:{workspace:true}}));
@@ -542,8 +558,8 @@ caseStore.quotations.update(c=>({...c,canManage:false,canReviewOffers:false,offe
 assert.equal(quotations.model().toolbarControls.find(c=>c.id==='offer').icon,'add');assert.equal(quotations.rows().length,0);
 console.log('PASS standard quotation form blocks, read-only member view, manager decisions, provider add and quotation group chat routing');
 casesPopup.query.set({view:'list',filters:{status:'active'}});
-let patchedCase;casesPopup.list={patchVisibleItem(_predicate,patch){patchedCase=patch({id:exampleCase.id});return true;}};
-caseStore.changed.set({...exampleCase,boardTasks:[{id:'one'},{id:'two'}]});flush();assert.equal(patchedCase.menuBadgeCount,2,'Live signal update patches existing case card');
+let patchedCase;casesPopup.list={patchVisibleItemByKey(id,patch){assert.equal(id,exampleCase.id);patchedCase=patch({id});return true;}};
+caseStore.changed.set({previous:exampleCase,current:{...exampleCase,boardTasks:[{id:'one'},{id:'two'}]}});flush();assert.equal(patchedCase.menuBadgeCount,2,'Live signal update patches existing case card');
 assert.equal(casesPopup.card({...exampleCase,boardTasks:[{id:'one'},{id:'two'}]}).menuBadgeCount,2);
 assert.equal(casesPopup.menu({...exampleCase,boardTasks:[{id:'one'},{id:'two'}]}).find(m=>m.id==='view').counter.value,2);
 assert.equal(casesPopup.card({...exampleCase,boardTasks:[],unread:true}).menuBadgeCount,0,'Unread state never replaces task count');
@@ -571,7 +587,7 @@ assert.equal(board.taskFlow().steps.find(s=>s.id==='dependencies').controls[0].c
 const assignedOffers=[{...quote,id:'part-a',status:'accepted',amount:360},{...quote,id:'part-b',status:'accepted',amount:80}];
 caseStore.board.update(c=>({...c,offers:[...assignedOffers,{...quote,id:'pending',status:'pending'}],boardTasks:[{...boardTask,offerIds:['part-a','part-b']}]}));
 board.task.set({...boardTask,offerIds:['part-a','part-b']});
-assert.equal(board.rows()[0].badge.label,'440 EUR','Task price aggregates assigned subactivities');
+assert.equal(board.rowsByStage().todo[0].badge.label,'440 EUR','Task price aggregates assigned subactivities');
 assert.deepEqual(board.offerRows().map(o=>o.id),['part-a','part-b'],'Only accepted offers can be assigned');
 board.offerSelection.set(['part-a']);
 assert.equal(board.selectedOffers()['part-a'].selected, true);
@@ -602,19 +618,19 @@ board.taskFormChanged({...board.taskForm(),dateRange:{startAt:'2026-10-08T10:00'
 assert.equal(board.task().startAtIso,new Date('2026-10-08T10:00').toISOString(),'Local shared DateInput value is converted to an absolute API timestamp');assert.equal(board.task().status,'todo');
 for(const [status,next] of [['todo','in-progress'],['in-progress','done'],['done','todo']]){
  const task={...boardTask,status};caseStore.board.update(c=>({...c,boardTasks:[task]}));
- const action=board.rows()[0].menu.items.find(m=>m.id==='task-progress');assert.ok(action);board.taskAction(action);
+ const action=board.rowsByStage()[status][0].menu.items.find(m=>m.id==='task-progress');assert.ok(action);board.taskAction(action);
  assert.equal(quoteCalls.at(-1).task.status,next);
 }
 caseStore.board.update(c=>({...c,boardTasks:[{...boardTask,status:'deleted'}]}));
-assert.equal(board.rows()[0].tone,'danger');assert.equal(board.rows()[0].icon,'delete');
-assert.equal(board.rows()[0].menu.items.some(m=>m.id==='task-delete'),false);
+assert.equal(board.rowsByStage().done[0].tone,'danger');assert.equal(board.rowsByStage().done[0].icon,'delete');
+assert.equal(board.rowsByStage().done[0].menu.items.some(m=>m.id==='task-delete'),false);
 let doneRows;board.columns[2].load({pageSize:10}).subscribe(page=>doneRows=page.items);assert.equal(doneRows[0].task.status,'deleted');
 caseStore.board.update(c=>({...c,status:'completed',boardTasks:[{...boardTask,status:'done'}]}));
-assert.ok(board.rows()[0].menu.items.some(m=>m.id==='task-delete'),'Completed case still exposes task deletion to manager');
+assert.ok(board.rowsByStage().done[0].menu.items.some(m=>m.id==='task-delete'),'Completed case still exposes task deletion to manager');
 caseStore.board.update(c=>({...c,status:'open',canManage:false,membershipStatus:'accepted'}));
 assert.deepEqual(board.model().headerControls,[],'Members have no add-task action');
-assert.deepEqual(board.rows()[0].menu.items.map(m=>m.id),['task-view','task-members']);
-assert.equal(board.rows()[0].menu.items[0].label,'view');
+assert.deepEqual(board.rowsByStage().done[0].menu.items.map(m=>m.id),['task-view','task-members']);
+assert.equal(board.rowsByStage().done[0].menu.items[0].label,'view');
 assert.deepEqual(board.editorModel().headerControls,[]);
 for(const step of board.taskFlow().steps){assert.ok(!step.headerControl);for(const control of step.controls.filter(c=>c.bind))assert.equal(control.disabled,true);}
 const commandsBefore=quoteCalls.length;

@@ -115,21 +115,30 @@ export class CommunityCaseBoardComponent {
     cacheable: { identity: r => r.id }, showStickyHeader: false, showGroupMarker: () => false, emptyLabel: 'case.board.empty', emptyPlacement: 'start', headerProgress: { enabled: true } };
   protected readonly dependencyConfig: SmartListConfig<CaseBoardTask> = { pageSize: 200, mobilePageSizeCap: null, trackBy: (_, r) => r.id,
     showStickyHeader: false, showGroupMarker: () => false, emptyLabel: 'case.board.dependencies.empty' };
+  private readonly boardIndex = computed(() => {
+    const board = this.store.board();
+    return {
+      members: new Map(board?.members.map(member => [member.accountId, member])),
+      tasks: new Map(board?.boardTasks.map(task => [task.id, task])),
+      offers: new Map(board?.offers.map(offer => [offer.id, offer]))
+    };
+  });
+
   protected readonly columns = STAGES.map(stage => ({ ...stage, label: `case.board.${stage.id}`,
-    load: (() => { const items = this.rows().filter(r => (r.task.status === 'deleted' ? 'done' : r.task.status) === stage.id); return of({ items, total: items.length, nextCursor: null }); }) as SmartListLoadPage<TaskRow> }));
+    load: (() => { const items = this.rowsByStage()[stage.id]; return of({ items, total: items.length, nextCursor: null }); }) as SmartListLoadPage<TaskRow> }));
   protected readonly boardConfig: SmartListConfig<typeof this.columns[number]> = {
     pageSize:3,mobilePageSizeCap:null,listLayout:'card-grid',orientation:'horizontal',desktopColumns:3,
     mobileStepper:true,pagination:{mode:'arrows'},trackBy:(_,column)=>column.id,showStickyHeader:false,showGroupMarker:()=>false
   };
   protected readonly loadColumns:SmartListLoadPage<typeof this.columns[number]>=()=>of({items:this.columns,total:this.columns.length,nextCursor:null});
-  protected readonly rows = computed<TaskRow[]>(() => {
-    const c = this.store.board(); if (!c) return [];
-    const names = new Map(c.members.map(m => [m.accountId, m.name]));
-    const tasks = new Map(c.boardTasks.map(t => [t.id, t]));
-    const offers = new Map(c.offers.map(offer => [offer.id, offer]));
+  private readonly rowsByStage = computed(() => {
+    const columns: Record<typeof STAGES[number]['id'], TaskRow[]> = { todo: [], 'in-progress': [], done: [] };
+    const c = this.store.board();
+    if (!c) return columns;
+    const { members, tasks, offers } = this.boardIndex();
     const active = ['open','in-progress'].includes(c.status);
     const numberFormat = new Intl.NumberFormat(this.i18n.currentLanguage(), { maximumFractionDigits: 2 });
-    return c.boardTasks.map(task => {
+    c.boardTasks.forEach(task => {
       const editable = active && c.canManage;
       const menu: AppMenuItem[] = [
         { id: 'task-view', label: editable ? 'edit' : 'view', icon: editable ? 'edit' : 'article', palette: 'blue', surface: 'tinted', context: task },
@@ -144,23 +153,24 @@ export class CommunityCaseBoardComponent {
       const deleted = task.status === 'deleted';
       const stage = STAGES.find(s => s.id === task.status);
       const tone = stage?.tone ?? 'danger';
-      return { id: task.id, icon: stage?.icon ?? 'delete', task, title: task.title,
+      columns[task.status === 'deleted' ? 'done' : task.status].push({ id: task.id, icon: stage?.icon ?? 'delete', task, title: task.title,
         subtitle: task.startAtIso ? task.endAtIso ? UiDateUtils.dateTimeRangeLabel(task.startAtIso, task.endAtIso, '')
           : `${UiDateUtils.shortMonthDayLabel(new Date(task.startAtIso))}, ${UiDateUtils.clockTimeLabel(new Date(task.startAtIso))}` : '',
-        meta: task.assigneeAccountIds.map(id => names.get(id) ?? '').filter(Boolean).join(' · '),
+        meta: task.assigneeAccountIds.map(id => members.get(id)?.name ?? '').filter(Boolean).join(' · '),
         detail: [task.description, task.dependsOnIds.length ? `${this.i18n.translate('case.board.dependencies')}: ${task.dependsOnIds.map(id => tasks.get(id)?.title ?? '').join(' · ')}` : ''].filter(Boolean),
         tone,
         badge: { label: price, tone: 'price', position: deleted ? 'start' : 'end' },
         statusBadge: deleted ? { label: this.i18n.translate('case.board.deleted'), tone: 'danger', icon: 'delete' } : null,
         menu: { items: menu, id: 'task-' + task.id, trigger: { palette: tone } }
-      };
+      });
     });
+    return columns;
   });
   constructor() {
     effect(onCleanup => onCleanup(untracked(() => this.guide.registerContext('community.case.board'))));
     effect(onCleanup => { if (this.task()) onCleanup(untracked(() => this.guide.registerContext('community.case.board.task'))); });
-    effect(() => { const rows = this.rows(), lists = this.lists(); untracked(() => lists.forEach((list, i) => {
-      const items = rows.filter(r => (r.task.status === 'deleted' ? 'done' : r.task.status) === STAGES[i].id); list.syncVisibleItems(items, { total: items.length, hasMore: false, nextCursor: null });
+    effect(() => { const rows = this.rowsByStage(), lists = this.lists(); untracked(() => lists.forEach((list, i) => {
+      const items = rows[STAGES[i].id]; list.syncVisibleItems(items, { total: items.length, hasMore: false, nextCursor: null });
     })); });
   }
   protected readonly model = computed<PopupModel>(() => {
@@ -174,10 +184,13 @@ export class CommunityCaseBoardComponent {
     const c = this.store.board(), task = e.context as CaseBoardTask; if (!c) return;
     if(e.id==='task-progress' && c.canManage && ['open','in-progress'].includes(c.status)) {
       void this.store.command(c,{action:'save-board-task',task:{...task,status:task.status==='todo'?'in-progress':task.status==='in-progress'?'done':'todo'}},e.item);
-    } else if (e.id === 'task-delete' && c.canManage) void this.store.command(c, { action: 'delete-board-task', taskId: task.id },e.item);
+    } else if (e.id === 'task-delete' && c.canManage) void this.store.command(c, { action: 'delete-board-task', taskId: task.id }, e.item, task.title);
     else if (e.id === 'task-members') {
       if (c.canManage && ['open','in-progress'].includes(c.status)) void this.store.chooseTaskMembers(c, task.assigneeAccountIds, ids => {
-        const latest = this.store.board(); if (latest) void this.store.command(latest, { action: 'save-board-task', task: { ...task, assigneeAccountIds: ids } });
+        const latest = this.store.board();
+        if (!latest || latest.id !== c.id || !this.canEditTask()) return;
+        const current = this.boardIndex().tasks.get(task.id);
+        if (current) void this.store.command(latest, { action: 'save-board-task', task: { ...current, assigneeAccountIds: ids } });
       }); else { void this.store.showTaskMembers(c, task.assigneeAccountIds); }
     } else if (e.id === 'task-view') { this.store.error.set(''); this.task.set(structuredClone(task)); }
   }
@@ -189,7 +202,7 @@ export class CommunityCaseBoardComponent {
   });
   protected taskFormAction(event:FormFlowActionEvent):void {
     const c=this.store.board(),task=this.task();if(!c||!task)return;
-    if(event.control.id==='member-list') {this.store.openMemberProfile(event.sourceEvent.id);return;}
+    if(event.control.id==='member-list') {this.store.openMemberProfile(event.sourceEvent.item);return;}
     if(event.control.id==='offer-list') {
       const id=String(event.context??'');
       if(event.sourceEvent.id==='view'&&(task.offerIds??[]).includes(id))void this.store.openQuotations(c,id);
@@ -209,8 +222,8 @@ export class CommunityCaseBoardComponent {
     this.task.set({...task,startAtIso:UiDateUtils.isoLocalDateTimeToDate(dateRange.startAt)?.toISOString()??null,endAtIso:UiDateUtils.isoLocalDateTimeToDate(dateRange.endAt)?.toISOString()??null});
   }
   protected readonly taskFlow = computed<FormFlowModel>(() => {
-    const t = (key: string) => this.i18n.translate(key), editable = this.canEditTask(), task=this.task()!, c=this.store.board()!;
-    const members=new Map(c.members.map(member=>[member.accountId,member])),tasks=new Map(c.boardTasks.map(task=>[task.id,task]));
+    const t = (key: string) => this.i18n.translate(key), editable = this.canEditTask(), task=this.task()!;
+    const { members, tasks, offers } = this.boardIndex();
     return { title: '', header: false, layout: 'grouped', summary: { enabled: false }, save: null, steps: [
       {id:'members',title:t('case.board.members'),icon:'groups',palette:'teal',
         headerControl:editable?{id:'members',guideFieldId:'members',kind:'menu',config:{kind:'inline',items:[{id:'members',icon:'add',ariaLabel:'case.board.members',palette:'green',disabled:this.store.busy()}]}}:null,
@@ -225,8 +238,8 @@ export class CommunityCaseBoardComponent {
     ]},
       {id:'offers',title:t('case.action.offers'),icon:'request_quote',palette:'gold',
         headerControl:editable?{id:'offers',guideFieldId:'offers',kind:'menu',config:{kind:'inline',items:[{id:'offers',icon:'add',ariaLabel:'case.board.offers.select',palette:'green',disabled:this.store.busy()}]}}:null,
-        controls:(task.offerIds?.length??0)>0?[{id:'offer-list',guideFieldId:'offers',kind:'text-cards',layout:'wide',config:{columns:3,items:(task.offerIds??[]).flatMap(id=>{
-          const offer=c.offers.find(o=>o.id===id);return offer?[{id,title:members.get(offer.providerAccountId)?.name??t('case.offer.view'),detail:offer.note,
+        controls:(task.offerIds?.length??0)>0?[{id:'offer-list',guideFieldId:'offers',kind:'text-cards',layout:'wide',config:{columns:3,items:task.offerIds!.flatMap(id=>{
+          const offer=offers.get(id);return offer?[{id,title:members.get(offer.providerAccountId)?.name??t('case.offer.view'),detail:offer.note,
             icon:'request_quote',tone:'gold' as const,price:`${offer.amount} ${offer.currency}`,menuItems:[
               {id:'view',label:'case.offer.view',icon:'article',palette:'blue' as const,surface:'tinted' as const,context:id},
               ...(editable?[{id:'remove',label:'remove',icon:'link_off',palette:'danger' as const,surface:'tinted' as const,context:id}]:[])
@@ -240,7 +253,7 @@ export class CommunityCaseBoardComponent {
   });
   protected readonly offerRows=computed(()=>{
     const c=this.store.board();return c?.offers.filter(offer=>offer.status==='accepted').map(offer=>{
-      const row = CommunityCaseConverter.offerRow(offer, c, k => this.i18n.translate(k));
+      const row = CommunityCaseConverter.offerRow(offer, this.boardIndex().members.get(offer.providerAccountId)?.name, k => this.i18n.translate(k));
       return {
         ...row,
         badge: { label: row.title, tone: 'price', position: 'end' },
@@ -257,27 +270,28 @@ export class CommunityCaseBoardComponent {
     return of({items,total:rows.length,nextCursor:start+items.length<rows.length?String(start+items.length):null});
   };
   protected offerAction(event:AppMenuItemSelectEvent):void {const c=this.store.board(),offer=event.context as CaseOffer;if(c&&offer)void this.store.openQuotations(c,offer.id);}
-  protected toggleOffer(id:string):void {if(!this.store.board()?.offers.some(o=>o.id===id&&o.status==='accepted'))return;this.offerSelection.update(ids=>ids?.includes(id)?ids.filter(v=>v!==id):[...(ids??[]),id]);}
+  protected toggleOffer(id:string):void {if(this.boardIndex().offers.get(id)?.status!=='accepted')return;this.offerSelection.update(ids=>ids?.includes(id)?ids.filter(v=>v!==id):[...(ids??[]),id]);}
   protected readonly offerSelectionModel=computed<PopupModel>(()=>{
-    const ids=this.offerSelection()??[],offers=this.store.board()?.offers??[];
+    const ids = this.offerSelection() ?? [], { offers, members } = this.boardIndex();
     return {title:'case.board.offers.select',size:'wide',onClose:()=>this.offerSelection.set(null),
       headerControls:[{id:'selection',kind:'menu',menuKind:'inline',closeOnSelect:false,items:[
         ...(ids.length?[{id:'basket',icon:'shopping_basket',openIcon:'shopping_basket',kind:'branch' as const,palette:'gold' as const,counter:ids.length,items:ids.map(id=>{
-          const offer=offers.find(o=>o.id===id);return {id,label:offer?`${offer.note || this.store.board()?.members.find(m=>m.accountId===offer.providerAccountId)?.name || ''} · ${offer.amount} ${offer.currency}`:'',removable:true,removeIcon:'close',closeOnSelect:false,surface:'tinted' as const};})}]:[]),
+          const offer=offers.get(id);return {id,label:offer?`${offer.note || members.get(offer.providerAccountId)?.name || ''} · ${offer.amount} ${offer.currency}`:'',removable:true,removeIcon:'close',closeOnSelect:false,surface:'tinted' as const};})}]:[]),
         {id:'confirm',icon:'done',ariaLabel:'confirm',palette:'success',kind:'action'}]}],
       onMenuSelect:e=>{if(!this.canEditTask())return;if(e.itemSelect.id==='confirm'){this.task.update(t=>t&&({...t,offerIds:[...ids]}));this.offerSelection.set(null);}
         else if(e.itemSelect.action==='remove')this.toggleOffer(e.itemSelect.id);}};
   });
   protected readonly loadDependencies: SmartListLoadPage<CaseBoardTask> = () => {
-    const tasks = this.store.board()?.boardTasks.filter(t => t.id !== this.task()?.id) ?? [];
+    const currentId = this.task()?.id;
+    const tasks = this.store.board()?.boardTasks.filter(t => t.id !== currentId) ?? [];
     return of({ items: tasks, total: tasks.length, nextCursor: null });
   };
   protected toggleDependency(id: string): void { this.dependencySelection.update(ids => ids?.includes(id) ? ids.filter(v => v !== id) : [...(ids ?? []), id]); }
   protected readonly dependencyModel = computed<PopupModel>(() => {
-    const ids = this.dependencySelection() ?? [], tasks = this.store.board()?.boardTasks ?? [];
+    const ids = this.dependencySelection() ?? [], tasks = this.boardIndex().tasks;
     return { title: 'case.board.dependencies', size: 'wide', onClose: () => this.dependencySelection.set(null),
       headerControls: [{ id: 'selection', kind: 'menu', menuKind: 'inline', closeOnSelect: false, items: [
-        ...(ids.length ? [{ id: 'basket', icon: 'shopping_basket', openIcon: 'shopping_basket', kind: 'branch' as const, palette: 'blue' as const, counter: ids.length, items: ids.map(id => ({ id, label: tasks.find(t => t.id === id)?.title ?? '', removable: true, removeIcon: 'close', closeOnSelect: false, surface: 'tinted' as const })) }] : []),
+        ...(ids.length ? [{ id: 'basket', icon: 'shopping_basket', openIcon: 'shopping_basket', kind: 'branch' as const, palette: 'blue' as const, counter: ids.length, items: ids.map(id => ({ id, label: tasks.get(id)?.title ?? '', removable: true, removeIcon: 'close', closeOnSelect: false, surface: 'tinted' as const })) }] : []),
         { id: 'confirm', icon: 'done', ariaLabel: 'confirm', palette: 'success', kind: 'action' }] }],
       onMenuSelect: e => { if (e.itemSelect.id === 'confirm') { this.task.update(t => t && ({ ...t, dependsOnIds: [...ids] })); this.dependencySelection.set(null); }
         else if (e.itemSelect.action === 'remove') this.toggleDependency(e.itemSelect.id); } };

@@ -1,3 +1,4 @@
+import { compactAdminNumber } from '../../builders/administration/admin-configuration.builder';
 import { ActivityUtils } from '../../activity-utils';
 import { TRANSPORT_ADAPTERS, HTTP_ADAPTER, LOCAL_ADAPTER, type AdapterInstance } from '../../product-adapters';
 import { Injectable, inject } from '@angular/core';
@@ -37,11 +38,11 @@ export class AdminMonitoringService extends BaseRouteModeService {
   }
 
   async loadMonitoringState(adminUserId?: string | null, filter?: string | null): Promise<AdminMonitoringStateDto> {
-    const source = this.monitoringService === this.localService ? 'demo' : 'http';
-    const state = this.monitoringService === this.localService
+    const local = this.monitoringService === this.localService;
+    const state = local
       ? await this.localService.loadMonitoringState(filter, adminUserId)
       : await this.httpService.loadMonitoringState(adminUserId, filter);
-    return this.normalizeMonitoringState(state, source);
+    return this.normalizeMonitoringState(state, local ? 'demo' : 'http');
   }
 
   private normalizeMonitoringState(
@@ -54,16 +55,9 @@ export class AdminMonitoringService extends BaseRouteModeService {
       generatedAtIso: `${state.generatedAtIso ?? ''}`.trim() || new Date().toISOString(),
       source: ['demo', 'http'].includes(normalizedSource) ? normalizedSource : source,
       health: this.normalizeMonitoringHealth(state.health),
-      filterCounts: this.normalizeMonitoringFilterCounts(state.filterCounts, categories),
+      filterCounts: ActivityUtils.normalizeFilterCounts(state.filterCounts, categories.length),
       categories
     };
-  }
-
-  private normalizeMonitoringFilterCounts(
-    counts: Record<string, number> | null | undefined,
-    categories: readonly AdminMonitoringCategoryDto[]
-  ): Record<string, number> {
-    return ActivityUtils.normalizeFilterCounts(counts, categories.length);
   }
 
   private normalizeMonitoringCategory(category: AdminMonitoringCategoryDto): AdminMonitoringCategoryDto {
@@ -103,7 +97,7 @@ export class AdminMonitoringService extends BaseRouteModeService {
       key,
       labelKey,
       value,
-      valueLabel: `${metric.valueLabel ?? ''}`.trim() || this.compactNumber(value),
+      valueLabel: `${metric.valueLabel ?? ''}`.trim() || compactAdminNumber(value),
       tone: this.normalizeMonitoringTone(metric.tone),
       status: this.normalizeMonitoringMetricHealth(key, labelKey, value, metric.status),
       detailRows: (metric.detailRows ?? []).map(row => this.normalizeMonitoringDetailRow(row))
@@ -114,15 +108,14 @@ export class AdminMonitoringService extends BaseRouteModeService {
     health: AdminMonitoringHealth,
     nodes: AdminMonitoringNodeDto[]
   ): AdminMonitoringHealth {
-    const explicit = this.normalizeMonitoringHealth(health);
-    const statuses = nodes.flatMap(node => node.metrics.map(metric => metric.status));
-    if (explicit === 'alert' || statuses.includes('alert')) {
-      return 'alert';
+    let healthStatus = this.normalizeMonitoringHealth(health);
+    for (const node of nodes) {
+      for (const metric of node.metrics) {
+        if (metric.status === 'alert') return 'alert';
+        if (metric.status === 'watch' && healthStatus === 'ok') healthStatus = 'watch';
+      }
     }
-    if (explicit === 'watch' || statuses.includes('watch')) {
-      return 'watch';
-    }
-    return 'ok';
+    return healthStatus;
   }
 
   private normalizeMonitoringMetricHealth(
@@ -185,15 +178,5 @@ export class AdminMonitoringService extends BaseRouteModeService {
     return ['ok', 'watch', 'alert'].includes(normalized)
       ? normalized as AdminMonitoringHealth
       : 'ok';
-  }
-
-  private compactNumber(value: number): string {
-    if (value >= 1_000_000) {
-      return `${(value / 1_000_000).toFixed(1)}M`;
-    }
-    if (value >= 1_000) {
-      return `${(value / 1_000).toFixed(1)}k`;
-    }
-    return String(value);
   }
 }

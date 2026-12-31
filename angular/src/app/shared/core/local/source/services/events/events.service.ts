@@ -26,9 +26,9 @@ import type {
   SubEventLeaderboardEntryUpsertRequestDTO,
   SubEventLeaderboardState
 } from '../../../../contracts/events/event.interface';
-import type { EventCheckoutAssetSelection, EventCheckoutBasket, EventCheckoutBasketItem, EventCheckoutLineItem, EventCheckoutPaymentAudit, EventCheckoutOptionalSubEvent, EventCheckoutPricingSummaryRow, EventCheckoutPromoCodeValidationRequest, EventCheckoutPromoCodeValidationResult, EventCheckoutRequest, EventCheckoutResultState, EventCheckoutState, EventCheckoutStateChangeRequest, EventCheckoutSession, EventCheckoutSlot, EventCheckoutSlotDay, EventCheckoutSlotsQuery, EventCheckoutSlotsResult, EventParticipationActionResultDTO, EventWatchActionResultDTO } from '../../../../contracts/common/activity.interface';
+import type { EventCheckoutAssetSelection, EventCheckoutBasket, EventCheckoutBasketItem, EventCheckoutLineItem, EventCheckoutPaymentAudit, EventCheckoutOptionalSubEvent, EventCheckoutPricingSummaryRow, EventCheckoutPromoCodeValidationRequest, EventCheckoutPromoCodeValidationResult, EventCheckoutRequest, EventCheckoutStateChangeRequest, EventCheckoutSession, EventCheckoutSlot, EventCheckoutSlotDay, EventCheckoutSlotsQuery, EventCheckoutSlotsResult, EventParticipationActionResultDTO, EventWatchActionResultDTO } from '../../../../contracts/common/activity.interface';
 import type { FeedbackQueryDto, FeedbackReceivedEventDto, FeedbackNoteRequestDto, FeedbackPageQueryDto, FeedbackStatDto, FeedbackStatQueryDto, FeedbackStateDto } from '../../../../contracts/feedback/feedback.interface';
-import type { ListQuery } from '@fssrepository/myscoutee-components';
+import { UiDateUtils, type ListQuery } from '@fssrepository/myscoutee-components';
 import type { ActivitiesFeedFilters } from '../../../../contracts';
 import type { UserMenuCounterDeltasDto } from '../../../../contracts/accounts/workspace-user.interface';
 import { PricingBuilder } from '../../../../base/builders';
@@ -53,6 +53,7 @@ import {
   LocalActivityResourcesMapper,
   LocalActivityEventsMapper,
   LocalEventCheckoutBasketsMapper,
+  type LocalEventCheckoutBasketItemRecord,
   LocalFeedbackMapper,
   LocalEventParticipationActionMapper,
   WorkspaceUsersMapper
@@ -75,38 +76,38 @@ import type {
 import type { IEventsService } from '../../../../contracts/common/activity.interface';
 import { LocalActivityMembersService } from './activity-members.service';
 
-interface LocalEventCounterSnapshot {
-  events: number;
-  invitations: number;
-  hosting: number;
-  event: {
-    all: number;
-    active: number;
-    pending: number;
-    invitations: number;
-    hosting: number;
-    drafts: number;
-    watchlist: number;
-    trash: number;
-  };
-}
+type LocalEventCounterSnapshot = ReturnType<LocalEventsRepository['queryUserEventCounterSnapshot']>;
 
 @Injectable({
   providedIn: 'root'
 })
 export class LocalEventsService extends LocalRouteDelayService implements IEventsService {
 
-  private memberNotificationContext(event: ActivityEventRecord, userId: string) {
+  private memberNotificationContext(
+    event: ActivityEventRecord, userId: string, audience: 'admins' | 'members' | 'invitees'
+  ) {
     const memberUserId = userId.trim();
-    const eventId = `${event.id ?? ''}`.trim();
-    if (!memberUserId || !eventId) {
-      return null;
+    const eventId = event.id?.trim();
+    if (!memberUserId || !eventId) return null;
+    const recipients = new Set<string>();
+    const add = (id: string) => {
+      const recipient = id?.trim();
+      if (recipient && recipient !== memberUserId) recipients.add(recipient);
+    };
+    add(event.creatorUserId);
+    event.adminIds?.forEach(add);
+    if (audience !== 'admins' && event.blindMode !== 'Blind Event') {
+      event.acceptedMemberUserIds?.forEach(add);
+      if (audience === 'invitees') {
+        event.pendingMemberUserIds?.forEach(add);
+        event.invitedMemberUserIds?.forEach(add);
+      }
     }
+    if (!recipients.size) return null;
     const member = this.usersRepository.queryUserById(memberUserId);
-    const memberName = `${member?.name ?? memberUserId}`.trim() || memberUserId;
-    const eventTitle = `${event.title ?? eventId}`.trim() || eventId;
-    const memberListOpen = event.blindMode !== 'Blind Event';
-    return { memberUserId, eventId, member, memberName, eventTitle, memberListOpen };
+    const memberName = member?.name?.trim() || memberUserId;
+    const eventTitle = event.title?.trim() || eventId;
+    return { memberUserId, eventId, member, memberName, eventTitle, recipientUserIds: [...recipients] };
   }
 
   private localJoinContext(normalizedUserId: string, normalizedSourceId: string) {
@@ -115,9 +116,11 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     const eventBeforeJoin = this.eventsRepository.queryEventRecordById(normalizedUserId, normalizedSourceId);
     if (eventBeforeJoin?.cancelled)
       throw new Error('event.cancelled');
-    const alreadyAccepted = (eventBeforeJoin?.acceptedMemberUserIds ?? [])
-      .some(memberUserId => memberUserId.trim() === normalizedUserId);
-    return { beforeCounters, resolvingInvitation, eventBeforeJoin, alreadyAccepted };
+    const isViewer = (id: string) => id.trim() === normalizedUserId;
+    const alreadyAccepted = eventBeforeJoin?.acceptedMemberUserIds?.some(isViewer) === true;
+    const joinRequestAlreadyPending = eventBeforeJoin?.pendingMemberUserIds?.some(isViewer)
+      || eventBeforeJoin?.pendingRequestMemberUserIds?.some(isViewer) === true;
+    return { beforeCounters, resolvingInvitation, eventBeforeJoin, alreadyAccepted, joinRequestAlreadyPending };
   }
 
   private async closedTournamentJoinResult(eventBeforeJoin: ActivityEventRecord | null, normalizedUserId: string, normalizedSourceId: string, beforeCounters: ReturnType<LocalEventsService['localEventCounterSnapshot']>, slotSourceId?: string | null, paymentSessionId?: string | null): Promise<EventParticipationActionResultDTO | null> {
@@ -172,16 +175,6 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     });
   }
 
-  private stageNotificationParticipants(event: ActivityEventRecord, eventId: string, stage: NonNullable<ActivityEventRecord['subEvents']>[number], actorId: string): string[] {
-    const assignedStageUserIds = this.eventsRepository.queryAcceptedTournamentStageMemberUserIds(eventId, `${stage.id ?? ''}`.trim());
-    const participants = [...new Set((assignedStageUserIds.length > 0 ? assignedStageUserIds : [
-      `${event.creatorUserId ?? ''}`.trim(),
-      ...(event.adminIds ?? []).map(userId => `${userId ?? ''}`.trim()),
-      ...(event.acceptedMemberUserIds ?? []).map(userId => `${userId ?? ''}`.trim())
-    ]).filter(userId => userId && userId !== actorId))];
-    return participants;
-  }
-
   private stageNotificationContext(event: ActivityEventRecord, result: ActivityEventStageActionResultDTO, actorUserId: string) {
     const eventId = `${event.id ?? ''}`.trim();
     const actorId = actorUserId.trim();
@@ -193,7 +186,20 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     const stageTitle = `${stage.name ?? 'Tournament stage'}`.trim() || 'Tournament stage';
     const eventTitle = `${event.title ?? eventId}`.trim() || eventId;
     const actor = this.usersRepository.queryUserById(actorId);
-    return { eventId, actorId, stages, stage, stageTitle, eventTitle, actor };
+    const stageId = stage.id?.trim() ?? '';
+    const assigned = this.eventsRepository.queryAcceptedTournamentStageMemberUserIds(result.sourceId, stage);
+    const participants = new Set(assigned ?? (result.sourceId === eventId
+      ? [event.creatorUserId, ...(event.adminIds ?? []), ...(event.acceptedMemberUserIds ?? [])]
+          .map(id => id?.trim()).filter(Boolean)
+      : this.activityMembersRepository.peekSummaryByOwner({
+          ownerType: 'event', ownerId: result.sourceId
+        })?.acceptedMemberUserIds));
+    const sender = {
+      senderUserId: actorId || null,
+      senderName: String(actor?.name ?? actorId).trim() || null,
+      senderAvatarUrl: actor?.images?.[0] ?? null
+    };
+    return { eventId, actorId, stages, stageId, stageTitle, eventTitle, sender, participants };
   }
 
   private readonly campaigns = inject(LocalCampaignsService);
@@ -217,16 +223,6 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   private readonly activityMembersService = inject(LocalActivityMembersService);
   private readonly usersService = inject(WorkspaceLocalUsersService);
 
-  async queryItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE),
-      (async (): Promise<ActivityEventRecord[]> => {
-        return this.eventsRepository.queryItemsByUser(userId);
-      })()
-    ]);
-    return response;
-  }
-
   async exportCalendar(userId: string): Promise<string> {
     const [, response] = await Promise.all([
       this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE),
@@ -241,124 +237,31 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     return response;
   }
 
-  peekItemsByUser(userId: string): ActivityEventRecord[] {
-    return this.eventsRepository.queryItemsByUser(userId);
-  }
-
-  async queryInvitationItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE),
-      (async (): Promise<ActivityEventRecord[]> => {
-        return this.eventsRepository.queryInvitationItemsByUser(userId);
-      })()
-    ]);
-    return response;
-  }
-
-  async queryEventItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE),
-      (async (): Promise<ActivityEventRecord[]> => {
-        return this.eventsRepository.queryEventItemsByUser(userId);
-      })()
-    ]);
-    return response;
-  }
-
-  async queryHostingItemsByUser(userId: string): Promise<ActivityEventDTO[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE),
-      (async (): Promise<ActivityEventDTO[]> => {
-        return LocalActivityEventsMapper.toDtoList(this.eventsRepository.queryHostingItemsByUser(userId));
-      })()
-    ]);
-    return response;
-  }
-
-  async queryTrashedItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE),
-      (async (): Promise<ActivityEventRecord[]> => {
-        return this.eventsRepository.queryTrashedItemsByUser(userId);
-      })()
-    ]);
-    return response;
-  }
-
   async queryActivitiesEventDTOPage(
     userId: string,
     query: ListQuery<ActivitiesFeedFilters>,
     signal?: AbortSignal
   ): Promise<ActivityEventPageResultDTO> {
+    const page = await this.withRouteDelay(LocalEventsService.EVENTS_ROUTE, async () => {
+      const viewer = this.resolveDemoActivityUserId(userId);
+      const result = LocalActivityEventsMapper.toDtoPage(this.eventsRepository.queryActivitiesEventRecordPage(viewer, query));
+      const ids = result.items.map(item => {
+        const creator = this.usersRepository.queryUserById(item.organizerUserId?.trim() || item.creatorUserId);
+        item.creatorAvatarUrl = AppUtils.firstImageUrl(creator?.images);
+        return item.id;
+      });
+      if (viewer && ids.length) {
+        const baskets = await this.eventCheckoutBasketsRepository.loadBasketsByEvents(viewer, ids);
+        for (const item of result.items) {
+          item.checkoutResultState = ActivityEventDetailDTO.checkoutBasketResultState(baskets.get(item.id));
+        }
+      }
+      const counters = this.usersRepository.queryUserById(viewer)?.activities?.event;
+      if (counters) result.eventCounters = { ...counters };
+      return result;
+    }, signal);
     signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE, signal),
-      (async (): Promise<ActivityEventPageResultDTO> => {
-        const resolvedUserId = this.resolveDemoActivityUserId(userId);
-        const page = this.eventsRepository.queryActivitiesEventRecordPage(
-          resolvedUserId,
-          query
-        );
-        const result = await this.withCheckoutResultStates(
-          resolvedUserId,
-          this.withCreatorAvatarUrls(LocalActivityEventsMapper.toDtoPage(page))
-        );
-        const eventCounters = this.usersRepository.queryUserById(resolvedUserId)?.activities?.event;
-        return {
-          ...result,
-          ...(eventCounters ? { eventCounters: { ...eventCounters } } : {})
-        };
-      })()
-    ]);
-    signal?.throwIfAborted();
-    return response;
-  }
-
-  private withCreatorAvatarUrls(page: ActivityEventPageResultDTO): ActivityEventPageResultDTO {
-    return {
-      ...page,
-      items: page.items.map(item => {
-        const creator = this.usersRepository.queryUserById(
-          item.organizerUserId?.trim() || item.creatorUserId
-        );
-        return {
-          ...item,
-          creatorAvatarUrl: AppUtils.firstImageUrl(creator?.images)
-        };
-      })
-    };
-  }
-
-  private async withCheckoutResultStates(
-    userId: string,
-    page: ActivityEventPageResultDTO
-  ): Promise<ActivityEventPageResultDTO> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId || !page.items.length) {
-      return page;
-    }
-    const items = await Promise.all(page.items.map(async item => ({
-      ...item,
-      checkoutResultState: await this.checkoutResultStateForEvent(normalizedUserId, item.id)
-    })));
-    return {
-      ...page,
-      items
-    };
-  }
-
-  private async checkoutResultStateForEvent(
-    userId: string,
-    sourceId: string
-  ): Promise<EventCheckoutResultState | null> {
-    const basket = LocalEventCheckoutBasketsMapper.toDto(
-      await this.eventCheckoutBasketsRepository.loadBasketByEvent(userId, sourceId)
-    );
-    return this.checkoutBasketResultState(basket);
-  }
-
-  private checkoutBasketResultState(basket: Pick<EventCheckoutBasket, 'items'> | null | undefined): EventCheckoutResultState | null {
-    return ActivityEventDetailDTO.checkoutBasketResultState(basket);
+    return page;
   }
 
   async loadEventDetailById(userId: string, eventId: string): Promise<ActivityEventDetailDTO | null> {
@@ -395,9 +298,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
           this.activityMembersService.loadMembersByOwner({ ownerType: 'event', ownerId: normalizedEventId }),
           this.eventCheckoutBasketsRepository.loadBasketByEvent(normalizedUserId, normalizedEventId)
         ]);
-        const membership = this.activityMembersRepository.peekRecordsByOwner({
-          ownerType: 'event', ownerId: normalizedEventId
-        }).find(member => member.userId === normalizedUserId);
+        const membership = this.activityMembersRepository.eventMembership(normalizedEventId, normalizedUserId);
         const offered = membership?.eventVipOfferedPricing;
         const vipEligible = membership?.eventVipInvitation === true
           && (membership.status === 'pending' || membership.status === 'accepted')
@@ -408,7 +309,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
         return {
           record,
           members,
-          vipPricingOffer: vipEligible ? structuredClone(offered ?? null) : null,
+          vipPricingOffer: vipEligible ? structuredClone(offered) : null,
           checkoutBasket: LocalEventCheckoutBasketsMapper.toDto(checkoutBasketRecord)
         };
       })()
@@ -493,51 +394,37 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       (async (): Promise<EventCheckoutSlotsResult | null> => {
         const selectedRecord = this.eventsRepository.queryEventRecordById(normalizedUserId, normalizedEventId);
         const parentEventId = selectedRecord?.parentEventId?.trim() || selectedRecord?.id || normalizedEventId;
-        const record = this.eventsRepository.queryEventRecordById(normalizedUserId, parentEventId) ?? selectedRecord;
+        const record = parentEventId === normalizedEventId ? selectedRecord
+          : this.eventsRepository.queryEventRecordById(normalizedUserId, parentEventId) ?? selectedRecord;
         if (!record) {
           return null;
         }
-        const checkoutBasketRecord = await this.eventCheckoutBasketsRepository.loadBasketByEvent(normalizedUserId, record.id);
-        const checkoutBasket = LocalEventCheckoutBasketsMapper.toDto(checkoutBasketRecord);
-        const activeReservationItems = LocalEventCheckoutBasketsMapper.itemRecordsToDtos(
-          await this.eventCheckoutBasketsRepository.loadActiveItemsByEvent(record.id)
-        );
-        const slotReservations = this.checkoutReservationCounts(activeReservationItems, 'slot');
-        const optionalReservations = this.checkoutReservationCounts(activeReservationItems, 'optional');
+        const { basket, reservations } = await this.eventCheckoutBasketsRepository.loadSlotReservations(normalizedUserId, record.id);
+        const checkoutBasket = LocalEventCheckoutBasketsMapper.toDto(basket);
+        const { slotReservations, optionalReservations } = this.checkoutReservationCounts(reservations);
         const direction = query.order === 'past' ? -1 : 1;
-        const basketView = query.view === 'basket';
-        const allSlots = (record.upcomingSlots ?? [])
-          .filter(slot => this.checkoutSlotMatchesOrder(slot, query))
-          .filter(slot => basketView || this.checkoutSlotOverlapsRange(slot, query))
-          .sort((left, right) => direction * (this.sortableDateMs(left.startAtIso) - this.sortableDateMs(right.startAtIso)));
+        const allSlots = this.checkoutOccurrences(record.upcomingSlots ?? [], query, direction);
         const bookedSlotIds = this.eventsRepository.queryAcceptedEventOwnerIdsByUser(
           allSlots.map(slot => slot.id),
           normalizedUserId
         );
+        const pricing = this.prepareCheckoutSlotPricing(record);
         const allSlotDtos = allSlots
           .map(slot => this.toCheckoutSlot(
             record,
             slot,
             slotReservations.get(slot.id) ?? 0,
-            bookedSlotIds.has(slot.id)
+            bookedSlotIds.has(slot.id),
+            pricing
           ));
         const days = this.checkoutSlotDays(allSlotDtos);
-        const allSlotsById = new Map(allSlotDtos.map(slot => [slot.id, slot]));
-        const basketSlots = (checkoutBasket?.items ?? [])
-          .filter(item => this.isActiveCheckoutItem(item) && item.kind === 'event' && !!item.slotSourceId?.trim())
-          .map(item => item.resultState === 'succeeded'
-            ? this.checkoutSlotFromBasketItem(record, item)
-            : allSlotsById.get(item.slotSourceId!.trim()) ?? this.checkoutSlotFromBasketItem(record, item))
-          .filter((slot): slot is EventCheckoutSlot => Boolean(slot))
-          .sort((left, right) => direction * (this.sortableDateMs(left.startAtIso) - this.sortableDateMs(right.startAtIso)));
-        const pageSource = basketView ? basketSlots : allSlotDtos;
+        const pageSource = query.view === 'basket'
+          ? this.checkoutBasketSlots(record, checkoutBasket?.items ?? [], allSlotDtos, direction)
+          : allSlotDtos;
         const offset = this.checkoutCursorOffset(query.cursor);
         const limit = Math.max(1, Math.min(60, Math.trunc(Number(query.limit) || 15)));
         const page = pageSource.slice(offset, offset + limit);
-        const currency = pageSource.find(slot => slot.currency)?.currency
-          ?? allSlotDtos.find(slot => slot.currency)?.currency
-          ?? record.pricing?.currency
-          ?? 'USD';
+        const currency = pageSource[0]?.currency ?? allSlotDtos[0]?.currency ?? record.pricing?.currency ?? 'USD';
         return {
           eventId: record.id,
           mode: record.mode,
@@ -546,7 +433,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
           total: pageSource.length,
           nextCursor: offset + limit < pageSource.length ? `${offset + limit}` : null,
           currency,
-          optionalSubEvents: this.checkoutOptionalSubEvents(record, optionalReservations, currency),
+          optionalSubEvents: this.checkoutOptionalSubEvents(record, optionalReservations),
           checkoutBasket
         };
       })()
@@ -593,14 +480,15 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       checkoutSessionId: normalizedPaymentSessionId,
       provider: 'dummy',
       status: 'approved',
-      bookingStatus: basket.status === 'cancelled' ? 'cancelled' : 'joined',
+      // loadBasketByEvent returns only active bookings.
+      bookingStatus: 'joined',
       auditKind: basket.status === 'pay' ? 'booking_price_revision' : 'payment',
       revisionNumber: basket.status === 'pay' ? 1 : 0,
       adjustmentAmount: null,
       bookingQuantity: basket.items.find(item => item.sourceId === normalizedSourceId)?.quantity ?? null,
       supersedesPaymentId: null,
       amount: Math.max(0, Number(basket.totalAmount) || 0),
-      currency: basket.currency?.trim() || 'USD',
+      currency: basket.currency,
       basketItems: basket.items.map(item => ({ ...item })),
       pricingSummaryRows: basket.pricingSummaryRows.map(row => ({ ...row })),
       lineItems: basket.lineItems.map(item => ({ ...item })),
@@ -647,7 +535,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
           valid: true,
           code,
           promoCode: canonicalPromoCode,
-          effect: this.describePricingAction(canonicalPromoCode.action),
+          effect: PricingBuilder.describeCheckoutAction(canonicalPromoCode.action),
           messageKey: null,
           message: null
         };
@@ -657,39 +545,16 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   }
 
   async saveCheckoutBasket(request: EventCheckoutRequest): Promise<EventCheckoutBasket | null> {
-    return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, async (): Promise<EventCheckoutBasket | null> => {
-      const normalizedUserId = request.userId?.trim();
-      const normalizedSourceId = request.sourceId?.trim();
-      if (!normalizedUserId || !normalizedSourceId) {
-        return null;
-      }
-      return this.saveCheckoutBasketRecord({
-        ...request,
-        userId: normalizedUserId,
-        sourceId: normalizedSourceId
-      });
-    });
+    return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, () => this.saveCheckoutBasketRecord(request));
   }
 
   async updateCheckoutBasketState(request: EventCheckoutStateChangeRequest): Promise<EventCheckoutBasket | null> {
-    return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, async (): Promise<EventCheckoutBasket | null> => {
-      const normalizedUserId = request.userId?.trim();
-      const normalizedSourceId = request.sourceId?.trim();
-      if (!normalizedUserId || !normalizedSourceId) {
-        return null;
-      }
-      return this.updateCheckoutBasketStateRecord({
-        ...request,
-        userId: normalizedUserId,
-        sourceId: normalizedSourceId
-      });
-    });
+    return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, () => this.updateCheckoutBasketStateRecord(request));
   }
 
   async purgeExpiredCheckoutBaskets(now = Date.now(), groupId: string | null = null): Promise<number> {
     const count = await this.eventCheckoutBasketsRepository.purgeExpiredReservations((userId, sourceId) => {
-      const member = this.activityMembersRepository.peekRecordsByOwner({ ownerType: 'event', ownerId: sourceId })
-        .find(item => item.userId === userId);
+      const member = this.activityMembersRepository.eventMembership(sourceId, userId);
       if (member?.status === 'pending') {
         this.eventsRepository.leaveEvent(userId, sourceId, { removeMembershipOnly: true });
         this.assetTicketsRepository.synchronizeForMemberChange(sourceId, userId);
@@ -708,15 +573,27 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     const parent = selected?.parentEventId
       ? this.eventsRepository.queryEventRecordById(userId, selected.parentEventId) : selected;
     if (!parent) throw new Error('Checkout event was not found.');
-    const starts = [...new Set(slotIds.length ? slotIds : [''])].map(slotId => {
-      const slot = slotId ? parent.upcomingSlots?.find(item => item.id === slotId) : null;
-      const start = Date.parse(slot?.startAtIso ?? parent.startAtIso ?? '');
-      if (!Number.isFinite(start)) throw new Error('Checkout event start time is required.');
-      return start;
-    });
+    const remaining = new Set<string>();
+    let includeParent = !slotIds.length;
+    for (const id of slotIds) {
+      if (id) remaining.add(id);
+      else includeParent = true;
+    }
+    let earliest = Number.POSITIVE_INFINITY;
+    if (remaining.size) {
+      for (const slot of parent.upcomingSlots ?? []) {
+        if (!remaining.delete(slot.id)) continue;
+        earliest = Math.min(earliest, Date.parse(slot.startAtIso ?? parent.startAtIso ?? ''));
+        if (!remaining.size) break;
+      }
+    }
+    if (remaining.size || includeParent) {
+      earliest = Math.min(earliest, Date.parse(parent.startAtIso ?? ''));
+    }
+    if (!Number.isFinite(earliest)) throw new Error('Checkout event start time is required.');
     const leadHours = parent.pricing && parent.pricing.enabled !== false && parent.paymentDeadlineEnabled !== false
       ? Math.max(0, parent.paymentDeadlineHours ?? 4) : 0;
-    return new Date(Math.min(...starts) - leadHours * 3600000).toISOString();
+    return new Date(earliest - leadHours * 3600000).toISOString();
   }
 
   private async saveCheckoutBasketRecord(request: EventCheckoutRequest): Promise<EventCheckoutBasket | null> {
@@ -730,7 +607,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       if (Date.parse(deadline) <= Date.now() && record.status !== 'pay') {
         throw new Error('event.checkout.payment.deadline.passed');
       }
-      record.items = record.items.map(item => ({ ...item, expiresAtIso: deadline }));
+      for (const item of record.items) item.expiresAtIso = deadline;
       record.expiresAtIso = deadline;
     }
     return LocalEventCheckoutBasketsMapper.toDto(
@@ -750,6 +627,19 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     );
   }
 
+  private matchesPaidItems(
+    stored: readonly LocalEventCheckoutBasketItemRecord[],
+    requested?: readonly EventCheckoutBasketItem[]
+  ): boolean {
+    if (!requested) return stored.every(item => item.status === 'pay');
+    const byId = new Map(stored.map(item => [item.id, item]));
+    return requested.every(item => {
+      const paid = byId.get(item.id);
+      return paid?.status === 'pay' && paid.amount === item.amount
+        && paid.currency === item.currency && paid.quantity === item.quantity;
+    });
+  }
+
   async payEventCheckout(request: EventCheckoutStateChangeRequest, _provider?: string | null): Promise<EventParticipationActionResultDTO | null> {
     return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, async (): Promise<EventParticipationActionResultDTO | null> => {
       const normalizedUserId = request.userId?.trim();
@@ -757,40 +647,37 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       if (!normalizedUserId || !normalizedSourceId) {
         return null;
       }
-      const { beforeCounters, resolvingInvitation, eventBeforeJoin, alreadyAccepted } = this.localJoinContext(normalizedUserId, normalizedSourceId);
+      const { beforeCounters, resolvingInvitation, eventBeforeJoin, alreadyAccepted, joinRequestAlreadyPending } = this.localJoinContext(normalizedUserId, normalizedSourceId);
       if (!alreadyAccepted && this.eventsRepository.isTournamentAdmissionLocked(normalizedSourceId)) {
         return this.closedTournamentJoinResult(eventBeforeJoin, normalizedUserId, normalizedSourceId, beforeCounters, request.slotSourceId, request.checkoutSessionId);
       }
-      const joinRequestAlreadyPending = [
-        ...(eventBeforeJoin?.pendingMemberUserIds ?? []),
-        ...(eventBeforeJoin?.pendingRequestMemberUserIds ?? [])
-      ].some(memberUserId => memberUserId.trim() === normalizedUserId);
-      const previousBasket = await this.eventCheckoutBasketsRepository.loadBasketByEvent(normalizedUserId, normalizedSourceId);
-      const requestedItems = request.checkoutRequest?.basketItems ?? previousBasket?.items ?? [];
-      const alreadyPaid = alreadyAccepted && requestedItems.length > 0
-        && requestedItems.every(item => previousBasket?.items.some(paid => paid.status === 'pay' && paid.id === item.id && paid.amount === item.amount
-          && paid.currency === item.currency && paid.quantity === item.quantity));
+      const requested = request.checkoutRequest?.basketItems;
+      const previousBasket = alreadyAccepted || !requested
+        ? await this.eventCheckoutBasketsRepository.loadBasketByEvent(normalizedUserId, normalizedSourceId)
+        : null;
+      const requestedItems = requested ?? previousBasket?.items ?? [];
+      const alreadyPaid = alreadyAccepted && previousBasket && requestedItems.length > 0
+        && this.matchesPaidItems(previousBasket.items, requested);
       if (alreadyPaid && eventBeforeJoin) {
         return this.withLocalMutationCounterDelta(LocalEventParticipationActionMapper.toResult(eventBeforeJoin, normalizedUserId, {
-          slotSourceId: previousBasket?.slotSourceId ?? null,
-          paymentSessionId: previousBasket?.checkoutSessionId ?? null,
+          slotSourceId: previousBasket.slotSourceId ?? null,
+          paymentSessionId: previousBasket.checkoutSessionId ?? null,
           pendingReason: null
         }), normalizedUserId, beforeCounters);
       }
       const deadline = this.checkoutDeadline(normalizedUserId, normalizedSourceId, requestedItems.map(item => item.slotSourceId ?? request.slotSourceId));
       if (Date.parse(deadline) <= Date.now())
         throw new Error('event.checkout.payment.deadline.passed');
-      if (request.checkoutRequest) {
-        await this.saveCheckoutBasketRecord({
-          ...request.checkoutRequest,
-          userId: normalizedUserId,
-          sourceId: normalizedSourceId,
-          slotSourceId: request.checkoutRequest.slotSourceId ?? request.slotSourceId ?? null,
-          checkoutState: 'confirmed',
-          pendingReason: null
-        });
-      }
-      const basket = await this.eventCheckoutBasketsRepository.loadBasketByEvent(normalizedUserId, normalizedSourceId);
+      const basket = request.checkoutRequest
+        ? await this.saveCheckoutBasketRecord({
+            ...request.checkoutRequest,
+            userId: normalizedUserId,
+            sourceId: normalizedSourceId,
+            slotSourceId: request.checkoutRequest.slotSourceId ?? request.slotSourceId ?? null,
+            checkoutState: 'confirmed',
+            pendingReason: null
+          })
+        : previousBasket;
       if (!basket) {
         return null;
       }
@@ -798,7 +685,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       const paymentAmount = Math.round(basket.items.filter(item => item.status !== 'pay')
         .reduce((total, item) => total + item.amount * Math.max(1, Math.trunc(item.quantity || 1)), 0) * 100) / 100;
       const checkoutSessionId = `checkout-${Date.now()}`;
-      const acceptedMembership = this.existingAcceptedCheckoutMembershipRecord(normalizedUserId, normalizedSourceId, slotSourceId);
+      const acceptedMembership = this.existingCheckoutMembershipRecord(normalizedUserId, normalizedSourceId, slotSourceId, true);
       const record = acceptedMembership ?? this.eventsRepository.requestJoin(normalizedUserId, normalizedSourceId, slotSourceId, true, false, false);
       const result = record
         ? LocalEventParticipationActionMapper.toResult(record, this.resolveDemoActivityUserId(normalizedUserId), {
@@ -828,29 +715,12 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     });
   }
 
-  async queryExploreItems(userId: string): Promise<ActivityEventRecord[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_EXPLORE_ROUTE),
-      (async (): Promise<ActivityEventRecord[]> => {
-        return this.eventsRepository.queryExploreItems(userId);
-      })()
-    ]);
-    return response;
-  }
-
-  peekExploreItems(userId: string): ActivityEventRecord[] {
-    return this.eventsRepository.queryExploreItems(userId);
+  peekKnownRecordById(userId: string, itemId: string): ActivityEventRecord | null {
+    return this.eventsRepository.peekKnownItemById(userId, itemId);
   }
 
   peekKnownItemById(userId: string, itemId: string): ActivityEventDTO | null {
-    const normalizedItemId = itemId.trim();
-    if (!normalizedItemId) {
-      return null;
-    }
-    const record = [
-      ...this.peekItemsByUser(userId),
-      ...this.peekExploreItems(userId)
-    ].find(item => item.id === normalizedItemId);
+    const record = this.peekKnownRecordById(userId, itemId);
     return record ? LocalActivityEventsMapper.toDto(record) : null;
   }
 
@@ -867,48 +737,17 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
           normalizedUserId,
           page.records.map(record => record.id)
         );
-        const records = page.records.map(record => ({
-          ...record,
-          checkoutResultState: this.checkoutBasketResultState(
-            LocalEventCheckoutBasketsMapper.toDto(basketsBySourceId.get(record.id) ?? null)
-          )
-        }));
+        const records = page.records.map(record => {
+          const basket = LocalEventCheckoutBasketsMapper.toDto(basketsBySourceId.get(record.id) ?? null);
+          const checkoutResultState = ActivityEventDetailDTO.checkoutBasketResultState(basket);
+          return {
+            ...record,
+            topics: [...(record.topics ?? [])],
+            checkoutResultState,
+            checkoutBasket: checkoutResultState === 'pending' || checkoutResultState === 'failed' ? basket : null
+          };
+        });
         return { ...page, records };
-      })()
-    ]);
-    return response;
-  }
-
-  peekEventExplorePage(query: ActivityEventExploreQuery): ActivityEventExploreQueryResult {
-    return this.eventsRepository.queryEventExplorePage({
-      ...query,
-      userId: this.resolveDemoActivityUserId(query.userId)
-    });
-  }
-
-  async syncEventSnapshot(payload: ActivityEventDetailDTO): Promise<ActivityEventRecord | null> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE),
-      (async (): Promise<ActivityEventRecord | null> => {
-        const record = LocalActivityEventDetailsMapper.toRecord(payload.toPersistencePayload());
-        const workspace = this.usersRepository.queryUserById(record.creatorUserId || record.userId)?.workspaceGroupId;
-        if (workspace && !groupPriorityEnabled(this.jobGroups.find(workspace))) record.autoInviter = false;
-        const existingRecord = this.eventsRepository.queryEventRecordById(record.userId, record.id);
-        if (payload.campaignId && existingRecord?.campaignId !== payload.campaignId) {
-          const campaign = await this.campaigns.readDetail(payload.userId, payload.campaignId);
-          if (campaign.ownerUserId !== payload.userId || campaign.status !== 'published') throw new Error('Forbidden');
-        }
-        const savedRecord = this.eventsRepository.saveEventSnapshot(record);
-        if (savedRecord) {
-          this.assetTicketsRepository.synchronizeForEvent(savedRecord.id);
-        }
-        const runtimeChanged = this.markDeletedRuntimeStateForRemovedDefinitions(existingRecord, savedRecord ?? record);
-        await this.eventsRepository.flushToIndexedDb();
-        if (runtimeChanged) {
-          await this.activityResourcesRepository.flushToIndexedDb();
-          await this.activitySubEventStageRuntimeRepository.flushToIndexedDb();
-        }
-        return savedRecord;
       })()
     ]);
     return response;
@@ -929,11 +768,15 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     const workspace = this.usersRepository.queryUserById(record.creatorUserId || record.userId)?.workspaceGroupId;
     if (workspace && !groupPriorityEnabled(this.jobGroups.find(workspace))) record.autoInviter = false;
     const existingRecord = this.eventsRepository.queryEventRecordById(record.userId, record.id);
+    if (record.campaignId && record.campaignId !== existingRecord?.campaignId) {
+      await this.campaigns.validateEventCampaign(record.userId, record.campaignId);
+    }
     if (existingRecord && existingRecord.status !== 'DR') {
       record.imageUrl = existingRecord.imageUrl;
       record.imageUrls = [...(existingRecord.imageUrls ?? (existingRecord.imageUrl ? [existingRecord.imageUrl] : []))];
       record.imageDetails = { ...(existingRecord.imageDetails ?? {}) };
     }
+    record.watchingUserIds = existingRecord?.watchingUserIds;
     record.cancelled = existingRecord?.cancelled;
     record.cancellationRefundsPending = existingRecord?.cancellationRefundsPending;
     record.canCancelForFullRefund = existingRecord?.canCancelForFullRefund;
@@ -941,12 +784,13 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     if (savedRecord) {
       this.assetTicketsRepository.synchronizeForEvent(savedRecord.id);
     }
-    const runtimeChanged = this.markDeletedRuntimeStateForRemovedDefinitions(existingRecord, savedRecord ?? record);
+    const snapshot = savedRecord ?? record;
+    const runtimeChanged = this.markDeletedRuntimeStateForRemovedDefinitions(existingRecord, snapshot);
     if (savedRecord) {
       this.appendWatchlistDefinitionUpdateNotifications(record.creatorUserId, existingRecord, savedRecord);
       this.appendWatchlistAvailabilityNotifications(existingRecord, savedRecord);
     }
-    if (existingRecord?.status === 'DR' && this.paidEventTermsSignature(existingRecord) !== this.paidEventTermsSignature(savedRecord ?? record)) {
+    if (existingRecord?.status === 'DR' && this.paidEventTermsSignature(existingRecord) !== this.paidEventTermsSignature(snapshot)) {
       const affected = this.affiliateRepository.markEventTermsChanged(record.id);
       this.appendEventLifecycleNotifications(record.userId, record.id,
         { ...record, acceptedMemberUserIds: affected, pendingMemberUserIds: [], invitedMemberUserIds: [] },
@@ -964,17 +808,12 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
 
   private markDeletedRuntimeStateForRemovedDefinitions(
     previous: ActivityEventRecord | null,
-    next: ActivityEventRecord | null
+    next: ActivityEventRecord
   ): boolean {
-    if (!previous || !next) {
-      return false;
-    }
+    const parentEventId = next.id.trim();
+    if (!parentEventId || !previous) return false;
     const removedSubEventIds = this.removedSubEventDefinitionIds(previous, next);
     if (removedSubEventIds.length === 0) {
-      return false;
-    }
-    const parentEventId = `${next.id ?? previous.id ?? ''}`.trim();
-    if (!parentEventId) {
       return false;
     }
     const resourceChanges = this.activityResourcesRepository.markRecordsDeletedByParentSubEventIds(
@@ -992,33 +831,23 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     return resourceChanges > 0 || stageRuntimeChanges > 0 || groupChanges > 0;
   }
 
-  private removedSubEventDefinitionIds(
-    previous: ActivityEventRecord,
-    next: ActivityEventRecord
-  ): string[] {
-    const nextIds = new Set(this.subEventDefinitionIds(next));
-    return this.subEventDefinitionIds(previous).filter(id => !nextIds.has(id));
+  private removedSubEventDefinitionIds(previous: ActivityEventRecord, next: ActivityEventRecord): string[] {
+    const removed = new Set<string>();
+    this.visitSubEventDefinitions(previous, id => removed.add(id));
+    if (removed.size) this.visitSubEventDefinitions(next, id => removed.delete(id));
+    return [...removed];
   }
 
-  private subEventDefinitionIds(record: ActivityEventRecord): string[] {
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    const addIds = (definitions: readonly SubEventDefinitionDTO[] | null | undefined): void => {
-      (definitions ?? []).forEach((definition, index) => {
-        const id = `${definition?.id ?? ''}`.trim() || this.fallbackSubEventId(index);
-        if (id && !seen.has(id)) {
-          seen.add(id);
-          ids.push(id);
-        }
-      });
+  private visitSubEventDefinitions(
+    record: ActivityEventRecord,
+    visit: (id: string, item: SubEventDefinitionDTO) => void
+  ): void {
+    const collect = (item: SubEventDefinitionDTO, index: number) => {
+      const id = item?.id?.trim() || LocalActivityEventsMapper.fallbackSubEventId(index);
+      visit(id, item);
     };
-    addIds(record.subEventDefinitions);
-    (record.slotTemplates ?? []).forEach(template => addIds(template.subEventDefinitions));
-    return ids;
-  }
-
-  private fallbackSubEventId(index: number): string {
-    return `subevent-${Math.max(1, index + 1)}`;
+    record.subEventDefinitions?.forEach(collect);
+    record.slotTemplates?.forEach(template => template.subEventDefinitions?.forEach(collect));
   }
 
   async cancelItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
@@ -1027,14 +856,10 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       if (!record) return null;
       const organizer = record.creatorUserId === userId || (record.adminIds ?? []).includes(userId);
       if (!organizer && !record.canCancelForFullRefund) throw new Error('No changed-terms cancellation is available.');
-      const previousRequests = new Set(this.affiliateRepository.paymentHistory(userId)
-        .filter(item => item.refundRequestStatus === 'pending').map(item => item.id));
-      this.affiliateRepository.cancelEventPayments(sourceId, organizer ? undefined : userId);
-      if (!organizer) {
-        const requested = this.affiliateRepository.paymentHistory(userId).filter(item => item.sourceId === sourceId
-          && item.refundRequestStatus === 'pending' && !previousRequests.has(item.id));
+      const requested = this.affiliateRepository.cancelEventPayments(sourceId, organizer ? undefined : userId);
+      if (requested.length) {
         this.notificationsRepository.append(requested.map(item => ({
-          id: `payment-refund-requested:${item.id}`, recipientUserId: item.recipientUserId!,
+          id: `payment-refund-requested:${item.id}`, recipientUserId: item.recipientUserId,
           kind: 'payment-refund-requested', category: 'event' as const, title: 'Refund requested',
           message: 'A participant requested a refund.', createdAtIso: item.createdAtIso, readAtIso: null,
           senderUserId: userId, sourceType: 'payment', sourceId: item.id, actionPath: '/game',
@@ -1136,13 +961,12 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
             'notification.event.available.again.message'
           );
         }
-        this.appendWatchlistEventUpdatedNotifications(userId, published);
+        this.appendWatchlistUpdateNotifications(userId, published, ['modified']);
       }
       const result = await this.withLocalMutationCounterDelta(
         this.localLifecycleResult(sourceId, 'publish', published, changed),
         userId,
-        beforeCounters,
-        null
+        beforeCounters
       );
       await this.eventsRepository.flushToIndexedDb();
       return result;
@@ -1294,15 +1118,13 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     });
   }
 
-  waitForEventMutationDelay(): Promise<void> {
-    return this.waitForRouteDelay(LocalEventsService.EVENTS_ROUTE);
-  }
-
   async applyStageAction(request: ActivityEventStageActionRequestDTO): Promise<ActivityEventStageActionResultDTO | null> {
     return this.withRouteDelay(LocalEventsService.EVENTS_ROUTE, async (): Promise<ActivityEventStageActionResultDTO | null> => {
-      const event = this.eventsRepository.queryEventRecordById(request.userId, request.sourceId);
-      const result = this.eventsRepository.applyStageAction(request);
-      if (result?.subEventId) {
+      const change = this.eventsRepository.applyStageAction(request);
+      if (!change) return null;
+      const { appliedEvent: event, ...result } = change;
+      if (!event) return result;
+      if (result.subEventId) {
         const existing = this.activitySubEventStageRuntimeRepository.peekRecord({
           ownerId: result.sourceId,
           subEventId: result.subEventId
@@ -1318,14 +1140,12 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
           stageResultRevision: result.stageResultRevision ?? null
         }, existing));
       }
-      if (event && result?.action === 'finalize-stage' && result.stageStatus === 'F') {
+      if (result.action === 'finalize-stage' && result.stageStatus === 'F') {
         this.appendLocalStageFinalizedNotifications(event, result, request.userId);
       }
-      if (event && result?.action === 'start-tournament' && result.stageStatus === 'A') {
-        this.appendLocalStageStartedNotifications(event, result, request.userId);
-      }
-      if (event && result?.action === 'reopen-scores' && result.stageStatus === 'SR') {
-        this.appendLocalStageScoresUnderReviewNotifications(event, result, request.userId);
+      if ((result.action === 'start-tournament' && result.stageStatus === 'A')
+          || (result.action === 'reopen-scores' && result.stageStatus === 'SR')) {
+        this.appendLocalStageStatusNotifications(event, result, request.userId);
       }
       await this.eventsRepository.flushToIndexedDb();
       await this.activitySubEventStageRuntimeRepository.flushToIndexedDb();
@@ -1337,14 +1157,15 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     const context = this.stageNotificationContext(event, result, actorUserId);
     if (!context)
       return;
-    const { eventId, actorId, stages, stage, stageTitle, eventTitle, actor } = context;
+    const { eventId, actorId, stages, stageId, stageTitle, eventTitle, sender, participants } = context;
     const finalizedAtMs = Date.now();
     const nextStage = stages[result.subEventIndex + 1] ?? null;
-    const finalStage = !nextStage;
+    const closedAt = new Date(finalizedAtMs).toISOString();
+    const outcomeAt = new Date(finalizedAtMs + 1).toISOString();
     const resultRevision = Math.max(1, Math.trunc(Number(result.stageResultRevision) || 0));
     const resultRevisionIdentity = resultRevision > 1
-      ? `${eventId}:result-revision:${resultRevision}`
-      : eventId;
+      ? `${result.sourceId}:result-revision:${resultRevision}`
+      : result.sourceId;
     const stagePayload = this.localTournamentStagePayload(stages, result.subEventIndex);
     const commonRecord = {
       category: 'event' as const,
@@ -1353,13 +1174,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       sourceType: 'event',
       sourceId: eventId
     };
-    const assignedStageUserIds = this.eventsRepository.queryAcceptedTournamentStageMemberUserIds(eventId, `${stage.id ?? ''}`.trim());
-    const stageParticipantUserIds = [...new Set((assignedStageUserIds.length > 0 ? assignedStageUserIds : [
-      `${event.creatorUserId ?? ''}`.trim(),
-      ...(event.adminIds ?? []).map(userId => `${userId ?? ''}`.trim()),
-      ...(event.acceptedMemberUserIds ?? []).map(userId => `${userId ?? ''}`.trim())
-    ]).filter(Boolean))];
-    const manualRecipients = stageParticipantUserIds.filter(userId => userId !== actorId);
+    const manualRecipients = [...participants].filter(id => id !== actorId);
     const records: NotificationRecord[] = manualRecipients.map(recipientUserId => ({
       ...commonRecord,
       id: this.localNotificationId('event-stage-finalized', resultRevisionIdentity, recipientUserId),
@@ -1367,10 +1182,8 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       kind: 'event-stage-finalized',
       title: `${stageTitle} finalized`,
       message: `${stageTitle} has been finalized.`,
-      createdAtIso: new Date(finalizedAtMs).toISOString(),
-      senderUserId: actorId || null,
-      senderName: `${actor?.name ?? actorId}`.trim() || null,
-      senderAvatarUrl: actor?.images?.[0] ?? null,
+      createdAtIso: closedAt,
+      ...sender,
       payload: {
         ...stagePayload,
         eventId,
@@ -1384,19 +1197,11 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
         ...(resultRevision > 1 ? { stageResultRevision: `${resultRevision}` } : {})
       }
     }));
-    const leaderboard = this.eventsRepository.querySubEventLeaderboard(result.sourceId, `${stage.id ?? ''}`.trim());
-    const leaderboardWinnerUserIds = [...new Set((leaderboard?.groups ?? [])
-      .flatMap(group => group.advancingMemberIds ?? [])
-      .map(userId => `${userId ?? ''}`.trim())
-      .filter(Boolean))];
-    // Stage membership is scope-local. A later root-Event participation
-    // change must not rewrite this stage's members or leaderboard result.
-    const advancingUserIds = leaderboardWinnerUserIds;
-    const notAdvancingUserIds = [...new Set((leaderboard?.groups ?? [])
-      .flatMap(group => group.members ?? [])
-      .map(member => `${member?.id ?? ''}`.trim())
-      .filter(userId => userId
-        && !advancingUserIds.includes(userId)))];
+    // Outcomes use this stage's roster, independent of later root-event membership changes.
+    const groups = this.eventsRepository.querySubEventLeaderboard(result.sourceId, stageId)?.groups ?? [];
+    const advancing = new Set(groups.flatMap(group => group.advancingMemberIds ?? [])
+      .map(id => id?.trim()).filter(Boolean));
+    const currentStagePayload = this.localTournamentSystemStagePayload(stages, result.subEventIndex);
     const outcomeRecord = (recipientUserId: string, won: boolean): NotificationRecord => ({
       ...commonRecord,
       id: (won ? this.localNotificationId('event-tournament-won', resultRevisionIdentity, recipientUserId) : this.localNotificationId('event-tournament-not-won', resultRevisionIdentity, recipientUserId)),
@@ -1404,12 +1209,12 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       kind: (won ? 'event-tournament-won' : 'event-tournament-not-won'),
       title: (won ? 'Won the tournament' : 'Did not win the tournament'),
       message: (won ? `You won in ${stageTitle}.` : `You did not win in ${stageTitle}.`),
-      createdAtIso: new Date(finalizedAtMs + 1).toISOString(),
+      createdAtIso: outcomeAt,
       senderUserId: null,
       senderName: 'MyScoutee System',
       senderAvatarUrl: '/media/public?key=images/system/tournament-room/v1/large.webp',
       payload: {
-        ...this.localTournamentSystemStagePayload(stages, result.subEventIndex),
+        ...currentStagePayload,
         eventId,
         eventTitle,
         eventScope: 'tournament-outcome',
@@ -1421,30 +1226,33 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
         ...(resultRevision > 1 ? { stageResultRevision: `${resultRevision}` } : {})
       }
     });
-    if (finalStage) {
-      const finalistUserIds = new Set(stageParticipantUserIds);
-      const winnerUserIds = leaderboardWinnerUserIds.filter(userId => finalistUserIds.has(userId));
-      const nonWinnerUserIds = stageParticipantUserIds.filter(userId => !winnerUserIds.includes(userId));
-      if (winnerUserIds.length > 0) {
-        records.push(...winnerUserIds.map(recipientUserId => outcomeRecord(recipientUserId, true)));
-        records.push(...nonWinnerUserIds.map(recipientUserId => outcomeRecord(recipientUserId, false)));
+    if (!nextStage) {
+      const winners = [...advancing].filter(id => participants.has(id));
+      if (winners.length) {
+        records.push(...winners.map(id => outcomeRecord(id, true)));
+        participants.forEach(id => {
+          if (!advancing.has(id)) records.push(outcomeRecord(id, false));
+        });
       }
+      this.appendNotificationsAndSyncCounts(records);
+      return;
     }
-    if (nextStage && advancingUserIds.length > 0) {
-      const nextStageTitle = `${nextStage.name ?? 'the next stage'}`.trim() || 'the next stage';
-      records.push(...advancingUserIds.map(recipientUserId => ({
+    const nextStageTitle = nextStage.name?.trim() || 'the next stage';
+    if (advancing.size) {
+      const nextStagePayload = this.localTournamentSystemStagePayload(stages, result.subEventIndex + 1);
+      records.push(...[...advancing].map(recipientUserId => ({
         ...commonRecord,
         id: this.localNotificationId('event-stage-advanced', resultRevisionIdentity, recipientUserId),
         recipientUserId,
         kind: 'event-stage-advanced',
         title: `Advanced to ${nextStageTitle}`,
         message: `You advanced from ${stageTitle} to ${nextStageTitle}.`,
-        createdAtIso: new Date(finalizedAtMs + 1).toISOString(),
+        createdAtIso: outcomeAt,
         senderUserId: null,
         senderName: 'MyScoutee System',
         senderAvatarUrl: '/media/public?key=images/system/tournament-room/v1/large.webp',
         payload: {
-          ...this.localTournamentSystemStagePayload(stages, result.subEventIndex + 1),
+          ...nextStagePayload,
           eventId,
           eventTitle,
           eventScope: 'tournament-advancement',
@@ -1457,21 +1265,22 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
         }
       })));
     }
-    if (nextStage && notAdvancingUserIds.length > 0) {
-      const nextStageTitle = `${nextStage.name ?? 'the next stage'}`.trim() || 'the next stage';
-      records.push(...notAdvancingUserIds.map(recipientUserId => ({
+    const notAdvancingUserIds = new Set(groups.flatMap(group => group.members ?? [])
+      .map(member => member?.id?.trim()).filter(id => id && !advancing.has(id)));
+    if (notAdvancingUserIds.size) {
+      records.push(...[...notAdvancingUserIds].map(recipientUserId => ({
         ...commonRecord,
         id: this.localNotificationId('event-stage-not-advanced', resultRevisionIdentity, recipientUserId),
         recipientUserId,
         kind: 'event-stage-not-advanced',
         title: `Did not advance from ${stageTitle}`,
         message: `You did not advance from ${stageTitle} to ${nextStageTitle}.`,
-        createdAtIso: new Date(finalizedAtMs + 1).toISOString(),
+        createdAtIso: outcomeAt,
         senderUserId: null,
         senderName: 'MyScoutee System',
         senderAvatarUrl: '/media/public?key=images/system/tournament-room/v1/large.webp',
         payload: {
-          ...this.localTournamentSystemStagePayload(stages, result.subEventIndex),
+          ...currentStagePayload,
           eventId,
           eventTitle,
           eventScope: 'tournament-advancement',
@@ -1487,25 +1296,31 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     this.appendNotificationsAndSyncCounts(records);
   }
 
-  private appendLocalStageStartedNotifications(event: ActivityEventRecord, result: ActivityEventStageActionResultDTO, actorUserId: string): void {
+  private appendLocalStageStatusNotifications(
+    event: ActivityEventRecord, result: ActivityEventStageActionResultDTO, actorUserId: string
+  ): void {
     const context = this.stageNotificationContext(event, result, actorUserId);
-    if (!context)
-      return;
-    const { eventId, actorId, stages, stage, stageTitle, eventTitle, actor } = context;
-    const participants = this.stageNotificationParticipants(event, eventId, stage, actorId);
-    const stagePayload = this.localTournamentStagePayload(stages, result.subEventIndex);
-    const records: NotificationRecord[] = participants.map(recipientUserId => ({
-      id: this.localNotificationId('event-tournament-started', eventId, recipientUserId),
+    if (!context) return;
+    const { eventId, actorId, stages, stageTitle, eventTitle, sender, participants } = context;
+    participants.delete(actorId);
+    const started = result.action === 'start-tournament';
+    const revision = Math.max(1, Math.trunc(Number(result.stageResultRevision) || 0));
+    const identity = started ? result.sourceId : `${result.sourceId}:result-revision:${revision}`;
+    const kind = started ? 'event-tournament-started' : 'event-stage-scores-under-review';
+    const createdAtIso = new Date().toISOString();
+    const stagePayload = started
+      ? this.localTournamentSystemStagePayload(stages, result.subEventIndex)
+      : this.localTournamentStagePayload(stages, result.subEventIndex);
+    const records: NotificationRecord[] = [...participants].map(recipientUserId => ({
+      id: this.localNotificationId(kind, identity, recipientUserId),
       recipientUserId,
-      kind: 'event-tournament-started',
+      kind,
       category: 'event',
-      title: `${stageTitle} started`,
-      message: `${stageTitle} has started. Groups are ready.`,
-      createdAtIso: new Date().toISOString(),
+      title: started ? `${stageTitle} started` : `${stageTitle} scores under review`,
+      message: started ? `${stageTitle} has started. Groups are ready.` : `${stageTitle} scores were reopened and are under review.`,
+      createdAtIso,
       readAtIso: null,
-      senderUserId: actorId || null,
-      senderName: `${actor?.name ?? actorId}`.trim() || null,
-      senderAvatarUrl: actor?.images?.[0] ?? null,
+      ...sender,
       actionPath: '/game',
       sourceType: 'event',
       sourceId: eventId,
@@ -1513,53 +1328,13 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
         ...stagePayload,
         eventId,
         eventTitle,
-        eventScope: 'event-participants',
+        eventScope: started ? 'event-participants' : 'event-stage-participants',
         stageTitle,
         stageAction: result.action,
-        notification_title_key: 'notification.event.stage.started.title',
-        notification_message_key: 'notification.event.stage.started.message',
-        notification_avatar_tone: 'stage',
-        notification_avatar_icon: 'emoji_events'
-      }
-    }));
-    this.appendNotificationsAndSyncCounts(records);
-  }
-
-  private appendLocalStageScoresUnderReviewNotifications(event: ActivityEventRecord, result: ActivityEventStageActionResultDTO, actorUserId: string): void {
-    const context = this.stageNotificationContext(event, result, actorUserId);
-    if (!context)
-      return;
-    const { eventId, actorId, stages, stage, stageTitle, eventTitle, actor } = context;
-    const participants = this.stageNotificationParticipants(event, eventId, stage, actorId);
-    const resultRevision = Math.max(1, Math.trunc(Number(result.stageResultRevision) || 0));
-    const resultRevisionIdentity = `${eventId}:result-revision:${resultRevision}`;
-    const stagePayload = this.localTournamentStagePayload(stages, result.subEventIndex);
-    const records: NotificationRecord[] = participants.map(recipientUserId => ({
-      id: this.localNotificationId('event-stage-scores-under-review', resultRevisionIdentity, recipientUserId),
-      recipientUserId,
-      kind: 'event-stage-scores-under-review',
-      category: 'event',
-      title: `${stageTitle} scores under review`,
-      message: `${stageTitle} scores were reopened and are under review.`,
-      createdAtIso: new Date().toISOString(),
-      readAtIso: null,
-      senderUserId: actorId || null,
-      senderName: `${actor?.name ?? actorId}`.trim() || null,
-      senderAvatarUrl: actor?.images?.[0] ?? null,
-      actionPath: '/game',
-      sourceType: 'event',
-      sourceId: eventId,
-      payload: {
-        ...stagePayload,
-        eventId,
-        eventTitle,
-        eventScope: 'event-stage-participants',
-        stageTitle,
-        stageAction: result.action,
-        notification_title_key: 'notification.event.stage.scores-under-review.title',
-        notification_message_key: 'notification.event.stage.scores-under-review.message',
-        notification_tone: 'info',
-        ...(resultRevision > 1 ? { stageResultRevision: `${resultRevision}` } : {})
+        notification_title_key: started ? 'notification.event.stage.started.title' : 'notification.event.stage.scores-under-review.title',
+        notification_message_key: started ? 'notification.event.stage.started.message' : 'notification.event.stage.scores-under-review.message',
+        ...(!started && { notification_tone: 'info' }),
+        ...(!started && revision > 1 && { stageResultRevision: String(revision) })
       }
     }));
     this.appendNotificationsAndSyncCounts(records);
@@ -1682,14 +1457,10 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       if (!normalizedUserId || !normalizedSourceId) {
         return null;
       }
-      const { beforeCounters, resolvingInvitation, eventBeforeJoin, alreadyAccepted } = this.localJoinContext(normalizedUserId, normalizedSourceId);
+      const { beforeCounters, resolvingInvitation, eventBeforeJoin, alreadyAccepted, joinRequestAlreadyPending } = this.localJoinContext(normalizedUserId, normalizedSourceId);
       if (!alreadyAccepted && this.eventsRepository.isTournamentAdmissionLocked(normalizedSourceId)) {
         return this.closedTournamentJoinResult(eventBeforeJoin, normalizedUserId, normalizedSourceId, beforeCounters, options.slotSourceId, options.paymentSessionId);
       }
-      const joinRequestAlreadyPending = [
-        ...(eventBeforeJoin?.pendingMemberUserIds ?? []),
-        ...(eventBeforeJoin?.pendingRequestMemberUserIds ?? [])
-      ].some(memberUserId => memberUserId.trim() === normalizedUserId);
       let checkoutPayloadSaved = false;
       if (options.checkoutState) {
         if (options.basketItems?.length) {
@@ -1735,9 +1506,6 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
             checkoutSessionId: options.paymentSessionId ?? null
           });
         }
-        if (resolvingInvitation) {
-          this.markEventInvitationNotificationRead(normalizedUserId, normalizedSourceId);
-        }
         const resultWithCounterDelta = await this.withLocalMutationCounterDelta(result, normalizedUserId, beforeCounters);
         await this.eventsRepository.flushToIndexedDb();
         return resultWithCounterDelta;
@@ -1778,8 +1546,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     const normalizedSourceId = sourceId.trim();
     return !!normalizedUserId
       && !!normalizedSourceId
-      && this.eventsRepository.queryInvitationItemsByUser(normalizedUserId)
-        .some(record => record.id === normalizedSourceId);
+      && this.eventsRepository.queryInvitationItemsByUser(normalizedUserId, normalizedSourceId).length > 0;
   }
 
   private markEventInvitationNotificationRead(userId: string, sourceId: string): void {
@@ -1800,39 +1567,18 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   private existingCheckoutMembershipRecord(
     userId: string,
     sourceId: string,
-    slotSourceId: string | null
+    slotSourceId: string | null,
+    acceptedOnly = false
   ): ActivityEventRecord | null {
-    const normalizedUserId = userId.trim();
-    const sourceRecord = this.eventsRepository.queryEventRecordById(normalizedUserId, sourceId.trim());
-    const slotRecord = slotSourceId?.trim()
-      ? this.eventsRepository.queryEventRecordById(normalizedUserId, slotSourceId.trim())
-      : null;
-    return [slotRecord, sourceRecord].find(record => this.hasExistingCheckoutMembership(record, normalizedUserId)) ?? null;
-  }
-
-  private existingAcceptedCheckoutMembershipRecord(
-    userId: string,
-    sourceId: string,
-    slotSourceId: string | null
-  ): ActivityEventRecord | null {
-    const normalizedUserId = userId.trim();
-    const sourceRecord = this.eventsRepository.queryEventRecordById(normalizedUserId, sourceId.trim());
-    const slotRecord = slotSourceId?.trim()
-      ? this.eventsRepository.queryEventRecordById(normalizedUserId, slotSourceId.trim())
-      : null;
-    return [slotRecord, sourceRecord].find(record =>
-      (record?.acceptedMemberUserIds ?? []).some(item => item.trim() === normalizedUserId)
-    ) ?? null;
-  }
-
-  private hasExistingCheckoutMembership(record: ActivityEventRecord | null, userId: string): boolean {
-    const normalizedUserId = userId.trim();
-    if (!record || !normalizedUserId) {
-      return false;
-    }
-    return (record.acceptedMemberUserIds ?? []).some(item => item.trim() === normalizedUserId)
-      || (record.pendingMemberUserIds ?? []).some(item => item.trim() === normalizedUserId)
-      || (record.pendingRequestMemberUserIds ?? []).some(item => item.trim() === normalizedUserId);
+    const membership = (id: string) => {
+      const record = this.eventsRepository.queryEventRecordById(userId, id);
+      if (record?.acceptedMemberUserIds?.some(member => member.trim() === userId)) return record;
+      if (!acceptedOnly && (record?.pendingMemberUserIds?.some(member => member.trim() === userId)
+        || record?.pendingRequestMemberUserIds?.some(member => member.trim() === userId))) return record;
+      return null;
+    };
+    const slot = slotSourceId?.trim();
+    return (slot && slot !== sourceId ? membership(slot) : null) ?? membership(sourceId);
   }
 
   async leaveEvent(
@@ -1942,10 +1688,11 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   private toCheckoutSlot(
     record: ActivityEventRecord,
     slot: EventSlotOccurrenceDTO,
-    reservedCount = 0,
-    bookedByViewer = false
+    reservedCount: number,
+    bookedByViewer: boolean,
+    prepared: ReturnType<typeof PricingBuilder.prepareEventPricing>
   ): EventCheckoutSlot {
-    const pricing = this.resolveCheckoutSlotPricing(record, slot);
+    const pricing = this.resolveCheckoutSlotPricing(record, slot, prepared);
     const capacityTotal = Math.max(0, Math.trunc(Number(slot.capacityTotal) || 0));
     const acceptedMembers = Math.max(0, Math.trunc(Number(slot.acceptedMembers) || 0));
     const pendingMembers = Math.max(0, Math.trunc(Number(slot.pendingMembers) || 0));
@@ -1972,14 +1719,11 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
 
   private checkoutSlotFromBasketItem(
     record: ActivityEventRecord,
-    item: EventCheckoutBasketItem
-  ): EventCheckoutSlot | null {
-    const slotId = item.slotSourceId?.trim();
-    if (!slotId) {
-      return null;
-    }
+    item: EventCheckoutBasketItem,
+    slotId: string
+  ): EventCheckoutSlot {
     const selectedDateKey = item.selectedDateKey?.trim() || '';
-    const quantity = Math.max(1, Math.trunc(Number(item.quantity) || 1));
+    const quantity = item.quantity;
     return {
       id: slotId,
       parentEventId: record.id,
@@ -1995,80 +1739,50 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       availableSlots: quantity,
       bookedByViewer: item.resultState === 'succeeded',
       amount: Math.max(0, Number(item.amount) || 0),
-      currency: item.currency || record.pricing?.currency || 'USD',
-      pricingSummaryRows: item.pricingSummaryRows ?? []
+      currency: item.currency,
+      pricingSummaryRows: item.pricingSummaryRows
     };
   }
 
-  private checkoutReservationCounts(
-    items: readonly EventCheckoutBasketItem[],
-    kind: 'slot' | 'optional'
-  ): Map<string, number> {
-    const counts = new Map<string, number>();
-    for (const item of items) {
-      if (!this.isActiveCheckoutItem(item)) {
-        continue;
-      }
-      const key = kind === 'slot'
-        ? (item.kind === 'event' ? item.slotSourceId?.trim() : '')
-        : (item.kind === 'sub_event' ? item.subEventId?.trim() : '');
-      if (!key) {
-        continue;
-      }
+  private checkoutReservationCounts(items: readonly Pick<EventCheckoutBasketItem,
+    'kind' | 'slotSourceId' | 'subEventId' | 'quantity'>[]) {
+    const slotReservations = new Map<string, number>();
+    const optionalReservations = new Map<string, number>();
+    items.forEach(item => {
+      const event = item.kind === 'event';
+      const key = event ? item.slotSourceId?.trim() : item.kind === 'sub_event' ? item.subEventId?.trim() : null;
+      if (!key) return;
+      const counts = event ? slotReservations : optionalReservations;
       counts.set(key, (counts.get(key) ?? 0) + Math.max(1, Math.trunc(Number(item.quantity) || 1)));
-    }
-    return counts;
+    });
+    return { slotReservations, optionalReservations };
   }
 
-  private isActiveCheckoutItem(item: EventCheckoutBasketItem | null | undefined): item is EventCheckoutBasketItem {
-    if (!item) {
-      return false;
-    }
-    if (item.resultState === 'deleted') {
-      return false;
-    }
-    return item.status === 'draft'
-      || item.status === 'confirmed'
-      || item.status === 'waiting'
-      || item.status === 'approval-pending'
-      || item.status === 'approved'
-      || item.status === 'pay';
+  private isActiveCheckoutItem(item: EventCheckoutBasketItem): boolean {
+    return item.resultState !== 'deleted' && LocalEventCheckoutBasketsMapper.isActiveStatus(item.status);
   }
 
   private checkoutOptionalSubEvents(
     record: ActivityEventRecord,
-    reservedCounts: ReadonlyMap<string, number>,
-    fallbackCurrency: string
+    reservedCounts: ReadonlyMap<string, number>
   ): EventCheckoutOptionalSubEvent[] {
     if (record.subEventsEnabled === false) {
       return [];
     }
     const definitionsById = new Map<string, SubEventDefinitionDTO>();
-    const addDefinitions = (items: readonly SubEventDefinitionDTO[] | null | undefined): void => {
-      for (let index = 0; index < (items?.length ?? 0); index += 1) {
-        const item = items?.[index];
-        const id = `${item?.id ?? ''}`.trim() || this.fallbackSubEventId(index);
-        if (!item || !id || definitionsById.has(id)) {
-          continue;
-        }
-        definitionsById.set(id, { ...item, id });
-      }
-    };
-    addDefinitions(record.subEventDefinitions);
-    for (const template of record.slotTemplates ?? []) {
-      addDefinitions(template.subEventDefinitions);
-    }
+    this.visitSubEventDefinitions(record, (id, item) => {
+      if (item && !definitionsById.has(id)) definitionsById.set(id, { ...item, id });
+    });
     return [...definitionsById.values()]
       .filter(item => item.optional === true)
-      .map(item => this.toCheckoutOptionalSubEvent(item, reservedCounts.get(item.id) ?? 0, fallbackCurrency));
+      .map(item => this.toCheckoutOptionalSubEvent(item, reservedCounts.get(item.id) ?? 0));
   }
 
   private toCheckoutOptionalSubEvent(
     definition: SubEventDefinitionDTO,
-    reservedCount: number,
-    fallbackCurrency: string
+    reservedCount: number
   ): EventCheckoutOptionalSubEvent {
-    const pricing = this.resolveCheckoutOptionalSubEventPricing(definition, fallbackCurrency);
+    const pricing = this.resolveCheckoutOptionalSubEventPricing(definition);
     const capacityTotal = Math.max(0, Math.trunc(Number(definition.capacityMax) || 0));
     const normalizedReservedCount = Math.max(0, Math.trunc(Number(reservedCount) || 0));
     return {
@@ -2093,127 +1807,50 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
       if (!dateKey) {
         continue;
       }
-      const availableSlots = Math.max(0, Math.trunc(Number(slot.availableSlots) || 0));
-      const bookedByViewer = slot.bookedByViewer === true;
-      const amount = Math.max(0, Number(slot.amount) || 0);
-      const existing = grouped.get(dateKey);
-      if (!existing) {
-        grouped.set(dateKey, {
-          dateKey,
-          slotCount: 1,
-          availableSlots,
-          bookedByViewer,
-          lowestAmount: availableSlots > 0 ? amount : Number.POSITIVE_INFINITY,
-          currency: slot.currency || 'USD'
-        });
-        continue;
+      let day = grouped.get(dateKey);
+      if (!day) {
+        day = { dateKey, slotCount: 0, availableSlots: 0, bookedByViewer: false, lowestAmount: 0, currency: slot.currency };
+        grouped.set(dateKey, day);
       }
-      grouped.set(dateKey, {
-        ...existing,
-        slotCount: existing.slotCount + 1,
-        availableSlots: existing.availableSlots + availableSlots,
-        bookedByViewer: existing.bookedByViewer === true || bookedByViewer,
-        lowestAmount: availableSlots > 0 ? Math.min(existing.lowestAmount, amount) : existing.lowestAmount,
-        currency: slot.currency || existing.currency
-      });
+      if (slot.availableSlots > 0) {
+        const amount = Math.max(0, slot.amount);
+        day.lowestAmount = day.availableSlots ? Math.min(day.lowestAmount, amount) : amount;
+      }
+      day.availableSlots += slot.availableSlots;
+      day.slotCount++;
+      day.bookedByViewer ||= slot.bookedByViewer === true;
+      day.currency = slot.currency;
     }
-    return [...grouped.values()].map(day => ({
-      ...day,
-      lowestAmount: Number.isFinite(day.lowestAmount) ? day.lowestAmount : 0
-    }));
+    return [...grouped.values()];
+  }
+
+  prepareCheckoutSlotPricing(record: Pick<ActivityEventRecord, 'pricing' | 'slotTemplates'>) {
+    return PricingBuilder.prepareEventPricing(record.pricing,
+      PricingBuilder.slotCatalogFromEventSlotTemplates(record.slotTemplates ?? []));
   }
 
   resolveCheckoutSlotPricing(
     record: Pick<ActivityEventRecord, 'pricing' | 'slotTemplates'>,
-    slot: EventSlotOccurrenceDTO
-  ): { amount: number; currency: string; rows: EventCheckoutPricingSummaryRow[] } {
-    const normalized = PricingBuilder.compactPricingConfig(record.pricing, {
-      context: 'event',
-      slotCatalog: PricingBuilder.slotCatalogFromEventSlotTemplates(record.slotTemplates ?? []),
-      allowSlotFeatures: (record.slotTemplates?.length ?? 0) > 0
-    });
-    const currency = normalized.currency || 'USD';
-    if (!normalized.enabled) {
-      return {
-        amount: 0,
-        currency,
-        rows: []
-      };
-    }
-    const slotTemplateId = slot.slotTemplateId ?? null;
-    const previewBase = normalized.slotPricingEnabled && slotTemplateId
-      ? normalized.slotOverrides.find(item => item.slotId === slotTemplateId)?.price ?? normalized.basePrice
-      : normalized.basePrice;
-    const rows: EventCheckoutPricingSummaryRow[] = [{
-      key: normalized.slotPricingEnabled && slotTemplateId ? `base:${slotTemplateId}` : 'base',
-      label: normalized.slotPricingEnabled && slotTemplateId ? 'Slot base price' : 'Base price',
-      detail: null,
-      amount: previewBase,
-      currency,
-      multiplier: 1
-    }];
-    const capacityTotal = Math.max(0, Math.trunc(Number(slot.capacityTotal) || 0));
-    const capacityFilledPercent = capacityTotal > 0
-      ? Math.round((Math.max(0, Math.trunc(Number(slot.acceptedMembers) || 0)) / capacityTotal) * 100)
-      : 0;
-    const hoursUntilStart = this.resolveHoursUntilStart(slot.startAtIso);
-    let nextPrice = previewBase;
-    if ((normalized.mode === 'demand-based' || normalized.mode === 'hybrid') && normalized.demandRulesEnabled) {
-      for (const rule of normalized.demandRules) {
-        if (!this.matchesPricingDemandRule(rule, capacityFilledPercent, slotTemplateId)) {
-          continue;
-        }
-        const previousPrice = nextPrice;
-        nextPrice = this.applyPricingAction(nextPrice, rule.action);
-        rows.push({
-          key: `demand:${rule.id}`,
-          label: 'Demand pricing',
-          detail: this.describePricingAction(rule.action),
-          amount: this.roundMoney(nextPrice - previousPrice),
-          currency,
-          multiplier: 1
-        });
-      }
-    }
-    if ((normalized.mode === 'time-based' || normalized.mode === 'hybrid') && normalized.timeRulesEnabled) {
-      for (const rule of normalized.timeRules) {
-        if (!this.matchesPricingTimeRule(rule, hoursUntilStart, slotTemplateId, slot.startAtIso)) {
-          continue;
-        }
-        const previousPrice = nextPrice;
-        nextPrice = this.applyPricingAction(nextPrice, rule.action);
-        rows.push({
-          key: `time:${rule.id}`,
-          label: 'Time pricing',
-          detail: this.describePricingAction(rule.action),
-          amount: this.roundMoney(nextPrice - previousPrice),
-          currency,
-          multiplier: 1
-        });
-      }
-    }
-    if (normalized.minPrice !== null) {
-      nextPrice = Math.max(normalized.minPrice, nextPrice);
-    }
-    if (normalized.maxPrice !== null) {
-      nextPrice = Math.min(normalized.maxPrice, nextPrice);
-    }
-    return {
-      amount: this.roundMoney(nextPrice),
-      currency,
-      rows
-    };
+    slot: EventSlotOccurrenceDTO,
+    prepared = this.prepareCheckoutSlotPricing(record)
+  ) {
+    const quote = PricingBuilder.eventSlotPrice(prepared, slot.slotTemplateId ?? null, slot.startAtIso, slot);
+    const { enabled, minPrice, maxPrice } = prepared.normalized;
+    if (!enabled) return quote;
+    if (minPrice !== null) quote.amount = Math.max(minPrice, quote.amount);
+    if (maxPrice !== null) quote.amount = Math.min(maxPrice, quote.amount);
+    quote.amount = PricingBuilder.roundMoney(quote.amount);
+    return quote;
   }
 
   private resolveCheckoutOptionalSubEventPricing(
-    definition: SubEventDefinitionDTO,
-    fallbackCurrency: string
+    definition: SubEventDefinitionDTO
   ): { amount: number; currency: string; rows: EventCheckoutPricingSummaryRow[] } {
     const normalized = PricingBuilder.compactPricingConfig(definition.pricing, {
       context: 'subevent',
       allowSlotFeatures: false
     });
-    const currency = normalized.currency || fallbackCurrency || 'USD';
+    const currency = normalized.currency;
     if (!normalized.enabled) {
       return { amount: 0, currency, rows: [] };
     }
@@ -2232,74 +1869,6 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     };
   }
 
-  private matchesPricingDemandRule(
-    rule: { operator: string; capacityFilledPercent: number; appliesTo: string; slotIds: string[] },
-    capacityFilledPercent: number,
-    slotTemplateId: string | null
-  ): boolean {
-    if (rule.appliesTo === 'selected_slots' && (!slotTemplateId || !(rule.slotIds ?? []).includes(slotTemplateId))) {
-      return false;
-    }
-    return rule.operator === 'lte'
-      ? capacityFilledPercent <= rule.capacityFilledPercent
-      : capacityFilledPercent >= rule.capacityFilledPercent;
-  }
-
-  private matchesPricingTimeRule(
-    rule: { trigger: string; offsetValue: number | null; specificDateStart?: string | null; specificDateEnd?: string | null; appliesTo: string; slotIds: string[] },
-    hoursUntilStart: number,
-    slotTemplateId: string | null,
-    comparisonIso: string
-  ): boolean {
-    if (rule.appliesTo === 'selected_slots' && (!slotTemplateId || !(rule.slotIds ?? []).includes(slotTemplateId))) {
-      return false;
-    }
-    if (rule.trigger === 'specific_date') {
-      const start = (rule.specificDateStart ?? '').trim();
-      const end = (rule.specificDateEnd ?? '').trim();
-      const comparisonDate = comparisonIso.slice(0, 10);
-      return Boolean(start && end && comparisonDate && comparisonDate >= start && comparisonDate <= end);
-    }
-    if (rule.trigger === 'hours_before_start') {
-      return hoursUntilStart <= Math.max(0, Number(rule.offsetValue) || 0);
-    }
-    return hoursUntilStart <= Math.max(0, Number(rule.offsetValue) || 0) * 24;
-  }
-
-  private applyPricingAction(currentPrice: number, action: { kind: string; value: number }): number {
-    const value = Number(action.value) || 0;
-    if (action.kind === 'set_exact_price') {
-      return Math.max(0, value);
-    }
-    if (action.kind === 'increase_amount') {
-      return Math.max(0, currentPrice + value);
-    }
-    if (action.kind === 'decrease_amount') {
-      return Math.max(0, currentPrice - value);
-    }
-    if (action.kind === 'decrease_percent') {
-      return Math.max(0, currentPrice * (1 - (value / 100)));
-    }
-    return Math.max(0, currentPrice * (1 + (value / 100)));
-  }
-
-  private describePricingAction(action: { kind: string; value: number }): string {
-    const value = Number(action.value) || 0;
-    if (action.kind === 'set_exact_price') {
-      return `Set to ${value}`;
-    }
-    if (action.kind === 'increase_amount') {
-      return `+${value}`;
-    }
-    if (action.kind === 'decrease_amount') {
-      return `-${value}`;
-    }
-    if (action.kind === 'decrease_percent') {
-      return `-${value}%`;
-    }
-    return `+${value}%`;
-  }
-
   private invalidPromoCodeValidationResult(code: string): EventCheckoutPromoCodeValidationResult {
     return {
       valid: false,
@@ -2311,41 +1880,38 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     };
   }
 
-  private checkoutSlotMatchesOrder(slot: EventSlotOccurrenceDTO, query: EventCheckoutSlotsQuery): boolean {
-    const endMs = this.sortableDateMs(slot.endAtIso || slot.startAtIso);
-    if (!endMs) {
-      return false;
-    }
-    const past = endMs <= Date.now();
-    return query.order === 'past' ? past : !past;
+  private checkoutOccurrences(
+    slots: readonly EventSlotOccurrenceDTO[], query: EventCheckoutSlotsQuery, direction: number
+  ): EventSlotOccurrenceDTO[] {
+    const from = this.dateOnlyMs((query.rangeStart || query.anchorDate || '').slice(0, 10));
+    const to = this.dateOnlyMs((query.rangeEnd || '').slice(0, 10));
+    const upcoming = from === to && query.view === 'day' && direction > 0;
+    const now = Date.now();
+    const matches: Array<{ slot: EventSlotOccurrenceDTO; start: number }> = [];
+    slots.forEach(slot => {
+      const end = this.sortableDateMs(slot.endAtIso || slot.startAtIso);
+      if (!end || (end <= now) !== (direction < 0)) return;
+      const start = this.sortableDateMs(slot.startAtIso);
+      if (query.view !== 'basket' && ((from && end < from) || (to && !upcoming && start >= to + 86_400_000))) return;
+      matches.push({ slot, start });
+    });
+    return matches.sort((a, b) => direction * (a.start - b.start)).map(entry => entry.slot);
   }
 
-  private checkoutSlotOverlapsRange(slot: EventSlotOccurrenceDTO, query: EventCheckoutSlotsQuery): boolean {
-    const start = this.dateOnlyMs((query.rangeStart || query.anchorDate || '').slice(0, 10));
-    let end = this.dateOnlyMs((query.rangeEnd || '').slice(0, 10));
-    if (this.checkoutQueryIsUpcomingFromDate(query, start, end)) {
-      end = 0;
-    }
-    if (!start && !end) {
-      return true;
-    }
-    const slotStart = this.sortableDateMs(slot.startAtIso);
-    const slotEnd = this.sortableDateMs(slot.endAtIso || slot.startAtIso) || slotStart;
-    if (start && slotEnd < start) {
-      return false;
-    }
-    if (end && slotStart > end + 86_399_999) {
-      return false;
-    }
-    return true;
-  }
-
-  private checkoutQueryIsUpcomingFromDate(query: EventCheckoutSlotsQuery, start: number, end: number): boolean {
-    return start > 0
-      && end > 0
-      && start === end
-      && query.view === 'day'
-      && query.order !== 'past';
+  private checkoutBasketSlots(
+    record: ActivityEventRecord, items: readonly EventCheckoutBasketItem[], slots: readonly EventCheckoutSlot[], direction: number
+  ): EventCheckoutSlot[] {
+    if (!items.length) return [];
+    const byId = new Map(slots.map(slot => [slot.id, slot]));
+    const matches: Array<{ slot: EventCheckoutSlot; start: number }> = [];
+    items.forEach(item => {
+      const id = item.slotSourceId?.trim();
+      if (!id || item.kind !== 'event' || !this.isActiveCheckoutItem(item)) return;
+      const slot = item.resultState === 'succeeded' ? undefined : byId.get(id);
+      const row = slot ?? this.checkoutSlotFromBasketItem(record, item, id);
+      matches.push({ slot: row, start: this.sortableDateMs(row.startAtIso) });
+    });
+    return matches.sort((a, b) => direction * (a.start - b.start)).map(entry => entry.slot);
   }
 
   private checkoutCursorOffset(cursor: string | null | undefined): number {
@@ -2370,26 +1936,18 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     return Number.isFinite(ms) ? ms : 0;
   }
 
-  private resolveHoursUntilStart(startAtIso: string): number {
-    const startMs = this.sortableDateMs(startAtIso);
-    return startMs ? Math.max(0, Math.round((startMs - Date.now()) / (60 * 60 * 1000))) : 0;
-  }
-
   private formatCheckoutSlotTimeframe(slot: EventSlotOccurrenceDTO): string {
     const start = this.sortableDateMs(slot.startAtIso);
     const end = this.sortableDateMs(slot.endAtIso);
     if (!start || !end) {
       return slot.timeframe || '';
     }
-    return `${new Date(start).toLocaleDateString('en-US')} · ${new Date(start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} - ${new Date(end).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
-  }
-
-  private roundMoney(value: number): number {
-    return Math.round((Number(value) || 0) * 100) / 100;
+    const from = new Date(start);
+    return `${from.toLocaleDateString('en-US')} · ${UiDateUtils.clockTimeLabel(from)} - ${UiDateUtils.clockTimeLabel(new Date(end))}`;
   }
 
   private localEventCounterSnapshot(userId: string): LocalEventCounterSnapshot {
-    return this.eventsRepository.queryUserEventCounterSnapshot(`${userId ?? ''}`.trim());
+    return this.eventsRepository.queryUserEventCounterSnapshot(userId);
   }
 
   private localEventStatus(record: ActivityEventRecord | null | undefined): string {
@@ -2408,19 +1966,26 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     invitationOnly = false
   ): void {
     const actorId = actorUserId.trim();
-    const pendingUserIds = new Set((event.pendingMemberUserIds ?? []).map(id => id.trim()).filter(Boolean));
-    const invitedUserIds = new Set((event.invitedMemberUserIds ?? []).map(id => id.trim()).filter(Boolean));
-    const recipients = invitationOnly
-      ? [...invitedUserIds].filter(userId => pendingUserIds.has(userId))
-      : [
-          ...(event.acceptedMemberUserIds ?? []),
-          ...(event.pendingMemberUserIds ?? []),
-          ...(event.invitedMemberUserIds ?? [])
-        ];
+    const pending = event.pendingMemberUserIds ?? [];
+    const invited = event.invitedMemberUserIds ?? [];
+    const recipients = new Set<string>();
+    if (invitationOnly) {
+      const pendingIds = new Set(pending.map(id => id.trim()));
+      invited.forEach(id => {
+        const userId = id.trim();
+        if (pendingIds.has(userId)) recipients.add(userId);
+      });
+    } else {
+      const add = (id: string) => recipients.add(id.trim());
+      event.acceptedMemberUserIds?.forEach(add);
+      pending.forEach(add);
+      invited.forEach(add);
+    }
+    recipients.delete('');
+    recipients.delete(actorId);
     const actor = this.usersRepository.queryUserById(actorId);
     const createdAtIso = new Date().toISOString();
-    const uniqueRecipients = [...new Set(recipients.map(id => id.trim()).filter(id => id && id !== actorId))];
-    const records: NotificationRecord[] = uniqueRecipients.map(recipientUserId => ({
+    const records: NotificationRecord[] = [...recipients].map(recipientUserId => ({
       id: this.localNotificationId(kind, sourceId, recipientUserId),
       recipientUserId,
       kind,
@@ -2449,22 +2014,18 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     before: ActivityEventRecord | null,
     after: ActivityEventRecord | null
   ): void {
-    if (!before || !after || this.eventAvailableCapacity(after) <= this.eventAvailableCapacity(before)) {
+    const watchers = after?.watchingUserIds ?? before?.watchingUserIds;
+    if (!before || !after || !watchers?.length || this.eventAvailableCapacity(after) <= this.eventAvailableCapacity(before)) {
       return;
     }
-    const eventId = `${after.id ?? before.id ?? ''}`.trim();
+    const eventId = after.id?.trim() ?? before.id?.trim();
     if (!eventId) {
       return;
     }
-    const eventTitle = `${after.title ?? before.title ?? eventId}`.trim() || eventId;
+    const eventTitle = (after.title ?? before.title)?.trim() || eventId;
     const createdAtIso = new Date().toISOString();
-    const recipientUserIds = [...new Set(
-      (after.watchingUserIds ?? before.watchingUserIds ?? [])
-        .map(userId => `${userId ?? ''}`.trim())
-        .filter(userId => !!userId
-          && !this.isAcceptedEventMember(after, userId)
-          && this.localEventIsVisibleToWatcher(after, userId))
-    )];
+    const recipientUserIds = this.localWatchers(after, watchers, after.creatorUserId);
+    if (!recipientUserIds.length) return;
     const records: NotificationRecord[] = recipientUserIds.map(recipientUserId => ({
       id: this.localNotificationId('event-watchlist-available', eventId, recipientUserId),
       recipientUserId,
@@ -2498,7 +2059,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     before: ActivityEventRecord | null,
     after: ActivityEventRecord
   ): void {
-    if (!before) {
+    if (!before || !after.watchingUserIds?.length) {
       return;
     }
     const reasons: string[] = [];
@@ -2524,11 +2085,22 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     this.appendWatchlistUpdateNotifications(actorUserId, after, reasons);
   }
 
-  private appendWatchlistEventUpdatedNotifications(
-    actorUserId: string,
-    event: ActivityEventRecord
-  ): void {
-    this.appendWatchlistUpdateNotifications(actorUserId, event, ['modified']);
+  private localWatchers(
+    event: ActivityEventRecord,
+    watchers: readonly string[],
+    excludedUserId: string,
+    excludePending = false
+  ): string[] {
+    const recipients = new Set(watchers.map(id => id?.trim()).filter(Boolean));
+    recipients.delete(excludedUserId.trim());
+    const exclude = (id: string) => recipients.delete(id?.trim());
+    event.acceptedMemberUserIds?.forEach(exclude);
+    if (excludePending) {
+      event.pendingMemberUserIds?.forEach(exclude);
+      event.invitedMemberUserIds?.forEach(exclude);
+      event.pendingRequestMemberUserIds?.forEach(exclude);
+    }
+    return [...recipients].filter(id => this.localEventIsVisibleToWatcher(event, id));
   }
 
   private appendWatchlistUpdateNotifications(
@@ -2536,22 +2108,9 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     event: ActivityEventRecord,
     reasons: string[]
   ): void {
-    if (this.localEventStatus(event) !== 'A') {
-      return;
-    }
-    const actorId = `${actorUserId ?? ''}`.trim();
-    const trackedUserIds = new Set([
-      ...(event.acceptedMemberUserIds ?? []),
-      ...(event.pendingMemberUserIds ?? []),
-      ...(event.invitedMemberUserIds ?? []),
-      ...(event.pendingRequestMemberUserIds ?? []),
-      actorId
-    ].map(userId => `${userId ?? ''}`.trim()).filter(Boolean));
-    const recipientUserIds = [...new Set((event.watchingUserIds ?? [])
-      .map(userId => `${userId ?? ''}`.trim())
-      .filter(userId => !!userId
-        && !trackedUserIds.has(userId)
-        && this.localEventIsVisibleToWatcher(event, userId)))];
+    if (!event.watchingUserIds?.length) return;
+    const actorId = actorUserId.trim();
+    const recipientUserIds = this.localWatchers(event, event.watchingUserIds, actorId, true);
     if (recipientUserIds.length === 0) {
       return;
     }
@@ -2619,14 +2178,9 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   }
 
   private appendMemberJoinedNotifications(event: ActivityEventRecord, joinedUserId: string): void {
-    const context = this.memberNotificationContext(event, joinedUserId);
-    if (!context)
-      return;
-    const { memberUserId, eventId, member, memberName, eventTitle, memberListOpen } = context;
-    const recipientUserIds = [...new Set([String(event.creatorUserId ?? '').trim(), ...(event.adminIds ?? []).map(id => String(id ?? '').trim()), ...(memberListOpen ? (event.acceptedMemberUserIds ?? []).map(id => String(id ?? '').trim()) : [])].filter(id => id && id !== memberUserId))];
-    if (recipientUserIds.length === 0) {
-      return;
-    }
+    const context = this.memberNotificationContext(event, joinedUserId, 'members');
+    if (!context) return;
+    const { memberUserId, eventId, member, memberName, eventTitle, recipientUserIds } = context;
     const createdAtIso = new Date().toISOString();
     const occurrenceId = secureRandomUuid();
     const records: NotificationRecord[] = recipientUserIds.map(recipientUserId => ({
@@ -2660,14 +2214,9 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   }
 
   private appendInvitationAcceptedNotifications(event: ActivityEventRecord, acceptedUserId: string): void {
-    const context = this.memberNotificationContext(event, acceptedUserId);
-    if (!context)
-      return;
-    const { memberUserId, eventId, member, memberName, eventTitle, memberListOpen } = context;
-    const recipientUserIds = [...new Set([String(event.creatorUserId ?? '').trim(), ...(event.adminIds ?? []).map(id => String(id ?? '').trim()), ...(memberListOpen ? [...(event.acceptedMemberUserIds ?? []), ...(event.pendingMemberUserIds ?? []), ...(event.invitedMemberUserIds ?? [])].map(id => String(id ?? '').trim()) : [])].filter(id => id && id !== memberUserId))];
-    if (recipientUserIds.length === 0) {
-      return;
-    }
+    const context = this.memberNotificationContext(event, acceptedUserId, 'invitees');
+    if (!context) return;
+    const { memberUserId, eventId, member, memberName, eventTitle, recipientUserIds } = context;
     const createdAtIso = new Date().toISOString();
     const records: NotificationRecord[] = recipientUserIds.map(recipientUserId => ({
       id: this.localNotificationId('event-invitation-accepted', eventId, recipientUserId),
@@ -2703,21 +2252,9 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     memberUserId: string,
     cancelled: boolean
   ): void {
-    const normalizedMemberUserId = memberUserId.trim();
-    const eventId = `${event.id ?? ''}`.trim();
-    if (!normalizedMemberUserId || !eventId) {
-      return;
-    }
-    const member = this.usersRepository.queryUserById(normalizedMemberUserId);
-    const memberName = `${member?.name ?? normalizedMemberUserId}`.trim() || normalizedMemberUserId;
-    const eventTitle = `${event.title ?? eventId}`.trim() || eventId;
-    const recipientUserIds = [...new Set([
-      `${event.creatorUserId ?? ''}`.trim(),
-      ...(event.adminIds ?? []).map(userId => `${userId ?? ''}`.trim())
-    ].filter(userId => userId && userId !== normalizedMemberUserId))];
-    if (recipientUserIds.length === 0) {
-      return;
-    }
+    const context = this.memberNotificationContext(event, memberUserId, 'admins');
+    if (!context) return;
+    const { memberUserId: normalizedMemberUserId, eventId, member, memberName, eventTitle, recipientUserIds } = context;
     const createdAtIso = new Date().toISOString();
     const kind = cancelled
       ? 'event-admin-join-request-cancelled'
@@ -2772,8 +2309,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
   private async withLocalMutationCounterDelta(
     result: EventParticipationActionResultDTO | null,
     userId: string,
-    beforeCounters: LocalEventCounterSnapshot,
-    additionalDirections: UserMenuCounterDeltasDto | null = null
+    beforeCounters: LocalEventCounterSnapshot
   ): Promise<EventParticipationActionResultDTO | null> {
     if (!result) {
       return null;
@@ -2782,27 +2318,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     if (eventDelta) {
       await this.usersService.patchUserActivityCounterDeltas(userId, eventDelta);
     }
-    return {
-      ...result,
-      counterDelta: this.mergeLocalCounterDirections(eventDelta, additionalDirections)
-    };
-  }
-
-  private mergeLocalCounterDirections(
-    first: UserMenuCounterDeltasDto | null,
-    second: UserMenuCounterDeltasDto | null
-  ): UserMenuCounterDeltasDto | null {
-    if (!first && !second) {
-      return null;
-    }
-    const merged: UserMenuCounterDeltasDto = { ...(first ?? {}), ...(second ?? {}) };
-    for (const group of ['chat', 'event', 'asset'] as const) {
-      const nested = { ...(first?.[group] ?? {}), ...(second?.[group] ?? {}) };
-      if (Object.keys(nested).length > 0) {
-        (merged as Record<string, unknown>)[group] = nested;
-      }
-    }
-    return merged;
+    return { ...result, counterDelta: eventDelta };
   }
 
   private localEventCounterDelta(
@@ -2860,7 +2376,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     const pendingMembers = this.localCounterValue(record?.pendingMembers);
     const capacityTotal = Math.max(acceptedMembers, this.localCounterValue(record?.capacityTotal));
     return {
-      sourceId: `${sourceId ?? ''}`.trim(),
+      sourceId: sourceId.trim(),
       slotSourceId: null,
       action,
       membershipStatus: record ? this.localEventStatus(record).toLowerCase() : 'unchanged',
@@ -2875,24 +2391,6 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     };
   }
 
-  async createCheckoutSession(request: EventCheckoutRequest): Promise<EventCheckoutSession | null> {
-    return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, async (): Promise<EventCheckoutSession | null> => {
-      const session: EventCheckoutSession = {
-        id: `checkout-${Date.now()}`,
-        provider: 'dummy',
-        mode: 'dummy',
-        status: 'approved',
-        amount: Math.max(0, Number(request.totalAmount) || 0),
-        currency: request.currency?.trim() || 'USD',
-        paymentUrl: null
-      };
-      await this.saveCheckoutBasketRecord(
-        this.withCheckoutBasketState(request, 'confirmed', session.id)
-      );
-      return session;
-    });
-  }
-
   async authorizeCheckout(request: EventCheckoutRequest): Promise<EventCheckoutSession | null> {
     return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, async (): Promise<EventCheckoutSession | null> => {
       if (this.eventsRepository.peekKnownItemById(request.userId, request.sourceId)?.cancelled) throw new Error('event.cancelled');
@@ -2905,7 +2403,13 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
         currency: request.currency?.trim() || 'USD',
         paymentUrl: null
       };
-      await this.saveCheckoutBasketRecord(this.withCheckoutBasketState(request, 'pay', session.id));
+      await this.saveCheckoutBasketRecord({
+        ...request,
+        checkoutState: 'pay',
+        basketItems: request.basketItems?.map(item => ({
+          ...item, status: 'pay', checkoutSessionId: item.checkoutSessionId?.trim() || session.id
+        }))
+      });
       this.affiliateRepository.recordPayment(request.userId, session.id, session.currency, session.amount, 0, false, request.sourceId,
         this.eventsRepository.peekKnownItemById(request.userId, request.sourceId)?.creatorUserId
           ?? this.assetsRepository.peekAssetById(request.sourceId)?.ownerUserId);
@@ -2914,61 +2418,7 @@ export class LocalEventsService extends LocalRouteDelayService implements IEvent
     });
   }
 
-  async payCheckoutSession(
-    request: EventCheckoutRequest,
-    paymentSessionId: string
-  ): Promise<EventCheckoutSession | null> {
-    return this.withRouteDelay(LocalEventsService.EVENTS_CHECKOUT_ROUTE, async (): Promise<EventCheckoutSession | null> => {
-      if (this.eventsRepository.peekKnownItemById(request.userId, request.sourceId)?.cancelled) throw new Error('event.cancelled');
-      const session: EventCheckoutSession = {
-        id: paymentSessionId.trim() || `checkout-${Date.now()}`,
-        provider: 'dummy',
-        mode: 'dummy',
-        status: 'approved',
-        amount: Math.max(0, Number(request.totalAmount) || 0),
-        currency: request.currency?.trim() || 'USD',
-        paymentUrl: null
-      };
-      await this.saveCheckoutBasketRecord(
-        this.withCheckoutBasketState(request, 'pay', session.id)
-      );
-      this.affiliateRepository.recordPayment(request.userId, session.id, session.currency, session.amount, 0, true, request.sourceId,
-        this.eventsRepository.peekKnownItemById(request.userId, request.sourceId)?.creatorUserId);
-      await this.affiliateRepository.flushToIndexedDb();
-      return session;
-    });
-  }
-
-  private withCheckoutBasketState(
-    request: EventCheckoutRequest,
-    checkoutState: EventCheckoutState,
-    checkoutSessionId: string
-  ): EventCheckoutRequest {
-    const normalizedSessionId = checkoutSessionId.trim();
-    return {
-      ...request,
-      checkoutState,
-      basketItems: (request.basketItems ?? []).map(item => ({
-        ...item,
-        status: checkoutState ?? item.status,
-        checkoutSessionId: item.checkoutSessionId?.trim() || normalizedSessionId
-      }))
-    };
-  }
-
-  countTicketItemsByUser(userId: string): number {
-    return this.eventsRepository.countTicketItemsByUser(userId);
-  }
-
-  countPendingFeedbackByUser(userId: string, feedbackUnlockDelayMs: number): number {
-    return this.eventsRepository.countPendingFeedbackByUser(userId, feedbackUnlockDelayMs);
-  }
-
   private resolveDemoActivityUserId(userId: string): string {
-    const normalizedUserId = userId.trim();
-    if (normalizedUserId) {
-      return normalizedUserId;
-    }
-    return this.usersRepository.queryAllUsers()[0]?.id ?? '';
+    return userId.trim() || this.usersRepository.firstDemoUserId();
   }
 }

@@ -1,7 +1,6 @@
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../popup-adapter-loaders';
 import { CommunityCaseChangesStore } from './community-case-changes.store';
 import { CommunityCaseConverter } from '../../../converters/community/community-case.converter';
-import { CaseAppointmentsStore } from './case-appointments.store';
 import { ServiceOfferingsStore } from '../services/service-offerings.store';
 import { EventChatsService } from '../../../../core/base/services/chat/event-chats.service';
 import { ActivitiesPopupStore, eventChatHeaderStateFromChat, eventChatPopupRequestFromChat } from '../activity/activities-popup.store';
@@ -28,7 +27,6 @@ export class CommunityCasesStore {
   private readonly popupAdapters = inject(POPUP_ADAPTERS);
   private readonly changes = inject(CommunityCaseChangesStore);
   private readonly activity = inject(ActivityStore);
-  readonly appointments = inject(CaseAppointmentsStore);
   readonly offerings = inject(ServiceOfferingsStore);
   private readonly service = inject(CommunityCasesService);
   private readonly chats = inject(EventChatsService);
@@ -55,7 +53,7 @@ export class CommunityCasesStore {
     }
     return counts;
   });
-  readonly changed = signal<CommunityCase | null>(null);
+  readonly changed = signal<{ current: CommunityCase; previous?: CommunityCase } | null>(null);
   readonly chatContext = signal<CommunityCase | null>(null);
   readonly counters = signal<CaseListContext>({ total: 0 });
   readonly taskCounters = signal<ScheduledTaskCounters>({ total: 0, active: 0, paused: 0, trash: 0 });
@@ -73,39 +71,55 @@ export class CommunityCasesStore {
   private audienceRequest: { groupId: string; promise: Promise<ActivityMemberDTO[]> } | null = null;
   private generation = 0;
   private chatContextGeneration = 0;
-  private knownAccount = '';
+  private knownAccount = this.workspace.accountId(this.profile.activeUserId());
   private readonly known = new Map<string, CommunityCase>();
   constructor() {
-    effect(() => { const change = this.changes.change(); if (change?.accountId === this.workspace.accountId(this.profile.activeUserId())) untracked(() => this.publish(change.value)); });
     effect(() => {
       const account = this.workspace.accountId(this.profile.activeUserId());
-      if (account !== this.knownAccount) { this.knownAccount = account; this.known.clear(); this.counters.set({ total: 0 }); this.taskCounters.set({total:0,active:0,paused:0,trash:0}); }
+      if (account !== this.knownAccount) {
+        this.knownAccount = account;
+        this.known.clear();
+        this.changed.set(null);
+        this.chatContextGeneration++;
+        this.chatContext.set(null);
+        this.taskChanged.set(null);
+        this.counters.set({ total: 0 });
+        this.taskCounters.set({ total: 0, active: 0, paused: 0, trash: 0 });
+      }
       if (this.session() && (account !== this.session()?.userId || !this.workspace.isCommunity())) this.close();
     });
+    effect(() => {
+      const change = this.changes.change();
+      if (change?.accountId === untracked(() => this.workspace.accountId(this.profile.activeUserId()))) {
+        untracked(() => this.publish(change.value));
+      }
+    });
   }
-  async open(list = true): Promise<void> {
-    if (!this.workspace.isCommunity()) return;
+  async open(list = true) {
+    if (!this.workspace.isCommunity()) return null;
     this.close();
     const session = { userId: this.workspace.accountId(this.profile.activeUserId()), tasks: false, list };
     this.session.set(session);
-    if (!this.component()) this.component.set((await this.popupAdapters.load(POPUP_ADAPTER.COMMUNITY_CASES_POPUP)).CommunityCasesPopupComponent);
-    if (list && session === this.session()) void this.tasks({page:0,pageSize:1,filters:{status:'active'}}).catch(()=>{});
+    if (!this.component()) {
+      const popup = await this.popupAdapters.load(POPUP_ADAPTER.COMMUNITY_CASES_POPUP);
+      if (session !== this.session()) return null;
+      this.component.set(popup.CommunityCasesPopupComponent);
+    }
+    if (list) void this.tasks({page:0,pageSize:1,filters:{status:'active'}}).catch(()=>{});
+    return session;
   }
   async openReference(id: string, list = true): Promise<void> {
-    await this.open(list); const session = this.session(); if (!session) return;
-    await this.mutate(async () => {
-      const detail = await this.service.read(session.userId, id);
-      return () => { this.publish(detail); this.board.set(detail); };
-    }, false, 'read');
+    const session = await this.open(list);
+    if (session && session === this.session()) await this.view({ id });
   }
-  close(): void { this.generation++; this.session.set(null); this.board.set(null); this.quotations.set(null); this.quotationFocus.set(null); this.editor.set(null); this.clearAudienceMembers(); this.busy.set(false); this.error.set(''); }
+  close(): void { this.generation++; this.taskRevision++; this.session.set(null); this.board.set(null); this.quotations.set(null); this.quotationFocus.set(null); this.editor.set(null); this.clearAudienceMembers(); this.busy.set(false); this.error.set(''); }
   closeBoard(): void { if (this.session()?.list) this.board.set(null); else this.close(); }
   closeEditor(): void { this.generation++; this.editor.set(null); this.clearAudienceMembers(); this.busy.set(false); this.error.set(''); }
   showTasks(value: boolean): void { const s = this.session(); if (s) this.session.set({ ...s, tasks: value }); }
   async page(query: ListQuery<CaseFilters>, signal?: AbortSignal) {
     const s = this.session(); if (!s) throw new DOMException('Closed', 'AbortError');
     const result = await this.service.page(s.userId, query, signal);
-    if (s !== this.session()) throw new DOMException('Changed', 'AbortError');
+    if (s !== this.session() || signal?.aborted) throw new DOMException('Changed', 'AbortError');
     result.items.forEach(item => this.known.set(item.id, item));
     this.counters.set(result.context ?? { total: 0 });
     this.setCount(result.context?.total ?? 0); return result;
@@ -116,10 +130,10 @@ export class CommunityCasesStore {
     let result;
     try { result = await this.service.tasks(s.userId, query, signal); }
     catch(error) {
-      if(s.userId===this.session()?.userId && !signal?.aborted && (error as Error)?.name!=='AbortError')this.error.set('case.tasks.load.failed');
+      if (revision === this.taskRevision && !signal?.aborted && (error as Error)?.name !== 'AbortError') this.error.set('case.tasks.load.failed');
       throw error;
     }
-    if (s.userId !== this.session()?.userId || revision !== this.taskRevision) throw new DOMException('Changed', 'AbortError');
+    if (revision !== this.taskRevision || signal?.aborted) throw new DOMException('Changed', 'AbortError');
     if(this.error()==='case.tasks.load.failed')this.error.set('');
     if(result.context)this.taskCounters.set(result.context); return result;
   }
@@ -136,16 +150,16 @@ export class CommunityCasesStore {
     await this.mutate(async () => {
       const detail = await this.service.read(s.userId, value.id);
       return () => { this.publish(detail); this.showEditor({ kind: 'case', value: detail, readOnly: readOnly || !detail.canManage }); };
-    });
+    }, false, 'read');
   }
   private showEditor(editor: CaseEditorState): void {
     this.error.set(''); this.clearAudienceMembers(); this.editor.set(editor);
     const groupId = editor.value ? editor.value.communityId : editor.kind === 'case' ? this.activeGroup()?.groupId : this.newTaskGroupId();
     if (editor.kind === 'task' && editor.readOnly) return;
     if (editor.kind === 'case' && editor.readOnly && editor.value) {
-      this.audienceMembers.set(CommunityCaseConverter.members(editor.value).filter(m => editor.value!.audienceAccountIds.includes(m.userId)));
+      this.audienceMembers.set(CommunityCaseConverter.members(editor.value, editor.value.audienceAccountIds));
     } else if (groupId) {
-      void this.loadAudienceMembers(groupId).catch(() => { if (this.editor() === editor) this.error.set('case.save.failed'); });
+      void this.loadAudienceMembers(groupId).catch(error => { if (this.editor() === editor) this.error.set(this.readError(error)); });
     }
   }
   private clearAudienceMembers(): void { this.audienceRequest = null; this.audienceMembers.set([]); this.audienceLoading.set(false); }
@@ -204,7 +218,7 @@ export class CommunityCasesStore {
       }
     });
   }
-  async command(c: CommunityCase, command: Omit<CaseCommand, 'userId' | 'version'>, menuItem?: AppMenuItem): Promise<void> {
+  async command(c: CommunityCase, command: Omit<CaseCommand, 'userId' | 'version'>, menuItem?: AppMenuItem, target?: string): Promise<void> {
     const session = this.session(); if (!session || this.busy()) return;
     let generation = this.generation;
     const request = structuredClone({ ...command, userId: session.userId, version: c.version });
@@ -220,14 +234,9 @@ export class CommunityCasesStore {
       }, !!menuItem);
     };
     if (!menuItem) { await apply(); return; }
-    const offer = c.offers.find(item => item.id === request.offerId);
-    const task = request.task ?? c.boardTasks.find(item => item.id === request.taskId);
-    const target = task?.title ?? (offer ? [c.members.find(member => member.accountId === offer.providerAccountId)?.name,
-      `${offer.amount} ${offer.currency}`].filter(Boolean).join(' · ')
-      : request.memberAccountIds?.map(id => c.members.find(member => member.accountId === id)?.name).filter(Boolean).join(', '));
     const label = (typeof menuItem.label === 'function' ? menuItem.label() : menuItem.label) ?? 'confirm';
     this.dialogs.open({
-      title: label, message: [c.title, target].filter(Boolean).join(' · '),
+      title: label, message: [c.title, request.task?.title ?? target].filter(Boolean).join(' · '),
       warningMessage: request.action === 'save-board-task' ? `case.board.confirm.${request.task?.status}` : `case.confirm.${request.action}`,
       cancelLabel: 'cancel', confirmLabel: label, confirmPalette: menuItem.palette,
       busyConfirmLabel: 'saving', failureMessage: 'case.save.failed', onConfirm: apply
@@ -237,11 +246,12 @@ export class CommunityCasesStore {
     const account = this.workspace.accountId(this.profile.activeUserId());
     if (!await this.workspaces.select(COMMUNITY_BASE_GROUP_ID) || account !== this.workspace.accountId(this.profile.activeUserId())) return;
     const userId = this.profile.activeUserId();
+    const session = this.session();
     try {
       const chat = await this.chats.ensureServiceChat({ serviceContext: 'case', caseId: c.id, caseOfferId, targetUserId: '', title: c.title, lastMessage: '' });
-      if (!chat || userId !== this.profile.activeUserId()) return;
+      if (!chat || session !== this.session() || userId !== this.profile.activeUserId()) return;
       this.activities.openEventChat(eventChatPopupRequestFromChat(chat), eventChatHeaderStateFromChat(chat));
-    } catch { this.error.set('case.chat.failed'); }
+    } catch { if (session === this.session() && userId === this.profile.activeUserId()) this.error.set('case.chat.failed'); }
   }
   async openMembers(c: CommunityCase): Promise<void> {
     const session = this.session(); if (!session) return;
@@ -249,11 +259,11 @@ export class CommunityCasesStore {
     if (session !== this.session()) return;
     this.memberMenu.requestActivitiesNavigation({ type: 'members', ownerType: 'case', ownerId: c.id, subtitle: c.title,
       canManage: c.canManage, parentZIndex: 15200, members: CommunityCaseConverter.members(c),
-      onInvite: c.canManage ? () => { void this.chooseMembers(COMMUNITY_BASE_GROUP_ID, [], ids => {
+      onInvite: c.canManage ? () => { if (session !== this.session()) return; void this.chooseMembers(COMMUNITY_BASE_GROUP_ID, [], ids => {
         void this.command(this.known.get(c.id) ?? c, { action: 'invite-members', memberAccountIds: ids });
       }); } : undefined });
   }
-  async view(c: CommunityCase): Promise<void> {
+  async view(c: Pick<CommunityCase, 'id'>): Promise<void> {
     const s = this.session(); if (!s) return;
     await this.mutate(async () => { const value = await this.service.read(s.userId, c.id); return () => { this.publish(value); this.board.set(value); }; }, false, 'read');
   }
@@ -277,57 +287,60 @@ export class CommunityCasesStore {
     const c=this.chatContext();if(!c||!this.canInviteRecommendation(attachment))return;
     const actor=this.workspace.accountId(this.profile.activeUserId());
     if(!this.session())this.session.set({userId:actor,tasks:false,list:true});
-    await this.command(c,{action:'invite-provider',providerAccountId:attachment.ownerUserId ?? '',serviceId:attachment.entityId!});
+    await this.command(c,{action:'invite-provider',providerAccountId:attachment.ownerUserId!,serviceId:attachment.entityId!});
   }
   async fromChat(id: string, action: 'members' | 'recommend', onRecommend?: (attachment: ChatMessageAttachment) => void): Promise<void> {
     const actor = this.workspace.accountId(this.profile.activeUserId());
     if (!this.session()) this.session.set({ userId: actor, tasks: false, list: true });
+    const session = this.session();
     try {
-      const value = await this.service.detail(actor, id); if (actor !== this.workspace.accountId(this.profile.activeUserId())) return;
+      const value = await this.service.detail(actor, id); if (session !== this.session() || actor !== this.workspace.accountId(this.profile.activeUserId())) return;
       this.publish(value);
       if (action === 'members') await this.openMembers(value); else await this.chooseProvider(value, true, onRecommend);
-    } catch (error) { this.error.set(this.readError(error)); }
+    } catch (error) { if (session === this.session() && actor === this.workspace.accountId(this.profile.activeUserId())) this.error.set(this.readError(error)); }
   }
   async showTaskMembers(c: CommunityCase, selection: readonly string[]): Promise<void> {
+    const session = this.session(); if (!session) return;
     await this.activities.ensureEventMembersPopupLoaded();
+    if (session !== this.session()) return;
     this.memberMenu.requestActivitiesNavigation({type:'members',ownerType:'case',ownerId:c.id,snapshotOnly:true,viewOnly:true,
-      subtitle:c.title,parentZIndex:15400,members:CommunityCaseConverter.members(c).filter(m=>selection.includes(m.userId))});
+      subtitle:c.title,parentZIndex:15400,members:CommunityCaseConverter.members(c, selection)});
   }
   async showProviders(c: CommunityCase): Promise<void> {
     await this.offerings.openProviders(c.title,c.support.filter(s=>s.status!=='declined').flatMap(s=>s.serviceId?[s.serviceId]:[]));
   }
-  openMemberProfile(accountId:string):void {
-    const member=this.board()?.members.find(m=>m.accountId===accountId)
-      ?? this.audienceMembers().find(m=>m.userId===accountId);
-    if(member)void this.profiles.openProfileView({userId:accountId,label:member.name});
+  openMemberProfile(item: AppMenuItem): void {
+    const label = typeof item.label === 'function' ? item.label() : item.label;
+    void this.profiles.openProfileView({ userId: item.id, label: label ?? '' });
   }
   async chooseTaskMembers(c: CommunityCase, selection: readonly string[], apply: (ids: string[]) => void): Promise<void> {
-    const session = this.session();
+    const session = this.session(); if (!session) return;
     await this.picker.ensureAssetMemberPickerPopupLoaded();
     if (session !== this.session()) return;
     const candidates = CommunityCaseConverter.members(c).filter(m => m.status === 'accepted');
     this.picker.openActivityInvitePopup({ ownerType: 'community', ownerId: COMMUNITY_BASE_GROUP_ID, headerTitle: 'case.board.members', parentZIndex: 15500,
-      initialCandidates: candidates, initialSelection: candidates.filter(m => selection.includes(m.userId)),
+      initialCandidates: candidates, initialSelection: CommunityCaseConverter.selectedMembers(candidates, selection),
       onApply: selected => { if (session === this.session()) apply(selected.map(m => m.userId)); } });
   }
 
-  async chooseMembers(groupId: string, selection: readonly string[], apply: (ids: string[]) => void, one = false): Promise<void> {
+  async chooseMembers(groupId: string, selection: readonly string[], apply: (ids: string[]) => void): Promise<void> {
     const session = this.session(), generation = this.generation;
+    if (!session) return;
     const candidates = this.editor() ? await this.loadAudienceMembers(groupId)
       : (await this.members.queryMembersByOwner({ ownerType: 'community', ownerId: groupId })).filter(m => m.status === 'accepted');
-    if (!session || session !== this.session() || generation !== this.generation) return;
+    if (session !== this.session() || generation !== this.generation) return;
     await this.picker.ensureAssetMemberPickerPopupLoaded();
     if (session !== this.session() || generation !== this.generation) return;
     this.picker.openActivityInvitePopup({ ownerType: 'community', ownerId: groupId, headerTitle: 'case.audience', parentZIndex: 15100,
-      initialCandidates: candidates, initialSelection: candidates.filter(m => selection.includes(m.userId)), selectionLimit: one ? 1 : undefined,
-      allowSelectAll: !one,
+      initialCandidates: candidates, initialSelection: CommunityCaseConverter.selectedMembers(candidates, selection), allowSelectAll: true,
       onApply: selected => { if (session === this.session() && generation === this.generation) apply(selected.map(m => m.userId)); } });
   }
   async chooseProvider(c: CommunityCase, recommend = false, onRecommend?: (attachment: ChatMessageAttachment) => void): Promise<void> {
-    const session = this.session();
+    const session = this.session(); if (!session) return;
     await this.offerings.open(item => {
       if (session !== this.session()) return;
       const apply = async (providerAccountId: string) => {
+        if (this.busy()) return;
         await this.command(this.known.get(c.id) ?? c, { action: recommend ? 'recommend' : 'invite-provider', providerAccountId, serviceId: item.service.id });
         if(recommend&&!this.error()&&session===this.session())onRecommend?.({id:crypto.randomUUID(),type:'service',entityId:item.service.id,
           ownerUserId:providerAccountId,title:item.service.title,subtitle:item.ownerName,
@@ -339,8 +352,9 @@ export class CommunityCasesStore {
   }
   private async chooseServiceStaff(ids: readonly string[], apply: (id: string) => void): Promise<void> {
     const session = this.session(), generation = this.generation;
+    const staff = new Set(ids);
     const candidates = (await this.members.queryMembersByOwner({ ownerType: 'community', ownerId: COMMUNITY_BASE_GROUP_ID }))
-      .filter(member => member.status === 'accepted' && ids.includes(member.userId));
+      .filter(member => member.status === 'accepted' && staff.has(member.userId));
     await this.picker.ensureAssetMemberPickerPopupLoaded();
     if (session !== this.session() || generation !== this.generation) return;
     this.picker.openActivityInvitePopup({ ownerType: 'community', ownerId: COMMUNITY_BASE_GROUP_ID, headerTitle: 'service.staff', parentZIndex: 15100,
@@ -367,7 +381,7 @@ export class CommunityCasesStore {
     if (this.board()?.id === c.id) this.board.set(c);
     if (this.chatContext()?.id === c.id) this.chatContext.set(c);
     if (this.quotations()?.id === c.id) this.quotations.set(c);
-    this.changed.set(c);
+    this.changed.set({ current: c, previous: old });
   }
   private readError(error: unknown): string {
     const status = (error as { status?: number })?.status;

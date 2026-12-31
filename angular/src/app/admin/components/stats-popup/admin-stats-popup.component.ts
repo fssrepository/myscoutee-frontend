@@ -1,4 +1,4 @@
-import { chartTone, timelineChart, timelinePointer } from '../../../shared/ui/converters/timeline-chart';
+import { chartTone, timelineChart, TimelineCursor } from '../../../shared/ui/converters/timeline-chart';
 import {
   CommonModule
 } from '@angular/common';
@@ -59,12 +59,10 @@ export class AdminStatsPopupComponent {
   protected readonly loading = signal(false);
   protected readonly error = signal('');
   protected readonly stats = signal<AdminStatsDashboardDto | null>(null);
-  protected readonly selectedTimeline = signal<AdminStatsTimelinePointDto | null>(null);
-  protected readonly selectedGraphTimeline = signal<AdminStatsGraphTimelinePointDto | null>(null);
+  protected readonly timeline = new TimelineCursor<AdminStatsTimelinePointDto>();
+  protected readonly graphTimeline = new TimelineCursor<AdminStatsGraphTimelinePointDto>();
   protected readonly selectedGraphFocus = signal<AdminStatsGraphFocus | null>(null);
   protected readonly graphHelpOpen = signal(false);
-  protected readonly timelineDragging = signal(false);
-  protected readonly graphTimelineDragging = signal(false);
   protected readonly dashboard = computed(() => {
     const data = this.stats();
     if (!data) return null;
@@ -114,16 +112,15 @@ export class AdminStatsPopupComponent {
 
   protected readonly marker = computed(() => {
     const chart = this.dashboard();
-    return chart?.byDate.get(this.selectedTimeline()?.dateKey ?? '') ?? chart?.timeline.at(-1);
+    return chart?.byDate.get(this.timeline.selected()?.dateKey ?? '') ?? chart?.timeline.at(-1);
   });
 
   protected readonly graphMarker = computed(() => {
     const chart = this.graph();
-    return chart?.byDate.get(this.selectedGraphTimeline()?.dateKey ?? '') ?? chart?.timeline.at(-1);
+    return chart?.byDate.get(this.graphTimeline.selected()?.dateKey ?? '') ?? chart?.timeline.at(-1);
   });
 
   private loadGeneration = 0;
-  private popupOpen = false;
   protected readonly timelineMetrics: { key: AdminStatsTimelineMetric; labelKey: string; tone: string }[] = [
     { key: 'activeUsers', labelKey: 'stats.timeline.active.users', tone: 'blue' },
     { key: 'registrations', labelKey: 'stats.timeline.registrations', tone: 'green' },
@@ -141,23 +138,16 @@ export class AdminStatsPopupComponent {
     { key: 'clusterQuality', labelKey: 'stats.graph.timeline.cluster.quality', tone: 'red' }
   ];
   constructor() {
-    effect(() => {
-      const isOpen = this.admin.activePopup() === 'stats';
-      if (isOpen && !this.popupOpen) {
-        this.popupOpen = true;
-        this.resetForOpen();
-        queueMicrotask(() => void this.load());
-        return;
-      }
-      if (!isOpen && this.popupOpen) {
-        this.popupOpen = false;
-        this.cancelActiveLoad();
-      }
+    effect(onCleanup => {
+      if (this.admin.activePopup() !== 'stats') return;
+      const adminId = this.userProfileStore.activeUserId().trim();
+      this.resetForOpen();
+      onCleanup(() => this.cancelActiveLoad());
+      const generation = this.loadGeneration;
+      queueMicrotask(() => {
+        if (generation === this.loadGeneration) void this.load(adminId);
+      });
     });
-  }
-
-  protected close(): void {
-    this.admin.closePopup();
   }
 
   protected readonly statsPopupModel = computed<PopupModel>(() => {
@@ -181,7 +171,7 @@ export class AdminStatsPopupComponent {
           compactOnMobile: true
         }
       ],
-      onClose: () => this.close(),
+      onClose: () => this.admin.closePopup(),
       onAction: event => this.onStatsPopupAction(event)
     };
   });
@@ -199,8 +189,8 @@ export class AdminStatsPopupComponent {
     };
 
   private onStatsPopupAction(event: PopupActionEvent): void {
-    if (event.action.id === 'stats-refresh') {
-      void this.refresh();
+    if (event.action.id === 'stats-refresh' && !this.loading()) {
+      void this.load(this.userProfileStore.activeUserId().trim());
     }
   }
 
@@ -216,10 +206,6 @@ export class AdminStatsPopupComponent {
 
   protected closeGraphHelp(): void {
     this.graphHelpOpen.set(false);
-  }
-
-  protected async refresh(): Promise<void> {
-    await this.load();
   }
 
   private healthRingStyle(score: number | null | undefined): Record<string, string> {
@@ -242,81 +228,10 @@ export class AdminStatsPopupComponent {
     return this.clamp(Math.trunc(Number(segment.healthPercent) || 0), 0, 100);
   }
 
-  protected selectTimelinePoint(point: AdminStatsTimelinePointDto): void {
-    this.selectedTimeline.set(point);
-  }
-
-  protected startTimelineDrag(event: PointerEvent, points: AdminStatsTimelinePointDto[]): void {
-    if (!points.length) {
-      return;
-    }
-    this.timelineDragging.set(true);
-    const point = timelinePointer(event, points);
-    if (point) this.selectedTimeline.set(point);
-    const target = event.currentTarget as SVGSVGElement | null;
-    target?.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  }
-
-  protected moveTimelineDrag(event: PointerEvent, points: AdminStatsTimelinePointDto[]): void {
-    const point = timelinePointer(event, points);
-    if (point) this.selectedTimeline.set(point);
-    if (this.timelineDragging()) {
-      event.preventDefault();
-    }
-  }
-
-  protected endTimelineDrag(event?: PointerEvent): void {
-    if (!this.timelineDragging()) {
-      return;
-    }
-    this.timelineDragging.set(false);
-    const target = event?.currentTarget as SVGSVGElement | null;
-    if (event && target?.hasPointerCapture?.(event.pointerId)) {
-      target.releasePointerCapture(event.pointerId);
-    }
-  }
-
-  protected selectGraphTimelinePoint(point: AdminStatsGraphTimelinePointDto): void {
-    this.selectedGraphTimeline.set(point);
-  }
-
-  protected startGraphTimelineDrag(event: PointerEvent, points: AdminStatsGraphTimelinePointDto[]): void {
-    if (!points.length) {
-      return;
-    }
-    this.graphTimelineDragging.set(true);
-    const point = timelinePointer(event, points);
-    if (point) this.selectedGraphTimeline.set(point);
-    const target = event.currentTarget as SVGSVGElement | null;
-    target?.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  }
-
-  protected moveGraphTimelineDrag(event: PointerEvent, points: AdminStatsGraphTimelinePointDto[]): void {
-    const point = timelinePointer(event, points);
-    if (point) this.selectedGraphTimeline.set(point);
-    if (this.graphTimelineDragging()) {
-      event.preventDefault();
-    }
-  }
-
-  protected endGraphTimelineDrag(event?: PointerEvent): void {
-    if (!this.graphTimelineDragging()) {
-      return;
-    }
-    this.graphTimelineDragging.set(false);
-    const target = event?.currentTarget as SVGSVGElement | null;
-    if (event && target?.hasPointerCapture?.(event.pointerId)) {
-      target.releasePointerCapture(event.pointerId);
-    }
-  }
-
-  protected selectGraphFocus(label: string | null | undefined, value: string | number, labelKey = ''): void {
+  protected selectGraphFocus(label: string, value: number): void {
     this.selectedGraphFocus.set({
-      label: `${label ?? ''}`.trim(),
-      labelKey: `${labelKey ?? ''}`.trim(),
-      value: `${value ?? ''}`.trim()
+      label,
+      value: String(value)
     });
   }
 
@@ -336,19 +251,12 @@ export class AdminStatsPopupComponent {
   }
 
   private graphAdminActions(graph: AdminStatsGraphDto): AdminStatsGraphAction[] {
-    const signalValue = (key: string): number => {
-      const signal = graph.signals.find(item => item.key === key);
-      return Math.trunc(Number(signal?.value) || 0);
-    };
-    const metricValue = (key: string): number => {
-      const metric = graph.metrics.find(item => item.key === key);
-      return Math.trunc(Number(metric?.value) || 0);
-    };
+    const signals = new Map(graph.signals.map(item => [item.key, item.value]));
+    const metrics = new Map(graph.metrics.map(item => [item.key, item.value]));
+    const signalValue = (key: string) => Math.trunc(Number(signals.get(key)) || 0);
+    const metricValue = (key: string) => Math.trunc(Number(metrics.get(key)) || 0);
     const actions: AdminStatsGraphAction[] = [];
     const add = (key: string, labelKey: string, icon: string, tone: string): void => {
-      if (actions.some(action => action.key === key)) {
-        return;
-      }
       actions.push({ key, labelKey, icon, tone });
     };
 
@@ -395,18 +303,18 @@ export class AdminStatsPopupComponent {
     });
   }
 
-  private async load(): Promise<void> {
+  private async load(adminId: string): Promise<void> {
     const generation = ++this.loadGeneration;
     this.loading.set(true);
     this.error.set('');
     try {
-      const dashboard = await this.statsService.loadStatsDashboard(this.activeAdminId());
+      const dashboard = await this.statsService.loadStatsDashboard(adminId);
       if (generation !== this.loadGeneration) {
         return;
       }
       this.stats.set(dashboard);
-      this.selectedTimeline.set(dashboard.timeline.at(-1) ?? null);
-      this.selectedGraphTimeline.set(dashboard.graph.timeline.at(-1) ?? null);
+      this.timeline.selected.set(dashboard.timeline.at(-1) ?? null);
+      this.graphTimeline.selected.set(dashboard.graph.timeline.at(-1) ?? null);
       this.selectedGraphFocus.set({
         labelKey: 'stats.graph.metric.health',
         value: `${dashboard.graph.healthScore}`
@@ -426,12 +334,12 @@ export class AdminStatsPopupComponent {
     this.loadGeneration += 1;
     this.error.set('');
     this.stats.set(null);
-    this.selectedTimeline.set(null);
-    this.selectedGraphTimeline.set(null);
+    this.timeline.selected.set(null);
+    this.graphTimeline.selected.set(null);
     this.selectedGraphFocus.set(null);
     this.graphHelpOpen.set(false);
-    this.timelineDragging.set(false);
-    this.graphTimelineDragging.set(false);
+    this.timeline.end();
+    this.graphTimeline.end();
     this.loading.set(true);
   }
 
@@ -439,15 +347,12 @@ export class AdminStatsPopupComponent {
     this.loadGeneration += 1;
     this.loading.set(false);
     this.graphHelpOpen.set(false);
-    this.timelineDragging.set(false);
-    this.graphTimelineDragging.set(false);
+    this.timeline.end();
+    this.graphTimeline.end();
   }
 
   private clamp(value: number, min: number, max: number): number {
     return Math.max(min, Math.min(max, value));
   }
 
-  private activeAdminId(): string {
-    return this.userProfileStore.activeUserId().trim();
-  }
 }

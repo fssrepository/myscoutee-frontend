@@ -14,15 +14,16 @@ function setup(surface: string, followed = false) {
   let fail!: (error: Error) => void;
   const pending = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
   const dialogStore = new DialogStore();
-  const list = { closeMenu: vi.fn(), itemsSnapshot: () => [member], replaceVisibleItems: vi.fn() };
+  const list = { closeMenu: vi.fn(), itemsSnapshot: () => [member], visibleItemCount: () => 1, replaceVisibleItems: vi.fn() };
   const host: any = {
-    dialogStore, followingStore: { change: vi.fn(() => pending) }, cdr: { markForCheck: vi.fn() },
+    dialogStore, followingStore: { change: vi.fn(() => pending), profile: { activeUserId: signal('viewer') } }, cdr: { markForCheck: vi.fn() },
     appMenuDispatcher: { close: vi.fn() }, activitiesSmartList: list,
     activityEventDTOFromVisibleSource: () => ({ creatorName: 'Organizer' }),
     membersCacheByOwnerId: new Map([['owner', [member]]]), membersCacheKey: () => 'owner', ownerId: 'owner',
-    membersListReady: true, membersSmartList: list, selectedMembersVisible: [member], pendingOnly: signal(false),
+    followedOrganizers: signal(true), membersListReady: true, membersSmartList: list, selectedMemberCount: 1, pendingOnly: signal(false),
     syncCanManageMembers: vi.fn(), applySummaryFromMembers: vi.fn(), emitResourceMemberDelta: vi.fn()
   };
+  host.currentOwnerMembers = () => host.membersCacheByOwnerId.get(host.ownerId);
   host.syncVisibleMembers = (previous: any[], next: any[]) =>
     (EventMembersPopupComponent.prototype as any).syncVisibleMembers.call(host, previous, next);
   host.applyCommittedMembers = (next: any[], previous: any[]) =>
@@ -30,7 +31,7 @@ function setup(surface: string, followed = false) {
   host.followingStore.dialogStore = dialogStore;
   host.followingStore.confirmChange = (...args: Parameters<FollowingStore['confirmChange']>) =>
     FollowingStore.prototype.confirmChange.apply(host.followingStore, args);
-  host.followingStore.state = () => ({ organizerIds: followed ? [] : ['organizer'] });
+  host.followingStore.followedIds = signal(new Set(followed ? [] : ['organizer']));
   host.store = { userId: () => 'viewer' };
   if (surface === 'Explore') (EventExplorePopupComponent.prototype as any).changeOrganizerFollow.call(host,
     { creatorUserId: 'organizer', creatorName: 'Organizer' }, followed);
@@ -78,4 +79,21 @@ it.each(['Explore', 'Activities', 'Feed'])('%s follow also waits for confirmatio
   const saving = dialogStore.confirm();
   expect(host.followingStore.change).toHaveBeenCalledWith('organizer', true);
   finish(); await saving;
+});
+
+it.each(['Explore', 'Activities', 'Members', 'Feed'])('ignores a stale %s dialog after switching profiles', async surface => {
+  const { host, dialogStore, finish } = setup(surface);
+  host.followingStore.profile.activeUserId.set('different');
+  finish();
+  await dialogStore.confirm();
+  expect(host.followingStore.change).not.toHaveBeenCalled();
+});
+
+it('does not remove a member from a different list when unfollowing finishes', async () => {
+  const { host, dialogStore, finish, list } = setup('Members');
+  const saving = dialogStore.confirm();
+  host.followedOrganizers.set(false);
+  finish();
+  await saving;
+  expect(list.replaceVisibleItems).not.toHaveBeenCalled();
 });

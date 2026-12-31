@@ -1,6 +1,7 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import type { Observable, Subscription } from 'rxjs';
+import type { Observable } from 'rxjs';
+import { requestWithAbort } from '@fssrepository/myscoutee-base/app/shared/core/http/request-lifecycle';
 
 import { environment } from '../../../../../../environments/environment';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
@@ -177,45 +178,8 @@ export class HttpPaymentMethodsService implements PaymentMethodDataService {
   private withTimeout<T>(request: Observable<T>, signal?: AbortSignal): Promise<T> {
     return this.routeDelay.withRequestTimeout(
       HttpPaymentMethodsService.ROUTE,
-      this.requestWithAbort(request, signal),
+      requestWithAbort(request, signal),
       'Payment method request timed out.'
     );
-  }
-
-  private requestWithAbort<T>(request: Observable<T>, signal?: AbortSignal): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      let settled = false;
-      let subscription: Subscription | null = null;
-      const cleanup = () => signal?.removeEventListener('abort', onAbort);
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        subscription?.unsubscribe();
-        cleanup();
-        const error = new Error('Request aborted.');
-        error.name = 'AbortError';
-        reject(error);
-      };
-      if (signal?.aborted) {
-        onAbort();
-        return;
-      }
-      signal?.addEventListener('abort', onAbort, { once: true });
-      subscription = request.subscribe({
-        next: value => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(value);
-        },
-        error: error => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(error);
-        },
-        complete: cleanup
-      });
-    });
   }
 }

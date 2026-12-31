@@ -101,12 +101,12 @@
               [attr.aria-valuetext]="cursor()?.dateKey"
               [attr.aria-label]="'operator.revenue.timeline.title' | i18n"
               (keydown)="moveTimelineSelection($event, currency.timeline)"
-              [class.is-dragging]="timelineDragging()"
-              (pointerdown)="startTimelineDrag($event, currency.timeline)"
-              (pointermove)="moveTimelinePointer($event, currency.timeline)"
-              (pointerup)="endTimelineDrag($event)"
-              (pointercancel)="endTimelineDrag($event)"
-              (lostpointercapture)="endTimelineDrag()"
+              [class.is-dragging]="timeline.dragging()"
+              (pointerdown)="timeline.start($event, currency.timeline)"
+              (pointermove)="timeline.move($event, currency.timeline)"
+              (pointerup)="timeline.end($event)"
+              (pointercancel)="timeline.end($event)"
+              (lostpointercapture)="timeline.end()"
             >
               <line x1="12" y1="94" x2="288" y2="94" class="operator-revenue__axis"></line>
               <line x1="12" y1="58" x2="288" y2="58" class="operator-revenue__gridline"></line>
@@ -133,7 +133,7 @@
                   cy="58"
                   r="8"
                   tabindex="0"
-                  (focus)="selectTimelinePoint(point)"
+                  (focus)="timeline.selected.set(point)"
                 ></circle>
               }
             </svg>

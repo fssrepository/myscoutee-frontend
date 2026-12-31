@@ -1,14 +1,16 @@
 import { requestWithAbort } from '@fssrepository/myscoutee-base/app/shared/core/http/request-lifecycle';
 import { ActivityUtils } from '../../../base/activity-utils';
-import { UiDateUtils, type ListQuery } from '@fssrepository/myscoutee-components';
+import type { ListQuery } from '@fssrepository/myscoutee-components';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { Observable } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
 
+import type { UserRateRecord } from '../../../local/source/entity/affinity/rate.entity';
 import type { ActivitiesFeedFilters } from '../../../contracts';
 import type {
+  ActivityRateCounters,
   ActivityRateDTO,
   ActivityRatePageResultDTO,
   UserRateSyncPayloadDTO,
@@ -18,10 +20,49 @@ import type {
 import type { UserRatesSyncResult } from '../../../contracts/common/activity.interface';
 import type { IRatesService } from '../../../contracts/common/activity.interface';
 import type { UserDto } from '../../../contracts/accounts/workspace-user.interface';
-import { compareActivityRateItems, resolveActivityRateOrder } from '../../../base/activity-rate-order';
+import { activityRateFilter, activityRatePage, countActivityRate, isSocialRate, resolveActivityRateOrder } from '../../../base/activity-rate-order';
 import { BaseUserRatesMapper } from '../../../base/mappers';
-import type { UserRateRecord } from '../../../local/source/entity/affinity/rate.entity';
 import { RateOutboxRepository } from '../../../base/repositories/affinity/rate-outbox.repository';
+
+class CachedRates {
+  readonly byId = new Map<string, ActivityRateDTO>();
+  readonly byTab = new Map<string, Map<string, ActivityRateDTO>>();
+
+  set(row: ActivityRateDTO): void {
+    const id = row.id.trim();
+    if (!id) return;
+    this.remove(id);
+    const tab = this.tab(row);
+    const rows = this.byTab.get(tab) ?? new Map<string, ActivityRateDTO>();
+    const copy = { ...row };
+    rows.set(id, copy);
+    this.byTab.set(tab, rows);
+    this.byId.set(id, copy);
+  }
+
+  remove(id: string): void {
+    const old = this.byId.get(id);
+    if (!old) return;
+    this.byTab.get(this.tab(old))!.delete(id);
+    this.byId.delete(id);
+  }
+
+  *items(tabs: readonly string[]): Iterable<ActivityRateDTO> {
+    for (const tab of tabs) {
+      const rows = this.byTab.get(tab);
+      if (rows) yield* rows.values();
+    }
+  }
+
+  clearTab(tab: string): void {
+    this.byTab.get(tab)?.forEach((_, id) => this.byId.delete(id));
+    this.byTab.delete(tab);
+  }
+
+  private tab(row: ActivityRateDTO): string {
+    return `${row.mode}-${row.direction}:${isSocialRate(row)}`;
+  }
+}
 
 @Injectable({
   providedIn: 'root'
@@ -34,7 +75,58 @@ export class HttpRatesService implements IRatesService {
   private readonly rateOutboxRepository = inject(RateOutboxRepository);
   private readonly http = inject(HttpClient);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-  private readonly cachedRatesByUserId = new Map<string, Map<string, ActivityRateDTO>>();
+  private readonly cachedRatesByUserId = new Map<string, CachedRates>();
+
+  private readonly cacheRevision = signal(0);
+
+  peekRateCounters(userId: string, campaignId?: string | null): ActivityRateCounters {
+    this.cacheRevision();
+    const viewer = userId.trim();
+    const counts: ActivityRateCounters = { regular: {}, social: {} };
+    if (!viewer) return counts;
+    const rows = this.cachedRatesByUserId.get(this.cacheKey(viewer, campaignId));
+    rows?.byTab.forEach(tab => {
+      const first = tab.values().next().value;
+      if (first) countActivityRate(counts, first, tab.size);
+    });
+    const pending = this.rateOutboxRepository.queryPendingUserRateRecords();
+    if (!pending.length) return counts;
+    // Adjust only the queued votes and the suggestions they supersede.
+    const removed = new Set<string>();
+    const subtract = (id: string) => {
+      const row = rows?.byId.get(id);
+      if (row && !removed.has(id)) {
+        removed.add(id);
+        countActivityRate(counts, row, -1);
+      }
+    };
+    for (const item of this.overlayPending(viewer, [], campaignId, pending)) {
+      subtract(item.id);
+      if (item.mode === 'individual' && item.scoreGiven > 0) subtract(`pair-received:${viewer}:${item.userId}`);
+      countActivityRate(counts, item);
+    }
+    return counts;
+  }
+
+  peekRateItem(userId: string, id: string, campaignId?: string | null, suggestedPeerId?: string): ActivityRateDTO | null {
+    const viewer = userId.trim();
+    if (!viewer) return null;
+    const cache = this.cachedRatesByUserId.get(this.cacheKey(viewer, campaignId));
+    // A reply to a received pair is stored as the viewer's single vote by BaseUserRatesMapper.
+    if (suggestedPeerId && !campaignId) {
+      const key = `game-card:${viewer}:${suggestedPeerId}`;
+      const reply = this.pendingRate(viewer, key) ?? cache?.byId.get(key);
+      if (reply && reply.mode === 'individual' && reply.scoreGiven > 0) return { ...reply };
+    }
+    const item = this.pendingRate(viewer, id, campaignId) ?? cache?.byId.get(id);
+    return item ? { ...item } : null;
+  }
+
+  private pendingRate(viewer: string, id: string, campaignId?: string | null): ActivityRateDTO | null {
+    const record = this.rateOutboxRepository.peekPendingRate(id);
+    return record && record.ownerUserId?.trim() === viewer && (record.campaignId ?? null) === (campaignId ?? null)
+      ? BaseUserRatesMapper.toDto(record) : null;
+  }
 
   peekRateItemsByUser(userId: string, campaignId?: string | null): ActivityRateDTO[] {
     const normalizedUserId = userId.trim();
@@ -42,7 +134,7 @@ export class HttpRatesService implements IRatesService {
       return [];
     }
     const rows = this.cachedRatesByUserId.get(this.cacheKey(normalizedUserId, campaignId));
-    return this.mergePendingOutboxRateItems(normalizedUserId, rows?.values() ?? [], campaignId);
+    return this.mergePendingOutboxRateItems(normalizedUserId, rows?.byId.values() ?? [], campaignId);
   }
 
   async queryRateItemsByUser(userId: string, campaignId?: string | null): Promise<ActivityRateDTO[]> {
@@ -61,8 +153,11 @@ export class HttpRatesService implements IRatesService {
         normalizedUserId,
         Array.isArray(response) ? response : [], campaignId
       );
-      this.cachedRatesByUserId.set(this.cacheKey(normalizedUserId, campaignId), new Map(items.map(item => [item.id, item])));
-      return this.cloneRateItems(items);
+      const cache = new CachedRates();
+      items.forEach(item => cache.set(item));
+      this.cachedRatesByUserId.set(this.cacheKey(normalizedUserId, campaignId), cache);
+      this.cacheRevision.update(value => value + 1);
+      return items;
     } catch {
       return this.peekRateItemsByUser(normalizedUserId, campaignId);
     }
@@ -75,35 +170,24 @@ export class HttpRatesService implements IRatesService {
     }
     const payloadRates: UserRateSyncPayloadDTO[] = [];
     const invalidRateIds: string[] = [];
-    const sourceRateIds: string[] = [];
-    for (const item of batch) {
-      const rate = item.payload;
-      const rateId = `${rate?.id ?? item.rateId ?? ''}`.trim();
-      if (rateId) {
-        sourceRateIds.push(rateId);
-      }
-      const payload = BaseUserRatesMapper.toSyncPayload(rate);
-      if (payload) {
-        payloadRates.push(payload);
-      } else if (rateId) {
-        invalidRateIds.push(rateId);
-      }
+    for (const { payload: rate, rateId } of batch) {
+      const payload = rate && BaseUserRatesMapper.toSyncPayload(rate);
+      if (payload) payloadRates.push(payload);
+      else invalidRateIds.push(rate?.id || rateId);
     }
-    const syncResult = await this.syncUserRatesBatch(payloadRates, invalidRateIds, sourceRateIds);
+    const syncResult = await this.syncUserRatesBatch(payloadRates, invalidRateIds);
     // Keep acknowledged single votes visible when the delayed outbox drops them, until the next server read.
     const synced = new Set(syncResult.syncedRateIds);
-    const byOwner = new Map<string, UserRateRecord[]>();
     for (const { payload } of batch) {
-      const owner = payload.ownerUserId;
-      if (!owner || payload.campaignId || payload.mode !== 'single' || !synced.has(payload.id) || !this.cachedRatesByUserId.has(owner)) continue;
-      const records = byOwner.get(owner) ?? [];
-      records.push(payload);
-      byOwner.set(owner, records);
-    }
-    for (const [owner, records] of byOwner) {
-      const rows = this.cachedRatesByUserId.get(owner)!;
-      const merged = this.mergePendingOutboxRateItems(owner, rows.values(), null, records);
-      this.cachedRatesByUserId.set(owner, new Map(merged.map(item => [item.id, item])));
+      const owner = payload?.ownerUserId;
+      if (!owner || payload.campaignId || payload.mode !== 'single' || !synced.has(payload.id)) continue;
+      const cache = this.cachedRatesByUserId.get(this.cacheKey(owner));
+      if (!cache) continue;
+      const vote = BaseUserRatesMapper.toDto(payload);
+      if (!vote) continue;
+      if (vote.scoreGiven > 0) cache.remove(`pair-received:${owner}:${vote.userId}`);
+      cache.set(vote);
+      this.cacheRevision.update(value => value + 1);
     }
     this.rateOutboxRepository.applyUserRatesSyncResult(batch, syncResult);
   }
@@ -120,20 +204,20 @@ export class HttpRatesService implements IRatesService {
       // Fall through to the mixed server/cache read below.
     }
     this.throwIfAborted(signal);
-    const [mode, direction] = this.activitiesRateFilter(query).split('-') as ['individual' | 'pair', ActivityRateDTO['direction']];
+    const filter = activityRateFilter(query);
+    const social = query.filters?.rateSocialBadgeEnabled;
+    const tabs = social === undefined ? [`${filter}:false`, `${filter}:true`] : [`${filter}:${social}`];
+    const [mode, direction] = filter.split('-') as ['individual' | 'pair', ActivityRateDTO['direction']];
     const order = resolveActivityRateOrder(query);
     let params = new HttpParams()
       .set('userId', userId)
       .set('mode', mode === 'pair' ? 'pair' : 'single')
       .set('direction', direction)
       .set('sort', order.sort)
-      .set('socialBadgeEnabled', query.filters?.rateSocialBadgeEnabled === true ? 'true' : 'false')
       .set('limit', String(Math.max(1, Math.trunc(query.pageSize || 10))));
+    if (social !== undefined) params = params.set('socialBadgeEnabled', String(social));
     if (query.filters?.campaignId) params = params.set('campaignId', query.filters.campaignId);
-    const secondaryFilter = order.secondaryFilter;
-    if (secondaryFilter === 'recent' || secondaryFilter === 'past' || secondaryFilter === 'relevant') {
-      params = params.set('secondaryFilter', secondaryFilter);
-    }
+    params = params.set('secondaryFilter', order.secondaryFilter);
     if (query.cursor) {
       params = params.set('cursor', query.cursor);
     }
@@ -171,22 +255,30 @@ export class HttpRatesService implements IRatesService {
           : undefined
       };
       const key = this.cacheKey(userId.trim(), query.filters?.campaignId);
-      const rows = this.cachedRatesByUserId.get(key) ?? new Map<string, ActivityRateDTO>();
-      if (!query.cursor && !query.rangeStart && !query.rangeEnd) {
-        // Refresh just this tab. The other tabs can still have open editors.
-        for (const [id, row] of rows) {
-          if (row.mode === mode && row.direction === direction
-            && this.matchesRateSocialFilter(row, query.filters?.rateSocialBadgeEnabled === true)) rows.delete(id);
-        }
-      }
-      for (const row of page.items) rows.set(row.id, { ...row });
-      this.cachedRatesByUserId.set(key, rows);
+      const cache = this.cachedRatesByUserId.get(key) ?? new CachedRates();
+      if (!query.cursor && !query.rangeStart && !query.rangeEnd) tabs.forEach(tab => cache.clearTab(tab));
+      page.items.forEach(row => cache.set(row));
+      this.cachedRatesByUserId.set(key, cache);
+      this.cacheRevision.update(value => value + 1);
       return page;
     } catch (error) {
       if (this.isAbortError(error)) {
         throw error;
       }
-      return this.buildCachedActivitiesRatePage(userId, query);
+      const owner = userId.trim();
+      const campaignId = query.filters?.campaignId;
+      const cached = this.cachedRatesByUserId.get(this.cacheKey(owner, campaignId));
+      const pending = this.rateOutboxRepository.queryPendingUserRateRecords();
+      const items = cached?.items(tabs) ?? [];
+      const limit = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
+      const page = activityRatePage(pending.length ? this.overlayPending(owner, items, campaignId, pending) : items, {
+        ownerUserId: owner, mode: mode === 'pair' ? 'pair' : 'single', displayDirection: direction,
+        socialBadgeEnabled: social, ...order,
+        limit, cursor: query.cursor, offset: Math.max(0, Math.trunc(Number(query.page) || 0)) * limit,
+        rangeStartIso: query.rangeStart, rangeEndIso: query.rangeEnd
+      });
+      // A reconnect must be able to resume from an offline page using the server cursor format.
+      return { ...page, users: [], nextCursor: page.nextCursor ? JSON.stringify({ id: page.nextCursor }) : null };
     }
   }
 
@@ -207,15 +299,16 @@ export class HttpRatesService implements IRatesService {
   }
 
   private cacheKey(userId: string, campaignId?: string | null): string {
-    return campaignId ? `${userId}:campaign:${campaignId}` : userId;
+    return JSON.stringify([userId, campaignId || null]);
   }
 
-  private mergePendingOutboxRateItems(userId: string, items: Iterable<ActivityRateDTO>, campaignId?: string | null,
-    records = this.rateOutboxRepository.queryPendingUserRateRecords()): ActivityRateDTO[] {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
+  private mergePendingOutboxRateItems(userId: string, items: Iterable<ActivityRateDTO>, campaignId?: string | null): ActivityRateDTO[] {
+    return this.overlayPending(userId, items, campaignId, this.rateOutboxRepository.queryPendingUserRateRecords())
+      .sort((left, right) => right.happenedAt.localeCompare(left.happenedAt) || left.id.localeCompare(right.id));
+  }
+
+  private overlayPending(normalizedUserId: string, items: Iterable<ActivityRateDTO>, campaignId: string | null | undefined,
+    records: readonly UserRateRecord[]): ActivityRateDTO[] {
     const itemsById = new Map<string, ActivityRateDTO>();
     for (const item of items) {
       const normalizedId = item.id.trim();
@@ -237,90 +330,7 @@ export class HttpRatesService implements IRatesService {
       itemsById.set(item.id.trim(), { ...item });
     }
     return [...itemsById.values()]
-      .filter(item => item.mode !== 'pair' || item.direction !== 'received' || !rated.has(item.userId))
-      .sort((left, right) => right.happenedAt.localeCompare(left.happenedAt) || left.id.localeCompare(right.id));
-  }
-
-  private activitiesRateFilter(query: ListQuery<ActivitiesFeedFilters>): NonNullable<ActivitiesFeedFilters['rateFilter']> {
-    const value = query.filters?.rateFilter;
-    return value === 'individual-received'
-      || value === 'individual-mutual'
-      || value === 'individual-met'
-      || value === 'pair-given'
-      || value === 'pair-received'
-      ? value
-      : 'individual-given';
-  }
-
-  private buildCachedActivitiesRatePage(userId: string, query: ListQuery<ActivitiesFeedFilters>): ActivityRatePageResultDTO {
-    const [mode, direction] = this.activitiesRateFilter(query).split('-') as ['individual' | 'pair', ActivityRateDTO['direction']];
-    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
-    const pageIndex = Math.max(0, Math.trunc(Number(query.page) || 0));
-    const filtered = this.peekRateItemsByUser(userId, query.filters?.campaignId)
-      .filter(item => item.mode === mode && item.direction === direction)
-      .filter(item => this.matchesRateSocialFilter(item, query.filters?.rateSocialBadgeEnabled === true))
-      .filter(item => this.matchesRateRange(item, query))
-      .sort((left, right) => this.compareRateItems(left, right, query));
-    const cursorId = this.resolveRateCursorId(query.cursor);
-    const startIndex = cursorId
-      ? Math.max(0, filtered.findIndex(item => item.id === cursorId) + 1)
-      : pageIndex * pageSize;
-    const pageItems = filtered
-      .slice(startIndex, startIndex + pageSize)
-      .map(item => ({ ...item }));
-
-    return {
-      items: pageItems,
-      total: filtered.length,
-      nextCursor: filtered.length > startIndex + pageItems.length && pageItems.length > 0
-        ? pageItems[pageItems.length - 1]?.id ?? null
-        : null,
-      users: []
-    };
-  }
-
-  private matchesRateRange(item: ActivityRateDTO, query: ListQuery<ActivitiesFeedFilters>): boolean {
-    const happenedAtMs = UiDateUtils.toSortableDate(item.happenedAt ?? '');
-    const rangeStartMs = query.rangeStart ? UiDateUtils.toSortableDate(query.rangeStart) : null;
-    const rangeEndMs = query.rangeEnd ? UiDateUtils.toSortableDate(query.rangeEnd) : null;
-    if (rangeStartMs !== null && happenedAtMs < rangeStartMs) {
-      return false;
-    }
-    if (rangeEndMs !== null && happenedAtMs > rangeEndMs) {
-      return false;
-    }
-    return true;
-  }
-
-  private matchesRateSocialFilter(item: ActivityRateDTO, socialBadgeEnabled: boolean): boolean {
-    if (item.mode === 'individual') {
-      const friendsInCommon = item.socialContext === 'friends-in-common';
-      return socialBadgeEnabled ? friendsInCommon : !friendsInCommon;
-    }
-    if (item.mode === 'pair') {
-      const insideNetwork = item.socialContext === 'separated-friends';
-      return socialBadgeEnabled ? insideNetwork : !insideNetwork;
-    }
-    return true;
-  }
-
-  private compareRateItems(left: ActivityRateDTO, right: ActivityRateDTO, query: ListQuery<ActivitiesFeedFilters>): number {
-    return compareActivityRateItems(left, right, resolveActivityRateOrder(query));
-  }
-
-  private resolveRateCursorId(cursor: string | null | undefined): string | null {
-    const normalizedCursor = `${cursor ?? ''}`.trim();
-    if (!normalizedCursor) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(normalizedCursor) as { id?: string };
-      return typeof parsed.id === 'string' && parsed.id.trim().length > 0
-        ? parsed.id.trim()
-        : normalizedCursor;
-    } catch {
-      return normalizedCursor;
-    }
+      .filter(item => item.mode !== 'pair' || item.direction !== 'received' || !rated.has(item.userId));
   }
 
   private isAbortError(error: unknown): boolean {
@@ -331,13 +341,12 @@ export class HttpRatesService implements IRatesService {
 
   private async syncUserRatesBatch(
     rates: readonly UserRateSyncPayloadDTO[],
-    invalidRateIds: readonly string[],
-    sourceRateIds: readonly string[]
+    invalidRateIds: readonly string[]
   ): Promise<UserRatesSyncResult> {
     if (rates.length === 0) {
       return {
         syncedRateIds: [],
-        failedRateIds: this.dedupeIds([...invalidRateIds, ...sourceRateIds]),
+        failedRateIds: this.dedupeIds(invalidRateIds),
         error: 'No valid user rates to sync'
       };
     }
@@ -355,19 +364,11 @@ export class HttpRatesService implements IRatesService {
           error: 'Empty sync response'
         };
       }
-      const syncedRateIds = Array.isArray(response.syncedRateIds)
-        ? response.syncedRateIds
-          .map(id => String(id).trim())
-          .filter(id => id.length > 0)
-        : [];
-      const failedRateIds = Array.isArray(response.failedRateIds)
-        ? response.failedRateIds
-          .map(id => String(id).trim())
-          .filter(id => id.length > 0)
-        : [];
+      const synced = Array.isArray(response.syncedRateIds) ? response.syncedRateIds : [];
+      const failed = Array.isArray(response.failedRateIds) ? response.failedRateIds : [];
       return {
-        syncedRateIds,
-        failedRateIds: this.dedupeIds([...failedRateIds, ...invalidRateIds]),
+        syncedRateIds: this.dedupeIds(synced),
+        failedRateIds: this.dedupeIds([...failed, ...invalidRateIds]),
         error: null
       };
     } catch {
@@ -383,9 +384,5 @@ export class HttpRatesService implements IRatesService {
     return [...new Set(ids
       .map(id => `${id ?? ''}`.trim())
       .filter(id => id.length > 0))];
-  }
-
-  private cloneRateItems(items: readonly ActivityRateDTO[]): ActivityRateDTO[] {
-    return items.map(item => ({ ...item }));
   }
 }

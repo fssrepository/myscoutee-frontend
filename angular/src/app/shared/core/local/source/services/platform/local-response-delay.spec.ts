@@ -16,7 +16,7 @@ describe('Local service response timing across owners', () => {
   const readers = [
     { name: 'assets', prototype: LocalAssetsService.prototype, field: 'assetsRepository', read: 'queryOwnedAssetsByUser', method: 'queryOwnedAssetsByUser', args: ['member'] },
     { name: 'tickets', prototype: LocalAssetTicketsService.prototype, field: 'assetTicketsRepository', read: 'queryTicketPage', method: 'queryTicketPage', args: [{}] },
-    { name: 'events', prototype: LocalEventsService.prototype, field: 'eventsRepository', read: 'queryItemsByUser', method: 'queryItemsByUser', args: ['member'] },
+    { name: 'events', prototype: LocalEventsService.prototype, field: 'eventsRepository', read: 'querySubEventLeaderboard', method: 'querySubEventLeaderboard', args: ['event', 'stage'] },
     { name: 'rates', prototype: LocalRatesService.prototype, field: 'ratesRepository', read: 'queryRateItemsByUserId', method: 'queryRateItemsByUser', args: ['member'] }
   ];
   for (const reader of readers) {

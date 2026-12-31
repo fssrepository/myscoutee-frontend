@@ -8,7 +8,7 @@ import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { WorkspaceNotificationsRepository } from '../notifications/workspace-notifications.repository';
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
-import { LocalContactsMapper } from '../../mappers';
+import { ContactsMapper } from '../../../../base/mappers/accounts/contacts.mapper';
 import { WorkspaceUsersRepository } from './workspace-users.repository';
 
 @Injectable({
@@ -24,11 +24,10 @@ export class WorkspaceContactsRepository extends ContactChatAccessRepository<Wor
     if (!normalizedUserId) {
       return [];
     }
-    return LocalContactsMapper.cloneContacts(this.visibleContacts(userId));
+    return ContactsMapper.cloneContacts(this.visibleContacts(userId, normalizedUserId));
   }
 
-  private visibleContacts(userId: string): StoredContact[] {
-    const rows = this.memoryDb.read()[CONTACTS_TABLE_NAME].byOwnerUserId[this.users.accountId(userId)] ?? [];
+  private visibleContacts(userId: string, owner: string, rows = this.memoryDb.read()[CONTACTS_TABLE_NAME].byOwnerUserId[owner] ?? []): StoredContact[] {
     return rows.filter(row => !this.users.isHiddenPeer(userId, row.userId || row.id));
   }
 
@@ -40,7 +39,7 @@ export class WorkspaceContactsRepository extends ContactChatAccessRepository<Wor
         const owner = this.users.accountId(id);
         const user = byId[owner];
         if (user) {
-          byId[owner] = { ...user, activities: { ...user.activities, contacts: this.visibleContacts(id).length } };
+          byId[owner] = { ...user, activities: { ...user.activities, contacts: this.visibleContacts(id, owner).length } };
         }
       }
       return { ...state, [USERS_TABLE_NAME]: { ...table, byId } };
@@ -49,22 +48,27 @@ export class WorkspaceContactsRepository extends ContactChatAccessRepository<Wor
 
   replaceContactRecordsForUser(
     userId: string,
-    contacts: readonly StoredContact[],
-    removeId?: string
+    contacts: readonly StoredContact[]
   ): StoredContact[] {
     const normalizedUserId = this.users.accountId(userId);
     if (!normalizedUserId) {
       return [];
     }
     const hidden = (row: StoredContact) => this.users.isHiddenPeer(userId, row.userId || row.id);
-    const contactRecords = LocalContactsMapper.cloneContacts(contacts.filter(row => !hidden(row)));
+    const contactRecords = ContactsMapper.cloneContacts(contacts.filter(row => !hidden(row)));
+    const existing = this.memoryDb.read()[CONTACTS_TABLE_NAME].byOwnerUserId[normalizedUserId] ?? [];
+    const retained = existing.filter(hidden);
+    this.writeContacts(normalizedUserId, [...contactRecords, ...retained], contactRecords.length);
+    return ContactsMapper.cloneContacts(contactRecords);
+  }
+
+  private writeContacts(normalizedUserId: string, rows: StoredContact[], visibleCount: number): void {
     this.memoryDb.write(state => {
       const table = state[CONTACTS_TABLE_NAME];
       const nextByOwnerUserId = { ...table.byOwnerUserId };
       const ownerUserIdSet = new Set(table.ownerUserIds);
-      const retained = (table.byOwnerUserId[normalizedUserId] ?? []).filter(row => row.id !== removeId && hidden(row));
-      if (contactRecords.length || retained.length) {
-        nextByOwnerUserId[normalizedUserId] = [...contactRecords, ...retained];
+      if (rows.length) {
+        nextByOwnerUserId[normalizedUserId] = rows;
         ownerUserIdSet.add(normalizedUserId);
       } else {
         delete nextByOwnerUserId[normalizedUserId];
@@ -75,7 +79,7 @@ export class WorkspaceContactsRepository extends ContactChatAccessRepository<Wor
         [USERS_TABLE_NAME]: { ...state[USERS_TABLE_NAME], byId: { ...state[USERS_TABLE_NAME].byId,
           ...(state[USERS_TABLE_NAME].byId[normalizedUserId] ? { [normalizedUserId]: {
             ...state[USERS_TABLE_NAME].byId[normalizedUserId], activities: {
-              ...state[USERS_TABLE_NAME].byId[normalizedUserId].activities, contacts: contactRecords.length
+              ...state[USERS_TABLE_NAME].byId[normalizedUserId].activities, contacts: visibleCount
             }
           } } : {}) } },
         [CONTACTS_TABLE_NAME]: {
@@ -85,13 +89,16 @@ export class WorkspaceContactsRepository extends ContactChatAccessRepository<Wor
         }
       };
     });
-    return LocalContactsMapper.cloneContacts(contactRecords);
   }
 
   deleteContactRecord(userId: string, contactId: string): StoredContact[] {
-    const normalizedContactId = contactId.trim();
-    const nextContacts = this.queryContactRecordsByUser(userId)
-      .filter(contact => contact.id !== normalizedContactId);
-    return this.replaceContactRecordsForUser(userId, nextContacts, normalizedContactId);
+    const owner = this.users.accountId(userId);
+    if (!owner) return [];
+    const id = contactId.trim();
+    const existing = this.memoryDb.read()[CONTACTS_TABLE_NAME].byOwnerUserId[owner] ?? [];
+    const rows = existing.filter(row => row.id !== id);
+    const visible = this.visibleContacts(userId, owner, rows);
+    this.writeContacts(owner, rows, visible.length);
+    return ContactsMapper.cloneContacts(visible);
   }
 }

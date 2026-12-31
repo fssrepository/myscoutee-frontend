@@ -2,14 +2,12 @@ import { Injectable, effect, inject, signal } from '@angular/core';
 
 import { OperatorRegistryService } from '../../../../core/base/services/operator/operator-registry.service';
 import {
-  SessionService,
-  type AppSession
+  SessionService
 } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
 import type {
   OperatorLeaderboardDeploymentPageDto,
   OperatorLeaderboardEntryDto,
-  OperatorLeaderboardGroupSummaryDto,
   OperatorLeaderboardMutationDto,
   OperatorLeaderboardPageDto
 } from '../../../../core/contracts/operator/workspace-operator.interface';
@@ -37,50 +35,45 @@ export class OperatorLeaderboardStore {
   private readonly sessionService = inject(SessionService);
   private readonly revisionRef = signal(0);
   private readonly errorRef = signal<string | null>(null);
-  private readonly summariesRef = signal<readonly OperatorLeaderboardGroupSummaryDto[]>([]);
   private readonly latestCacheMutationRef =
     signal<OperatorLeaderboardCacheMutation | null>(null);
   private readonly cacheUpserts = new Map<string, OperatorLeaderboardEntryDto>();
   private readonly cacheTombstones = new Set<string>();
-  private contextKey = this.sessionKey(this.sessionService.currentSession());
-  private generation = 0;
+  private contextKey = this.sessionService.identity();
   private mutationSequence = 0;
 
   readonly revision = this.revisionRef.asReadonly();
   readonly error = this.errorRef.asReadonly();
-  readonly summaries = this.summariesRef.asReadonly();
   readonly latestCacheMutation = this.latestCacheMutationRef.asReadonly();
 
   constructor() {
-    effect(() => {
-      const nextContextKey = this.sessionKey(this.sessionService.session());
-      if (nextContextKey === this.contextKey) {
-        return;
-      }
-      this.contextKey = nextContextKey;
-      this.generation += 1;
-      this.errorRef.set(null);
-      this.summariesRef.set([]);
-      this.resetCacheOverlay();
-      this.revisionRef.update(value => value + 1);
-    });
+    effect(() => this.bindSession());
+  }
+
+  private bindSession(): void {
+    const identity = this.sessionService.identity();
+    if (identity === this.contextKey) return;
+    this.contextKey = identity;
+    this.invalidate();
+  }
+
+  private isCurrent(revision: number, signal?: AbortSignal): boolean {
+    return !signal?.aborted && revision === this.revisionRef() && this.contextKey === this.sessionService.identity();
   }
 
   async queryPage(
     query: ListQuery<OperatorLeaderboardFilters>,
     signal?: AbortSignal
   ): Promise<OperatorLeaderboardPageDto> {
-    const generation = this.generation;
+    this.bindSession();
+    const revision = this.revisionRef();
     this.errorRef.set(null);
     try {
       const page = await this.service.leaderboardPage(query, signal);
-      if (generation === this.generation && !signal?.aborted) {
-        this.summariesRef.set(page.context?.groupSummaries ?? []);
-      }
+      if (!this.isCurrent(revision, signal)) throw new DOMException('Leaderboard changed', 'AbortError');
       return this.applyCacheOverlay(page, !query.cursor);
     } catch (error) {
-      if (generation === this.generation && !signal?.aborted
-          && !(error instanceof Error && error.name === 'AbortError')) {
+      if (this.isCurrent(revision, signal) && (error as Error | null)?.name !== 'AbortError') {
         const key = error instanceof Error ? error.message : '';
         this.errorRef.set(key.startsWith('operator.leaderboard.error.')
           || key === 'operator.request.timeout' ? key : 'operator.request.failed');
@@ -99,12 +92,17 @@ export class OperatorLeaderboardStore {
         'operator.leaderboard.deployments.error.group.invalid'
       );
     }
-    return this.service.leaderboardDeploymentPage(groupId, query, signal);
+    this.bindSession();
+    const revision = this.revisionRef();
+    const page = await this.service.leaderboardDeploymentPage(groupId, query, signal);
+    if (!this.isCurrent(revision, signal)) throw new DOMException('Leaderboard changed', 'AbortError');
+    return page;
   }
 
   applyMutation(
     result: OperatorLeaderboardMutationDto
   ): OperatorLeaderboardCacheMutation | null {
+    this.bindSession();
     const removedEntryIds = [...new Set(
       result.removedLeaderboardEntryIds
         .map(id => id.trim())
@@ -159,9 +157,7 @@ export class OperatorLeaderboardStore {
   }
 
   invalidate(): void {
-    this.generation += 1;
     this.errorRef.set(null);
-    this.summariesRef.set([]);
     this.resetCacheOverlay();
     this.revisionRef.update(value => value + 1);
   }
@@ -207,15 +203,5 @@ export class OperatorLeaderboardStore {
     this.cacheUpserts.clear();
     this.cacheTombstones.clear();
     this.latestCacheMutationRef.set(null);
-  }
-
-  private sessionKey(session: AppSession | null): string {
-    if (session?.kind === 'demo') {
-      return `demo:${session.userId.trim()}`;
-    }
-    if (session?.kind === 'authenticated') {
-      return `authenticated:${session.profile.id.trim()}`;
-    }
-    return 'none';
   }
 }

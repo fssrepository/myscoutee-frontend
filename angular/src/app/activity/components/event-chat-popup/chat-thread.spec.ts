@@ -21,6 +21,7 @@ import { EventSubeventsPopupStore } from '../../../shared/ui/context/stores/even
 import { SubEventResourcePopupStore } from '../../../shared/ui/context/stores/event/sub-event-resource-popup.store';
 import { WorkspaceProfileStore } from '../../../shared/ui/context/stores/profile/workspace-profile.store';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
+import { parsePollState } from './chat-message-content';
 import { EventChatPopupComponent } from './event-chat-popup.component';
 
 const key = 'room:opened';
@@ -168,6 +169,141 @@ describe('Chat history and live updates', () => {
     expect(view.freshMessageIds.size).toBe(0);
   });
 
+
+  it('keeps the newest preview when an older message arrives late, is edited or is confirmed', async () => {
+    const { view, live, emit, api } = thread();
+    const newest = { ...message('newest', 10, false), text: 'Current preview' };
+    live({ type: 'message', message: newest });
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ lastMessage: 'Current preview' }));
+    emit.mockClear();
+    const older = message('older', 1, false);
+    api.markChatRead.mockResolvedValueOnce({ userId: 'alice', unread: 2 });
+    live({ type: 'message', message: older });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(emit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ unreadDelta: -2 }));
+    emit.mockClear();
+    live({ type: 'message', message: { ...older, text: 'Earlier edit' } });
+    view.messages.set([newest, { ...message('pending', 3), clientId: 'pending', deliveryState: 'pending' }]);
+    live({ type: 'ack', message: { ...message('stored', 3), clientId: 'pending' } });
+    expect(view.messages()[1].id).toBe('stored');
+    expect(emit).not.toHaveBeenCalled();
+    live({ type: 'message', message: { ...newest, text: 'Newest edit' } });
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ lastMessage: 'Newest edit' }));
+  });
+
+  it('updates the underlying chat counter only from my own receipts with a known unread count', async () => {
+    const { view, chat, api, emit } = thread();
+    view.chatSession = null;
+    const setUnread = view.activitiesStore.setEventChatUnread = vi.fn();
+    const page = (readReceipt: unknown) => view.applyLoadedChatReadReceipt(chat, { context: { readReceipt } });
+    page({ userId: 'bob', unread: 2 });
+    page({ userId: 'alice' });
+    page({ userId: 'alice', unread: null });
+    expect(emit).not.toHaveBeenCalled();
+    page({ userId: 'alice', unread: 1 });
+    expect(setUnread).toHaveBeenCalledWith('room', 1);
+    expect(emit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ unreadDelta: -3 }));
+    api.markChatRead.mockResolvedValueOnce({ userId: 'alice', unread: 'invalid' });
+    await view.markChatMessagesAsRead({ unread: 2 }, ['old']);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ unread: 0, unreadDelta: -2, channelType: null }));
+  });
+
+  it('omits empty activity patches and uses attachment labels for previews', () => {
+    const { view, emit } = thread();
+    view.syncEventChatSummaryFromLatestMessage();
+    view.chatHeader = { chatId: 'room' };
+    view.messages.set([{ id: 'empty' }]);
+    view.syncEventChatSummaryFromLatestMessage();
+    expect(emit).not.toHaveBeenCalled();
+    view.messages.set([{ id: 'empty', sentAtIso: at(1) }]);
+    view.syncEventChatSummaryFromLatestMessage();
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
+      channelType: null, lastMessage: undefined, lastSenderId: undefined, dateIso: at(1)
+    }));
+    expect(view.chatAttachmentSummary({ attachments: [{ type: 'link' }] })).toBe('Shared a link');
+    view.messages.set([{ id: 'image', attachments: [{ type: 'image' }] }]);
+    view.syncEventChatSummaryFromLatestMessage();
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ lastMessage: 'Sent an image', dateIso: undefined }));
+    view.chatHeader = null;
+    view.syncEventChatSummaryFromLatestMessage();
+    expect(emit).toHaveBeenCalledTimes(2);
+  });
+
+  it('normalizes missing avatars and retains profile initials and the first usable photo', () => {
+    const { view } = thread();
+    view.userProfileStore.activeUserProfile = () => null;
+    const lookup = view.userProfileStore.getUserProfile = vi.fn().mockReturnValueOnce({
+      id: 'alice', initials: ' AL ', images: [' ', ' https://example.org/a.jpg '], gender: 'woman'
+    });
+    const mine = view.normalizeChatMessage({ id: 'm', mine: true });
+    expect(lookup).toHaveBeenCalledWith('alice');
+    expect(mine.senderAvatar).toMatchObject({ id: 'alice', initials: 'AL', gender: 'woman' });
+    expect(mine.senderAvatar.imageUrl).toContain('example.org');
+    view.userProfileStore.activeUserId = () => '';
+    expect(view.resolveOptimisticSenderPresentation('').senderAvatar.id).toBe('self');
+    expect(view.resolveChatMessageSenderId(mine, 'previous')).toBe('previous');
+    const pending = view.buildOptimisticChatMessage('Hi');
+    expect(pending.clientId).toMatch(/^pending:self:/);
+    view.messages.set([pending]);
+    view.toggleReaction(pending, '👍');
+    expect(view.messages()[0].reactions[0].userId).toBe('self');
+    view.togglePinMessage(mine);
+    view.unsendMessage(mine);
+  });
+
+  it('handles incomplete live events without adding phantom rows or avatars', () => {
+    const { view, live, api } = thread();
+    live({ type: 'disconnected' });
+    live({ type: 'ack' });
+    live({ type: 'error' });
+    live({ type: 'read', read: { userId: 'sam' } });
+    expect(view.messages()).toEqual([]);
+    const row = { ...message('one'), readBy: [{ id: '' }, { id: 'sam' }] };
+    live({ type: 'message', message: row });
+    expect(view.visibleReadReceiptsByMessageId.one).toEqual([{ id: 'sam' }]);
+    expect(api.markChatRead).not.toHaveBeenCalled();
+    view.chatHeader = null;
+    view.togglePinMessage(row);
+    expect(api.updateChatMessage).not.toHaveBeenCalled();
+  });
+  it('reuses positions for read batches and never visits unrelated messages again', () => {
+    const { view } = thread();
+    const rows = Array.from({ length: 300 }, (_, id) => message(String(id), 300 - id));
+    view.messages.set(rows);
+    const index = view.messagesById();
+    const rebuild = vi.spyOn(view, 'rebuildVisibleReadReceipts');
+    const read = (messageIds: string[]) => view.applyReadReceipt({ userId: 'bob', messageIds });
+    read(['299', '299']);
+    read(['298']);
+    read(['297', '0']);
+    read(['150']);
+    const after = view.messages();
+    read(['299', '0', 'missing']);
+    expect(view.messages()).toBe(after);
+    expect(view.messagesById()).toBe(index);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(index.get('299').readBy).toEqual([expect.objectContaining({ id: 'bob' })]);
+    expect(view.visibleReadReceiptsByMessageId).toEqual({ '0': [expect.objectContaining({ id: 'bob' })] });
+    expect(after[151]).toBe(rows[151]);
+    expect(after[150].readBy[0].id).toBe('bob');
+    expect(rows[299]).not.toHaveProperty('readBy');
+  });
+
+  it('uses a single history index when merging a 300 message reconnect', () => {
+    const { view } = thread();
+    const rows = Array.from({ length: 300 }, (_, id) => ({
+      ...message(String(id), id, false), text: String(id), readBy: [{ id: 'alice' }]
+    }));
+    view.messages.set(rows);
+    const page = rows.map(row => ({ ...row, readBy: [] })).reverse();
+    const visits = vi.spyOn(rows, 'find');
+    const merged = view.mergeServerSnapshotWithPendingMessages(page);
+    expect(visits).not.toHaveBeenCalled();
+    expect(merged).toHaveLength(300);
+    expect(merged[0]).toMatchObject({ id: '299', readBy: [{ id: 'alice' }] });
+    expect(merged[299]).toMatchObject({ id: '0', readBy: [{ id: 'alice' }] });
+  });
+
   it('shows each reader only at the newest matching outgoing message and ignores duplicate or foreign receipts', () => {
     const { view, live } = thread();
     view.messages.set([message('new', 2), message('other', 1, false), message('old')]);
@@ -310,6 +446,57 @@ describe('Chat delivery and reactions', () => {
     expect(view.pendingMessageTimeouts.size).toBe(0);
   });
 
+
+  it('confirms one send without re-reading the other 299 messages or rebuilding the receipts', () => {
+    const { view } = thread();
+    const pending = { ...message('pending:c', 300), clientId: 'pending:c', deliveryState: 'pending' };
+    const rows = [pending, ...Array.from({ length: 299 }, (_, i) => message(String(i), 299 - i))];
+    view.messages.set(rows);
+    const index = view.messagesById();
+    const receipts = vi.spyOn(view, 'rebuildVisibleReadReceipts');
+    const read = vi.fn(() => '150');
+    Object.defineProperty(rows[151], 'id', { get: read });
+    view.confirmPendingChatMessage('pending:c', message('saved', 301));
+    expect(view.messagesById()).toBe(index);
+    expect(index.get('saved')).toMatchObject({ clientId: pending.id });
+    expect(index.get(pending.id)).toBeUndefined();
+    expect(index.matchPending(pending)).toBeUndefined();
+    expect(rows[0]).toBe(pending);
+    expect(read).not.toHaveBeenCalled();
+    expect(receipts).not.toHaveBeenCalled();
+  });
+
+  it('discards unsent reactions when closing a conversation', () => {
+    const { view } = thread();
+    const pending = view.buildOptimisticChatMessage('hello');
+    view.messages.set([pending]);
+    view.toggleReaction(pending, '👍');
+    expect(view.queuedReactionByPendingMessageId.size).toBe(1);
+    view.close();
+    expect(view.queuedReactionByPendingMessageId.size).toBe(0);
+  });
+
+  it('reorders a revised timestamp and reconciles a late confirmation between two messages', () => {
+    const { view } = thread();
+    const draft = { ...message('draft', 4), deliveryState: 'pending' };
+    view.messages.set([draft, message('previous', 2)]);
+    view.confirmPendingChatMessage('draft', message('saved', 1));
+    expect(view.messages().map((row: any) => row.id)).toEqual(['previous', 'saved']);
+    view.replaceExistingChatMessage(message('saved', 5));
+    expect(view.messages().map((row: any) => row.id)).toEqual(['saved', 'previous']);
+  });
+
+  it('retains the server presentation for incomplete drafts and restores a visible read receipt', () => {
+    const { view } = thread();
+    const draft = { id: 'p', text: 'Hello', mine: true, sentAtIso: at(1), deliveryState: 'pending' };
+    view.messages.set([draft]);
+    view.confirmPendingChatMessage('p', { ...message('saved', 2), readBy: [{ id: 'bob' }] });
+    expect(view.messages()[0].senderAvatar.id).toBe('alice');
+    expect(view.visibleReadReceiptsByMessageId.saved).toMatchObject([{ id: 'bob' }]);
+    view.messages.set([draft]);
+    view.confirmPendingChatMessage('p', message('peer', 2, false));
+    expect(view.messages()[0]).toMatchObject({ mine: false, sender: 'Bob' });
+  });
   it('retains the last queued reaction until a pending send has a server ID', async () => {
     const { view, chat, api, live } = thread();
     view.draftMessage = 'Hello';
@@ -350,6 +537,62 @@ describe('Chat delivery and reactions', () => {
     expect(view.reactionDetailsMessage()).toBeNull();
   });
 
+
+  it.each(['edit', 'delete', 'reaction', 'pin'])('does not let a late %s clear a newer pin timeout', async kind => {
+    const { view, api } = thread();
+    const row = message('shared');
+    view.messages.set([row]);
+    let finish!: (value: boolean) => void;
+    api.updateChatMessage.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(null);
+    if (kind === 'edit') {
+      view.beginEditMessage(row);
+      view.commitEditMessage('Updated');
+    } else if (kind === 'reaction') {
+      view.toggleReaction(row, '👍');
+    } else if (kind === 'delete') {
+      view.unsendMessage(row);
+      view.clearPendingMessageTimers();
+      view.messages.set([row]);
+    } else {
+      view.togglePinMessage(row);
+    }
+    view.togglePinMessage(view.messages()[0]);
+    finish(true);
+    await vi.advanceTimersByTimeAsync(3001);
+    expect(view.messages()[0].deliveryState).toBe('timed-out');
+  });
+
+
+  it('recognizes the chat owner, active profile and legacy aliases without rereading the profile per reaction', () => {
+    const { view, api } = thread();
+    view.chatHeader = { chatId: 'room', ownerUserId: 'owner' };
+    const profile = view.userProfileStore.activeUserProfile = vi.fn().mockReturnValue({ id: 'alice', name: 'Alice' });
+    const row = {
+      ...message('shared', 0, false),
+      reactions: [' bob ', 'self', 'me', ' alice ', 'owner'].map(userId => ({ userId, emoji: '👍' }))
+    };
+    view.messages.set([row]);
+    view.toggleReaction(row, '👍');
+    expect(api.updateChatMessage).toHaveBeenCalledWith(expect.anything(), 'shared', { reactionEmoji: null });
+    expect(view.messages()[0].reactions).toEqual([{ userId: ' bob ', emoji: '👍' }]);
+    expect(profile).toHaveBeenCalledOnce();
+  });
+  it('does not acknowledge a third reaction with a late first response', async () => {
+    const { view, api } = thread();
+    const row = message('one', 5, false);
+    view.messages.set([row]);
+    let finish!: (value: boolean) => void;
+    api.updateChatMessage.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(true).mockReturnValueOnce(new Promise(() => {}));
+    view.toggleReaction(row, '👍');
+    view.toggleReaction(row, '❤️');
+    await vi.advanceTimersByTimeAsync(0);
+    view.toggleReaction(row, '😮');
+    finish(true);
+    await vi.advanceTimersByTimeAsync(3001);
+    expect(view.messages()[0]).toMatchObject({ deliveryState: 'timed-out', reactions: [{ emoji: '😮' }] });
+  });
   it('matches an acknowledgement to the closest pending send within the time window', () => {
     const { view, live } = thread();
     const draft = (id: string, seconds: number) => ({ ...message(id, seconds), deliveryState: 'pending' });
@@ -424,6 +667,107 @@ describe('Chat composer and message actions', () => {
     expect(api.sendChatTyping.mock.calls.map(([, state]) => state)).toEqual([true, false, true, false]);
   });
 
+
+  it('handles quick emoji actions against the current row only', () => {
+    const { view, api } = thread();
+    const row = message('emoji', 0, false);
+    view.messages.set([row]);
+    view.toggleQuickReactions(row);
+    const action = { context: { menu: 'emoji-reaction', emoji: '👍' } };
+    view.onDispatchedChatMenuSelect(action);
+    expect(api.updateChatMessage).toHaveBeenCalledWith(expect.anything(), 'emoji', { reactionEmoji: '👍' });
+    view.toggleQuickReactions(row);
+    view.messages.set([]);
+    view.onDispatchedChatMenuSelect(action);
+    view.onDispatchedChatMenuSelect({});
+    expect(view.quickReactionMessageId).toBe('');
+    expect(api.updateChatMessage).toHaveBeenCalledOnce();
+  });
+
+  it('clears unavailable reaction details and ignores deleted replies and missing references', () => {
+    const { view, api } = thread();
+    const row = { ...message('one'), reactions: [{ userId: 'bob', emoji: '👍' }] };
+    view.messages.set([row]);
+    view.openReactionDetails(row);
+    view.messages.set([message('one')]);
+    expect(view.reactionDetailsRows()).toEqual([]);
+    view.openReactionDetails({ reactions: row.reactions });
+    expect(view.reactionDetailsMessage()).toBeNull();
+    view.openReactionDetails(message('two'));
+    view.setReplyTarget({ ...row, deletedAtIso: at(1) });
+    expect(view.replyTarget).toBeNull();
+    view.jumpToReplySource(row);
+    expect(view.replyPreviewParts(null)).toEqual({ title: 'Message', meta: '' });
+    expect(view.replyPreviewParts({ text: 'Sent an image' })).toEqual({ title: 'Image', meta: '' });
+    view.selectMessage({});
+    view.startMessageLongPress({});
+    view.toggleQuickReactions({});
+    view.toggleReaction({}, '👍');
+    view.onEmojiPickerMenuSelect(row, {});
+    expect(api.updateChatMessage).not.toHaveBeenCalled();
+  });
+
+  it('retains the original message ID for retry when an older message has no client ID', async () => {
+    const { view, api, chat } = thread();
+    const row = { ...message('old'), deliveryState: 'timed-out' };
+    view.messages.set([row]);
+    view.resendMessage({ ...row, id: null });
+    view.resendMessage(row);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.sendChatMessageWithAttachments).toHaveBeenCalledExactlyOnceWith(chat, 'Hello', [], 'old', undefined);
+    view.chatHeader = null;
+    view.resendMessage(row);
+    expect(api.sendChatMessageWithAttachments).toHaveBeenCalledOnce();
+  });
+
+  it('handles rejected desktop Enter through the existing error handler', async () => {
+    const { view } = thread();
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const handler = vi.spyOn(view.actionErrors, 'handleError').mockImplementation(() => undefined);
+    const error = new Error('share lookup failed');
+    vi.spyOn(view, 'sendMessage').mockRejectedValueOnce(error);
+    view.onComposerKeydown(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler).toHaveBeenCalledWith(error);
+  });
+
+  it('keeps the original draft when an edit has no target or its message was removed', () => {
+    const { view, api } = thread();
+    view.draftMessage = 'keep this';
+    view.commitEditMessage('orphan');
+    view.editingMessageId = 'removed';
+    view.commitEditMessage('updated');
+    expect(api.updateChatMessage).not.toHaveBeenCalled();
+    expect(view.draftMessage).toBe('keep this');
+    view.openVoiceComposer();
+    view.closeTransientMessageUi();
+    expect(view.voiceComposerOpen).toBe(false);
+    view.pollOptionDrafts = [];
+    view.openPollComposer();
+    expect(view.pollOptionDrafts).toEqual(['', '']);
+    view.closeTransientMessageUi();
+    expect(view.pollComposerOpen).toBe(false);
+  });
+
+  it('handles attachment and support actions and a missing composer line height', () => {
+    const { view } = thread();
+    const click = vi.fn();
+    view.imageAttachmentInput = { nativeElement: { click } };
+    view.openImageAttachmentPicker(new Event('click'));
+    expect(click).toHaveBeenCalledOnce();
+    const share = vi.spyOn(view, 'shareCurrentWorkspaceWithSupport').mockResolvedValue(undefined);
+    view.openSelectedChatMenuControl({ id: 'app-support-share-workspace' });
+    expect(share).toHaveBeenCalledOnce();
+    const textarea = document.createElement('textarea');
+    Object.defineProperty(textarea, 'scrollHeight', { value: 300 });
+    view.messageTextarea = { nativeElement: textarea };
+    view.resizeComposerTextarea();
+    expect(textarea.style.height).toBe('120px');
+    const blur = vi.spyOn(textarea, 'blur');
+    view.blurEventTarget({ currentTarget: textarea });
+    view.blurEventTarget({ target: textarea });
+    expect(blur).toHaveBeenCalledTimes(2);
+  });
   it('limits composer height to six lines, replaces an emoji token and keeps focus', () => {
     const { view } = thread();
     const textarea = document.createElement('textarea');
@@ -561,8 +905,8 @@ describe('Chat composer and message actions', () => {
     expect(view.replyTarget).toEqual({ id: 'source', sender: 'yourself', text: expected });
     const reply = { ...message('reply', 1), replyTo: view.replyTarget };
     view.messages.set([reply, source]);
-    expect(view.replyPreviewText(reply.replyTo)).toBe(expected);
-    expect(view.replyPreviews().get('reply')).toEqual(view.replyPreviewParts(reply.replyTo));
+    const preview = view.replyPreviewParts(reply.replyTo);
+    expect([preview.title, preview.meta].filter(Boolean).join(' · ')).toBe(expected);
     const replaceVisibleItems = vi.fn();
     view.chatThreadSmartList = { itemsSnapshot: () => [reply], closeMenu: vi.fn(), scrollElement: () => null, replaceVisibleItems };
     view.jumpToReplySource({ replyTo: { id: 'missing' } });
@@ -578,7 +922,7 @@ describe('Chat composer and message actions', () => {
 });
 
 describe('Voice messages', () => {
-  function microphone() {
+  function microphone(format = 'audio/webm') {
     const stopTrack = vi.fn();
     const stream = { getTracks: () => [{ stop: stopTrack }] };
     const getUserMedia = vi.fn().mockResolvedValue(stream);
@@ -586,7 +930,7 @@ describe('Voice messages', () => {
     class Recorder {
       static isTypeSupported = vi.fn((type: string) => type === 'audio/webm');
       state = 'inactive';
-      mimeType = 'audio/webm';
+      mimeType = format;
       onstop: (() => void) | null = null;
       ondataavailable: ((event: { data: Blob }) => void) | null = null;
       start() { start(); this.state = 'recording'; }
@@ -601,6 +945,16 @@ describe('Voice messages', () => {
     return { getUserMedia, stream, stopTrack, start };
   }
 
+
+  it('handles a recorder with no format and no audio in its first chunk', async () => {
+    const { view } = thread();
+    microphone('');
+    await view.startVoiceRecording();
+    view.voiceRecorder.ondataavailable({ data: new Blob() });
+    expect(view.voiceRecorderChunks).toEqual([]);
+    expect(view.voiceClipMimeType).toBe('audio/webm');
+    view.discardVoiceRecording();
+  });
   it.each(['discard', 'stop', 'destroy'])('releases delayed microphone access after %s without starting the recorder', async action => {
     const { view } = thread();
     const { start, stopTrack } = microphone();
@@ -693,6 +1047,30 @@ describe('Voice messages', () => {
     expect(view.voiceDuration()).toBe('0:00');
   });
 
+
+  it.each(['voice', 'token', 'event'])('drops %s results after the profile changes under an owned chat', async kind => {
+    const { view, api, openInfo } = thread();
+    const profile = view.userProfileStore.activeUserId = signal('alice');
+    view.chatHeader = { chatId: 'room', ownerUserId: 'alice', channelType: 'contact' };
+    view.voiceClipDataUrl = 'data:audio/webm;base64,QQ==';
+    view.voiceRecordingState = 'recorded';
+    view.attachmentsService.uploadAudio = vi.fn().mockResolvedValue({ uploaded: true, audioUrl: 'remote' });
+    view.chatVoiceClipsService.isVoiceClipUrl = () => false;
+    view.eventsService.queryKnownRecordById = vi.fn().mockResolvedValue({ id: 'trip' });
+    const navigate = view.memberMenuStore.requestActivitiesNavigation = vi.fn();
+    view.shareTokensService.resolveToken = vi.fn().mockResolvedValue({ kind: 'asset', entityId: 'car' });
+    view.draftMessage = 'myscoutee:token:one';
+    const action = kind === 'voice' ? view.sendVoiceClip()
+      : kind === 'token' ? view.sendMessage() : view.openChatAttachment({ type: 'event', entityId: 'trip' });
+    profile.set('sam');
+    await action;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.sendChatMessageWithAttachments).not.toHaveBeenCalled();
+    expect(view.messages()).toEqual([]);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(openInfo).not.toHaveBeenCalled();
+    if (kind === 'voice') expect(view.voiceRecordingState).toBe('idle');
+  });
   it('does not deliver an earlier room’s recording when an upload finishes after closing the composer', async () => {
     const { view, api } = thread();
     view.voiceClipDataUrl = 'data:audio/ogg;base64,QQ==';
@@ -709,6 +1087,49 @@ describe('Voice messages', () => {
     expect(view.messages()).toEqual([]);
   });
 
+
+  it('uses the browser reader for both images and audio and reports read failures', async () => {
+    const { view } = thread();
+    vi.useRealTimers();
+    const data = await view.blobToDataUrl(new Blob(['A'], { type: 'audio/webm' }));
+    expect(data).toBe('data:audio/webm;base64,QQ==');
+    vi.stubGlobal('FileReader', class {
+      error: Error | null = null;
+      onerror!: () => void;
+      onload!: () => void;
+      readAsDataURL(blob: Blob) {
+        if (!blob.size) return this.onload();
+        if (blob.size > 1) this.error = new Error('device error');
+        this.onerror();
+      }
+    });
+    expect(await view.blobToDataUrl(new Blob())).toBe('');
+    await expect(view.blobToDataUrl(new Blob(['BB']))).rejects.toThrow('device error');
+    const handler = vi.spyOn(view.actionErrors, 'handleError').mockImplementation(() => undefined);
+    view.onImageAttachmentSelected({ target: { files: [new File(['A'], 'a.png', { type: 'image/png' })] } });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Unable to read chat attachment.'
+    })));
+  });
+
+  it('sends a remote voice recording using the default format and clears empty captures', async () => {
+    const { view, api } = thread();
+    view.voiceClipMimeType = '';
+    view.voiceRecorderChunks = [];
+    await view.finalizeVoiceRecording();
+    expect(view.voiceRecorderError).toBe('No audio was recorded.');
+    view.voiceClipDataUrl = 'data:audio/webm;base64,QQ==';
+    view.voiceRecordingState = 'recorded';
+    view.attachmentsService.uploadAudio = vi.fn().mockResolvedValue({ uploaded: true, audioUrl: 'remote' });
+    view.chatVoiceClipsService.isVoiceClipUrl = () => false;
+    await view.sendVoiceClip();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.sendChatMessageWithAttachments.mock.calls[0][2]).toMatchObject([
+      { type: 'voice', url: 'remote', sizeBytes: null, mimeType: null }
+    ]);
+    expect(view.voiceSources.size).toBe(0);
+    expect(view.dataUrlToFile('data:', 'empty', 'audio/webm')).toMatchObject({ type: 'audio/webm', size: 0 });
+  });
   it('returns to review on network failure and resets a clip that cannot be read', async () => {
     const { view } = thread();
     view.voiceClipDataUrl = 'data:audio/mp4;base64,QQ==';
@@ -745,6 +1166,67 @@ describe('Chat links and attachments', () => {
   const bike = { id: 'ref', type: 'asset', entityId: 'bike', title: 'Bike', assetType: 'Transport',
     ownerUserId: 'sam', subtitle: 'Transport - Mountain bike - Leeds', previewUrl: 'bike.jpeg' };
 
+
+  it('only offers a service invitation for the current case and attachment', () => {
+    const { view } = thread();
+    const context = view.communityCases.chatContext = signal({ id: 'case-1' });
+    const invite = view.communityCases.inviteRecommendation = vi.fn();
+    const check = view.communityCases.canInviteRecommendation = vi.fn((a: any) => a.type === 'service');
+    const offering = { type: 'service', entityId: 'repairs', ownerUserId: 'provider', title: 'Repairs' };
+    view.chatHeader = { chatId: 'room', channelType: 'case', ownerId: 'case-1' };
+    const row = { ...message('one'), attachments: [bike, offering] };
+    view.messages.set([row]);
+    view.selectMessage(row);
+    const menu = view.selectedMessageMenu();
+    expect(menu.trigger.palette).toBe('blue');
+    const inviteItem = menu.items[0];
+    expect(inviteItem.id).toBe('chat-invite-provider-one');
+    view.onDispatchedChatMenuSelect(inviteItem);
+    expect(invite).toHaveBeenCalledExactlyOnceWith(offering);
+    context.set({ id: 'case-2' });
+    view.onDispatchedChatMenuSelect(inviteItem);
+    expect(invite).toHaveBeenCalledOnce();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(view.selectedMessageMenu().items[0].id).toBe('chat-message-view-one');
+    view.chatHeader = { chatId: 'room', channelType: 'case', ownerId: 'case-2' };
+    view.onDispatchedChatMenuSelect(inviteItem);
+    expect(invite).toHaveBeenCalledOnce();
+    view.messages.set([message('one')]);
+    expect(view.selectedMessageMenu().items[0].id).not.toContain('invite-provider');
+  });
+
+  it('opens the referenced service and the event belonging to the current room', () => {
+    const { view } = thread();
+    const openReference = vi.fn();
+    view.communityCases.offerings = { openReference };
+    view.openChatAttachment({ type: 'service', entityId: 'repairs' });
+    view.openChatAttachment({ type: 'service' });
+    expect(openReference.mock.calls).toEqual([['repairs'], ['']]);
+    view.chatHeader = { chatId: 'room', channelType: 'mainEvent', ownerId: 'trip' };
+    const open = vi.spyOn(view, 'openSelectedChatEvent').mockImplementation(() => undefined);
+    view.openChatAttachment({ type: 'event', entityId: 'trip' });
+    expect(open).toHaveBeenCalledOnce();
+    view.viewSharedMessage(message('no-attachment'));
+    view.openChatTextLink(undefined);
+  });
+
+  it('reports an event attachment with the event details and handles incomplete sender data', () => {
+    const { view } = thread();
+    const report = view.profileStore.openReportUserPopup = vi.fn();
+    view.chatHeader = { chatId: 'room', channelType: 'mainEvent', ownerId: 'trip', title: 'Walk', dateIso: at(0) };
+    const row = { ...message('post', 1, false), sender: '  ', attachments: [{ id: 'bike', type: 'asset' }] };
+    view.reportMessage(row);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({
+      assetId: 'bike', assetType: null, targetName: 'Chat member', eventId: 'trip', eventTitle: 'Walk',
+      eventTimeframe: at(0), ownerType: 'event', sourceText: 'Hello'
+    }));
+    view.reportMessage({ ...row, senderAvatar: null });
+    view.chatHeader = { chatId: 'room', channelType: 'case' };
+    view.reportMessage(row);
+    view.chatHeader = null;
+    view.reportMessage(row);
+    expect(report).toHaveBeenCalledOnce();
+  });
   it('uses the read-only asset view and preserves the owner and display details for a shared card', () => {
     const { view } = thread();
     const navigate = view.memberMenuStore.requestActivitiesNavigation = vi.fn();
@@ -778,6 +1260,29 @@ describe('Chat links and attachments', () => {
     expect(openInfo).toHaveBeenLastCalledWith(expect.stringContaining('not available'), { title: 'Shared item' });
   });
 
+
+  it('keeps link and input handlers inert outside the browser', () => {
+    const { view } = thread();
+    const dialog = view.dialogStore.open = vi.fn();
+    view.deploymentConfiguration.branding = () => ({ productName: 'Demo' });
+    view.i18n.translateParams = () => 'Demo';
+    try {
+      vi.stubGlobal('window', undefined);
+      vi.stubGlobal('document', undefined);
+      expect(view.isMobileInputMode()).toBe(false);
+      expect(view.isInternalHelpUrl(undefined)).toBe(false);
+      view.openExternalAttachmentUrl({ url: '/admin/help/test' });
+      expect(dialog).not.toHaveBeenCalled();
+      view.openChatTextLink('https://example.test');
+      dialog.mock.calls[0][0].onConfirm();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    view.chatSession = null;
+    view.eventsService.queryKnownRecordById = vi.fn();
+    view.openChatAttachment({ type: 'event', entityId: 'trip' });
+    expect(view.eventsService.queryKnownRecordById).not.toHaveBeenCalled();
+  });
   it('opens internal help directly, but asks before leaving the application', () => {
     const { view } = thread();
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
@@ -822,7 +1327,8 @@ describe('Chat links and attachments', () => {
       [{ adminIds: ['alice'] }, 'hosting'], [{ creatorUserId: 'bob' }, 'events']
     ] as const) {
       load.mockResolvedValueOnce({ id: 'other', ...record });
-      await view.openSharedEventAttachment({ type: 'event', entityId: 'other' });
+      view.openChatAttachment({ type: 'event', entityId: 'other' });
+      await vi.advanceTimersByTimeAsync(0);
       expect(navigate).toHaveBeenLastCalledWith({ type: 'eventEditor', eventId: 'other', target, readOnly: true });
     }
   });
@@ -869,7 +1375,7 @@ describe('Chat links and attachments', () => {
 
   it('uses image previews while uploading and sends the full and medium variants with the original caption', async () => {
     const { view, api } = thread();
-    vi.spyOn(view, 'readFileAsDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
+    vi.spyOn(view, 'blobToDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
     const upload = view.mediaService.uploadImage = vi.fn().mockResolvedValue({
       uploaded: true, imageUrl: 'original', imageSet: { largeUrl: 'large', mediumUrl: 'medium' }
     });
@@ -894,9 +1400,89 @@ describe('Chat links and attachments', () => {
     expect(view.draftMessage).toBe('');
   });
 
+
+  it.each(['upload', 'delivery', 'timeout'])('retries the image after %s failed without sending a data URL', async stage => {
+    const { view, api } = thread();
+    vi.spyOn(view, 'blobToDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
+    const upload = view.mediaService.uploadImage = vi.fn().mockResolvedValue({ uploaded: true, imageUrl: 'stored.png' });
+    if (stage === 'upload') upload.mockResolvedValueOnce({ uploaded: false });
+    if (stage === 'delivery') api.sendChatMessageWithAttachments.mockRejectedValueOnce(new Error('offline'));
+    view.draftMessage = 'Caption';
+    await view.sendLocalImageAttachment(new File(['A'], 'photo.png', { type: 'image/png' }));
+    if (stage === 'timeout') await vi.advanceTimersByTimeAsync(3000);
+    const failed = view.messages()[0];
+    expect(failed.deliveryState).toBe('timed-out');
+    api.sendChatMessageWithAttachments.mockResolvedValueOnce(message('saved'));
+    view.resendMessage(failed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(upload).toHaveBeenCalledTimes(stage === 'upload' ? 2 : 1);
+    expect(upload.mock.lastCall?.[2]).toMatchObject({ name: 'photo.png', size: 1, type: 'image/png' });
+    expect(api.sendChatMessageWithAttachments).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'room' }), 'Caption',
+      [expect.objectContaining({ url: 'stored.png', previewUrl: 'stored.png' })], failed.clientId, null
+    );
+    expect(view.messages()).toMatchObject([{ id: 'saved' }]);
+  });
+
+
+  it.each(['resolve', 'reject'])('ignores a late upload %s after retrying the image', async result => {
+    const { view, api } = thread();
+    vi.spyOn(view, 'blobToDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
+    let complete!: () => void;
+    view.mediaService.uploadImage = vi.fn()
+      .mockReturnValueOnce(new Promise((resolve, reject) => {
+        complete = () => result === 'resolve'
+          ? resolve({ uploaded: true, imageUrl: 'obsolete.png' }) : reject(new Error('offline'));
+      }))
+      .mockResolvedValueOnce({ uploaded: true, imageUrl: 'current.png' });
+    const sending = view.sendLocalImageAttachment(new File(['A'], 'photo.png'));
+    await vi.advanceTimersByTimeAsync(3000);
+    view.resendMessage(view.messages()[0]);
+    await vi.advanceTimersByTimeAsync(0);
+    complete();
+    await sending;
+    expect(api.sendChatMessageWithAttachments).toHaveBeenCalledOnce();
+    expect(view.messages()).toMatchObject([{ deliveryState: 'pending', attachments: [{ url: 'current.png' }] }]);
+  });
+
+  it('ignores an upload failure after switching rooms', async () => {
+    const { view } = thread();
+    vi.spyOn(view, 'blobToDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
+    view.mediaService.uploadImage = vi.fn().mockImplementationOnce(async () => {
+      view.loadedSessionKey = 'other';
+      throw new Error('offline');
+    });
+    const mark = vi.spyOn(view, 'markPendingMessageTimedOut');
+    await view.sendLocalImageAttachment(new File([], 'photo.png'));
+    expect(mark).not.toHaveBeenCalled();
+  });
+  it('does not send an uploaded image as a new profile', async () => {
+    const { view, api } = thread();
+    const profile = view.userProfileStore.activeUserId = signal('alice');
+    view.chatHeader = { chatId: 'room', ownerUserId: 'alice' };
+    vi.spyOn(view, 'blobToDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
+    view.mediaService.uploadImage = vi.fn().mockImplementationOnce(async () => {
+      profile.set('sam');
+      return { uploaded: true, imageUrl: 'photo.png' };
+    });
+    await view.sendLocalImageAttachment(new File(['A'], 'photo.png', { type: 'image/png' }));
+    expect(api.sendChatMessageWithAttachments).not.toHaveBeenCalled();
+  });
+
+  it('keeps new attachments out of an unloaded conversation', async () => {
+    const { view, api } = thread();
+    view.chatInitialLoadPending = true;
+    const input = { files: [new File(['A'], 'photo.png', { type: 'image/png' })], value: 'photo.png' };
+    view.onImageAttachmentSelected({ target: input });
+    view.sendLocalAttachmentMessage({ type: 'event', id: 'trip' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(input.value).toBe('');
+    expect(view.messages()).toEqual([]);
+    expect(api.sendChatMessageWithAttachments).not.toHaveBeenCalled();
+  });
   it('marks a rejected image as timed out and does not send its temporary preview', async () => {
     const { view, api } = thread();
-    vi.spyOn(view, 'readFileAsDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
+    vi.spyOn(view, 'blobToDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
     view.mediaService.uploadImage = vi.fn().mockResolvedValue({ uploaded: false });
     await view.sendLocalImageAttachment(new File([], '', { type: 'image/png' }));
     expect(view.messages()).toMatchObject([{ deliveryState: 'timed-out', attachments: [{ title: 'Image' }] }]);
@@ -970,6 +1556,20 @@ describe('Chat header and membership', () => {
     expect(emit).not.toHaveBeenCalled();
   });
 
+
+  it('only reports a failed contact picker to the profile that opened it', async () => {
+    const { view, openInfo } = thread();
+    view.contactInviteStore.openActivityInvitePopup = vi.fn();
+    view.contactInviteStore.ensureAssetMemberPickerPopupLoaded = vi.fn().mockRejectedValue(new Error('offline'));
+    view.chatHeader = { chatId: 'room', channelType: 'contact', ownerUserId: 'alice' };
+    await view.openContactChatInvite();
+    expect(openInfo).toHaveBeenCalledExactlyOnceWith('chat.contacts.error');
+    const next = view.openContactChatInvite();
+    view.userProfileStore.activeUserId = () => 'sam';
+    await next;
+    expect(openInfo).toHaveBeenCalledOnce();
+    expect(view.contactInviteLoading).toBe(false);
+  });
   it('applies contact invitations once and refuses results from a different session', async () => {
     const { view, chat } = thread();
     const picker = view.contactInviteStore.openActivityInvitePopup = vi.fn();
@@ -996,19 +1596,20 @@ describe('Chat header and membership', () => {
     const { view, openInfo } = thread();
     const target = { userId: 'bob', reportCount: 3 };
     const reports = view.adminMenuStore.openReports = vi.fn();
-    const dashboard = view.adminWorkspaceStore.dashboard = vi.fn().mockReturnValue({ blockedUsers: [target] });
+    const lookup = view.adminWorkspaceStore.reportedUser = vi.fn().mockReturnValue(target);
     const load = view.adminWorkspaceData.loadDashboard = vi.fn().mockResolvedValue({ reportedUsers: [target] });
-    view.adminWorkspaceStore.applyDashboard = (value: unknown) => value;
+    view.adminWorkspaceStore.applyDashboard = () => lookup.mockReturnValue(target);
     view.userProfileStore.activeAdminUser = () => ({ id: 'admin' });
     expect(view.chatHeaderHistoryControl().items[0]).toMatchObject({ counter: { value: 3 }, disabled: false });
     await view.openSupportUserHistory();
     expect(reports).toHaveBeenCalledWith(target);
     expect(load).not.toHaveBeenCalled();
-    dashboard.mockReturnValue(null);
+    lookup.mockReturnValue(undefined);
     expect(view.chatHeaderHistoryControl().items[0]).toMatchObject({ counter: null, disabled: true });
     await view.openSupportUserHistory();
     expect(load).toHaveBeenCalledWith('admin');
     expect(reports).toHaveBeenCalledTimes(2);
+    lookup.mockReturnValue(undefined);
     load.mockRejectedValueOnce(new Error('offline'));
     await view.openSupportUserHistory();
     expect(openInfo).toHaveBeenCalledWith(expect.stringContaining('could not be loaded'), expect.anything());
@@ -1045,10 +1646,74 @@ describe('Chat sharing', () => {
     const create = view.shareTokensService.createToken = vi.fn().mockResolvedValue('myscoutee:token:one');
     const resolve = view.shareTokensService.resolveToken = vi.fn().mockResolvedValue({ kind: 'event', entityId: 'trip', title: 'Trip' });
     const navigate = view.memberMenuStore.requestActivitiesNavigation = vi.fn();
-    const request = { id: 'selection', chat, additions: [{ kind: 'event', entityId: 'trip' }], removals: ['old'] };
+    const request = { id: 'selection', chat, additions: [{ kind: 'event', entityId: 'trip' }], removals: new Map([['old', false]]) };
     return { ...current, request, create, resolve, share, navigate };
   }
 
+
+  it.each(['switch', 'profile', 'failure', 'current'] as const)(
+    'limits service chat results to their original picker on %s', async reason => {
+      const { view, chat, api, share, openInfo, navigate } = sharing();
+      const profile = view.userProfileStore.activeUserId = signal('alice');
+      view.chatHeader = {
+        chatId: 'room', ownerId: 'trip', ownerUserId: 'alice', title: 'Preview',
+        memberIds: ['alice', ' bob '], serviceContext: 'event', parentZIndex: 300
+      };
+      api.ensureServiceChat.mockResolvedValueOnce(reason === 'failure' ? null : { ...chat, title: 'Resolved' });
+      const opening = view.openChatSharePicker('event');
+      if (reason === 'switch' || reason === 'failure') {
+        view.chatHeader = { chatId: 'other', title: 'Other' };
+        view.chatSession = { openedAtIso: 'opened', request: { chatId: 'other' } };
+      }
+      if (reason === 'profile') profile.set('sam');
+      await opening;
+      expect(api.ensureServiceChat).toHaveBeenCalledWith(expect.objectContaining({
+        targetUserId: 'bob', eventId: 'trip', subEventId: null, assetId: null
+      }));
+      expect(openInfo).not.toHaveBeenCalled();
+      if (reason === 'current') {
+        expect(view.hostedHeaderRef()).toMatchObject({ title: 'Resolved', parentZIndex: 300 });
+        expect(share.open).toHaveBeenCalledOnce();
+      } else {
+        expect(view.session().item.title).toBe(reason === 'profile' ? 'Preview' : 'Other');
+        expect(share.open).not.toHaveBeenCalled();
+        expect(navigate).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it('reports an incomplete service context only to the current picker', async () => {
+    const { view, openInfo, api } = sharing();
+    view.chatHeader = { chatId: 'room', serviceContext: 'asset', memberIds: ['alice', 'bob'] };
+    await view.openChatSharePicker('asset');
+    expect(api.ensureServiceChat).not.toHaveBeenCalled();
+    expect(openInfo).toHaveBeenCalledWith('chat.share.failed', { title: 'chat.share.title' });
+  });
+
+  it('does not deliver an asset message through a different profile after service setup', async () => {
+    const { view, api, chat } = sharing();
+    const profile = view.userProfileStore.activeUserId = signal('alice');
+    view.chatHeader = {
+      chatId: 'room', serviceContext: 'asset', ownerId: 'bike', eventId: 'trip',
+      subEventId: 'stage', memberIds: ['alice', 'bob'], ownerUserId: 'alice'
+    };
+    api.ensureServiceChat.mockResolvedValueOnce(chat);
+    view.sendLocalAttachmentMessage({ id: 'one', type: 'event', title: 'Trip' });
+    profile.set('sam');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.ensureServiceChat).toHaveBeenCalledWith(expect.objectContaining({ assetId: 'bike' }));
+    expect(api.sendChatMessageWithAttachments).not.toHaveBeenCalled();
+  });
+
+  it('opens the stage resource picker when sharing from a stage chat', async () => {
+    const { view, share, navigate } = sharing();
+    const open = vi.spyOn(view, 'openSelectedChatSubEventResource').mockImplementation(() => undefined);
+    view.selectedChatNavigationState.set({ subEvent: { id: 'walk' }, assetCardsByType: { Supplies: [{}] } });
+    await view.openChatSharePicker('asset');
+    expect(share.open).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledWith('Supplies', undefined, true);
+    expect(navigate).not.toHaveBeenCalled();
+  });
   it('prepares event and asset pickers with the current popup level and ignores duplicate requests', async () => {
     const { view, share, chat, navigate } = sharing();
     view.onInlineChatMenuSelect({ context: { menu: 'composer', action: 'event' } });
@@ -1063,6 +1728,32 @@ describe('Chat sharing', () => {
     expect(navigate).toHaveBeenCalledTimes(2);
   });
 
+
+  it.each(['remove', 'token', 'deliver'])('drops the late %s result after a profile switch', async step => {
+    const { view, api, share, request, create, resolve } = sharing();
+    const profile = view.userProfileStore.activeUserId = signal('alice');
+    view.chatHeader = { chatId: 'room', ownerUserId: 'alice', channelType: 'contact' };
+    view.messages.set([message('old')]);
+    const switchProfile = () => profile.set('sam');
+    api.updateChatMessage.mockImplementationOnce(async () => {
+      if (step === 'remove') switchProfile();
+      return { ...message('old'), deletedAtIso: at(1) };
+    });
+    if (step === 'token') create.mockImplementationOnce(async () => {
+      switchProfile();
+      return 'myscoutee:token:one';
+    });
+    api.sendChatMessageWithAttachments.mockImplementationOnce(async () => {
+      switchProfile();
+      return message('new');
+    });
+    await view.applyChatShares(request);
+    if (step === 'remove') expect(share.removed).not.toHaveBeenCalled();
+    if (step === 'token') expect(resolve).not.toHaveBeenCalled();
+    expect(share.added).not.toHaveBeenCalled();
+    expect(share.finish).toHaveBeenCalledWith(request, false);
+    expect(view.messages()).toHaveLength(1);
+  });
   it('records each successful removal and addition with a stable delivery ID', async () => {
     const { view, request, share, chat, api, create } = sharing();
     const stored = message('stored');
@@ -1118,7 +1809,7 @@ describe('Chat composer while preparing a message', () => {
   it.each(['image', 'token', 'support', 'text'])('keeps a late %s out of the next conversation', async kind => {
     const { view, api } = thread();
     const upload = view.mediaService.uploadImage = vi.fn().mockResolvedValue({ uploaded: true, imageUrl: 'photo' });
-    vi.spyOn(view, 'readFileAsDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
+    vi.spyOn(view, 'blobToDataUrl').mockResolvedValue('data:image/png;base64,QQ==');
     view.shareTokensService.resolveToken = vi.fn().mockResolvedValue({ kind: 'event', entityId: 'trip' });
     view.shareTokensService.createToken = vi.fn().mockResolvedValue('support-token');
     view.userProfileStore.activeUserIsAdmin = () => false;
@@ -1178,6 +1869,163 @@ describe('Chat popup navigation and resource counters', () => {
     };
     return { view, peek, resources, open, show };
   }
+
+
+
+
+
+  it('resolves incomplete group titles and legacy owner keys without showing the raw key', () => {
+    const { view } = navigation();
+    const group = { channelType: 'groupSubEvent', ownerId: '::' };
+    expect(view.chatOwnerParts(group)).toMatchObject({ eventId: '', subEventId: '' });
+    expect(view.chatOwnerParts({ ...group, channelType: 'optionalSubEvent' }).eventId).toBe('');
+    expect(view.selectedChatGroupDisplayLabel(group, null)).toBe('Group');
+    expect(view.groupLabelFromChatTitle('Walk · Walk', 'Walk')).toBe('Walk');
+    expect(view.groupLabelFromChatTitle('North', null)).toBe('North');
+    expect(view.selectedChatParentDisplayLabel(group, group)).toBe('');
+    const navigationContext = { eventTitle: 'Trip', subEvent: { name: 'Walk' } };
+    expect(view.selectedChatParentDisplayLabel({ ...group, navigationContext }, group)).toBe('Trip · Walk');
+    expect(view.buildSelectedChatNavigationState(group).eventTitle).toBeNull();
+    expect(view.buildSelectedChatContextControl(group, null)).toMatchObject({ label: 'Group', menu: null });
+    view.selectedChatNavigationState.set({ assetCardsByType: {} });
+    expect(view.firstAvailableAssetType()).toBeNull();
+    expect(view.popupControlResourceType({ lookup: { type: 'chatResource' } })).toBeNull();
+    const state = view.buildSelectedChatNavigationState(groupChat);
+    expect(view.buildSelectedChatControlMenu(state, { label: '' }).title).toBe('Walk');
+  });
+  it('uses the owner keys for an older stage and ignores missing or invalid targets', () => {
+    const { view, open } = navigation();
+    const resource = view.resourcePopupStore.requestSubEventResourcePopup = vi.fn();
+    const navigate = view.memberMenuStore.requestActivitiesNavigation = vi.fn();
+    open(groupChat);
+    const state = view.selectedChatNavigationState();
+    view.selectedChatNavigationState.set({
+      ...state, eventId: null, eventTitle: null,
+      subEvent: { ...subEvent, name: 'walk', eventId: '  ' }, group: { id: 'group-27', label: 'North' }
+    });
+    view.openSelectedChatSubEventResource('Transport');
+    expect(resource).toHaveBeenCalledWith(expect.objectContaining({
+      ownerId: 'trip', eventId: 'trip', subEventId: 'walk', popupHeader: { title: 'Walk', subtitle: null },
+      group: expect.objectContaining({ source: null })
+    }));
+    view.openSelectedChatSubEventResource('Members');
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({
+      acceptedMembers: 4, pendingMembers: 2, capacityTotal: 10, parentOwnerId: undefined
+    }));
+    view.selectedChatNavigationState.set({ ...state, subEvent: {} });
+    view.openSelectedChatSubEventResource('Transport');
+    expect(resource).toHaveBeenCalledOnce();
+    view.selectedChatNavigationState.set({ ...state, eventId: null, eventTitle: ' ', subEvent });
+    view.openSelectedChatSubEventResource('Transport');
+    expect(resource).toHaveBeenLastCalledWith(expect.objectContaining({ eventId: 'trip', parentTitle: 'Walk' }));
+    view.chatHeader = { chatId: 'room', channelType: 'groupSubEvent' };
+    view.openSelectedChatSubEventResource('Members');
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(view.isSelectedChatResourceTarget(null, null)).toBe(false);
+    view.selectedChatNavigationState.set(state);
+    expect(view.isSelectedChatResourceTarget('trip', null)).toBe(false);
+    expect(view.isSelectedChatResourceTarget(null, 'walk')).toBe(false);
+  });
+
+  it('retains the participant fallback for a legacy event without a navigation record', () => {
+    const { view, open } = navigation();
+    const navigate = view.memberMenuStore.requestActivitiesNavigation = vi.fn();
+    const show = view.eventSubeventsStore.openEventSubeventsListPopup = vi.fn();
+    open({ ownerId: 'trip', channelType: 'mainEvent' });
+    view.selectedChatNavigationState.set(null);
+    view.openSelectedChatEvent();
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({
+      eventId: 'trip', title: 'Walk', target: 'events', editorAction: 'view'
+    }));
+    view.selectedChatNavigationState.set({ channelType: 'optionalSubEvent', eventId: 'trip', subEvent: { id: 'walk' } });
+    view.openSelectedChatSubEventResource('Members');
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ subtitle: 'Walk', ownerType: 'subEvent' }));
+    view.selectedChatNavigationState.set({ channelType: 'optionalSubEvent', eventTitle: ' ', subEvent: { id: 'walk' } });
+    view.openSelectedChatSubEventResource('Members');
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ subtitle: 'members' }));
+    view.openSelectedChatSubEventResource('Transport', undefined, true);
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+      ownerId: 'trip', popupHeader: { title: 'Event', subtitle: null }
+    }));
+    view.chatSession = null;
+    view.openSelectedChatEvent();
+    view.selectedChatNavigationState.set({ eventId: 'trip' });
+    view.openSelectedChatEvent();
+    expect(show).toHaveBeenCalledOnce();
+  });
+  it('derives editor permissions without copying the event membership lists', () => {
+    const { view, open, peek } = navigation();
+    const show = view.eventSubeventsStore.openEventSubeventsListPopup = vi.fn();
+    const navigate = view.memberMenuStore.requestActivitiesNavigation = vi.fn();
+    open(groupChat);
+    const members = vi.fn(() => Array.from({ length: 300 }, (_, id) => String(id)));
+    const record = {
+      id: 'trip', title: 'Walk', status: 'A', adminIds: ['alice'],
+      get acceptedMemberUserIds() { return members(); },
+      get pendingMemberUserIds() { return members(); },
+      get invitedMemberUserIds() { return members(); },
+      get pendingRequestMemberUserIds() { return members(); }
+    };
+    peek.mockReturnValue(record);
+    view.openSelectedChatGroup();
+    view.openSelectedChatSubEventResource('Members');
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'trip', editorAction: 'manage' }));
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ viewOnly: false, canManage: true }));
+    expect(members).not.toHaveBeenCalled();
+    record.status = 'T';
+    view.openSelectedChatSubEventResource('Members');
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ viewOnly: true, canManage: false }));
+  });
+  it('reads the stage once for all asset counters, preserving assignments, aliases and live badge updates', () => {
+    const { view, resources, open } = navigation();
+    const card = {
+      id: 'car',
+      type: 'Transport',
+      sourceAssetId: 'source',
+      capacityTotal: 6,
+      requests: [
+        { id: 'one', status: 'accepted', booking: { eventId: 'trip', subEventId: 'walk' } },
+        { id: 'two', status: 'pending', booking: { eventId: 'trip', subEventId: 'walk' } },
+        { id: 'wrong', status: 'pending', booking: { eventId: 'trip', subEventId: 'other' } }
+      ]
+    };
+    resources.mockReturnValue({
+      ownerId: 'trip',
+      subEventId: 'walk',
+      assetOwnerUserId: 'alice',
+      assetAssignmentIds: { Transport: ['car'] },
+      assetSettingsByType: { Transport: { car: { capacityMax: 5 } } },
+      supplyContributionEntriesByAssetId: {},
+      fallbackAssetCardsByType: { Transport: [card] }
+    });
+    const model = open(groupChat);
+    const controls = model.headerControls[0].model.groups[2].items;
+    expect(controls[0]).toMatchObject({ description: '1 / 0 - 5', counter: 1 });
+    expect(resources).toHaveBeenCalledTimes(1);
+    const navigate = (view.memberMenuStore.requestActivitiesNavigation = vi.fn());
+    for (const entityId of ['source', 'car']) {
+      view.openSharedAssetAttachment({ type: 'asset', entityId });
+      expect(navigate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'chatResource', resourceType: 'Transport', assetViewId: entityId })
+      );
+    }
+    view.applySelectedChatMetricBucketPatch({
+      identity: 'chats:groupSubEvent:trip:walk:group-27',
+      bucketType: 'transport',
+      bucket
+    });
+    expect(view.selectedChatContextMenuGroupsModel()[2].items[0]).toMatchObject({
+      description: '2 / 1 - 5',
+      counter: 3
+    });
+    expect(resources).toHaveBeenCalledTimes(1);
+    view.openSharedAssetAttachment({ entityId: 'missing' });
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'assetExplore', assetId: 'missing' })
+    );
+    expect(view.firstAvailableAssetType()).toBe('Transport');
+    expect(card.requests).toHaveLength(3);
+  });
 
   it('uses the group title, distinct parent names and current membership counts in the popup', () => {
     const { view, open, show, peek, resources } = navigation();
@@ -1306,6 +2154,9 @@ describe('Chat popup navigation and resource counters', () => {
     const navigate = view.memberMenuStore.requestActivitiesNavigation = vi.fn();
     const resource = view.resourcePopupStore.requestSubEventResourcePopup = vi.fn();
     const model = open(groupChat);
+    const close = vi.spyOn(view, 'close').mockImplementation(() => undefined);
+    model.onClose();
+    expect(close).toHaveBeenCalledOnce();
     const [primary, members, assets] = model.headerControls[0].model.groups;
     for (const itemSelect of [primary.items[0], members.items[0], ...assets.items]) {
       model.onMenuSelect({ itemSelect });
@@ -1397,21 +2248,62 @@ describe('Chat popup navigation and resource counters', () => {
     view.userProfileStore.activeUserProfile = () => ({ hostTier: 'Admin' });
     const user = { userId: 'bob', reportCount: 6 };
     const reports = view.adminMenuStore.openReports = vi.fn();
-    view.adminWorkspaceStore.dashboard = () => ({ blockedUsers: [user] });
+    const lookup = view.adminWorkspaceStore.reportedUser = vi.fn().mockReturnValue(user);
     const history = open(header).headerControls[0];
     expect(history.items[0]).toMatchObject({ disabled: false, counter: { value: 6, max: 99 } });
     await view.openSupportUserHistory();
     expect(reports).toHaveBeenCalledWith(user);
-    view.adminWorkspaceStore.dashboard = () => null;
+    lookup.mockReturnValue(undefined);
     expect(open(header).headerControls[0].items[0].disabled).toBe(true);
     view.userProfileStore.activeAdminUser = () => ({ id: 'admin' });
     view.adminWorkspaceData.loadDashboard = vi.fn().mockResolvedValueOnce({ reportedUsers: [user] }).mockRejectedValueOnce(new Error());
-    view.adminWorkspaceStore.applyDashboard = (result: object) => result;
+    view.adminWorkspaceStore.applyDashboard = () => lookup.mockReturnValueOnce(user);
     await view.openSupportUserHistory();
     await view.openSupportUserHistory();
     expect(reports).toHaveBeenCalledTimes(2);
     expect(view.dialogStore.openInfo).toHaveBeenCalledWith(expect.stringContaining('could not be loaded'), expect.anything());
   });
+});
+
+function chatShell() {
+  const current = thread();
+  const { view, fixture } = current;
+  const register = view.explanationGuide.registerContext = vi.fn(() => vi.fn());
+  const context = view.communityCases.chatContext = signal<{ id: string; boardTasks: object[] } | null>(null);
+  const loadCase = view.communityCases.loadChatContext = vi.fn();
+  const patch = view.activityStore.activityChatMetricBucketPatch = signal<{
+    identity: string; bucketType: string; updatedMs: number; bucket: { pending: number }
+  } | null>(null);
+  const share = view.chatShare.applyRequest = signal<{
+    id: string; chat: { id: string }; additions: object[]; removals: Map<string, boolean>
+  } | null>(null);
+  view.chatShare.takeRequest = vi.fn();
+  view.eventSubeventsStore.eventSubeventsListPopup = signal(null);
+  view.eventSubeventsStore.ensureEventSubeventsListPopupLoaded = vi.fn();
+  view.memberMenuStore.activitiesNavigationRequest = signal(null);
+  Object.assign(view.resourcePopupStore, {
+    assetExplorePopupRef: signal(null), assetExploreOnlyRef: signal(false), supplyPopupRef: signal(null),
+    popupContextRef: signal(null), subEventResourcePopupRequest: signal(null), closeResourcePopup: vi.fn(),
+    ensureEventResourcePopupLoaded: vi.fn(), ensureEventResourceAssetExploreLoaded: vi.fn(),
+    ensureEventSupplyContributionsPopupLoaded: vi.fn()
+  });
+  view.chatsService.pollIntervalMs = () => 1000;
+  view.chatsService.syncChatHeader = vi.fn().mockResolvedValue({ changed: false });
+  view.activityStore.signalUserChatCounterSnapshot = vi.fn();
+  view.eventsService.peekKnownRecordById = () => null;
+  view.activityResourcesService.peekSubEventResourceState = () => null;
+  view.loadedSessionKey = null;
+  const render = () => fixture.detectChanges();
+  return { ...current, render, register, context, loadCase, share, patch };
+}
+
+it('renders the original template with no popup when the chat is closed', () => {
+  const { view, render, fixture } = chatShell();
+  view.chatSession = null;
+  render();
+  expect(fixture.nativeElement.querySelector('app-popup')).toBeNull();
+  expect(view.chatThreadSmartList).toBeUndefined();
+  expect(view.chatComposeDetachedSpace).toBe(72);
 });
 
 describe('Chat shell lifecycle', () => {
@@ -1420,40 +2312,27 @@ describe('Chat shell lifecycle', () => {
     await TestBed.compileComponents();
   });
 
-  function shell() {
-    const current = thread();
-    const { view, fixture } = current;
-    const register = view.explanationGuide.registerContext = vi.fn(() => vi.fn());
-    const context = view.communityCases.chatContext = signal<{ id: string; boardTasks: object[] } | null>(null);
-    const loadCase = view.communityCases.loadChatContext = vi.fn();
-    const patch = view.activityStore.activityChatMetricBucketPatch = signal<{
-      identity: string; bucketType: string; updatedMs: number; bucket: { pending: number }
-    } | null>(null);
-    const share = view.chatShare.applyRequest = signal<{
-      id: string; chat: { id: string }; additions: object[]; removals: string[]
-    } | null>(null);
-    view.chatShare.takeRequest = vi.fn();
-    view.eventSubeventsStore.eventSubeventsListPopup = signal(null);
-    view.eventSubeventsStore.ensureEventSubeventsListPopupLoaded = vi.fn();
-    view.memberMenuStore.activitiesNavigationRequest = signal(null);
-    Object.assign(view.resourcePopupStore, {
-      assetExplorePopupRef: signal(null), assetExploreOnlyRef: signal(false), supplyPopupRef: signal(null),
-      popupContextRef: signal(null), subEventResourcePopupRequest: signal(null), closeResourcePopup: vi.fn(),
-      ensureEventResourcePopupLoaded: vi.fn(), ensureEventResourceAssetExploreLoaded: vi.fn(),
-      ensureEventSupplyContributionsPopupLoaded: vi.fn()
-    });
-    view.chatsService.pollIntervalMs = () => 1000;
-    view.chatsService.syncChatHeader = vi.fn().mockResolvedValue({ changed: false });
-    view.activityStore.signalUserChatCounterSnapshot = vi.fn();
-    view.eventsService.peekKnownRecordById = () => null;
-    view.activityResourcesService.peekSubEventResourceState = () => null;
-    view.loadedSessionKey = null;
-    const render = () => fixture.detectChanges();
-    return { ...current, render, register, context, loadCase, share, patch };
-  }
 
+  it('handles a case without an owner and clears typing when its header closes', () => {
+    const { view, api, loadCase, render } = chatShell();
+    view.userProfileStore.datingLite = () => false;
+    const fromChat = view.communityCases.fromChat = vi.fn();
+    const reference = view.communityCases.openReference = vi.fn();
+    view.chatHeader = { chatId: 'room', channelType: 'case' };
+    render();
+    expect(loadCase).toHaveBeenCalledWith('');
+    view.openSelectedChatPrimaryContext();
+    expect(reference).toHaveBeenCalledWith('', false);
+    view.onInlineChatMenuSelect(view.composerMenuItems()[0]);
+    expect(fromChat).toHaveBeenCalledWith('', 'recommend', expect.any(Function));
+    view.localTypingActive = true;
+    view.chatHeader = null;
+    view.stopLocalTyping();
+    expect(view.localTypingActive).toBe(false);
+    expect(api.sendChatTyping).not.toHaveBeenCalled();
+  });
   it('switches calls and guides, keeps drafts on header refresh and resets them on a new session', async () => {
-    const { view, render, register, context, loadCase } = shell();
+    const { view, render, register, context, loadCase } = chatShell();
     render();
     expect(view.chatThreadQuery.filters).toMatchObject({ sessionKey: key, targetMessageId: 'target' });
     expect(view.chatInitialLoadPending).toBe(true);
@@ -1489,9 +2368,9 @@ describe('Chat shell lifecycle', () => {
   });
 
   it('takes pending shares for this chat once and ignores old resource patches', () => {
-    const { view, chat, render, share, patch } = shell();
+    const { view, chat, render, share, patch } = chatShell();
     render();
-    const request = { id: 'share', chat, additions: [], removals: [] };
+    const request = { id: 'share', chat, additions: [], removals: new Map<string, boolean>() };
     view.chatShare.takeRequest.mockReturnValueOnce(request);
     view.chatShare.finish = vi.fn();
     share.set({ ...request, chat: { id: 'other' } });
@@ -1511,7 +2390,7 @@ describe('Chat shell lifecycle', () => {
   });
 
   it('loads dependent popups only for a matching resource owner and delegates when the sub-event list opens', () => {
-    const { view, render } = shell();
+    const { view, render } = chatShell();
     const resources = view.resourcePopupStore;
     const list = view.eventSubeventsStore;
     const store = view.activitiesStore;
@@ -1544,7 +2423,7 @@ describe('Chat shell lifecycle', () => {
   });
 
   it.each([true, false])('closes the right owner of an unhosted chat when blocked is %s', blocked => {
-    const { view, render } = shell();
+    const { view, render } = chatShell();
     const store = view.activitiesStore;
     view.chatSession = null;
     store.eventChatSession = () => ({ request: { chatId: 'room' }, openedAtIso: 'opened' });
@@ -1567,7 +2446,7 @@ describe('Chat shell lifecycle', () => {
       observe = observe;
       disconnect = disconnect;
     });
-    const { view, render, fixture } = shell();
+    const { view, render, fixture } = chatShell();
     render();
     expect(view.chatComposeDetachedSpace).toBe(72);
     const element = observe.mock.calls[0][0];
@@ -1613,6 +2492,90 @@ describe('Chat list with partially loaded history', () => {
     };
     return { ...current, source, scroll, replaceVisibleItems };
   }
+
+
+
+  it('keeps the scroll position while resyncing an older page', async () => {
+    const { view, chat, api, scroll } = history();
+    scroll.scrollTop = -300;
+    api.loadChatMessagesResult.mockResolvedValueOnce({ items: [message('recent', 5)] });
+    const schedule = vi.spyOn(view, 'scheduleChatThreadScroll');
+    await view.resyncChatThreadFromServer(chat);
+    expect(view.messages()[0].id).toBe('recent');
+    expect(schedule).not.toHaveBeenCalled();
+  });
+  it('does not scroll a newly opened conversation with a callback from the previous one', () => {
+    const { view, scroll } = history();
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    view.scheduleChatThreadScroll();
+    view.loadedSessionKey = 'another';
+    vi.advanceTimersByTime(0);
+    expect(scroll.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('scrolls to existing replies without reloading and keeps the newest highlight without animation frames', () => {
+    const { view, scroll, replaceVisibleItems, source } = history();
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    vi.stubGlobal('CSS', { escape: (id: string) => id });
+    const target = document.createElement('span');
+    target.dataset['chatMessageId'] = source.id;
+    target.scrollIntoView = vi.fn();
+    scroll.append(target);
+    view.scheduleChatThreadScroll(' ');
+    expect(view.ensureChatThreadMessageVisible(null)).toBe(false);
+    view.jumpToReplySource({ replyTo: { id: source.id } });
+    view.scheduleChatThreadScroll();
+    vi.advanceTimersByTime(0);
+    expect(replaceVisibleItems).not.toHaveBeenCalled();
+    expect(target.scrollIntoView).toHaveBeenCalledOnce();
+    expect(scroll.scrollTo).toHaveBeenCalledOnce();
+    view.highlightedMessageId = 'newer';
+    vi.advanceTimersByTime(1200);
+    expect(view.highlightedMessageId).toBe('newer');
+    view.chatThreadSmartList = undefined;
+    expect(view.ensureChatThreadMessageVisible(source.id)).toBe(true);
+  });
+
+  it('retains the visible prefix after a refresh, including the initial window before first render', () => {
+    const { view, replaceVisibleItems } = history();
+    const rows = Array.from({ length: 20 }, (_, i) => message(String(i), 20 - i, false));
+    view.applyChatThreadMessagesPage({ items: rows, total: 25 }, { replace: true });
+    view.refreshVisibleChatThreadSurface();
+    expect(replaceVisibleItems).toHaveBeenLastCalledWith([rows[0]], { total: 25 });
+    view.chatThreadSmartList.itemsSnapshot = () => [];
+    view.refreshVisibleChatThreadSurface();
+    expect(replaceVisibleItems.mock.lastCall?.[0]).toHaveLength(15);
+  });
+  it('patches an edited message and its acknowledgement without rebuilding the thread', () => {
+    const { view, source, replaceVisibleItems } = history();
+    const patch = vi.fn();
+    view.chatThreadSmartList.patchVisibleItemByKey = patch;
+    view.replaceExistingChatMessage({ ...source, text: 'edited', deliveryState: 'pending' });
+    view.clearPendingMessageState(source.id);
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch.mock.calls[0][0]).toBe(source.id);
+    expect(patch.mock.calls[0][1]()).toMatchObject({ text: 'edited', deliveryState: 'pending' });
+    expect(patch.mock.calls[1][1]()).toMatchObject({ text: 'edited', deliveryState: undefined });
+    expect(replaceVisibleItems).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing index for live arrivals and inserts late deliveries in time order', () => {
+    const { view, live, replaceVisibleItems } = history();
+    const index = view.messagesById();
+    const readId = vi.fn(() => 'old');
+    Object.defineProperty(view.messages()[0], 'id', { get: readId });
+    live({ type: 'message', message: message('new', 4, false) });
+    live({ type: 'message', message: message('newest', 5, false) });
+    expect(view.messagesById()).toBe(index);
+    expect(index.position('old')).toBe(2);
+    expect(index.position('new')).toBe(1);
+    expect(readId).not.toHaveBeenCalled();
+    live({ type: 'message', message: message('late', 2, false) });
+    expect(replaceVisibleItems.mock.lastCall?.[0].map((row: { id: string }) => row.id))
+      .toEqual(['newest', 'new', 'late', 'old']);
+    expect(view.messagesById().position('old')).toBe(3);
+    expect(view.chatThreadKnownTotal).toBe(28);
+  });
 
   it('counts each new incoming message once even before older pages are loaded', async () => {
     const { live, source, scroll, replaceVisibleItems } = history();
@@ -1769,26 +2732,72 @@ describe('Chat vote and reaction state', () => {
     const dialog = view.pollVoteDialogContext();
     expect(dialog.selected).toBe('yes');
     expect(dialog.actions[1].disabled).toBe(true);
-    view.selectPollOption(row, vote, dialog.poll.options[1]);
+    view.selectPollOption(dialog.poll.options[1]);
     expect(view.pollVoteDialogContext()).toMatchObject({ selected: 'no', actions: [{}, { disabled: false }] });
     view.messages.set([{ ...row, attachments: [{ ...vote, type: 'image' }] }]);
     expect(view.pollVoteDialogContext()).toBeNull();
     view.messages.set([]);
     expect(view.pollVoteDialogContext()).toBeNull();
-    expect(view.canSubmitPollVote({}, vote)).toBe(false);
-    view.submitPollVote({}, vote);
+    view.submitPollVote();
     expect(view.pollVoteMessageId()).toBe('');
+  });
+
+
+
+  it('lets a first-time voter choose and prevents submission after the option disappears', () => {
+    const { view, api } = thread();
+    view.userProfileStore.activeUserId = () => '';
+    view.messages.set([row]);
+    view.openPollVoteDialog(row, vote);
+    expect(view.pollVoteDialogContext().selected).toBe('');
+    view.selectPollOption({ id: 'no' });
+    expect(view.pollVoteDialogContext().canSubmit).toBe(true);
+    const description = JSON.stringify({ options: [{ id: 'yes', text: 'Yes' }] });
+    view.messages.set([{ ...row, attachments: [{ ...vote, description }] }]);
+    expect(view.pollVoteDialogContext().canSubmit).toBe(false);
+    view.submitPollVote();
+    expect(api.updateChatMessage).not.toHaveBeenCalled();
+  });
+  it('uses the live poll when another voter replies before submission', () => {
+    const { view, api } = thread();
+    view.messages.set([row]);
+    view.openPollVoteDialog(row, vote);
+    view.selectPollOption({ id: 'no' });
+    const updated = JSON.parse(vote.description);
+    updated.options[0].votes.push({ userId: 'bob' });
+    view.messages.set([{ ...row, attachments: [{ ...vote, description: JSON.stringify(updated) }] }]);
+    view.submitPollVote();
+    const sent = api.updateChatMessage.mock.calls[0][2].attachments;
+    expect(JSON.parse(sent[0].description).options).toMatchObject([
+      { votes: [{ userId: 'bob' }] }, { votes: [{ userId: 'alice' }] }
+    ]);
+  });
+
+  it('discards a cancelled choice and ignores actions for removed messages', () => {
+    const { view, api } = thread();
+    view.messages.set([row]);
+    view.openPollVoteDialog(row, vote);
+    view.selectPollOption({ id: 'no' });
+    view.closePollVoteDialog();
+    view.openPollVoteDialog(row, vote);
+    expect(view.pollVoteDialogContext().selected).toBe('yes');
+    view.selectPollOption({ id: 'no' });
+    view.messages.set([]);
+    view.submitPollVote();
+    view.toggleReaction(row, '🙂');
+    expect(api.updateChatMessage).not.toHaveBeenCalled();
   });
 
   it('keeps an unconfirmed vote pending until the normal timeout after a failed request', async () => {
     const { view, api } = thread();
     view.messages.set([row]);
-    view.selectPollOption(row, vote, { id: 'no' });
+    view.openPollVoteDialog(row, vote);
+    view.selectPollOption({ id: 'no' });
     api.updateChatMessage.mockRejectedValueOnce(new Error('offline'));
-    view.submitPollVote(row, vote);
+    view.submitPollVote();
     await vi.advanceTimersByTimeAsync(1);
     expect(view.messages()[0].deliveryState).toBe('pending');
-    expect(view.pollVoteMutationSequenceByMessageId.size).toBe(0);
+    expect(view.pendingMessageTimeouts.has(row.id)).toBe(true);
     await vi.advanceTimersByTimeAsync(3100);
     expect(view.messages()[0].deliveryState).toBe('timed-out');
   });
@@ -1819,5 +2828,544 @@ describe('Chat vote and reaction state', () => {
     }
     view.onEmojiPickerMenuSelect(row, {});
     expect(api.updateChatMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('Chat header synchronization across changes', () => {
+  const request = { chatId: 'room', sessionKey: key, revision: 1 };
+  const result = { changed: true, revision: 2, unread: 2, lastMessage: 'Earlier', chats: 3 };
+  function polling() {
+    const current = thread();
+    const { view } = current;
+    const counters = view.activityStore.signalUserChatCounterSnapshot = vi.fn();
+    const sync = view.chatsService.syncChatHeader = vi.fn().mockResolvedValue(result);
+    const members = view.memberMenuStore.syncChatMembers = vi.fn();
+    const contact = view.chatsService.queryChatById = vi.fn().mockResolvedValue(null);
+    const profile = view.userProfileStore.activeUserId = signal('alice');
+    vi.spyOn(view, 'syncSelectedChatHeader').mockImplementation(() => undefined);
+    return { ...current, sync, contact, counters, members, profile };
+  }
+
+  it('ignores a contact response if a different room opened in the same millisecond', async () => {
+    const { view, chat, contact, emit, members } = polling();
+    contact.mockImplementation(async () => {
+      view.chatHeader = { chatId: 'other', title: 'New chat' };
+      view.chatSession = { openedAtIso: 'opened', request: { chatId: 'other' } };
+      return chat;
+    });
+    await view.pollChatHeader(request);
+    expect(view.session()?.item.title).toBe('New chat');
+    expect(members).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the previous profile counters out of the current profile', async () => {
+    const { view, profile, counters, contact } = polling();
+    view.chatHeader = { chatId: 'room', ownerUserId: 'alice', channelType: 'contact' };
+    const pending = view.pollChatHeader(request);
+    profile.set('bob');
+    await pending;
+    expect(counters).not.toHaveBeenCalled();
+    expect(contact).not.toHaveBeenCalled();
+  });
+
+  it('retains a newer live revision during a contact refresh', async () => {
+    const { view, contact, emit } = polling();
+    contact.mockImplementation(async () => {
+      view.chatHeader = { chatId: 'room', channelType: 'contact', lastMessage: 'Newer', revision: 3 };
+      return null;
+    });
+    await view.pollChatHeader(request);
+    expect(view.session().item).toMatchObject({ lastMessage: 'Newer', revision: 3 });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('skips detail requests for an unchanged room or a closed header', async () => {
+    const { view, counters, contact, emit } = polling();
+    const pending = view.pollChatHeader(request);
+    view.chatHeader = null;
+    await pending;
+    expect(counters).not.toHaveBeenCalled();
+    expect(contact).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('applies non-contact sync through the parent store and keeps the popup level', async () => {
+    const { view, contact, emit } = polling();
+    view.chatSession = null;
+    view.chatHeader = null;
+    const header = { chatId: 'room', parentZIndex: 620, title: 'Group' };
+    view.activitiesStore.eventChatSession = () => ({ request: { chatId: 'room' }, openedAtIso: 'opened' });
+    view.activitiesStore.eventChatHeader = () => header;
+    view.activitiesStore.patchEventChatHeader = vi.fn();
+    await view.pollChatHeader(request);
+    expect(contact).not.toHaveBeenCalled();
+    expect(view.activitiesStore.patchEventChatHeader.mock.calls[0][0](header)).toMatchObject({
+      parentZIndex: 620, lastMessage: 'Earlier', revision: 2
+    });
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+      channelType: null, headerRevision: 2, dateIso: null, lastSenderId: ''
+    }));
+  });
+});
+
+describe('Chat popup actions and participant headers', () => {
+  it('links the popup levels and releases each nested dialog through its close action', () => {
+    const { view } = thread();
+    view.chatSession = { request: { chatId: 'room', parentZIndex: 3500.25 }, openedAtIso: 'opened' };
+    expect(view.chatZIndex()).toBe(3600);
+    expect(view.chatDialogZIndex()).toBe(3610);
+    expect(view.pollVoter()).toBe('alice');
+    expect(view.pollMembers()).toBe(2);
+    view.pollVoteMessageId.set('one');
+    view.reactionDetailsMessageId.set('one');
+    view.pinnedDialogOpen = true;
+    view.pollComposerOpen = true;
+    view.reactionDetailsPopupModel.onClose();
+    view.pollVotePopupModel.onClose();
+    view.pinnedMessagesPopupModel.onClose();
+    view.createPollPopupModel.onClose(new Event('click'));
+    expect(view.pollVoteMessageId()).toBe('');
+    expect(view.reactionDetailsMessageId()).toBe('');
+    expect(view.pinnedDialogOpen).toBe(false);
+    expect(view.pollComposerOpen).toBe(false);
+    view.chatSession = { request: { chatId: 'room', parentZIndex: 0 }, openedAtIso: 'opened' };
+    expect(view.chatZIndex()).toBe(2360);
+    view.chatHeader = null;
+    view.closeHostedChat = null;
+    expect(view.chatZIndex()).toBe(2360);
+    expect(view.pollMembers()).toBe(0);
+    view.close();
+    expect(view.chatShare.cancelForChat).toHaveBeenCalledWith('');
+  });
+
+  it('falls back to the owner when both chat IDs are absent', () => {
+    const { view } = thread();
+    view.chatSession = { request: {}, openedAtIso: 'opened' };
+    view.chatHeader = { ownerId: 'trip' };
+    expect(view.session().item.id).toBe('trip');
+    view.chatSession = null;
+    view.activitiesStore.eventChatSession = () => ({ request: {}, openedAtIso: 'opened' });
+    view.activitiesStore.eventChatHeader = () => ({ ownerId: 'trip' });
+    expect(view.session().item.id).toBe('trip');
+  });
+
+  it('uses the media fallback keys when an older chat has no owner or sender', async () => {
+    const { view } = thread();
+    view.userProfileStore.activeUserId = () => '';
+    view.chatSession = { request: {}, openedAtIso: 'opened' };
+    view.chatHeader = {};
+    view.voiceClipDataUrl = 'data:audio/webm;base64,QQ==';
+    view.voiceRecordingState = 'recorded';
+    const audio = view.attachmentsService.uploadAudio = vi.fn().mockResolvedValue({ uploaded: false });
+    await view.sendVoiceClip();
+    expect(audio).toHaveBeenCalledWith('chat', expect.stringMatching(/^voice:self:/), expect.any(File), expect.anything());
+    const upload = view.mediaService.uploadImage = vi.fn().mockResolvedValue({ uploaded: true, imageUrl: 'url' });
+    const file = new File(['image'], 'photo.jpg');
+    await view.resolvePersistableImageAttachment(view.session().item, { type: 'image' }, file);
+    expect(upload).toHaveBeenCalledWith('chat', expect.stringMatching(/^chat-/), file);
+    view.onImageAttachmentSelected({});
+    expect(upload).toHaveBeenCalledOnce();
+  });
+
+  it('resolves a service reference for a report without carrying over the asset fields', () => {
+    const { view } = thread();
+    const report = view.profileStore.openReportUserPopup = vi.fn();
+    const service = { id: 'help', type: 'service' };
+    const row = { ...message('post', 1, false), attachments: [service] };
+    expect(view.resolveViewableMessageAttachment(row)).toBe(service);
+    const link = { id: 'website', type: 'link', url: 'https://example.test' };
+    expect(view.resolveViewableMessageAttachment({ attachments: [link] })).toBe(link);
+    view.reportMessage(row);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ assetId: null, assetType: null }));
+  });
+
+  it('places tools on the clicked button when the original target is unavailable', () => {
+    const { view } = thread();
+    const button = document.createElement('button');
+    expect(view.messagePlacementTarget({ currentTarget: button })).toBe(button);
+    const blur = vi.spyOn(button, 'blur');
+    view.blurEventTarget({});
+    view.blurEventTarget({ target: button });
+    expect(blur).toHaveBeenCalledOnce();
+  });
+  it('supports owner-only requests and stops polling after the header is removed', () => {
+    const { view } = thread();
+    view.chatSession = { request: { ownerId: 'owner' }, openedAtIso: 'opened' };
+    view.activitiesStore.eventChatSession = () => view.hostedSessionRef();
+    view.chatHeader = { ownerId: 'owner' };
+    expect(view.session().item.id).toBe('owner');
+    view.chatSession = null;
+    view.userProfileStore.activeUserId = () => ' ';
+    view.chatHeader = null;
+    expect(view.pollVoter()).toBe('self');
+    expect(view.chatHeaderPollScheduler.config.intervalMs()).toBe(0);
+    expect(view.chatHeaderPollScheduler.config.state()).toEqual({
+      sessionKey: '',
+      chatId: '',
+      revision: 1
+    });
+    expect(view.chatHeaderTitle({ item: {} })).toBe('chat');
+    expect(view.chatHeaderMembersControl()).toBeNull();
+    expect(view.selectedChatContextControl()).toBeNull();
+  });
+  it('only dismisses active transient UI during scroll', () => {
+    const { view } = thread();
+    const dismiss = vi.spyOn(view, 'closeTransientMessageUi');
+    view.dismissMessageUiOnChatScroll();
+    const open = vi.fn().mockReturnValue(false);
+    view.chatThreadSmartList = { menuOpen: open, closeMenu: vi.fn() };
+    view.dismissMessageUiOnChatScroll();
+    expect(dismiss).not.toHaveBeenCalled();
+    open.mockReturnValue(true);
+    view.dismissMessageUiOnChatScroll();
+    view.quickReactionMessageId = 'reaction';
+    view.dismissMessageUiOnChatScroll();
+    expect(dismiss).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+  it('uses the case members view for a case and the participant snapshot for an offer', () => {
+    const { view } = thread();
+    const fromCase = (view.communityCases.fromChat = vi.fn());
+    const navigate = (view.memberMenuStore.requestActivitiesNavigation = vi.fn());
+    const control = { id: 'members', lookup: { id: 'case-1' } };
+    view.chatHeader = { chatId: 'room', channelType: 'case', ownerId: 'case-1' };
+    view.openChatHeaderControl({ id: 'invalid' });
+    view.onInlineChatMenuSelect(view.chatHeaderActionMenuItems(control)[0]);
+    expect(fromCase).toHaveBeenCalledExactlyOnceWith('case-1', 'members');
+    expect(navigate).not.toHaveBeenCalled();
+    view.chatHeader = {
+      chatId: 'room',
+      channelType: 'case',
+      ownerId: 'case-1',
+      caseOfferId: 'bid',
+      memberIds: ['alice', 'bob']
+    };
+    view.openChatHeaderControl({ id: 'members' });
+    expect(navigate).not.toHaveBeenCalled();
+    view.openChatHeaderControl(control);
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownerId: 'case-1',
+        acceptedMembers: 2,
+        snapshotOnly: true,
+        viewOnly: true
+      })
+    );
+    view.chatHeader = { chatId: 'room', channelType: 'case' };
+    view.openChatHeaderControl(control);
+    expect(fromCase).toHaveBeenLastCalledWith('', 'members');
+  });
+  it('uses a bounded image stack and routes the invitation to the current contact chat', () => {
+    const { view } = thread();
+    const navigate = (view.memberMenuStore.requestActivitiesNavigation = vi.fn());
+    const invite = vi.spyOn(view, 'openContactChatInvite').mockResolvedValue(undefined);
+    const control = {
+      id: 'members',
+      lookup: { id: 'room' },
+      visual: {
+        kind: 'thumbStack',
+        thumbs: Array.from({ length: 6 }, (_, i) => ({ id: String(i), label: 'Name ' + i, initials: 'N' }))
+      }
+    };
+    const item = view.chatHeaderActionMenuItems(control)[0];
+    expect(item.imageStack).toHaveLength(4);
+    view.onInlineChatMenuSelect(item);
+    navigate.mock.calls[0][0].onInvite();
+    expect(invite).toHaveBeenCalledOnce();
+    view.chatHeader = { chatId: 'room', channelType: 'contact' };
+    view.openChatHeaderControl(control);
+    expect(navigate.mock.lastCall![0]).toMatchObject({ members: undefined, acceptedMembers: 0 });
+  });
+  it('keeps normalized member identities, including summaries without a complete roster', () => {
+    const { view } = thread();
+    const rows = view.chatMemberEntries(
+      {
+        id: 'room',
+        memberIds: [' bob ', null, ''],
+        members: [{ name: 'Unknown' }, { id: 'bob', name: 'Bob' }, { id: 'sam', name: 'Sam' }]
+      },
+      null
+    );
+    expect(rows.map((row: any) => row.userId)).toEqual(['bob', 'sam']);
+    expect(rows[0].actionAtIso).toBe(at(60));
+    expect(view.chatMemberEntries({ id: 'room' }, '')).toEqual([]);
+  });
+  it('keeps event and asset replies legible without a caption or subtitle', () => {
+    const { view } = thread();
+    for (const type of ['event', 'asset']) {
+      const row = { ...message(type), text: '', attachments: [{ type }] };
+      view.setReplyTarget(row);
+      expect(view.replyTarget.text).toBe(type === 'event' ? 'Event' : 'Asset');
+    }
+    view.setReplyTarget({ ...message('empty'), text: '' });
+    expect(view.replyTarget.text).toBe('Message');
+  });
+  it('does not open a previous support user after a chat change during a dashboard refresh', async () => {
+    const { view, openInfo } = thread();
+    const apply = (view.adminWorkspaceStore.applyDashboard = vi.fn((v: unknown) => v));
+    view.adminWorkspaceStore.reportedUser = vi.fn();
+    const reports = (view.adminMenuStore.openReports = vi.fn());
+    view.userProfileStore.activeAdminUser = () => ({ id: 'admin' });
+    view.adminWorkspaceData.loadDashboard = vi
+      .fn()
+      .mockResolvedValue({ reportedUsers: [{ userId: 'bob' }] });
+    const pending = view.openSupportUserHistory();
+    view.chatSession = null;
+    await pending;
+    expect(apply).not.toHaveBeenCalled();
+    expect(reports).not.toHaveBeenCalled();
+    expect(openInfo).not.toHaveBeenCalled();
+  });
+  it('does not send an old case recommendation to a reopened conversation', () => {
+    const { view } = thread();
+    const fromChat = (view.communityCases.fromChat = vi.fn());
+    view.userProfileStore.datingLite = () => false;
+    const send = vi.spyOn(view, 'sendLocalAttachmentMessage').mockImplementation(() => undefined);
+    view.chatHeader = { chatId: 'room', channelType: 'case', ownerId: 'case-1' };
+    const recommend = view.composerMenuItems()[0];
+    view.onInlineChatMenuSelect(recommend);
+    const apply = fromChat.mock.calls[0][2];
+    apply({ id: 'ok' });
+    expect(send).toHaveBeenCalledWith({ id: 'ok' }, '');
+    view.chatSession = { request: { chatId: 'room' }, openedAtIso: 'reopened' };
+    apply({ id: 'old' });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('uses the existing moderation index for both the menu and history with no dashboard fetch', () => {
+    const { view } = thread();
+    const admin = TestBed.runInInjectionContext(() => new AdminWorkspaceStore());
+    const report = { userId: 'bob', reportCount: 5 };
+    const blocked = { ...report, reportCount: 1 };
+    view.adminWorkspaceStore = admin;
+    view.adminWorkspaceStore.dashboardRef.set({ reportedUsers: [report], blockedUsers: [blocked] });
+    const open = (view.adminMenuStore.openReports = vi.fn());
+    const lookup = vi.spyOn(admin, 'reportedUser');
+    const trigger = view.chatHeaderHistoryControl().items[0];
+    expect(trigger.counter.value).toBe(5);
+    view.onInlineChatMenuSelect(trigger);
+    expect(open).toHaveBeenCalledWith(report);
+    view.adminWorkspaceStore.dashboardRef.set({ reportedUsers: [], blockedUsers: [blocked] });
+    view.onInlineChatMenuSelect(trigger);
+    expect(open).toHaveBeenLastCalledWith(blocked);
+    expect(lookup).toHaveBeenLastCalledWith('bob');
+  });
+  it('discards late moderation errors after an admin switch and keeps missing histories closed', async () => {
+    const { view, openInfo } = thread();
+    view.adminWorkspaceStore.reportedUser = vi.fn();
+    const apply = (view.adminWorkspaceStore.applyDashboard = vi.fn());
+    const open = (view.adminMenuStore.openReports = vi.fn());
+    const admin = (view.userProfileStore.activeAdminUser = signal({ id: 'admin' }));
+    const load = (view.adminWorkspaceData.loadDashboard = vi
+      .fn()
+      .mockRejectedValueOnce(new Error())
+      .mockResolvedValue({}));
+    const pending = view.openSupportUserHistory();
+    admin.set({ id: 'other' });
+    await pending;
+    expect(openInfo).not.toHaveBeenCalled();
+    await view.openSupportUserHistory();
+    expect(apply).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+    view.chatSession = null;
+    await view.openSupportUserHistory();
+    expect(view.chatHeaderHistoryControl().items[0].disabled).toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it('opens the appropriate composer tools and limits Lite chat to its supported actions', () => {
+    const { view } = thread();
+    view.userProfileStore.datingLite = signal(false);
+    const tools = [
+      'openImageAttachmentPicker',
+      'openVoiceComposer',
+      'openPollComposer',
+      'shareCurrentEvent',
+      'shareFirstAvailableAsset'
+    ];
+    const actions = tools.map(name => vi.spyOn(view, name).mockImplementation(() => undefined));
+    view.onInlineChatMenuSelect({});
+    view.onInlineChatMenuSelect({ context: { menu: 'composer', action: 'recommend' } });
+    view.onInlineChatMenuSelect({ context: { menu: 'message-action' } });
+    for (const entry of view.composerMenuItems()) view.onInlineChatMenuSelect(entry);
+    for (const action of actions) expect(action).toHaveBeenCalledOnce();
+    view.userProfileStore.datingLite.set(true);
+    expect(view.composerMenuItems().map((entry: any) => entry.context.action)).toEqual([
+      'image',
+      'voice',
+      'poll'
+    ]);
+  });
+  it('exposes safe defaults before the event details arrive', () => {
+    const { view } = thread();
+    expect(view.selectedChatPrimaryActionTrigger()).toMatchObject({
+      label: 'view.event',
+      icon: 'event',
+      counter: 0
+    });
+    expect(view.selectedChatHeaderActionLabel()).toBe('view.event');
+    expect(view.selectedChatHeaderActionIcon()).toBe('event');
+    expect(view.selectedChatHeaderActionBadgeCount()).toBe(0);
+    expect(view.selectedChatContextMenuTitle()).toBe('Chat');
+    view.chatSession = null;
+    expect(view.selectedChatContextMenuTitle()).toBe('chat');
+    view.openChatHeaderControl({ id: 'members', lookup: { id: 'gone' } });
+    expect(view.isSelectedChatSubEventResourceRequest({})).toBe(false);
+  });
+});
+
+describe('Event chat polls', () => {
+  const options = [
+    { id: 'one', text: 'Today', votes: [{ userId: 'me' }, { userId: 'other', name: 'Sam' }] },
+    { id: 'two', text: 'Tomorrow', votes: [] }
+  ];
+  const poll = {
+    id: 'poll',
+    type: 'poll' as const,
+    title: 'When?',
+    description: JSON.stringify({ question: 'When?', options })
+  };
+  const image = { id: 'photo', type: 'image' as const };
+  const pollMessage = { ...message('message'), attachments: [poll, image] };
+
+  function pollView() {
+    const { view, api } = thread();
+    view.userProfileStore.activeUserId = () => 'me';
+    view.messages.set([pollMessage]);
+    view.resolveOptimisticSenderPresentation = () => ({
+      senderAvatar: { initials: 'AM', gender: 'female' }
+    });
+    vi.spyOn(view, 'resetVoiceRecorder');
+    vi.spyOn(view, 'sendLocalAttachmentMessage').mockImplementation(() => {});
+    vi.spyOn(view, 'replaceExistingChatMessage');
+    vi.spyOn(view, 'clearPendingMessageState');
+    vi.spyOn(view, 'schedulePendingMessageTimeout');
+    vi.spyOn(view, 'clearPendingMessageTimeout');
+    return { view, updateChatMessage: api.updateChatMessage };
+  }
+
+  it('requires a question and two options, limits the editor to six, then sends a clean draft', () => {
+    const { view } = pollView();
+    view.userProfileStore.activeUserId = () => '';
+    view.openPollComposer();
+    expect(view.resetVoiceRecorder).toHaveBeenCalledOnce();
+    expect(view.pollOptionDrafts).toEqual(['', '']);
+    view.pollQuestionDraft = ' When? ';
+    view.pollOptionDrafts = [' Today ', 'Tomorrow'];
+    view.removePollOption(1);
+    expect(view.pollOptionDrafts).toEqual([' Today ', '']);
+    view.sendPoll();
+    expect(view.sendLocalAttachmentMessage).not.toHaveBeenCalled();
+    for (let i = 0; i < 5; i++) view.addPollOption();
+    expect(view.pollOptionDrafts).toHaveLength(6);
+    view.pollOptionDrafts[2] = ' Tomorrow ';
+    view.removePollOption(1);
+    expect(view.pollOptionDrafts).toHaveLength(5);
+    expect(view.validPollDraft).toBe(true);
+    view.chatInitialLoadPending = true;
+    view.sendPoll();
+    expect(view.sendLocalAttachmentMessage).not.toHaveBeenCalled();
+    view.chatInitialLoadPending = false;
+    view.sendPoll();
+    expect(view.sendLocalAttachmentMessage).toHaveBeenCalledOnce();
+    const [sent] = view.sendLocalAttachmentMessage.mock.calls[0];
+    expect(sent).toMatchObject({ id: expect.stringMatching(/^poll:self:/), type: 'poll', title: 'When?' });
+    expect(parsePollState(sent)).toMatchObject({
+      question: 'When?',
+      options: [
+        { id: sent.id + ':option:1', text: 'Today', votes: [] },
+        { id: sent.id + ':option:2', text: 'Tomorrow', votes: [] }
+      ]
+    });
+    expect(view.pollComposerOpen).toBe(false);
+    expect(view.pollQuestionDraft).toBe('');
+    expect(view.validPollDraft).toBe(false);
+  });
+
+  it('restores the current vote, rejects empty identifiers and cancels without sending', () => {
+    const { view, updateChatMessage } = pollView();
+    view.openPollVoteDialog({}, {});
+    view.openPollVoteDialog(pollMessage, { ...poll, id: ' ' });
+    expect(view.pollVoteMessageId()).toBe('');
+    view.openPollVoteDialog(pollMessage, poll);
+    expect(view.pollVoteDialogContext().selected).toBe('one');
+    expect(view.pollVoteDialogContext().actions).toMatchObject([
+      { id: 'poll-vote-cancel' },
+      { id: 'poll-vote-submit', disabled: true }
+    ]);
+    view.onPollVoteActionSelect({ id: 'unknown' });
+    view.selectPollOption({ id: ' ' });
+    expect(view.pollVoteDialogContext().canSubmit).toBe(false);
+    view.selectPollOption(options[1]);
+    expect(view.pollVoteDialogContext().canSubmit).toBe(true);
+    view.onPollVoteActionSelect({ id: 'poll-vote-cancel' });
+    expect(view.pollVoteMessageId()).toBe('');
+    expect(view.pollVoteAttachmentId()).toBe('');
+    expect(updateChatMessage).not.toHaveBeenCalled();
+  });
+
+  it('moves only my vote, retains the other attachment and clears pending state on confirmation', async () => {
+    const { view, updateChatMessage } = pollView();
+    view.openPollVoteDialog(pollMessage, poll);
+    view.selectPollOption(options[1]);
+    view.onPollVoteActionSelect({ id: 'poll-vote-submit' });
+    const [pending] = view.replaceExistingChatMessage.mock.calls[0];
+    expect(pending.deliveryState).toBe('pending');
+    expect(pending.attachments[1]).toEqual(image);
+    expect(parsePollState(pending.attachments[0]).options).toMatchObject([
+      { votes: [{ userId: 'other', name: 'Sam' }] },
+      { votes: [{ userId: 'me', initials: 'AM' }] }
+    ]);
+    expect(parsePollState(poll).options[0].votes).toHaveLength(2);
+    expect(updateChatMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'room' }), 'message', {
+      attachments: pending.attachments
+    });
+    expect(view.schedulePendingMessageTimeout).toHaveBeenCalledWith('message');
+    expect(view.pollVoteMessageId()).toBe('');
+    await Promise.resolve();
+    expect(view.clearPendingMessageTimeout).toHaveBeenCalledWith('message');
+    expect(view.clearPendingMessageState).toHaveBeenCalledWith('message');
+  });
+
+  it.each(['resolve', 'reject'])(
+    'ignores a stale %s while a replacement vote is pending',
+    async outcome => {
+      const { view, updateChatMessage } = pollView();
+      let finish!: () => void;
+      const earlier = new Promise<boolean>((resolve, reject) => {
+        finish = () => (outcome === 'resolve' ? resolve(true) : reject(new Error('offline')));
+      });
+      let confirm!: (value: boolean) => void;
+      const latest = new Promise<boolean>(resolve => {
+        confirm = resolve;
+      });
+      updateChatMessage.mockReturnValueOnce(earlier).mockReturnValueOnce(latest);
+      view.openPollVoteDialog(pollMessage, poll);
+      view.selectPollOption(options[1]);
+      view.submitPollVote();
+      const [pending] = view.replaceExistingChatMessage.mock.calls[0];
+      view.openPollVoteDialog(pending, pending.attachments[0]);
+      view.selectPollOption(options[0]);
+      view.submitPollVote();
+      finish();
+      await earlier.catch(() => undefined);
+      expect(view.clearPendingMessageState).not.toHaveBeenCalled();
+      confirm(true);
+      await latest;
+      expect(view.clearPendingMessageState).toHaveBeenCalledExactlyOnceWith('message');
+    }
+  );
+
+  it('keeps an unconfirmed vote pending for the normal message timeout', async () => {
+    const { view, updateChatMessage } = pollView();
+    view.openPollVoteDialog(pollMessage, poll);
+    updateChatMessage.mockResolvedValueOnce(null);
+    view.submitPollVote();
+    expect(updateChatMessage).not.toHaveBeenCalled();
+    view.selectPollOption(options[1]);
+    view.submitPollVote();
+    await Promise.resolve();
+    expect(view.schedulePendingMessageTimeout).toHaveBeenCalledWith('message');
+    expect(view.clearPendingMessageState).not.toHaveBeenCalled();
   });
 });

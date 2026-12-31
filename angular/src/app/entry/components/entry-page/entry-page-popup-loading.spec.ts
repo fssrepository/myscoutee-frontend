@@ -93,6 +93,13 @@ it('preserves onboarding inputs and completion/dismissal outputs after lazy load
   expect(popup.mobile).toBe(true);
   expect(popup.title()).toBe('profile.setup');
   expect(popup.message()).toBe('profile status');
+  const previous = owner.onboardingPopupInputs();
+  owner.ngDoCheck();
+  expect(owner.onboardingPopupInputs()).toBe(previous);
+  owner.onboardingOpen = true;
+  fixture.changeDetectorRef.markForCheck();
+  fixture.detectChanges();
+  expect(popup.open).toBe(true);
   owner.onboardingMessage = 'updated status';
   fixture.changeDetectorRef.markForCheck();
   fixture.detectChanges();
@@ -104,6 +111,16 @@ it('preserves onboarding inputs and completion/dismissal outputs after lazy load
   expect(owner.onOnboardingDismissed).toHaveBeenCalledOnce();
   await owner.ensureOnboardingPopupLoaded();
   expect(host.length).toBe(1);
+  fixture.destroy();
+});
+
+it('does not mount a login popup after its owning page has been destroyed', async () => {
+  const { fixture, owner, host } = popupOwner();
+  const load = owner.ensureFirebaseAuthPopupLoaded();
+  owner.destroyRef.destroyed = true;
+  await load;
+  expect(host.length).toBe(0);
+  expect(owner.firebaseAuthPopup()).toBeNull();
   fixture.destroy();
 });
 

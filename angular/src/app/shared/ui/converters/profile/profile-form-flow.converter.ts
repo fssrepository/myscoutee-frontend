@@ -15,6 +15,7 @@ import {
   type UiConverter
 } from '@fssrepository/myscoutee-components';
 import { APP_STATIC_DATA } from '../../../core/common/app-static-data';
+import { ProfileExperiencesMapper } from '../../../core/base/mappers/accounts/profile-experiences.mapper';
 import { ActivityUtils } from '../../../core/base/activity-utils';
 import type { ProfileExtDto, UserDto } from '../../../core/contracts/accounts/workspace-user.interface';
 import { CURRENT_PROFILE_FORM_VERSION, type DetailPrivacy, type ProfileStatus } from '../../../core/common/workspace-constants';
@@ -67,17 +68,8 @@ export class ProfileFormFlowDataConverter {
       updatedAtIso: new Date().toISOString(),
       completedStepIds: [],
       skippedStepIds: [],
-      data: this.initialData(user)
+      data: { profile: user, experienceEntries: [] }
     });
-  }
-
-  private static initialData(user: UserDto): ProfileExtDto {
-    const profile = this.normalizeProfile(user);
-    profile.profileDetails = this.normalizeProfileDetails(profile);
-    return {
-      profile,
-      experienceEntries: []
-    };
   }
 
   private static normalizeDraft(draft: FormFlowDraft<ProfileExtDto>): FormFlowDraft<ProfileExtDto> {
@@ -95,7 +87,8 @@ export class ProfileFormFlowDataConverter {
 
   private static normalizeData(data: ProfileExtDto): ProfileExtDto {
     const profile = this.normalizeProfile(data.profile);
-    const experienceEntries = this.normalizeExperienceEntries(data.experienceEntries ?? []);
+    const experienceEntries = ProfileExperiencesMapper.toEntries(data.experienceEntries ?? [])
+      .filter(entry => entry.title && entry.org);
     const normalizedProfile: UserDto = {
       ...profile,
       profileDetails: this.normalizeProfileDetails(profile),
@@ -129,7 +122,6 @@ export class ProfileFormFlowDataConverter {
       about: `${user.about ?? ''}`.trim().slice(0, 160),
       images: this.normalizeStringList(user.images).slice(0, 8),
       profileStatus: this.normalizeProfileStatus(user.profileStatus),
-      profileDetails: this.normalizeProfileDetails(user),
       activities: {
         ...ActivityUtils.copyActivityCounts(user.activities),
         event: user.activities?.event ? { ...user.activities.event } : undefined,
@@ -149,60 +141,47 @@ export class ProfileFormFlowDataConverter {
   }
 
   private static normalizeProfileDetails(user: UserDto): ProfileDetailFormGroup[] {
-    return APP_STATIC_DATA.profileDetailGroupTemplates.map(group => ({
-      title: group.title,
-      rows: group.rows.map(row => ({
-        labelKey: row.labelKey,
-        value: this.profileDetailValue(user, row.labelKey) || this.profileDetailSeedValue(user, row.labelKey),
-        privacy: this.profileDetailPrivacy(user, row.labelKey, row.privacy),
-        options: this.profileDetailOptions(row.labelKey)
-      }))
-    }));
-  }
-
-  static profileDetailValue(user: UserDto | null | undefined, labelKey: string): string {
-    const normalizedLabel = this.normalizeToken(labelKey);
-    for (const group of user?.profileDetails ?? []) {
-      for (const row of group.rows ?? []) {
-        if (this.normalizeToken(row.labelKey) === normalizedLabel) {
-          return `${row.value ?? ''}`.trim();
-        }
-      }
-    }
-    return '';
-  }
-
-  private static profileDetailPrivacy(user: UserDto, labelKey: string, fallback: DetailPrivacy): DetailPrivacy {
-    if (labelKey === 'profile.gender') {
-      return 'Public';
-    }
-    const normalizedLabel = this.normalizeToken(labelKey);
+    const values = new Map<string, string>();
+    const privacy = new Map<string, DetailPrivacy>();
     for (const group of user.profileDetails ?? []) {
       for (const row of group.rows ?? []) {
-        if (this.normalizeToken(row.labelKey) === normalizedLabel && this.isDetailPrivacy(row.privacy)) {
-          return row.privacy === 'Hosts' ? 'Private' : row.privacy;
+        const key = this.normalizeToken(row.labelKey);
+        if (!values.has(key)) values.set(key, String(row.value ?? '').trim());
+        if (!privacy.has(key) && this.isDetailPrivacy(row.privacy)) {
+          privacy.set(key, row.privacy === 'Hosts' ? 'Private' : row.privacy);
         }
       }
     }
-    return fallback;
+    return APP_STATIC_DATA.profileDetailGroupTemplates.map(group => ({
+      title: group.title,
+      rows: group.rows.map(row => {
+        const key = this.normalizeToken(row.labelKey);
+        return {
+          labelKey: row.labelKey,
+          value: values.get(key) || this.profileDetailSeedValue(user, row.labelKey),
+          privacy: row.labelKey === 'profile.gender' ? 'Public' : privacy.get(key) ?? row.privacy,
+          options: this.profileDetailOptions(row.labelKey)
+        };
+      })
+    }));
   }
 
   private static profileDetailSeedValue(user: UserDto, labelKey: string): string {
     switch (labelKey) {
       case 'profile.name':
-        return `${user.name ?? ''}`.trim();
+        return user.name;
       case 'profile.city':
-        return `${user.city ?? ''}`.trim();
+        return user.city;
       case 'profile.birthday':
         return this.formatDateForDetail(user.birthday);
       case 'profile.height':
-        return this.normalizeHeightValue(user.height);
+        return user.height;
       case 'profile.physique':
-        return `${user.physique ?? ''}`.trim();
+        return user.physique;
       case 'profile.languages':
-        return this.normalizeStringList(user.languages).join(', ');
+        return user.languages.join(', ');
       case 'profile.horoscope':
-        return `${user.horoscope ?? ''}`.trim();
+        return user.horoscope;
       case 'profile.gender':
         return user.gender === 'woman' ? 'Woman' : 'Man';
       default:
@@ -225,8 +204,9 @@ export class ProfileFormFlowDataConverter {
   }
 
   private static normalizeHeightValue(value: unknown): string {
-    const heightCm = this.parseHeightCm(`${value ?? ''}`);
-    return heightCm ? `${heightCm}` : `${value ?? ''}`.trim();
+    const text = String(value ?? '').trim();
+    const height = Number.parseInt(text.replace(/[^0-9]/g, ''), 10);
+    return Number.isFinite(height) && height > 0 ? String(Math.max(40, Math.min(250, height))) : text;
   }
 
   private static formatDateForDetail(value: string): string {
@@ -234,29 +214,6 @@ export class ProfileFormFlowDataConverter {
     return parsed
       ? parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
       : '';
-  }
-
-  private static normalizeExperienceEntries(entries: readonly ExperienceEntry[]): ExperienceEntry[] {
-    return (entries ?? [])
-      .map(entry => ({
-        id: `${entry?.id ?? ''}`.trim(),
-        type: this.normalizeExperienceType(entry?.type),
-        title: `${entry?.title ?? ''}`.trim(),
-        org: `${entry?.org ?? ''}`.trim(),
-        city: `${entry?.city ?? ''}`.trim(),
-        dateFrom: `${entry?.dateFrom ?? ''}`.trim(),
-        dateTo: `${entry?.dateTo ?? ''}`.trim() || 'Present',
-        description: `${entry?.description ?? ''}`.trim()
-      }))
-      .filter(entry => entry.id && entry.title && entry.org);
-  }
-
-  private static normalizeExperienceType(value: unknown): ExperienceEntry['type'] {
-    return value === 'School'
-      || value === 'Online Session'
-      || value === 'Additional Project'
-      ? value
-      : 'Workspace';
   }
 
   private static normalizeStepId(value: unknown): FormFlowDraft<ProfileExtDto>['currentStepId'] {
@@ -283,19 +240,6 @@ export class ProfileFormFlowDataConverter {
     )];
   }
 
-  private static normalizeHeightCm(value: unknown): number | null {
-    const parsed = Math.trunc(Number(value));
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return null;
-    }
-    return Math.max(40, Math.min(250, parsed));
-  }
-
-  private static parseHeightCm(value: string | null | undefined): number | null {
-    const parsed = Number.parseInt(`${value ?? ''}`.replace(/[^0-9]/g, ''), 10);
-    return this.normalizeHeightCm(parsed);
-  }
-
   private static normalizeToken(value: unknown): string {
     return `${value ?? ''}`.trim().toLowerCase();
   }
@@ -303,22 +247,15 @@ export class ProfileFormFlowDataConverter {
 
 const PROFILE_DETAIL_ICONS: Record<string, { matches: Record<string, string>; fallback: string; exact?: boolean }> = profileDetailIcons;
 
+type DetailBindings = ReadonlyMap<string, FormFlowControlModel['bind']>;
+
 export class ProfileFormFlowConverter {
   static completionPercent(data: ProfileExtDto): number {
-    const profile = data.profile;
-    const model = this.convert({
-      version: 1,
-      userId: profile.id.trim(),
-      currentStepId: 'basics',
-      updatedAtIso: '',
-      completedStepIds: [],
-      skippedStepIds: [],
-      data
-    }, {
-      showHeader: false,
-      showSave: false
-    });
-    return formFlowCompletionPercent(model, data);
+    return formFlowCompletionPercent({
+      title: 'profile.setup',
+      steps: [],
+      completion: this.completion(this.detailBindings(data.profile))
+    }, data);
   }
 
   static convert(
@@ -327,6 +264,7 @@ export class ProfileFormFlowConverter {
   ): FormFlowModel {
     const data = draft?.data ?? null;
     const profile = data?.profile ?? null;
+    const bindings = this.detailBindings(profile);
     const experienceEntries = data?.experienceEntries ?? [];
     const imageEditor = options.imageEditor ?? 'flow';
     const profileSize = options.profileSize ?? 'big';
@@ -335,13 +273,13 @@ export class ProfileFormFlowConverter {
       title: 'basics',
       subtitle: 'profile.editor.basics.description',
       icon: 'badge',
-      controls: this.profileBasicsControls(profile, experienceEntries, options, profileSize)
+      controls: this.profileBasicsControls(profile, bindings, experienceEntries, options, profileSize)
     }];
     if (imageEditor !== 'external') {
       steps.push(this.photosStep(options));
     }
     if (profileSize !== 'small') {
-      steps.push(this.lifestyleStep(profile, options));
+      steps.push(this.lifestyleStep(bindings, options));
     }
     return {
       title: options.title?.trim() || 'profile.setup',
@@ -364,10 +302,7 @@ export class ProfileFormFlowConverter {
         emptyLabel: 'not.set',
         includeEmpty: true
       },
-      completion: {
-        controls: 'none',
-        items: this.profileCompletionItems(profile)
-      },
+      completion: this.completion(bindings),
       steps
     };
   }
@@ -401,7 +336,7 @@ export class ProfileFormFlowConverter {
   }
 
   private static lifestyleStep(
-    profile: UserDto | null,
+    bindings: DetailBindings,
     options: ProfileFormFlowConverterOptions
   ): FormFlowStepModel {
     return {
@@ -410,21 +345,21 @@ export class ProfileFormFlowConverter {
       subtitle: 'profile.optional.details',
       icon: 'interests',
       controls: [
-        this.detailMenuControl(profile, 'drinking', 'profile.details.drinking', 'profile.details.drinking', 'groups', 'blue', options.privacy),
-        this.detailMenuControl(profile, 'smoking', 'profile.details.smoking', 'profile.details.smoking', 'smoking_rooms', 'violet', options.privacy),
-        this.detailMenuControl(profile, 'workout', 'profile.details.workout', 'profile.details.workout', 'fitness_center', 'green', options.privacy),
-        this.detailMenuControl(profile, 'pets', 'profile.details.pets', 'profile.details.pets', 'pets', 'green', options.privacy),
-        this.detailMenuControl(profile, 'familyPlans', 'profile.details.familyPlans', 'profile.details.familyPlans', 'family_restroom', 'blue', options.privacy),
-        this.detailMenuControl(profile, 'children', 'profile.details.children', 'profile.details.children', 'child_care', 'orange', options.privacy),
-        this.detailMenuControl(profile, 'loveStyle', 'profile.details.loveStyle', 'profile.details.loveStyle', 'explore', 'violet', options.privacy),
-        this.detailMenuControl(profile, 'communicationStyle', 'profile.details.communicationStyle', 'profile.details.communicationStyle', 'forum', 'orange', options.privacy),
-        this.detailMenuControl(profile, 'sexualOrientation', 'profile.details.sexualOrientation', 'profile.details.sexualOrientation', 'all_inclusive', 'teal', options.privacy),
-        this.detailMenuControl(profile, 'religion', 'profile.details.religion', 'profile.details.religion', 'self_improvement', 'orange', options.privacy),
+        this.detailMenuControl(bindings, 'drinking', 'profile.details.drinking', 'profile.details.drinking', 'groups', 'blue', options.privacy),
+        this.detailMenuControl(bindings, 'smoking', 'profile.details.smoking', 'profile.details.smoking', 'smoking_rooms', 'violet', options.privacy),
+        this.detailMenuControl(bindings, 'workout', 'profile.details.workout', 'profile.details.workout', 'fitness_center', 'green', options.privacy),
+        this.detailMenuControl(bindings, 'pets', 'profile.details.pets', 'profile.details.pets', 'pets', 'green', options.privacy),
+        this.detailMenuControl(bindings, 'familyPlans', 'profile.details.familyPlans', 'profile.details.familyPlans', 'family_restroom', 'blue', options.privacy),
+        this.detailMenuControl(bindings, 'children', 'profile.details.children', 'profile.details.children', 'child_care', 'orange', options.privacy),
+        this.detailMenuControl(bindings, 'loveStyle', 'profile.details.loveStyle', 'profile.details.loveStyle', 'explore', 'violet', options.privacy),
+        this.detailMenuControl(bindings, 'communicationStyle', 'profile.details.communicationStyle', 'profile.details.communicationStyle', 'forum', 'orange', options.privacy),
+        this.detailMenuControl(bindings, 'sexualOrientation', 'profile.details.sexualOrientation', 'profile.details.sexualOrientation', 'all_inclusive', 'teal', options.privacy),
+        this.detailMenuControl(bindings, 'religion', 'profile.details.religion', 'profile.details.religion', 'self_improvement', 'orange', options.privacy),
         {
           id: 'values',
           kind: 'menu',
           label: 'values',
-          bind: this.detailValueBind(profile, 'profile.details.values'),
+          bind: this.detailValueBind(bindings, 'profile.details.values'),
           valueFormat: 'csv',
           config: this.groupedCheckboxMenuConfig(
             'values',
@@ -440,7 +375,7 @@ export class ProfileFormFlowConverter {
           id: 'interests',
           kind: 'menu',
           label: 'interests',
-          bind: this.detailValueBind(profile, 'profile.details.interest'),
+          bind: this.detailValueBind(bindings, 'profile.details.interest'),
           valueFormat: 'csv',
           config: this.groupedCheckboxMenuConfig(
             'interests',
@@ -458,6 +393,7 @@ export class ProfileFormFlowConverter {
 
   private static profileBasicsControls(
     profile: UserDto | null,
+    bindings: DetailBindings,
     experienceEntries: readonly ExperienceEntry[],
     options: ProfileFormFlowConverterOptions,
     profileSize: 'small' | 'big'
@@ -551,7 +487,7 @@ export class ProfileFormFlowConverter {
         id: 'gender',
         kind: 'menu',
         label: 'profile.gender',
-        bind: this.detailValueBind(profile, 'profile.gender'),
+        bind: this.detailValueBind(bindings, 'profile.gender'),
         required: true,
         config: this.detailSelectMenuConfig('profile.gender', 'profile.gender', 'person', 'violet')
       },
@@ -568,7 +504,7 @@ export class ProfileFormFlowConverter {
         kind: 'text',
         layout: 'half',
         label: 'profile.profession',
-        bind: this.detailValueBind(profile, 'profile.profession'),
+        bind: this.detailValueBind(bindings, 'profile.profession'),
         placeholder: 'profile.profession',
         accessory: this.privacyAccessory('profile.profession', options.privacy)
       },
@@ -600,7 +536,7 @@ export class ProfileFormFlowConverter {
   }
 
   private static detailMenuControl(
-    profile: UserDto | null,
+    bindings: DetailBindings,
     field: string,
     label: string,
     key: string,
@@ -612,16 +548,20 @@ export class ProfileFormFlowConverter {
       id: field,
       kind: 'menu' as const,
       label,
-      bind: this.detailValueBind(profile, key),
+      bind: this.detailValueBind(bindings, key),
       config: this.detailSelectMenuConfig(label, key, icon, palette),
       accessory: this.privacyAccessory(key, privacy)
     };
   }
 
-  private static profileCompletionItems(profile: UserDto | null): readonly FormFlowCompletionItemConfig[] {
+  private static completion(bindings: DetailBindings): FormFlowModel['completion'] {
+    return { controls: 'none', items: this.profileCompletionItems(bindings) };
+  }
+
+  private static profileCompletionItems(bindings: DetailBindings): readonly FormFlowCompletionItemConfig[] {
     const detailItem = (id: string, labelKey: string): FormFlowCompletionItemConfig => ({
       id,
-      bind: this.detailValueBind(profile, labelKey)
+      bind: this.detailValueBind(bindings, labelKey)
     });
     return [
       { id: 'name', bind: 'profile.name' },
@@ -653,16 +593,19 @@ export class ProfileFormFlowConverter {
     ];
   }
 
-  private static detailValueBind(profile: UserDto | null | undefined, labelKey: string): FormFlowControlModel['bind'] {
-    const normalizedLabel = ActivityUtils.normalizeText(labelKey);
+  private static detailBindings(profile: UserDto | null): DetailBindings {
+    const bindings = new Map<string, FormFlowControlModel['bind']>();
     for (const [groupIndex, group] of (profile?.profileDetails ?? []).entries()) {
       for (const [rowIndex, row] of (group.rows ?? []).entries()) {
-        if (ActivityUtils.normalizeText(row.labelKey) === normalizedLabel) {
-          return ['profile', 'profileDetails', groupIndex, 'rows', rowIndex, 'value'];
-        }
+        const key = ActivityUtils.normalizeText(row.labelKey);
+        if (!bindings.has(key)) bindings.set(key, ['profile', 'profileDetails', groupIndex, 'rows', rowIndex, 'value']);
       }
     }
-    return ['profile', 'profileDetails', 0, 'rows', 0, 'value'];
+    return bindings;
+  }
+
+  private static detailValueBind(bindings: DetailBindings, labelKey: string): FormFlowControlModel['bind'] {
+    return bindings.get(ActivityUtils.normalizeText(labelKey)) ?? ['profile', 'profileDetails', 0, 'rows', 0, 'value'];
   }
 
   private static privacyAccessory(
@@ -785,14 +728,14 @@ export class ProfileFormFlowConverter {
     icon: string,
     fallbackPalette: AppMenuPalette
   ): FormFlowMenuControlConfig {
-    const options = this.detailOptions(key);
+    const options = APP_STATIC_DATA.profileDetailValueOptions[key];
     return this.selectMenuConfig(
       title,
       options,
       icon,
       fallbackPalette,
       option => this.detailOptionIcon(key, option),
-      option => this.paletteFromTone(this.detailToneFromOptions(option, options)),
+      (_, index) => this.detailPalettes[index % this.detailPalettes.length],
       'select'
     );
   }
@@ -804,7 +747,7 @@ export class ProfileFormFlowConverter {
       'fitness_center',
       'green',
       option => this.physiqueIcon(option),
-      option => this.paletteFromTone(this.physiqueToneClass(option)),
+      option => this.physiquePalette(option),
       'profile.physique.select'
     );
   }
@@ -814,15 +757,15 @@ export class ProfileFormFlowConverter {
     options: readonly string[],
     icon: string,
     palette: AppMenuPalette,
-    iconForOption: (option: string) => string = () => icon,
-    paletteForOption: (option: string) => AppMenuPalette = () => palette,
-    emptyLabel = 'select'
+    iconForOption: (option: string) => string,
+    paletteForOption: (option: string, index: number) => AppMenuPalette,
+    emptyLabel: string
   ): FormFlowMenuControlConfig {
     return {
       kind: 'select',
       title,
       trigger: this.trigger(title, icon, palette, emptyLabel),
-      items: options.map(option => this.radioItem(title, option, iconForOption(option), paletteForOption(option)))
+      items: options.map((option, index) => this.radioItem(title, option, iconForOption(option), paletteForOption(option, index)))
     };
   }
 
@@ -907,7 +850,7 @@ export class ProfileFormFlowConverter {
       title,
       trigger: {
         label: filteredEntries.length > 0
-          ? filteredEntries.map(entry => this.experienceEntryLabel(entry, type)).slice(0, 2).join(', ')
+          ? filteredEntries.slice(0, 2).map(entry => this.experienceEntryLabel(entry, type)).join(', ')
           : emptyLabel,
         icon,
         palette,
@@ -1003,13 +946,14 @@ export class ProfileFormFlowConverter {
     return Array.isArray(entries) ? entries : [];
   }
 
-  private static experienceEntriesByType(
+  static experienceEntriesByType(
     entries: readonly ExperienceEntry[],
-    type: 'Workspace' | 'School'
+    type: ExperienceEntry['type'] | 'All'
   ): ExperienceEntry[] {
-    return (entries ?? [])
-      .filter(entry => entry.type === type)
-      .sort((a, b) => UiDateUtils.toSortableDate(b.dateFrom) - UiDateUtils.toSortableDate(a.dateFrom));
+    const selected = type === 'All' ? entries : entries.filter(item => item.type === type);
+    return selected.map(entry => ({ entry, date: UiDateUtils.toSortableDate(entry.dateFrom) }))
+      .sort((a, b) => b.date - a.date)
+      .map(item => item.entry);
   }
 
   private static experienceSummaryValue(value: unknown, type: 'Workspace' | 'School'): string {
@@ -1041,10 +985,6 @@ export class ProfileFormFlowConverter {
     return [...new Set([...APP_STATIC_DATA.languageSuggestions, ...selected].map(option => option.trim()).filter(Boolean))];
   }
 
-  private static detailOptions(key: string): readonly string[] {
-    return APP_STATIC_DATA.profileDetailValueOptions[key] ?? [];
-  }
-
   private static physiqueIcon(value: string): string {
     const normalized = ActivityUtils.normalizeText(value);
     if (normalized.includes('slim')) {
@@ -1068,32 +1008,18 @@ export class ProfileFormFlowConverter {
     return 'accessibility_new';
   }
 
-  private static physiqueToneClass(value: string): string {
-    const normalized = ActivityUtils.normalizeText(value);
-    if (normalized.includes('slim')) {
-      return 'physique-slim';
-    }
-    if (normalized.includes('lean')) {
-      return 'physique-lean';
-    }
-    if (normalized.includes('fit')) {
-      return 'physique-fit';
-    }
-    if (normalized.includes('athletic')) {
-      return 'physique-athletic';
-    }
-    if (normalized.includes('curvy')) {
-      return 'physique-curvy';
-    }
-    if (normalized.includes('muscular')) {
-      return 'physique-muscular';
-    }
-    return 'physique-average';
-  }
+  private static readonly detailPalettes: readonly AppMenuPalette[] = [
+    'blue', 'green', 'orange', 'violet', 'green', 'pink', 'sky', 'brown'
+  ];
 
-  private static detailToneFromOptions(value: string, options: readonly string[]): string {
-    const index = options.findIndex(item => ActivityUtils.normalizeText(item) === ActivityUtils.normalizeText(value));
-    return `detail-tone-${((index >= 0 ? index : 0) % 8) + 1}`;
+  private static physiquePalette(value: string): AppMenuPalette {
+    const normalized = ActivityUtils.normalizeText(value);
+    if (normalized.includes('slim')) return 'sky';
+    if (normalized.includes('lean') || normalized.includes('fit')) return 'green';
+    if (normalized.includes('athletic')) return 'blue';
+    if (normalized.includes('curvy')) return 'pink';
+    if (normalized.includes('muscular')) return 'red';
+    return 'muted';
   }
 
   private static detailOptionIcon(labelKey: string, option: string): string {
@@ -1102,51 +1028,6 @@ export class ProfileFormFlowConverter {
     const entry = Object.entries(PROFILE_DETAIL_ICONS).find(([label]) => normalizedLabel.includes(label))?.[1];
     if (!entry) return 'radio_button_checked';
     return Object.entries(entry.matches).find(([token]) => entry.exact ? normalizedOption === token : normalizedOption.includes(token))?.[1] ?? entry.fallback;
-  }
-
-  private static paletteFromTone(toneClass: string): AppMenuPalette {
-    switch (toneClass) {
-      case 'physique-lean':
-      case 'physique-fit':
-      case 'detail-tone-2':
-      case 'detail-tone-5':
-      case 'section-active':
-        return 'green';
-      case 'physique-athletic':
-      case 'detail-tone-1':
-      case 'section-languages':
-      case 'section-social':
-        return 'blue';
-      case 'detail-tone-8':
-        return 'brown';
-      case 'physique-slim':
-      case 'detail-tone-7':
-        return 'sky';
-      case 'physique-curvy':
-      case 'detail-tone-6':
-        return 'pink';
-      case 'physique-muscular':
-        return 'red';
-      case 'detail-tone-3':
-      case 'section-family':
-      case 'section-food':
-        return 'orange';
-      case 'section-ambition':
-        return 'amber';
-      case 'section-lifestyle':
-      case 'section-mind':
-        return 'teal';
-      case 'section-beliefs':
-        return 'purple';
-      case 'detail-tone-4':
-      case 'section-arts':
-        return 'violet';
-      case 'section-identity':
-        return 'cyan';
-      case 'physique-average':
-      default:
-        return 'muted';
-    }
   }
 
   private static idToken(value: string): string {

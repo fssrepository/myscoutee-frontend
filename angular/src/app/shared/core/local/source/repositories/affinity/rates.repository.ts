@@ -1,27 +1,25 @@
 import { BaseUserRatesMapper } from '../../../../base/mappers/affinity/rate.mapper';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
-import { validRatingSnapshot, type RatingDomain } from '../../../../contracts/affinity/rating-snapshot';
+import { validRatingSnapshot } from '../../../../contracts/affinity/rating-snapshot';
 import { WorkspaceNotificationsRepository } from '../notifications/workspace-notifications.repository';
 import { CAMPAIGNS_TABLE_NAME } from "../../entity/campaigns/campaign.entity";
 import { aggregateCampaignRatings } from '../../../../base/campaign-rate-aggregation';
 import type {
   ActivityRateRecordQuery,
-  UserRateRecord,
-  UserRatesRecordCollection
+  UserRateRecord
 } from '../../entity/affinity/rate.entity';
-import { USER_RATES_TABLE_NAME } from '../../entity/affinity/rate.entity';
+import { USER_RATES_TABLE_NAME, USER_RATES_OUTBOX_TABLE_NAME } from '../../entity/affinity/rate.entity';
 import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { Injectable, inject } from '@angular/core';
 
 import { UserProfileState } from '../../../../common/user-profile-state';
-import type { ActivityRateDTO } from '../../../../contracts/common/activity.interface';
+import type { ActivityRateCounters, ActivityRateDTO } from '../../../../contracts/common/activity.interface';
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 import type { UserGameMode, UserRatesSyncResult } from '../../../../contracts/common/activity.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { RateOutboxRepository } from '../../../../base/repositories/affinity/rate-outbox.repository';
-import { compareActivityRateItems } from '../../../../base/activity-rate-order';
-import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
+import { activityRatePage, countActivityRate } from '../../../../base/activity-rate-order';
 import { LocalUserRatesMapper } from '../../mappers/affinity/rate.mapper';
 
 @Injectable({
@@ -42,12 +40,9 @@ export class LocalRatesRepository {
 
     const ratedUserIds = new Set<string>();
 
-    for (const id of ratesTable.ids) {
+    for (const id of ratesTable.idsByRelevantUserId[normalizedRaterId] ?? []) {
       const record = ratesTable.byId[id];
-      if (!record) {
-        continue;
-      }
-      if (record.ownerUserId?.trim() !== normalizedRaterId) {
+      if (record?.ownerUserId?.trim() !== normalizedRaterId) {
         continue;
       }
       const item = LocalUserRatesMapper.toDto(record);
@@ -79,24 +74,15 @@ export class LocalRatesRepository {
     if (!normalizedOwnerUserId) {
       return [];
     }
-    const pairKeys = new Set(this.queryPendingRatedGameCardPairKeys(normalizedOwnerUserId));
+    const pairKeys = BaseUserRatesMapper.pendingRatedGameCardPairKeys(
+      this.rateOutboxRepository.queryPendingUserRateRecords(), normalizedOwnerUserId
+    );
     const ratesTable = this.memoryDb.read()[USER_RATES_TABLE_NAME];
-    for (const id of ratesTable.ids) {
+    for (const id of ratesTable.idsByRelevantUserId[normalizedOwnerUserId] ?? []) {
       const record = ratesTable.byId[id];
-      if (!record) {
-        continue;
-      }
-      if (record.ownerUserId?.trim() !== normalizedOwnerUserId) {
-        continue;
-      }
-      const item = LocalUserRatesMapper.toDto(record);
-      if (!item || item.mode !== 'pair' || (item.direction !== 'met' && item.scoreGiven <= 0)) {
-        continue;
-      }
-      const pairKey = this.sortedPairKey(item.userId, item.secondaryUserId ?? '');
-      if (pairKey) {
-        pairKeys.add(pairKey);
-      }
+      if (!record) continue;
+      const key = BaseUserRatesMapper.ratedGameCardPairKey(record, normalizedOwnerUserId);
+      if (key) pairKeys.add(key);
     }
     return [...pairKeys];
   }
@@ -105,51 +91,45 @@ export class LocalRatesRepository {
     return BaseUserRatesMapper.pendingRatedGameCardUserIds(this.rateOutboxRepository.queryPendingUserRateRecords(), raterUserId, mode);
   }
 
-  private queryPendingRatedGameCardPairKeys(ownerUserId: string): string[] {
-    const normalizedOwnerUserId = ownerUserId.trim();
-    if (!normalizedOwnerUserId) {
-      return [];
-    }
-    const pairKeys = new Set<string>();
-    for (const record of this.rateOutboxRepository.queryPendingUserRateRecords()) {
-      if (record.ownerUserId?.trim() !== normalizedOwnerUserId) {
-        continue;
-      }
-      const item = LocalUserRatesMapper.toDto(record);
-      if (!this.shouldExcludePendingItemFromHome(item) || item.mode !== 'pair') {
-        continue;
-      }
-      const pairKey = this.sortedPairKey(item.userId, item.secondaryUserId ?? '');
-      if (pairKey) {
-        pairKeys.add(pairKey);
-      }
-    }
-    return [...pairKeys];
+  queryMetRateItems(userId: string): readonly Readonly<ActivityRateDTO>[] {
+    return this.collectRateItemsByUserId(userId.trim())
+      .filter(item => item.mode === 'individual' && item.direction === 'met');
   }
 
-  private shouldExcludePendingItemFromHome(item: ActivityRateDTO | null): item is ActivityRateDTO {
-    if (!item) {
-      return false;
-    }
-    if (item.direction === 'met') {
-      return true;
-    }
-    return Number.isFinite(item.scoreGiven) && item.scoreGiven > 0;
+  // Only the most recent viewer and campaign are retained. Page reads always recheck timed Met eligibility.
+  private lastRates?: {
+    viewer: string;
+    campaign: string | null;
+    rates: object;
+    outbox: object;
+    users: object;
+    groups: object;
+    counters: ActivityRateCounters;
+    byId: Map<string, ActivityRateDTO>;
+    ownByPeer: Map<string, ActivityRateDTO>;
+  };
+
+  peekRateItem(userId: string, id: string, campaignId?: string | null, suggestedPeerId?: string): ActivityRateDTO | null {
+    const viewer = userId.trim();
+    if (!viewer) return null;
+    const current = this.visibleRates(viewer, campaignId);
+    const item = current.byId.get(id) ?? (suggestedPeerId ? current.ownByPeer.get(suggestedPeerId) : undefined);
+    return item ? { ...item } : null;
   }
 
-  private sortedPairKey(leftUserId: string, rightUserId: string): string | null {
-    const normalizedLeftUserId = leftUserId.trim();
-    const normalizedRightUserId = rightUserId.trim();
-    if (!normalizedLeftUserId || !normalizedRightUserId || normalizedLeftUserId === normalizedRightUserId) {
-      return null;
-    }
-    return [normalizedLeftUserId, normalizedRightUserId]
-      .sort((left, right) => left.localeCompare(right))
-      .join(':');
+  peekRateCounters(userId: string, campaignId?: string | null): ActivityRateCounters {
+    return this.visibleRates(userId.trim(), campaignId).counters;
   }
 
-  queryActivityRateItemsByUserId(userId: string): ActivityRateDTO[] {
-    return this.buildRateItemsByUserId(userId);
+  private visibleRates(viewer: string, campaignId?: string | null) {
+    const state = this.memoryDb.read();
+    const cache = this.lastRates;
+    if (!cache || cache.viewer !== viewer || cache.campaign !== (campaignId || null)
+        || cache.rates !== state[USER_RATES_TABLE_NAME] || cache.outbox !== state[USER_RATES_OUTBOX_TABLE_NAME]
+        || cache.users !== state[USERS_TABLE_NAME].byId || cache.groups !== state.communityGroups.byId) {
+      this.collectRateItemsByUserId(viewer, campaignId);
+    }
+    return this.lastRates!;
   }
 
   peekRateItemsByUserId(userId: string, campaignId?: string | null): ActivityRateDTO[] {
@@ -169,29 +149,7 @@ export class LocalRatesRepository {
         nextCursor: null
       };
     }
-    const mode = query.mode === 'pair' ? 'pair' : 'individual';
-    const filtered = this.buildRateItemsByUserId(normalizedOwnerUserId, query.campaignId)
-      .filter(item => item.mode === mode)
-      .filter(item => item.direction === query.displayDirection)
-      .filter(item => this.matchesDynamicRateRange(item, query))
-      .filter(item => this.matchesDynamicSocialFilter(item, query.socialBadgeEnabled === true))
-      .sort((left, right) => this.compareDynamicRateItems(left, right, query));
-    const cursorId = this.resolveDynamicRateCursorId(query.cursor);
-    const limit = Math.max(1, Math.trunc(Number(query.limit) || 50));
-    const startIndex = cursorId
-      ? Math.max(0, filtered.findIndex(item => item.id === cursorId) + 1)
-      : 0;
-    const items = filtered
-      .slice(startIndex, startIndex + limit)
-      .map(item => ({ ...item }));
-
-    return {
-      items,
-      total: filtered.length,
-      nextCursor: filtered.length > startIndex + items.length && items.length > 0
-        ? items[items.length - 1]?.id ?? null
-        : null
-    };
+    return activityRatePage(this.collectRateItemsByUserId(normalizedOwnerUserId, query.campaignId), query);
   }
 
   private buildRateItemsByUserId(userId: string, campaignId?: string | null): ActivityRateDTO[] {
@@ -199,44 +157,73 @@ export class LocalRatesRepository {
     if (!normalizedUserId) {
       return [];
     }
-    const ratesTable = this.memoryDb.read()[USER_RATES_TABLE_NAME];
-    const recordsById = new Map<string, UserRateRecord>();
-    const usersById = this.usersById();
-    const indexedIds = ratesTable.idsByRelevantUserId[normalizedUserId] ?? [];
-    for (const id of indexedIds) {
-      const record = ratesTable.byId[id];
-      if (record) {
-        recordsById.set(record.id, record);
-      }
-    }
+    return this.collectRateItemsByUserId(normalizedUserId, campaignId)
+      .sort((left, right) => UiDateUtils.toSortableDate(right.happenedAt) - UiDateUtils.toSortableDate(left.happenedAt))
+      .map(item => ({ ...item }));
+  }
+
+  private collectRateItemsByUserId(normalizedUserId: string, campaignId?: string | null): ActivityRateDTO[] {
+    const state = this.memoryDb.read();
+    const ratesTable = state[USER_RATES_TABLE_NAME];
+    const usersById = state[USERS_TABLE_NAME].byId;
+    const pending = new Map<string, UserRateRecord>();
     for (const record of this.rateOutboxRepository.queryPendingUserRateRecords()) {
-      recordsById.set(record.id, record);
+      pending.set(record.id, record);
     }
     const summaries = campaignId ? [] : ratesTable.campaignProjection?.[normalizedUserId] ?? [];
     const people = new Set(summaries.map(row => row.fromUserId === normalizedUserId ? row.toUserId : row.fromUserId));
-    const source = [...recordsById.values()].filter(record => campaignId ? record.campaignId === campaignId
-      : !record.campaignId && !(record.mode === 'single' && people.has(record.fromUserId === normalizedUserId ? record.toUserId : record.fromUserId)));
-    const state = this.memoryDb.read();
-    const workspaceId = state.users.byId[normalizedUserId]?.workspaceGroupId;
+    const workspaceId = usersById[normalizedUserId]?.workspaceGroupId;
     const groupType = workspaceId ? state.communityGroups.byId[workspaceId]?.groupType : 'dating';
-    const items: ActivityRateDTO[] = [...source, ...summaries]
-      .filter((record): record is UserRateRecord => Boolean(record))
-      .flatMap(record => this.buildDynamicRateItemsForUser(record, normalizedUserId).map(item => ({ ...item,
-        ratingDomain: item.ratingSnapshot?.profileType === 'dating-pair' ? 'dating-pair' : record.ratingDomain ?? (record.campaignId ? 'campaign' : (groupType === 'work' ? 'work' : groupType === 'community' ? 'service-interest' : record.mode === 'pair' ? 'dating-pair' : 'dating')) as RatingDomain })))
-      .map(item => people.has(item.userId) && item.mode === 'individual' ? { ...item, id: `game-card:${normalizedUserId}:${item.userId}` } : item)
-      .filter(item => this.activityRateItemUsersAreVisible(item, normalizedUserId, usersById));
-    return (campaignId ? aggregateCampaignRatings(items, normalizedUserId, campaignId) : items)
-      .sort((left, right) => UiDateUtils.toSortableDate(right.happenedAt) - UiDateUtils.toSortableDate(left.happenedAt));
+    const defaultDomain = groupType === 'work' ? 'work' : groupType === 'community' ? 'service-interest' : null;
+    const items: ActivityRateDTO[] = [];
+    const counters: ActivityRateCounters = { regular: {}, social: {} };
+    const byId = new Map<string, ActivityRateDTO>();
+    const ownByPeer = new Map<string, ActivityRateDTO>();
+    const index = (item: ActivityRateDTO) => {
+      countActivityRate(counters, item);
+      byId.set(item.id, item);
+      if (item.mode === 'individual' && item.scoreGiven > 0) ownByPeer.set(item.userId, item);
+    };
+    const append = (record: UserRateRecord) => {
+      const item = record.mode === 'pair'
+        ? this.pairRate(record, normalizedUserId, ratesTable.socialPairVoteIds?.[record.id] === true)
+        : this.singleRate(record, normalizedUserId);
+      if (!item || !this.activityRateItemUsersAreVisible(item, normalizedUserId, usersById)) return;
+      item.ratingDomain = item.ratingSnapshot?.profileType === 'dating-pair' ? 'dating-pair'
+        : record.ratingDomain ?? (record.campaignId ? 'campaign' : defaultDomain ?? (record.mode === 'pair' ? 'dating-pair' : 'dating'));
+      if (item.mode === 'individual' && people.has(item.userId)) item.id = `game-card:${normalizedUserId}:${item.userId}`;
+      items.push(item);
+      if (!campaignId) index(item);
+    };
+    const appendStored = (record: UserRateRecord) => {
+      if ((record.campaignId || null) !== (campaignId || null)) return;
+      const peerId = record.fromUserId === normalizedUserId ? record.toUserId : record.fromUserId;
+      if (record.mode !== 'single' || !people.has(peerId)) append(record);
+    };
+    for (const id of ratesTable.idsByRelevantUserId[normalizedUserId] ?? []) {
+      const record = pending.get(id) ?? ratesTable.byId[id];
+      if (record) appendStored(record);
+      pending.delete(id);
+    }
+    pending.forEach(appendStored);
+    summaries.forEach(append);
+    const result = campaignId ? aggregateCampaignRatings(items, normalizedUserId, campaignId) : items;
+    if (campaignId) result.forEach(index);
+    this.lastRates = {
+      viewer: normalizedUserId, campaign: campaignId || null, rates: ratesTable,
+      outbox: state[USER_RATES_OUTBOX_TABLE_NAME], users: usersById, groups: state.communityGroups.byId, counters, byId, ownByPeer
+    };
+    return result;
   }
 
   private activityRateItemUsersAreVisible(
     item: ActivityRateDTO,
     ownerUserId: string,
-    usersById: ReadonlyMap<string, UserDto>
+    usersById: Readonly<Record<string, UserDto>>
   ): boolean {
     const normalizedOwnerUserId = ownerUserId.trim();
     const displayedUserIds = [
-      item.userId?.trim() ?? '',
+      item.userId.trim(),
       item.secondaryUserId?.trim() ?? '',
       item.bridgeUserId?.trim() ?? ''
     ].filter((userId, index, ids) =>
@@ -244,130 +231,76 @@ export class LocalRatesRepository {
       && userId !== normalizedOwnerUserId
       && ids.indexOf(userId) === index
     );
-    const viewer = usersById.get(normalizedOwnerUserId);
-    const first = usersById.get(item.userId);
-    const second = usersById.get(item.secondaryUserId || item.bridgeUserId || '');
+    const viewer = usersById[normalizedOwnerUserId];
+    const first = usersById[item.userId];
+    const second = usersById[item.secondaryUserId || item.bridgeUserId || ''];
     if (first && second && personalBlockBetween(first, second)) return false;
     return displayedUserIds.every(userId => {
-      const peer = usersById.get(userId);
+      const peer = usersById[userId];
       return !!peer && (!viewer || !personalBlockBetween(viewer, peer))
         && UserProfileState.isActivityRateVisibleProfile(peer);
     });
   }
 
-  private usersById(): Map<string, UserDto> {
-    const usersTable = this.memoryDb.read()[USERS_TABLE_NAME];
-    return new Map(usersTable.ids
-      .map(id => usersTable.byId[id])
-      .filter((user): user is UserDto => Boolean(user?.id?.trim()))
-      .map(user => [user.id, user] as const));
-  }
-
-  private buildDynamicRateItemsForUser(record: UserRateRecord, normalizedUserId: string): ActivityRateDTO[] {
-    if (record.mode === 'pair') {
-      return this.buildDynamicPairRateItemsForUser(record, normalizedUserId);
-    }
-
-    return this.buildDynamicSingleRateItemsForUser(record, normalizedUserId);
-  }
-
-  private buildDynamicSingleRateItemsForUser(record: UserRateRecord, normalizedUserId: string): ActivityRateDTO[] {
+  private singleRate(record: UserRateRecord, normalizedUserId: string): ActivityRateDTO | null {
     const ownerUserId = record.ownerUserId?.trim() ?? '';
     if (!ownerUserId) {
-      return [];
+      return null;
     }
 
-    const relatedUserId = this.resolveSingleRelatedUserId(record, ownerUserId);
-    if (!relatedUserId || relatedUserId === ownerUserId) {
-      return [];
-    }
+    const first = record.fromUserId.trim();
+    const second = record.toUserId.trim();
+    if (!first || !second || first === second) return null;
+    const owns = ownerUserId === normalizedUserId;
+    if (!owns && first !== normalizedUserId && second !== normalizedUserId) return null;
 
-    const scoreGiven = this.dynamicScoreGiven(record);
-    const scoreReceived = this.dynamicScoreReceived(record);
+    const ownScore = this.dynamicScoreGiven(record);
+    const peerScore = this.dynamicScoreReceived(record);
+    const scoreGiven = owns ? ownScore : peerScore;
+    const scoreReceived = owns ? peerScore : ownScore;
+    const direction = this.singleDirection(record, scoreGiven, scoreReceived);
     const happenedAt = record.happenedAtIso?.trim() || record.updatedAtIso;
-    const socialContext = this.resolveStoredSingleSocialContext(record);
+    if (!direction || (direction === 'met' && !this.isFinishedMetActivity(happenedAt))) return null;
 
-    if (ownerUserId === normalizedUserId) {
-      const direction = this.deriveOwnerSingleDirection(record, scoreGiven, scoreReceived);
-      if (!direction) {
-        return [];
-      }
-      if (direction === 'met' && !this.isFinishedMetActivity(happenedAt)) {
-        return [];
-      }
-      return [{
-        id: record.displayId?.trim() || record.id,
-        campaignId: record.campaignId ?? null,
-        ratingSnapshot: record.ratingSnapshots?.[normalizedUserId] ?? (record.ownerUserId === normalizedUserId ? record.ratingSnapshot : undefined),
-        userId: relatedUserId,
-        mode: 'individual',
-        direction,
-        ...(socialContext ? { socialContext } : {}),
-        bridgeUserId: record.bridgeUserId,
-        bridgeCount: record.bridgeCount,
-        scoreGiven,
-        scoreReceived,
-        eventName: record.eventName?.trim() || (direction === 'met' ? 'Met' : 'Rate'),
-        happenedAt,
-        distanceMetersExact: this.dynamicDistanceMetersExact(record),
-        met: record.met === true
-      }];
-    }
-
-    if (record.fromUserId.trim() !== normalizedUserId && record.toUserId.trim() !== normalizedUserId) {
-      return [];
-    }
-
-    const isMetBucket = record.met === true
-      && ((scoreGiven <= 0 && scoreReceived <= 0) || (scoreGiven > 0 && scoreReceived > 0));
-    const participantDirection: ActivityRateDTO['direction'] = isMetBucket ? 'met'
-      : scoreReceived > 0 ? (scoreGiven > 0 ? 'mutual' : 'given') : 'received';
-    if (participantDirection === 'met' && !this.isFinishedMetActivity(happenedAt)) {
-      return [];
-    }
-
-    const incomingScore = scoreGiven > 0 ? scoreGiven : scoreReceived;
-    if (incomingScore <= 0 && participantDirection !== 'met') {
-      return [];
-    }
-    return [{
+    return {
       id: record.displayId?.trim() || record.id,
-        campaignId: record.campaignId ?? null,
-      ratingSnapshot: record.ratingSnapshots?.[normalizedUserId] ?? (record.ownerUserId === normalizedUserId ? record.ratingSnapshot : undefined),
-      userId: ownerUserId,
+      campaignId: record.campaignId ?? null,
+      ratingSnapshot: record.ratingSnapshots?.[normalizedUserId] ?? (owns ? record.ratingSnapshot : undefined),
+      userId: owns ? (second === ownerUserId ? first : second) : ownerUserId,
       mode: 'individual',
-      direction: participantDirection,
-      ...(socialContext ? { socialContext } : {}),
+      direction,
+      ...(record.socialContext === 'friends-in-common' ? { socialContext: record.socialContext } : {}),
       bridgeUserId: record.bridgeUserId,
       bridgeCount: record.bridgeCount,
-      scoreGiven: scoreReceived,
-      scoreReceived: scoreGiven,
-      eventName: record.eventName?.trim() || (participantDirection === 'met' ? 'Met' : 'Rate'),
+      scoreGiven,
+      scoreReceived,
+      eventName: record.eventName?.trim() || (direction === 'met' ? 'Met' : 'Rate'),
       happenedAt,
       distanceMetersExact: this.dynamicDistanceMetersExact(record),
       met: record.met === true
-    }];
+    };
   }
 
-  private buildDynamicPairRateItemsForUser(record: UserRateRecord, normalizedUserId: string): ActivityRateDTO[] {
+  private pairRate(
+    record: UserRateRecord, normalizedUserId: string, social: boolean
+  ): ActivityRateDTO | null {
     const ownerUserId = record.ownerUserId?.trim() ?? '';
     const pairUserIds = this.resolvePairUserIdsFromRecord(record);
-    if (!pairUserIds) return [];
+    if (!pairUserIds) return null;
     if (record.aggregated) {
-      if (!pairUserIds.includes(normalizedUserId) || record.ratedUserIds?.includes(normalizedUserId)) return [];
+      if (!pairUserIds.includes(normalizedUserId) || record.ratedUserIds?.includes(normalizedUserId)) return null;
       const other = pairUserIds[0] === normalizedUserId ? pairUserIds[1] : pairUserIds[0];
-      return [{
+      return {
         id: `pair-received:${normalizedUserId}:${other}`, userId: other, mode: 'pair', direction: 'received',
         ratingSnapshot: record.ratingSnapshot, scoreGiven: 0, scoreReceived: record.scoreReceived ?? record.rate,
         socialContext: record.socialContext, bridgeUserId: record.bridgeUserId, bridgeCount: record.bridgeCount,
         eventName: 'Pair rate', happenedAt: record.happenedAtIso || record.createdAtIso,
         distanceMetersExact: record.distanceMetersExact
-      }];
+      };
     }
-    if (ownerUserId !== normalizedUserId || this.dynamicScoreGiven(record) <= 0) return [];
-    const pairSocialContext = this.resolveStoredPairSocialContext(record)
-      ?? this.resolveDynamicPairSocialContext(ownerUserId, pairUserIds[0], pairUserIds[1]);
-    return [{
+    if (ownerUserId !== normalizedUserId || this.dynamicScoreGiven(record) <= 0) return null;
+    const pairSocialContext = social || record.socialContext === 'separated-friends' ? 'separated-friends' : null;
+    return {
       id: record.displayId?.trim() || record.id,
       campaignId: record.campaignId ?? null,
       ratingSnapshot: record.ratingSnapshots?.[normalizedUserId] ?? record.ratingSnapshot,
@@ -383,25 +316,10 @@ export class LocalRatesRepository {
       eventName: record.eventName?.trim() || 'Pair rate',
       happenedAt: record.happenedAtIso?.trim() || record.updatedAtIso,
       distanceMetersExact: this.dynamicDistanceMetersExact(record)
-    }];
+    };
   }
 
-  private resolveSingleRelatedUserId(record: UserRateRecord, ownerUserId: string): string | null {
-    const fromUserId = record.fromUserId.trim();
-    const toUserId = record.toUserId.trim();
-    if (!fromUserId || !toUserId || fromUserId === toUserId) {
-      return null;
-    }
-    if (fromUserId === ownerUserId) {
-      return toUserId;
-    }
-    if (toUserId === ownerUserId) {
-      return fromUserId;
-    }
-    return toUserId;
-  }
-
-  private deriveOwnerSingleDirection(
+  private singleDirection(
     record: UserRateRecord,
     scoreGiven: number,
     scoreReceived: number
@@ -431,119 +349,9 @@ export class LocalRatesRepository {
     return [firstUserId, secondUserId];
   }
 
-  private resolveDynamicPairSocialContext(
-    ownerUserId: string,
-    firstUserId: string,
-    secondUserId: string
-  ): ActivityRateDTO['socialContext'] | null {
-    const normalizedOwnerUserId = ownerUserId.trim();
-    const normalizedFirstUserId = firstUserId.trim();
-    const normalizedSecondUserId = secondUserId.trim();
-    if (
-      !normalizedOwnerUserId
-      || !normalizedFirstUserId
-      || !normalizedSecondUserId
-      || normalizedFirstUserId === normalizedSecondUserId
-      || normalizedOwnerUserId === normalizedFirstUserId
-      || normalizedOwnerUserId === normalizedSecondUserId
-    ) {
-      return null;
-    }
-
-    const ownerMetFirst = this.didUsersMeetFromIndexedDb(normalizedOwnerUserId, normalizedFirstUserId);
-    const ownerMetSecond = this.didUsersMeetFromIndexedDb(normalizedOwnerUserId, normalizedSecondUserId);
-    if (ownerMetFirst && ownerMetSecond) {
-      return 'separated-friends';
-    }
-
-    return null;
-  }
-
-  private resolveStoredPairSocialContext(record: UserRateRecord): ActivityRateDTO['socialContext'] | null {
-    return record.socialContext === 'separated-friends' ? 'separated-friends' : null;
-  }
-
-  private resolveStoredSingleSocialContext(record: UserRateRecord): ActivityRateDTO['socialContext'] | null {
-    return record.socialContext === 'friends-in-common' ? 'friends-in-common' : null;
-  }
-
-  private didUsersMeetFromIndexedDb(leftUserId: string, rightUserId: string): boolean {
-    const normalizedLeftUserId = leftUserId.trim();
-    const normalizedRightUserId = rightUserId.trim();
-    if (
-      !normalizedLeftUserId
-      || !normalizedRightUserId
-      || normalizedLeftUserId === normalizedRightUserId
-    ) {
-      return false;
-    }
-
-    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
-    const groupsByOwnerKey = new Map<string, Set<string>>();
-    for (const id of table.ids) {
-      const record = table.byId[id];
-      const ownerType = record?.ownerType === 'event' || record?.ownerType === 'subEvent' || record?.ownerType === 'group'
-        ? record.ownerType
-        : null;
-      const ownerId = record?.ownerId?.trim() ?? '';
-      const userId = record?.userId?.trim() ?? '';
-      if (!ownerType || !ownerId || !userId || record.status !== 'accepted') {
-        continue;
-      }
-      const ownerKey = `${ownerType}:${ownerId}`;
-      const bucket = groupsByOwnerKey.get(ownerKey) ?? new Set<string>();
-      bucket.add(userId);
-      groupsByOwnerKey.set(ownerKey, bucket);
-    }
-
-    for (const members of groupsByOwnerKey.values()) {
-      if (members.has(normalizedLeftUserId) && members.has(normalizedRightUserId)) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  private matchesDynamicRateRange(item: ActivityRateDTO, query: ActivityRateRecordQuery): boolean {
-    const happenedAtMs = UiDateUtils.toSortableDate(item.happenedAt ?? '');
-    const rangeStartMs = query.rangeStartIso ? UiDateUtils.toSortableDate(query.rangeStartIso) : null;
-    const rangeEndMs = query.rangeEndIso ? UiDateUtils.toSortableDate(query.rangeEndIso) : null;
-    if (rangeStartMs !== null && happenedAtMs < rangeStartMs) {
-      return false;
-    }
-    if (rangeEndMs !== null && happenedAtMs > rangeEndMs) {
-      return false;
-    }
-    return true;
-  }
-
   private isFinishedMetActivity(happenedAt: string): boolean {
     const happenedAtMs = UiDateUtils.toSortableDate(happenedAt);
     return happenedAtMs <= 0 || happenedAtMs <= Date.now();
-  }
-
-  private matchesDynamicSocialFilter(item: ActivityRateDTO, socialBadgeEnabled: boolean): boolean {
-    if (item.mode === 'individual') {
-      const friendsInCommon = item.socialContext === 'friends-in-common';
-      return socialBadgeEnabled ? friendsInCommon : !friendsInCommon;
-    }
-    if (item.mode === 'pair') {
-      const insideNetwork = item.socialContext === 'separated-friends';
-      return socialBadgeEnabled ? insideNetwork : !insideNetwork;
-    }
-    return true;
-  }
-
-  private compareDynamicRateItems(left: ActivityRateDTO, right: ActivityRateDTO, query: ActivityRateRecordQuery): number {
-    return compareActivityRateItems(left, right, {
-      sort: query.sort,
-      secondaryFilter: query.sort === 'relevance'
-        ? 'relevant'
-        : query.secondaryFilter === 'past' || query.secondaryFilter === 'relevant'
-          ? query.secondaryFilter
-          : 'recent'
-    });
   }
 
   private dynamicDistanceMetersExact(record: UserRateRecord): number {
@@ -554,44 +362,13 @@ export class LocalRatesRepository {
   }
 
   private dynamicScoreGiven(record: UserRateRecord): number {
-    if (Number.isFinite(Number(record.scoreGiven))) {
-      return this.normalizeDynamicRateScore(Number(record.scoreGiven));
-    }
-    const ownerUserId = record.ownerUserId?.trim() ?? '';
-    if (record.fromUserId.trim() === ownerUserId && Number.isFinite(Number(record.rate))) {
-      return this.normalizeDynamicRateScore(Number(record.rate));
-    }
-    return 0;
+    return BaseUserRatesMapper.normalizeRateScore(record.scoreGiven ??
+      (record.fromUserId.trim() === record.ownerUserId?.trim() ? record.rate : 0));
   }
 
   private dynamicScoreReceived(record: UserRateRecord): number {
-    if (Number.isFinite(Number(record.scoreReceived))) {
-      return this.normalizeDynamicRateScore(Number(record.scoreReceived));
-    }
-    const ownerUserId = record.ownerUserId?.trim() ?? '';
-    if (record.toUserId.trim() === ownerUserId && Number.isFinite(Number(record.rate))) {
-      return this.normalizeDynamicRateScore(Number(record.rate));
-    }
-    return 0;
-  }
-
-  private normalizeDynamicRateScore(value: number): number {
-    return Math.min(10, Math.max(0, Number(value) || 0));
-  }
-
-  private resolveDynamicRateCursorId(cursor: string | null | undefined): string | null {
-    const normalizedCursor = `${cursor ?? ''}`.trim();
-    if (!normalizedCursor) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(normalizedCursor) as { id?: string };
-      return typeof parsed.id === 'string' && parsed.id.trim().length > 0
-        ? parsed.id.trim()
-        : normalizedCursor;
-    } catch {
-      return normalizedCursor;
-    }
+    return BaseUserRatesMapper.normalizeRateScore(record.scoreReceived ??
+      (record.toUserId.trim() === record.ownerUserId?.trim() ? record.rate : 0));
   }
 
   queryUserRatesByUserId(userId: string): UserRateRecord[] {
@@ -614,39 +391,42 @@ export class LocalRatesRepository {
 
   /** Record meeting facts at round completion without inventing either person's rating. */
   projectMetTables(tables: readonly { memberUserIds: readonly string[] }[], eventName: string, happenedAtIso: string): void {
-    const pairs = new Map<string, [string, string]>();
-    const pairKey = (left: string, right: string) => [left, right].sort(AppUtils.compareCodeUnits).join('\n');
+    const pairs = new Map<string, Set<string>>();
     for (const table of tables) {
-      const members = [...new Set(table.memberUserIds)].sort(AppUtils.compareCodeUnits);
-      for (let left = 0; left < members.length; left++) {
-        for (let right = left + 1; right < members.length; right++) {
-          pairs.set(pairKey(members[left], members[right]), [members[left], members[right]]);
-        }
+      const members = [...new Set(table.memberUserIds.map(id => id.trim()).filter(Boolean))].sort(AppUtils.compareCodeUnits);
+      for (let i = 0; i + 1 < members.length; i++) {
+        const peers = pairs.get(members[i]) ?? new Set<string>();
+        for (let j = i + 1; j < members.length; j++) peers.add(members[j]);
+        pairs.set(members[i], peers);
       }
     }
     if (!pairs.size) return;
     this.memoryDb.write(state => {
       const current = state[USER_RATES_TABLE_NAME];
       const byId = { ...current.byId }, ids = [...current.ids];
-      const matched = new Set<string>();
-      for (const id of current.ids) {
-        const record = current.byId[id];
-        const key = pairKey(record.fromUserId, record.toUserId);
-        if (record.mode !== 'single' || !pairs.has(key)) continue;
-        matched.add(key);
-        const next = { ...record, met: true, eventName, happenedAtIso, updatedAtIso: happenedAtIso };
-        next.displayDirection = this.deriveOwnerSingleDirection(next, this.dynamicScoreGiven(next), this.dynamicScoreReceived(next)) ?? 'met';
-        byId[id] = next;
+      for (const [left, peers] of pairs) {
+        const matched = new Set<string>();
+        for (const id of current.idsByRelevantUserId[left] ?? []) {
+          const record = current.byId[id];
+          if (record.mode !== 'single' || record.campaignId
+            || (record.fromUserId !== left && record.toUserId !== left)) continue;
+          const right = record.fromUserId === left ? record.toUserId : record.fromUserId;
+          if (!peers.has(right)) continue;
+          matched.add(right);
+          const next = { ...record, met: true, eventName, happenedAtIso, updatedAtIso: happenedAtIso };
+          next.displayDirection = this.singleDirection(next, this.dynamicScoreGiven(next), this.dynamicScoreReceived(next))!;
+          byId[id] = next;
+        }
+        for (const right of peers) {
+          if (matched.has(right)) continue;
+          const id = `met:${encodeURIComponent(left)}:${encodeURIComponent(right)}`;
+          byId[id] = { id, displayId: id, fromUserId: left, toUserId: right, ownerUserId: left,
+            mode: 'single', rate: 0, scoreGiven: 0, scoreReceived: 0, met: true, displayDirection: 'met',
+            eventName, happenedAtIso, createdAtIso: happenedAtIso, updatedAtIso: happenedAtIso };
+          ids.push(id);
+        }
       }
-      for (const [key, [left, right]] of pairs) {
-        if (matched.has(key)) continue;
-        const id = `met:${left}:${right}`;
-        byId[id] = { id, displayId: id, fromUserId: left, toUserId: right, ownerUserId: left,
-          mode: 'single', rate: 0, scoreGiven: 0, scoreReceived: 0, met: true, displayDirection: 'met',
-          eventName, happenedAtIso, createdAtIso: happenedAtIso, updatedAtIso: happenedAtIso };
-        ids.push(id);
-      }
-      return { ...state, [USER_RATES_TABLE_NAME]: this.rebuildUserRatesTableIndex({ ...current, byId, ids }) };
+      return { ...state, [USER_RATES_TABLE_NAME]: { ...current, byId, ids } };
     });
   }
 
@@ -671,12 +451,10 @@ export class LocalRatesRepository {
             && from?.gameSettings?.enabled !== false && to?.gameSettings?.enabled !== false;
         }
         const campaign = state[CAMPAIGNS_TABLE_NAME].byId[record.campaignId];
-        const actor = state[USERS_TABLE_NAME].byId[record.ownerUserId ?? ''];
-        const targetId = record.toUserId === record.ownerUserId ? record.fromUserId : record.toUserId;
-        const target = state[USERS_TABLE_NAME].byId[targetId];
+        const target = record.toUserId === record.ownerUserId ? from : to;
         return !!campaign && campaign.status === 'published' && record.mode === 'single'
-          && actor?.workspaceGroupId === campaign.workspaceGroupId && target?.workspaceGroupId === campaign.workspaceGroupId
-          && (campaign.ownerUserId === actor?.id || campaign.ownerUserId === target?.id);
+          && owner?.workspaceGroupId === campaign.workspaceGroupId && target?.workspaceGroupId === campaign.workspaceGroupId
+          && (campaign.ownerUserId === owner?.id || campaign.ownerUserId === target?.id);
       })
       .map(record => this.normalizeIncomingRateRecord(record))
       .filter((record): record is UserRateRecord => Boolean(record));
@@ -687,7 +465,6 @@ export class LocalRatesRepository {
       const table = state[USER_RATES_TABLE_NAME];
       const byId = { ...table.byId };
       const ids = [...table.ids];
-      const existingIds = new Set(ids);
       for (const record of normalizedRecords) {
         const previous = byId[record.id];
         if (previous) {
@@ -696,8 +473,8 @@ export class LocalRatesRepository {
             record.met = true;
             record.scoreReceived = previous.ownerUserId === record.ownerUserId
               ? this.dynamicScoreReceived(previous) : this.dynamicScoreGiven(previous);
-            record.displayDirection = this.deriveOwnerSingleDirection(
-              record, this.dynamicScoreGiven(record), this.dynamicScoreReceived(record)) ?? record.displayDirection;
+            record.displayDirection = this.singleDirection(
+              record, this.dynamicScoreGiven(record), this.dynamicScoreReceived(record))!;
           }
         }
         const snapshots = { ...previous?.ratingSnapshots };
@@ -706,33 +483,14 @@ export class LocalRatesRepository {
         else delete snapshots[ownerId];
         record.ratingSnapshots = snapshots;
         byId[record.id] = record;
-        if (!existingIds.has(record.id)) {
-          existingIds.add(record.id);
-          ids.push(record.id);
-        }
+        if (!previous) ids.push(record.id);
       }
       return {
         ...state,
-        [USER_RATES_TABLE_NAME]: this.rebuildUserRatesTableIndex({
-          ...table,
-          byId,
-          ids
-        })
+        [USER_RATES_TABLE_NAME]: { ...table, byId, ids }
       };
     });
     return normalizedRecords.map(record => record.id);
-  }
-
-  private rebuildUserRatesTableIndex(table: UserRatesRecordCollection): UserRatesRecordCollection {
-    return BaseUserRatesMapper.rebuildUserRatesTableIndex(table);
-  }
-
-  private relevantUserRateUserIds(record: UserRateRecord): string[] {
-    return BaseUserRatesMapper.relevantUserRateUserIds(record);
-  }
-
-  private dynamicRecordDateValue(record: UserRateRecord | null | undefined): number {
-    return BaseUserRatesMapper.dynamicRecordDateValue(record);
   }
 
   async flushPendingUserRatesOutboxBatch(limit = 50): Promise<void> {
@@ -740,33 +498,27 @@ export class LocalRatesRepository {
     if (batch.length === 0) {
       return;
     }
-    const syncResult = await this.syncUserRatesBatch(batch.map(item => ({ ...item.payload })));
+    const syncResult = await this.syncUserRatesBatch(batch.map(item => item.payload));
     this.rateOutboxRepository.applyUserRatesSyncResult(batch, syncResult);
   }
 
   private async syncUserRatesBatch(rates: UserRateRecord[]): Promise<UserRatesSyncResult> {
-    if (rates.length === 0) {
-      return {
-        syncedRateIds: [],
-        failedRateIds: [],
-        error: null
-      };
-    }
     const before = this.memoryDb.read()[USER_RATES_TABLE_NAME].byId;
-    const previousScores = new Map(rates.map(rate => [rate.id, before[rate.id] ? this.dynamicScoreGiven(before[rate.id]) : 0]));
     const syncedRateIds = this.upsertGameCardRatings(rates);
     const syncedIds = new Set(syncedRateIds);
     const state = this.memoryDb.read();
     for (const rate of rates) {
       const score = this.dynamicScoreGiven(rate), sender = state[USERS_TABLE_NAME].byId[rate.ownerUserId ?? ''];
-      if (!syncedIds.has(rate.id) || !sender || score <= 0 || score === previousScores.get(rate.id)) continue;
+      if (!syncedIds.has(rate.id) || !sender || score <= 0) continue;
+      const previous = before[rate.id];
+      if (previous && score === this.dynamicScoreGiven(previous)) continue;
       const recipients = [...new Set([rate.fromUserId, rate.toUserId])].filter(id => {
         const recipient = state[USERS_TABLE_NAME].byId[id];
         return recipient && (recipient.accountUserId ?? recipient.id) !== (sender.accountUserId ?? sender.id);
       });
       this.notifications.append(recipients.map(id => ({
         id: `user-rated:${rate.id}:${rate.updatedAtIso}:${id}`, recipientUserId: id, kind: 'user-rated', category: 'user',
-        title: 'New rating', message: 'You received a new rating.', createdAtIso: rate.updatedAtIso ?? new Date().toISOString(),
+        title: 'New rating', message: 'You received a new rating.', createdAtIso: state[USER_RATES_TABLE_NAME].byId[rate.id].updatedAtIso,
         senderUserId: sender.id, senderName: sender.name, senderAvatarUrl: sender.images?.[0], sourceType: 'user-rate', sourceId: rate.id,
         actionPath: `/game?ratings=1${rate.campaignId ? `&campaignId=${encodeURIComponent(rate.campaignId)}` : ''}${sender.workspaceGroupId ? `&workspaceGroupId=${encodeURIComponent(sender.workspaceGroupId)}` : ''}`,
         payload: { notification_message_key: 'notification.kind.user-rated.message', ...(sender.workspaceGroupId ? { workspaceGroupId: sender.workspaceGroupId } : {}),
@@ -784,10 +536,6 @@ export class LocalRatesRepository {
   }
 
   private normalizeIncomingRateRecord(record: UserRateRecord): UserRateRecord | null {
-    return this.normalizeIncomingActivityRateRecord(record);
-  }
-
-  private normalizeIncomingActivityRateRecord(record: UserRateRecord): UserRateRecord | null {
     const ownerUserId = record.ownerUserId?.trim() ?? '';
     if (!ownerUserId || !validRatingSnapshot(record.ratingSnapshot, record.scoreGiven ?? record.rate)
       || (record.campaignId && record.ratingSnapshot && record.ratingSnapshot.profileType !== 'campaign')) {
@@ -804,7 +552,7 @@ export class LocalRatesRepository {
       rating: Number.isFinite(Number(record.scoreGiven)) && Number(record.scoreGiven) > 0
         ? Number(record.scoreGiven)
         : record.rate,
-      direction: record.displayDirection ?? item.direction,
+      direction: item.direction,
       ratingSnapshot: record.ratingSnapshot
     });
     if (!normalized) {

@@ -21,6 +21,7 @@ import { RegistryWorkspaceStore } from './registry-workspace.store';
 import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
 
 describe('RegistryWorkspaceStore', () => {
+  const issueGroupingToken = vi.fn();
   const claimShare = vi.fn();
   const linkOperatorGroup = vi.fn();
   const loadClaimStatus = vi.fn();
@@ -69,6 +70,7 @@ describe('RegistryWorkspaceStore', () => {
   });
 
   beforeEach(() => {
+    issueGroupingToken.mockReset();
     claimShare.mockReset();
     linkOperatorGroup.mockReset();
     loadClaimStatus.mockReset();
@@ -134,6 +136,7 @@ describe('RegistryWorkspaceStore', () => {
         {
           provide: OperatorRegistryService,
           useValue: {
+            issueGroupingToken,
             claimShare,
             linkOperatorGroup,
             loadClaimStatus,
@@ -325,34 +328,21 @@ describe('RegistryWorkspaceStore', () => {
     expect(store.error()).toBe('operator.claim.verification.error.required');
   });
 
-  it('hydrates claim and community without waiting for the avatar update check', async () => {
-    const update = deploymentUpdate('1.1.0');
+  it('uses the workspace claim immediately and only loads Community when requested', async () => {
     const community = operatorCommunity();
-    loadClaimStatus.mockResolvedValue({
-      status: claimStatus(),
-      submission: claimSubmission()
-    });
-    loadDeploymentUpdate.mockResolvedValue(update);
     loadCommunityStatus.mockResolvedValue(community);
     const store = TestBed.inject(RegistryWorkspaceStore);
-
-    await store.loadInitialWorkspace();
-
+    store.applyClaimOverview({ status: claimStatus(), submission: claimSubmission() });
     expect(store.claimStatus()?.verificationStatus).toBe('PENDING_REVIEW');
     expect(store.claimDraft()).toEqual(claimSubmission());
-    expect(store.deploymentUpdate()).toBeNull();
-    expect(store.community()).toEqual(community);
-    expect(loadClaimStatus).toHaveBeenCalledTimes(1);
+    expect(store.community()).toBeNull();
+    expect(loadCommunityStatus).not.toHaveBeenCalled();
     expect(loadDeploymentUpdate).not.toHaveBeenCalled();
-    expect(loadCommunityStatus).toHaveBeenCalledTimes(1);
-
     await store.loadClaimStatus();
-    await store.preloadDeploymentUpdate();
-    expect(await store.loadDeploymentUpdate()).toEqual(update);
     await store.loadCommunityStatus();
-
-    expect(loadClaimStatus).toHaveBeenCalledTimes(1);
-    expect(loadDeploymentUpdate).toHaveBeenCalledTimes(1);
+    await store.loadCommunityStatus();
+    expect(store.community()).toEqual(community);
+    expect(loadClaimStatus).not.toHaveBeenCalled();
     expect(loadCommunityStatus).toHaveBeenCalledTimes(1);
   });
 
@@ -367,8 +357,8 @@ describe('RegistryWorkspaceStore', () => {
 
     expect(store.revenue()).toEqual(revenue);
     expect(loadRevenue).toHaveBeenCalledTimes(1);
-    expect(settlementPage).toHaveBeenCalledTimes(1);
-    expect(store.revenueSettlementAvailable()).toBe(true);
+    expect(settlementPage).not.toHaveBeenCalled();
+    expect(store.revenueSettlementAvailable()).toBeNull();
     expect(await store.settlementPage({
       page: 0,
       pageSize: 6,
@@ -378,6 +368,33 @@ describe('RegistryWorkspaceStore', () => {
       nextCursor: null
     }));
     expect(settlementPage).toHaveBeenCalledTimes(1);
+    expect(store.revenueSettlementAvailable()).toBe(true);
+    settlementPage.mockRejectedValueOnce(new Error('later page'));
+    await expect(store.settlementPage({ page: 1, pageSize: 6 })).rejects.toThrow('later page');
+  });
+
+  it('does not publish an old settlement failure after a workspace reset', async () => {
+    loadRevenue.mockResolvedValue(operatorRevenue());
+    settlementPage.mockRejectedValue(new Error('old'));
+    const store = TestBed.inject(RegistryWorkspaceStore);
+    await store.loadRevenue();
+    const page = store.settlementPage({ page: 0, pageSize: 6 });
+    store.clearFeedback();
+    await expect(page).rejects.toThrow('old');
+    expect(store.revenueSettlementAvailable()).toBeNull();
+  });
+
+  it('allows a failed revenue load to retry and forwards later pages to the list', async () => {
+    const store = TestBed.inject(RegistryWorkspaceStore);
+    loadRevenue.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(operatorRevenue());
+    expect(await store.loadRevenue()).toBeNull();
+    expect(store.revenue()).toBeNull();
+    await store.loadRevenue();
+    expect(settlementPage).not.toHaveBeenCalled();
+    await store.settlementPage({ page: 0, pageSize: 6 });
+    await store.settlementPage({ page: 1, pageSize: 6 });
+    expect(settlementPage).toHaveBeenCalledTimes(2);
+    expect(store.revenueSettlementAvailable()).toBe(true);
   });
 
   it('keeps local revenue visible when registry settlement history is unavailable', async () => {
@@ -391,6 +408,11 @@ describe('RegistryWorkspaceStore', () => {
     expect(await store.loadRevenue()).toEqual(revenue);
 
     expect(store.revenue()).toEqual(revenue);
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(store.settlementPage({ page: 0, pageSize: 6 }, aborted.signal)).rejects.toThrow();
+    expect(store.revenueSettlementAvailable()).toBeNull();
+    expect(await store.settlementPage({ page: 0, pageSize: 6 })).toMatchObject({ items: [] });
     expect(store.revenueSettlementAvailable()).toBe(false);
     expect(store.error()).toBe('');
   });
@@ -524,9 +546,11 @@ describe('RegistryWorkspaceStore', () => {
     expect(store.configurationPaymentValidationKey()).toBeNull();
     expect(store.configurationPaymentReady()).toBe(true);
 
+    store.setConfigurationPayment({ exchangeRateUrl: 'https://rates.example.test' });
     store.setConfigurationPayment({ providerId: null });
 
     expect(store.configurationDraft()?.payment).toEqual({
+      exchangeRateUrl: 'https://rates.example.test',
       providerId: null,
       publicBaseUrl: '',
       merchantAccount: '',
@@ -573,6 +597,138 @@ describe('RegistryWorkspaceStore', () => {
     );
     expect(store.configuration()?.payment.publicBaseUrl)
       .toBe('https://community.example.test');
+  });
+  it('uses the current profile, falls back to the session and clears drafts on sign-out', async () => {
+    const store = TestBed.inject(RegistryWorkspaceStore);
+    const original = session();
+    const overview = { status: unclaimedStatus(), submission: null };
+    TestBed.tick();
+    activeUserProfile.set(null!);
+    store.applyClaimOverview(overview);
+    expect(store.claimDraft().verificationContactName).toBe(original.profile.name);
+    expect(store.claimDraft().verificationContactEmail).toBe(original.profile.email);
+    store.setGroupTokenInput('temporary');
+    try {
+      session.set(null!);
+      TestBed.tick();
+      expect(store.groupTokenInput()).toBe('');
+      expect(store.claimStatus()).toBeNull();
+      store.applyClaimOverview(overview);
+      expect(store.claimDraft().verificationContactName).toBe('');
+      activeUserProfile.set({ id: 'demo', name: ' ', images: [] });
+      store.applyClaimOverview(overview);
+      expect(store.claimDraft().verificationContactEmail).toBe('');
+      expect(store.claimDraft().verificationContactName).toBe('');
+    } finally {
+      session.set(original);
+      TestBed.tick();
+    }
+  });
+
+  it('discards failed claims, keeps drafts on missing submissions and validates the same public URLs as the service', async () => {
+    const store = TestBed.inject(RegistryWorkspaceStore);
+    store.applyRegistryDeactivation();
+    expect(store.claimStatus()).toBeNull();
+    loadClaimStatus.mockRejectedValueOnce(new Error('offline'));
+    expect(await store.loadClaimStatus()).toBeNull();
+    store.applyClaimOverview({ status: unclaimedStatus(), submission: null });
+    store.applyRegistryDeactivation();
+    expect(store.claimStatus()?.verificationStatus).toBe('NOT_SUBMITTED');
+    store.setClaimDraft(claimSubmission());
+    for (const website of ['', 'file:///local', 'https://site.test/' + 'x'.repeat(2048), 'invalid']) {
+      store.setClaimDraft({ website });
+      expect(store.claimCompanyReady()).toBe(false);
+    }
+    store.setClaimDraft({ website: 'http://operator.example.test' });
+    claimShare.mockRejectedValueOnce(new Error('offline'));
+    expect(await store.claimShare()).toBeNull();
+    expect(applyMutation).not.toHaveBeenCalled();
+    const approved = { ...claimStatus(), verificationStatus: 'APPROVED' };
+    const accepted = { status: approved, submission: null, leaderboardUpserts: [] };
+    claimShare.mockResolvedValueOnce(accepted);
+    expect(await store.claimShare()).toEqual(approved);
+    expect(store.notice()).toBe('operator.claim.completed');
+    expect(store.claimDraft().legalName).toBe(claimSubmission().legalName);
+    store.setGroupTokenInput(null!);
+    expect(await store.linkOperatorGroup()).toBeNull();
+    expect(linkOperatorGroup).not.toHaveBeenCalled();
+    store.setGroupTokenInput('retry');
+    linkOperatorGroup.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(accepted);
+    expect(await store.linkOperatorGroup()).toBeNull();
+    expect(store.groupTokenInput()).toBe('retry');
+    expect(await store.linkOperatorGroup()).toEqual(approved);
+    const token = { clientToken: 'temporary', expiresAt: '2030-01-01' };
+    issueGroupingToken.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(token);
+    expect(await store.issueGroupingToken()).toBeNull();
+    expect(await store.issueGroupingToken()).toEqual(token);
+    expect(store.notice()).toBe('operator.group.token.issued');
+    store.applyRegistryDeactivation();
+    expect(store.claimStatus()).toMatchObject({
+      claimed: false,
+      verificationStatus: 'WITHDRAWN',
+      sharePercent: 0
+    });
+    expect(store.claimDraft().legalName).toBe('');
+  });
+
+  it('forwards report paging and only updates counters after a confirmed requeue', async () => {
+    const store = TestBed.inject(RegistryWorkspaceStore);
+    const query = { page: 0, pageSize: 5 };
+    const signal = new AbortController().signal;
+    revenueReportPage.mockResolvedValue({ items: [], total: 0 });
+    await store.revenueReportPage(query, signal);
+    expect(revenueReportPage).toHaveBeenCalledWith(query, signal);
+    loadCommunityStatus.mockRejectedValueOnce(new Error('offline'));
+    expect(await store.loadCommunityStatus()).toBeNull();
+    synchronizeRevenue.mockRejectedValueOnce(new Error('offline'));
+    expect(await store.synchronizeRevenue()).toBeNull();
+    requeueRevenueReport
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ status: 'PENDING' });
+    expect(await store.requeueRevenueReport('a')).toBeNull();
+    await store.requeueRevenueReport('a');
+    expect(store.revenueSync()).toBeNull();
+    const blocked = { blocked: 2, pending: 0, state: 'BLOCKED', code: 'retry', message: 'retry' };
+    synchronizeRevenue.mockResolvedValueOnce(blocked);
+    await store.synchronizeRevenue();
+    requeueRevenueReport.mockResolvedValueOnce({ status: 'BLOCKED' });
+    await store.requeueRevenueReport('a');
+    expect(store.revenueSync()).toEqual(blocked);
+    await store.requeueRevenueReport('a');
+    expect(store.revenueSync()).toMatchObject({ ...blocked, blocked: 1, pending: 1 });
+  });
+
+  it('tracks independent payment edits and ignores save replies after the editor closes', async () => {
+    const store = TestBed.inject(RegistryWorkspaceStore);
+    store.setConfigurationPayment({ providerId: 'stripe' });
+    expect(store.configurationDraft()).toBeNull();
+    const initial = operatorConfiguration();
+    loadConfiguration.mockResolvedValue(initial);
+    await store.loadConfiguration();
+    expect(store.configurationDirty()).toBe(false);
+    for (const patch of [
+      { credential: 'secret' },
+      { merchantAccount: 'account' },
+      { exchangeRateUrl: 'https://rates.example.test' },
+      { publicBaseUrl: 'https://example.test' },
+      { providerId: 'stripe' }
+    ]) {
+      store.setConfigurationPayment(patch);
+      expect(store.configurationDirty()).toBe(true);
+      await store.loadConfiguration();
+    }
+    store.setConfigurationPayment({ exchangeRateUrl: undefined });
+    expect(store.configurationDirty()).toBe(false);
+    for (const action of ['register-payment', 'save-exchange-rates', 'save-branding'] as const) {
+      store.setConfigurationPayment({ credential: 'secret' });
+      saveConfiguration.mockResolvedValueOnce(initial);
+      const saving = store.saveConfiguration(action);
+      store.clearConfigurationCredentialDrafts();
+      expect(await saving).toBeNull();
+      expect(store.configurationDraft()?.payment.credential).toBe('');
+    }
+    loadDeploymentUpdate.mockResolvedValueOnce(deploymentUpdate('2.0'));
+    expect((await store.loadDeploymentUpdate())?.availableVersion).toBe('2.0');
   });
 });
 

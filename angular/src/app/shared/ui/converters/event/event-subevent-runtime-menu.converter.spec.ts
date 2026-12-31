@@ -79,3 +79,53 @@ it.each([
   });
   expect(items.map(item => item.id)).toContain(action);
 });
+
+describe('runtime menu state', () => {
+  const menu = EventSubeventRuntimeMenuConverter;
+  const organizer = { sourceId: 'owner', canManageTournament: true };
+
+  it('keeps the original icons and colors for all four resource actions', () => {
+    expect(menu.convert(subEvent({})).filter(entry => entry.icon)
+      .map(entry => [entry.id, entry.icon, entry.palette])).toEqual([
+        ['members', 'groups', 'blue'], ['transport', 'directions_car', 'sky'],
+        ['accommodation', 'apartment', 'green'], ['supplies', 'inventory_2', 'brown']
+      ]);
+  });
+
+  it.each([
+    ['S', 0, 'resume-tournament', 'A'], ['S', Date.UTC(2027, 0), 'resume-tournament', 'SR'],
+    ['SR', 0, 'finalize-stage', 'F'], ['F', 0, 'reopen-scores', 'SR']
+  ] as const)('maps %s at %s to %s and %s', (stageStatus, nowMs, action, nextStatus) => {
+    const items = menu.convert(subEvent({ stageStatus, name: '', id: '' }), { ...organizer, nowMs });
+    expect(items[0]).toMatchObject({ id: action, context: { nextStatus, subEventId: null } });
+  });
+
+  it('disables timed actions for an undated tournament with missing status and metadata', () => {
+    const items = menu.convert(subEvent({
+      name: undefined, id: undefined, startAt: undefined, endAt: undefined
+    }), { ...organizer, mode: 'Tournament' });
+    expect(items.map(entry => entry.id)).toEqual(['groups']);
+  });
+
+  it('shows only the group counter outside the manageable round', () => {
+    const item = subEvent({ groupsPending: 2 });
+    expect(menu.convert(item, { mode: 'Mingle' })).toMatchObject([{ id: 'groups', counter: { value: 2 } }]);
+    const options = { ...organizer, mode: 'Mingle' as const, stageNumber: 3 };
+    expect(menu.convert(item, options)).toMatchObject([{ id: 'groups' }]);
+    const state = { eventId: 'owner', roundNumber: 1, plannedRounds: 4, status: 'ROUND' as const, canManage: true };
+    expect(menu.convert(item, { ...options, mingleState: state })).toMatchObject([{ id: 'groups' }]);
+    expect(menu.convert(item, { ...options, stageNumber: 1, mingleState: { ...state, canManage: false } }))
+      .toMatchObject([{ id: 'groups' }]);
+  });
+
+  it.each([
+    ['ROUND', 1, 'mingle-pause'], ['PAUSED', 1, 'mingle-resume'], ['BREAK', 2, 'mingle-next'],
+    ['COMPLETED', 2, 'mingle-start']
+  ] as const)('maps the %s round to %s with an optional revision', (status, stageNumber, action) => {
+    const items = menu.convert(subEvent({}), {
+      ...organizer, parentEventId: 'parent', mode: 'Mingle', stageNumber,
+      mingleState: { eventId: 'parent', status, roundNumber: 1, plannedRounds: 2, canManage: true }
+    });
+    expect(items[0]).toMatchObject({ id: action, context: { expectedRevision: 0, parentEventId: 'parent' } });
+  });
+});

@@ -1,14 +1,58 @@
+import { compareSmartListLocalSortKeys } from '@fssrepository/myscoutee-components/core';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
 import type { ActivitiesFeedFilters } from '../contracts';
 import type { ActivityRateDTO } from '../contracts/common/activity.interface';
 
 import {
+  activityRatePage,
   activityRateSortKey,
   compareActivityRateItems,
   resolveActivityRateOrder
 } from './activity-rate-order';
 
 describe('activity rate ordering', () => {
+  it('orders social and regular ratings together before taking a page', () => {
+    const regular = rate('regular', 6, '2026-02-01', 100);
+    const social = { ...rate('social', 7, '2026-02-02', 100), socialContext: 'friends-in-common' as const, bridgeUserId: 'friend' };
+    const rows = [regular, social];
+    const query = { ownerUserId: 'v', mode: 'single', displayDirection: 'given', sort: 'happenedAt', limit: 1 } as const;
+    const first = activityRatePage(rows, query);
+    expect(first).toMatchObject({ total: 2, items: [social], nextCursor: 'social' });
+    expect(activityRatePage(rows, { ...query, cursor: first.nextCursor })).toMatchObject({ items: [regular], nextCursor: null });
+    expect(activityRatePage(rows, { ...query, socialBadgeEnabled: false }).items).toEqual([regular]);
+  });
+
+  it('paginates tied scores and timestamps without sorting the caller array', () => {
+    const rows = ['e', 'b', 'c', 'd', 'a'].map(id => rate(id, 7, '2026-02-01T12:00:00Z', 200));
+    const query = { ownerUserId: 'v', mode: 'single', displayDirection: 'given', sort: 'relevance', limit: 2 } as const;
+    const run = (cursor: string) => activityRatePage(rows, { ...query, cursor });
+    expect(run('')).toMatchObject({ total: 5, nextCursor: 'b' });
+    expect(run('b')).toMatchObject({ items: [{ id: 'c' }, { id: 'd' }], nextCursor: 'd' });
+    expect(run('d')).toMatchObject({ items: [{ id: 'e' }], nextCursor: null });
+    expect(run('e').items).toEqual([]);
+    for (const cursor of ['unknown', '{bad', '{}', '{"id":" "}']) expect(run(cursor).nextCursor).toBe('b');
+    expect(activityRatePage(rows, { ...query, offset: 2 }).items[0].id).toBe('c');
+    expect(rows.map(row => row.id)).toEqual(['e', 'b', 'c', 'd', 'a']);
+  });
+
+  it('honors an exact timestamp and treats only date-only ends as inclusive UTC days', () => {
+    const rows = ['2026-02-01T00:00:00Z', '2026-02-01T11:00:00Z', '2026-02-01T11:00:00.001Z'].map(
+      at => rate(at, 7, at, 0));
+    const query = { ownerUserId: 'v', mode: 'single', displayDirection: 'given', sort: 'happenedAt',
+      secondaryFilter: 'past', rangeStartIso: rows[1].happenedAt } as const;
+    expect(activityRatePage(rows, { ...query, rangeEndIso: rows[1].happenedAt }).items).toEqual([rows[1]]);
+    expect(activityRatePage(rows, { ...query, rangeEndIso: '2026-02-01' }).items).toEqual(rows.slice(1));
+  });
+
+  it('gives incomplete mutual records zero relevance and defaults missing dates and distances', () => {
+    const order = resolveActivityRateOrder(query({ sort: 'relevance', filters: { secondaryFilter: 'past' } }));
+    expect(order.secondaryFilter).toBe('relevant');
+    const invalid = { ...rate('partial', 3, 'bad', 0, 0, 'mutual'), distanceMetersExact: undefined };
+    expect(activityRateSortKey(invalid, order).map(Number).slice(0, 3).every(n => n === 0)).toBe(true);
+    const missing = { ...invalid, happenedAt: undefined } as unknown as ActivityRateDTO;
+    expect(activityRateSortKey(missing, { sort: 'distance', secondaryFilter: 'past' })[0]).toBe(0);
+  });
+
   it('maps the Distance view and Relevant control to the combined HTTP order', () => {
     const order = resolveActivityRateOrder(query({
       view: 'distance',
@@ -41,7 +85,7 @@ describe('activity rate ordering', () => {
     expect([
       activityRateSortKey(fartherWithEarlierId, order),
       activityRateSortKey(closerWithLaterId, order)
-    ].sort(compareKeys)).toEqual([
+    ].sort(compareSmartListLocalSortKeys)).toEqual([
       activityRateSortKey(closerWithLaterId, order),
       activityRateSortKey(fartherWithEarlierId, order)
     ]);
@@ -99,21 +143,4 @@ function rate(
     happenedAt,
     distanceMetersExact
   };
-}
-
-function compareKeys(
-  left: readonly (number | string)[],
-  right: readonly (number | string)[]
-): number {
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const leftValue = left[index];
-    const rightValue = right[index];
-    const delta = typeof leftValue === 'number' && typeof rightValue === 'number'
-      ? leftValue - rightValue
-      : String(leftValue ?? '').localeCompare(String(rightValue ?? ''));
-    if (delta !== 0) {
-      return delta;
-    }
-  }
-  return 0;
 }

@@ -1,53 +1,19 @@
 import { describe, expect, it } from 'vitest';
-
-import type { ActivityMemberDTO } from '../../../contracts/common/activity.interface';
 import { ActivityMembersBuilder } from './activity-members.builder';
 
 describe('ActivityMembersBuilder', () => {
-  it('orders entries by action time descending', () => {
-    const entries = [
-      member('member-new', 'Member', 'accepted', '2026-07-23T11:00:00Z'),
-      member('pending-old', 'Member', 'pending', '2026-07-23T08:00:00Z'),
-      member('admin', 'Admin', 'accepted', '2026-07-23T07:00:00Z'),
-      member('pending-new', 'Member', 'pending', '2026-07-23T09:00:00Z'),
-      member('manager', 'Manager', 'accepted', '2026-07-23T10:00:00Z'),
-      member('member-old', 'Member', 'accepted', '2026-07-23T06:00:00Z')
-    ];
+  it('accepts the creator and delegated administrators without granting blank ids', () => {
+    const record = { creatorUserId: ' owner ', adminIds: [' ', ' delegate '] };
+    expect(ActivityMembersBuilder.isEventAdminRecord(record, '  ')).toBe(false);
+    expect(ActivityMembersBuilder.isEventAdminRecord(record, 'owner')).toBe(true);
+    expect(ActivityMembersBuilder.isEventAdminRecord(record, ' delegate')).toBe(true);
+    expect(ActivityMembersBuilder.isEventAdminRecord(record, 'other')).toBe(false);
+    expect(ActivityMembersBuilder.isEventAdminRecord({creatorUserId:'owner'}, 'other')).toBe(false);
+  });
 
-    expect(ActivityMembersBuilder.sortActivityMembersByActionTimeDesc(entries).map(entry => entry.userId))
-      .toEqual([
-        'member-new',
-        'manager',
-        'pending-new',
-        'pending-old',
-        'admin',
-        'member-old'
-      ]);
+  it('deduplicates imported ids in first-seen order and ignores missing ids', () => {
+    expect(ActivityMembersBuilder.normalizeUserIds(undefined)).toEqual([]);
+    const ids = JSON.parse('[" a ", null, " ", "b", "a"]');
+    expect(ActivityMembersBuilder.normalizeUserIds(ids)).toEqual(['a', 'b']);
   });
 });
-
-function member(
-  userId: string,
-  role: ActivityMemberDTO['role'],
-  status: ActivityMemberDTO['status'],
-  actionAtIso: string
-): ActivityMemberDTO {
-  return {
-    id: userId,
-    userId,
-    name: userId,
-    initials: userId.slice(0, 2),
-    gender: 'man',
-    city: '',
-    statusText: '',
-    role,
-    status,
-    pendingSource: status === 'pending' ? 'member' : null,
-    requestKind: status === 'pending' ? 'join' : null,
-    invitedByActiveUser: false,
-    metAtIso: actionAtIso,
-    actionAtIso,
-    metWhere: '',
-    avatarUrl: ''
-  };
-}

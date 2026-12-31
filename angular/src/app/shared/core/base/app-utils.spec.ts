@@ -1,3 +1,4 @@
+import { UserDto } from '../contracts/accounts/workspace-user.interface';
 import { ActivityUtils } from './activity-utils';
 
 describe('ActivityUtils canonical ordering', () => {
@@ -8,6 +9,16 @@ describe('ActivityUtils canonical ordering', () => {
 });
 
 describe('ActivityUtils input normalization', () => {
+  it('deduplicates event tokens and applies participant traits only when provided', () => {
+    const event = { id: 'demo', title: 'Dance', topics: ['#Dance'], visibility: '', blindMode: '' };
+    const base = ActivityUtils.resolveEventAffinity(event);
+    expect(base).toBe(ActivityUtils.resolveAffinityTokenScore(['dance'], 'event:demo') * 89);
+    expect(ActivityUtils.resolveEventAffinity(event, ['DANCE'])).toBe(base);
+    expect(ActivityUtils.resolveEventAffinity(event, ['Tango'])).toBeGreaterThan(base);
+    expect(ActivityUtils.resolveEventAffinity({ ...event, rating: 12, acceptedMembers: 2, capacityTotal: 4 }))
+      .toBe(base + 29000 + 38 + 28);
+  });
+
   it('removes only the configured edge characters and preserves internal separators', () => {
     expect(ActivityUtils.trimCharacters('---public--guide---', '-')).toBe('public--guide');
     expect(ActivityUtils.trimEndCharacters('https://example.test/path///', '/')).toBe('https://example.test/path');
@@ -161,14 +172,19 @@ describe('ActivityUtils display and identity', () => {
   });
 
   it('resolves an asset request by stable user id, then matching initials, name or request id', () => {
-    const first = ActivityUtils.chatUser('first', 'Renée', 'RA', 'woman');
-    const second = ActivityUtils.chatUser('second', 'Renée', 'RB', 'woman');
+    const first = Object.assign(new UserDto(), { id: 'first', name: 'Renée', initials: 'RA' });
+    const second = Object.assign(new UserDto(), { id: 'second', name: 'Renée', initials: 'RB' });
     const users = [first, second];
     const request = { id: 'request', name: 'Renée', initials: 'RB', gender: 'woman', status: 'pending', note: '' } as const;
     expect(ActivityUtils.resolveAssetRequestUserId({ ...request, userId: 'owner' }, users)).toBe('owner');
     expect(ActivityUtils.resolveAssetRequestUserId(request, users)).toBe('second');
     expect(ActivityUtils.resolveAssetRequestUserId({ ...request, initials: '?' }, users)).toBe('first');
     expect(ActivityUtils.resolveAssetRequestUserId(request, [])).toBe('request');
+    const index = ActivityUtils.indexAssetRequestUsers([...users, { ...second, id: 'later' }, { ...first, name: 'Other' }]);
+    expect(index.byId.get('first')).toBe(first);
+    expect(ActivityUtils.resolveAssetRequestUserId(request, () => index)).toBe('second');
+    expect(ActivityUtils.resolveAssetRequestUserId({ ...request, initials: '?' }, () => index)).toBe('first');
+    expect(ActivityUtils.resolveAssetRequestUserId({ ...request, name: 'Unknown' }, () => index)).toBe('request');
     expect(ActivityUtils.findUserByName(users, 'RENEE')).toBe(first);
   });
 
@@ -205,5 +221,82 @@ describe('ActivityUtils display and identity', () => {
     expect(ActivityUtils.activityGroupLabel({ dateIso: '2026-10-12T12:00:00' }, 'week', labels)).toBe('Hét 42, 2026');
     expect(ActivityUtils.activityGroupLabel({ dateIso: 'invalid' }, 'month', labels)).toBe(labels.dateUnavailable);
     expect(ActivityUtils.activityGroupLabel({}, 'day', labels)).toBe(labels.dateUnavailable);
+  });
+});
+
+describe('ActivityUtils resource and activity views', () => {
+  it('handles missing labels and cloned buckets without sharing arrays', () => {
+    const labels = JSON.parse('[null, " Morning ", "morning", "Evening"]');
+    expect(ActivityUtils.joinDistinctResourcePopupHeaderLabels(labels)).toBe('Morning - Evening');
+    expect(ActivityUtils.uniqueAffinityTokens(labels)).toEqual(['morning', 'evening']);
+    const user = new UserDto();
+    const copy = ActivityUtils.cloneUser({ ...user, languages: undefined, images: undefined } as any);
+    expect(copy).toMatchObject({ languages: [], images: [] });
+    expect(copy.locationCoordinates).toBeUndefined();
+    const groups = { open: [{ id: 'first' }], pending: [] };
+    const cloned = ActivityUtils.cloneMapItems(groups);
+    expect(cloned).toEqual(groups);
+    expect(cloned['open'][0]).not.toBe(groups.open[0]);
+    expect(ActivityUtils.hasText(' a ')).toBe(true);
+    expect(ActivityUtils.hasText(null, 2)).toBe(false);
+    expect(ActivityUtils.positiveInteger('3.7')).toBe(3);
+    expect(ActivityUtils.positiveInteger(Infinity)).toBe(0);
+    expect(ActivityUtils.positiveInteger(-1, 4)).toBe(4);
+  });
+
+  it('uses the correct distance bucket, calendar label and stage colors', () => {
+    const labels = { weekPrefix: 'Week', dateUnavailable: 'Missing' };
+    const row = { dateIso: '2031-07-14T12:00:00' };
+    expect(ActivityUtils.activityGroupLabel({ distanceMetersExact: 15999 }, 'distance', labels)).toBe('15 km');
+    expect(ActivityUtils.activityGroupLabel({}, 'distance', labels)).toBe('0 km');
+    expect(ActivityUtils.activityGroupLabel(row, 'month', labels)).toContain('2031');
+    expect(ActivityUtils.activityGroupLabel(row, 'day', labels)).not.toBe('Missing');
+    expect(ActivityUtils.tournamentStageAccentHue(0, 0)).toBe(210);
+    expect(ActivityUtils.tournamentStageAccentHue(2, 3)).toBe(105);
+    expect(ActivityUtils.tournamentStageAccentHue(3, 2)).toBe(0);
+    const items = ActivityUtils.withContextIconItems('Rain, Sun, Indoor', { Rain: '☂', Sun: '☀' });
+    expect(items).toEqual(['☂ Rain', '☀ Sun', 'Indoor']);
+    expect(ActivityUtils.badgeItemsLength(items)).toBe(items.join('').length);
+  });
+});
+
+describe('ActivityUtils article content', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('only revokes local object URLs, leaving shared links intact', () => {
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { revokeObjectURL });
+    ActivityUtils.revokeObjectUrl(null);
+    ActivityUtils.revokeObjectUrl('https://example.test/cover');
+    ActivityUtils.revokeObjectUrl(' blob:preview ');
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview');
+  });
+
+  it('keeps content usable without a DOM and handles a cursor before the first tag', () => {
+    expect(ActivityUtils.looksLikeHtmlFragment(null)).toBe(false);
+    expect(ActivityUtils.isHtmlTagPosition('<p>Text</p>', 0)).toBe(false);
+    expect(ActivityUtils.isHtmlTagPosition(null, NaN)).toBe(false);
+    const fragment = '<p> Example <em>text</em></p>';
+    vi.stubGlobal('document', undefined);
+    expect(ActivityUtils.htmlToText(fragment)).toBe('Example text');
+    expect(ActivityUtils.mediaImageVariantHtml(fragment, 'large')).toBe(fragment);
+    expect(ActivityUtils.removeManagedImageReferencesHtml(fragment, [])).toBe(fragment);
+  });
+
+  it('removes only the chosen cover and empty containers and preserves malformed and alternate references', () => {
+    const cover = managedImageUrl('large');
+    const small = managedImageUrl('small');
+    expect(ActivityUtils.mediaImageVariantHtml(undefined, 'small')).toBe('');
+    expect(ActivityUtils.mediaImageVariantHtml(`<figure><img src="${cover}"></figure><img src="">`, 'small', small))
+      .toBe('<img src="">');
+    expect(ActivityUtils.mediaImageVariantHtml(`<figure>Caption<img src="${cover}"></figure>`, 'small', small))
+      .toBe('<figure>Caption</figure>');
+    expect(ActivityUtils.removeManagedImageReferencesHtml(null, [])).toBe('');
+    const html = '<figure>Caption</figure><img><img src=" "><figure><span></span></figure>';
+    expect(ActivityUtils.removeManagedImageReferencesHtml(html, undefined)).toBe(html);
+    const path = '/api/media/public?key=';
+    expect(ActivityUtils.removeManagedImageReferencesHtml(html, [null, path + 'images/', path + 'images/id/icon.png'])).toBe(html);
+    expect(ActivityUtils.removeManagedImageReferencesHtml(html, [cover])).toBe(
+      '<figure>Caption</figure><figure><span></span></figure>');
   });
 });

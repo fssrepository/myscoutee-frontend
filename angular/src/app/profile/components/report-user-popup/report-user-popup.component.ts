@@ -5,6 +5,7 @@ import {
   OnDestroy,
   computed,
   effect,
+  untracked,
   inject,
   ChangeDetectionStrategy
 } from '@angular/core';
@@ -58,13 +59,13 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly submitLoadState = this.runtimeStore.selectLoadingState(USER_REPORT_USER_SUBMIT_CONTEXT_KEY);
   private readonly submissionState = this.runtimeStore.submissionState(this.submitLoadState, 'Unable to submit report.');
-  private lastContextKey = '';
+  private readonly draftUserId = this.userProfileStore.activeUserId();
   private submitAbortController: AbortController | null = null;
-  private submitRequestVersion = 0;
 
   protected readonly reportUserReasons = APP_STATIC_DATA.reportUserReasons;
   protected readonly reportUserDetailsMinLength = 12;
   protected readonly reportUserContext = this.profileStore.reportUserContext;
+  private draftContext = this.reportUserContext();
   protected readonly isContextualReport = computed(() => {
     const context = this.reportUserContext();
     return !!context?.targetUserId?.trim();
@@ -80,36 +81,17 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
   protected reportUserSubmitted = false;
 
   constructor() {
-    this.runtimeStore.resetLoadingState(USER_REPORT_USER_SUBMIT_CONTEXT_KEY);
     effect(() => {
-      const context = this.reportUserContext();
-      const contextKey = [
-        context?.targetUserId?.trim() ?? '',
-        context?.memberEntryId?.trim() ?? '',
-        context?.eventId?.trim() ?? '',
-        context?.eventTitle?.trim() ?? '',
-        context?.eventStartAtIso?.trim() ?? '',
-        context?.eventTimeframe?.trim() ?? '',
-        context?.sourceType?.trim() ?? '',
-        context?.sourceId?.trim() ?? '',
-        context?.chatId?.trim() ?? '',
-        context?.messageId?.trim() ?? ''
-      ].join('|');
-      if (contextKey === this.lastContextKey) {
-        return;
-      }
-      this.lastContextKey = contextKey;
-      this.abortActiveSubmit();
-      this.reportUserForm.set(this.createInitialForm());
+      this.draftContext = this.reportUserContext();
+      this.reportUserForm.set(untracked(() => this.createInitialForm()));
       this.reportUserSubmitMessage = '';
       this.reportUserSubmitted = false;
-      this.runtimeStore.resetLoadingState(USER_REPORT_USER_SUBMIT_CONTEXT_KEY);
+      this.abortActiveSubmit();
     });
   }
 
   ngOnDestroy(): void {
     this.abortActiveSubmit();
-    this.runtimeStore.resetLoadingState(USER_REPORT_USER_SUBMIT_CONTEXT_KEY);
   }
 
   protected closePopup(): void {
@@ -126,7 +108,9 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
   }
 
   protected canSubmitReportUser(): boolean {
-    return this.isContextualReport() && !this.isSubmitBusy() && this.reportUserDetailsValid;
+    return !!this.draftUserId && this.draftUserId === this.userProfileStore.activeUserId()
+      && this.draftContext === this.reportUserContext() && this.isContextualReport()
+      && !this.isSubmitBusy() && this.reportUserDetailsValid;
   }
 
   private readonly reason = computed(() => this.reportUserForm().reason);
@@ -253,13 +237,11 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
     const record = this.isRecord(value) ? value : {};
     const reason = `${record['reason'] ?? ''}`;
     this.reportUserForm.set({
-      handle: this.isContextualReport()
-        ? this.reportUserContext()?.targetName?.trim() || ''
-        : `${record['handle'] ?? ''}`,
+      handle: this.reportUserContext()?.targetName ?? `${record['handle'] ?? ''}`,
       contextSummary: this.reportContextSummary(),
       reason: this.reportUserReasons.includes(reason)
         ? reason
-        : this.reportUserReasons[0] ?? 'Harassment',
+        : this.reportUserReasons[0],
       details: `${record['details'] ?? ''}`
     });
     this.clearSubmitStatus();
@@ -280,7 +262,7 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
     }
     const contextLabel = this.reportContextLabel(context.ownerType);
     const lines = [
-      `User: ${context.targetName.trim() || 'Unknown user'}`,
+      `User: ${context.targetName}`,
       `${contextLabel}: ${context.eventTitle?.trim() || `Unknown ${contextLabel.toLowerCase()}`}`
     ];
     const dateLabel = this.reportEventDateLabel();
@@ -329,15 +311,14 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
 
   protected async submitReportUser(): Promise<void> {
     const context = this.reportUserContext();
-    const activeUserId = this.userProfileStore.activeUserId().trim();
+    const activeUserId = this.draftUserId;
     const target = this.reportUserForm().handle.trim();
     const details = this.reportUserForm().details.trim();
-    if (!context || !activeUserId || !this.canSubmitReportUser() || this.isSubmitting()) {
+    if (!context || !this.canSubmitReportUser()) {
       return;
     }
 
     this.runtimeStore.resetLoadingState(USER_REPORT_USER_SUBMIT_CONTEXT_KEY);
-    const requestVersion = ++this.submitRequestVersion;
     const abortController = new AbortController();
     this.submitAbortController = abortController;
 
@@ -347,27 +328,26 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
         handle: target,
         reason: this.reportUserForm().reason,
         details,
-        targetUserId: context.targetUserId.trim(),
-        memberEntryId: `${context.memberEntryId ?? ''}`.trim() || null,
-        eventId: context.eventId?.trim() || undefined,
-        eventTitle: `${context.eventTitle ?? ''}`.trim() || null,
-        eventStartAtIso: `${context.eventStartAtIso ?? ''}`.trim() || null,
-        sourceType: `${context.sourceType ?? ''}`.trim() || null,
-        sourceId: `${context.sourceId ?? ''}`.trim() || null,
-        sourceText: `${context.sourceText ?? ''}`.trim() || null,
-        chatId: `${context.chatId ?? ''}`.trim() || null,
-        messageId: `${context.messageId ?? ''}`.trim() || null,
-        assetId: `${context.assetId ?? ''}`.trim() || null,
-        assetType: `${context.assetType ?? ''}`.trim() || null
+        targetUserId: context.targetUserId,
+        memberEntryId: context.memberEntryId,
+        eventId: context.eventId,
+        eventTitle: context.eventTitle,
+        eventStartAtIso: context.eventStartAtIso,
+        sourceType: context.sourceType,
+        sourceId: context.sourceId,
+        sourceText: context.sourceText,
+        chatId: context.chatId,
+        messageId: context.messageId,
+        assetId: context.assetId,
+        assetType: context.assetType
       },
       undefined,
       abortController.signal
     );
 
-    if (this.submitAbortController === abortController) {
-      this.submitAbortController = null;
-    }
-    if (requestVersion !== this.submitRequestVersion || abortController.signal.aborted || !response.submitted) {
+    if (this.submitAbortController !== abortController) return;
+    this.submitAbortController = null;
+    if (!response.submitted || activeUserId !== this.userProfileStore.activeUserId() || context !== this.reportUserContext()) {
       return;
     }
 
@@ -413,9 +393,9 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
   private createInitialForm(): ReportUserFormValue {
     const context = this.reportUserContext();
     return {
-      handle: context?.targetName?.trim() || '',
+      handle: context?.targetName ?? '',
       contextSummary: this.reportContextSummary(),
-      reason: this.reportUserReasons[0] ?? 'Harassment',
+      reason: this.reportUserReasons[0],
       details: ''
     };
   }
@@ -425,13 +405,8 @@ export class ProfileReportUserPopupComponent implements OnDestroy {
   }
 
   private abortActiveSubmit(): void {
-    this.submitRequestVersion += 1;
-    if (!this.submitAbortController) {
-      return;
-    }
-    const controller = this.submitAbortController;
+    this.submitAbortController?.abort();
     this.submitAbortController = null;
-    controller.abort();
     this.runtimeStore.resetLoadingState(USER_REPORT_USER_SUBMIT_CONTEXT_KEY);
   }
 }

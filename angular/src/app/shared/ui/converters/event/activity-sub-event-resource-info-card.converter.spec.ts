@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import * as AppConstants from '../../../core/common/workspace-constants';
 import type * as AppDTOs from '../../../core/contracts';
@@ -194,6 +194,75 @@ describe('ActivitySubEventResourceInfoCardConverter member status changes', () =
 
     expect(converted.menuActions).toContain('joinResource');
     expect(converted.menuActions).not.toContain('removeAssignment');
+  });
+
+  it('converts an entire fallback list with one index and preserves the first matching owner and type', () => {
+    const source = options([]).context.fallbackCardsByType.Transport[0];
+    const cards = Array.from({ length: 300 }, (_, id) => ({ ...resourceCard(), sourceAssetId: String(id) }));
+    const assets = cards.map(card => ({ ...source, id: card.sourceAssetId }));
+    const each = vi.spyOn(assets, 'forEach');
+    assets.push({ ...source, id: '299', ownerUserId: 'viewer' });
+    const batch = ActivitySubEventResourceInfoCardConverter.convertList(cards, {
+      ...options([]), context: { ...options([]).context, fallbackCardsByType: { Transport: assets } }
+    });
+    expect(each).toHaveBeenCalledOnce();
+    expect(batch[299].menuActions).toContain('joinResource');
+    expect(batch[299].menuActions).not.toContain('removeAssignment');
+  });
+
+  it('converts member and supply cards without map links or borrowed-asset actions', () => {
+    const members = { ...resourceCard(), type: 'Members' as const, sourceAssetId: null, isMembers: true };
+    const supplies = { ...resourceCard(), type: 'Supplies' as const };
+    const [people, kits] = ActivitySubEventResourceInfoCardConverter.convertList([members, supplies], {
+      groupLabel: 'Trip', ...options([]), eventCreatorUserId: 'organizer'
+    });
+    expect(people).toMatchObject({
+      groupLabel: 'Trip', leadingIcon: { icon: 'groups' }, mediaStart: null,
+      mediaEnd: { interactive: false, ariaLabel: 'event.resource.details.open.aria' }
+    });
+    expect(people.menuActions).toEqual(['viewAsset', 'askOrganizer', 'shareAsset', 'reportOrganizer']);
+    expect(kits.mediaStart).toBeNull();
+    expect(kits.menuActions).toEqual(['viewAsset', 'askAssetOwner', 'shareAsset', 'reportManager']);
+    const empty = ActivitySubEventResourceInfoCardConverter.convert(members, {});
+    expect(empty.menuActions).not.toContain('reportOrganizer');
+  });
+
+  it('keeps event and stage ownership separate from the manager action on indexed accommodation', () => {
+    const room = { ...resourceCard(), type: 'Accommodation' as const, routes: [' ', 'Paris'] };
+    const assetsByIdentity = new Map([['Accommodation:asset-1', { id: 'asset-1', type: room.type }]]);
+    const [result] = ActivitySubEventResourceInfoCardConverter.convertList([room], {
+      assetsByIdentity, activeUserId: 'viewer',
+      context: { subEvent: { id: 'stage', createdByUserId: 'host' } as AppDTOs.SubEventDTO }
+    });
+    expect(result.mediaStart).toMatchObject({ ariaLabel: 'event.resource.accommodation.open.aria' });
+    expect(result.menuActions).toContain('joinResource');
+    expect(result.menuActions).toContain('reportManager');
+    const legacy = { ...resourceCard(), ...JSON.parse('{"routes":null}') };
+    expect(ActivitySubEventResourceInfoCardConverter.convert(legacy, {}).mediaStart).toBeNull();
+    const transport = ActivitySubEventResourceInfoCardConverter.convert({ ...resourceCard(), routes: [null as any, 'Depot'] }, {
+      assetsByIdentity: new Map(), ...options([])
+    });
+    expect(transport.mediaStart).toMatchObject({ ariaLabel: 'event.resource.route.open.aria' });
+    expect(transport.menuActions).not.toContain('joinResource');
+  });
+
+  it('honors invite, borrow and manual requests independently and ignores status updates from another event', () => {
+    const invite = { ...memberRequest(), requestKind: 'invite' as const };
+    const ignored = [{ ...memberRequest(), requestKind: 'manual' as const }, { ...memberRequest(), userId: 'other' },
+      { ...memberRequest(), booking: { subEventId: 'other' } }];
+    const response = ActivitySubEventResourceInfoCardConverter.convert(resourceCard(), {
+      ...options([...ignored, invite]),
+      memberSyncByOwnerId: { 'asset-1': { memberStatusChange: { ...statusChange(null, 'accepted', 1), eventId: 'another' } } }
+    });
+    expect(response.menuActions).not.toContain('joinResource');
+    expect(response.menuActions).not.toContain('paymentSummary');
+    const borrowed = ActivitySubEventResourceInfoCardConverter.convert(resourceCard(), options([invite, memberRequest()]));
+    expect(borrowed.menuActions).toContain('paymentSummary');
+    expect(borrowed.menuActions).not.toContain('joinResource');
+    const noViewer = ActivitySubEventResourceInfoCardConverter.convert(resourceCard(), {
+      ...options([memberRequest()]), activeUserId: ''
+    });
+    expect(noViewer.menuActions).not.toContain('paymentSummary');
   });
 });
 

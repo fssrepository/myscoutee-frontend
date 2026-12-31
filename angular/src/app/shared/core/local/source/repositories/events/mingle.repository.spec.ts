@@ -63,6 +63,26 @@ describe('LocalMingleRepository', () => {
     expect(groups.map(group => group.membersAccepted)).toEqual([2, 2]);
   });
 
+  it('shows planned, active and completed rounds with the tables of that round only', () => {
+    const events = TestBed.inject(LocalEventsRepository);
+    const stages = () => events.queryTournamentGroups({ eventId: 'event', userId: 'owner' })!.stages;
+    expect(stages()).toMatchObject([
+      { stageStatus: 'RS', startAt: '2030-04-18T19:00:00.000Z', groups: [] },
+      { stageStatus: 'RS', startAt: '2030-04-18T19:02:00.000Z', groups: [] }
+    ]);
+    repository.apply('event', 'owner', 'start');
+    expect(stages()[0]).toMatchObject({ stageStatus: 'A', groups: [
+      { id: 'event:mingle-round-1:table:1', membersAccepted: 2 },
+      { id: 'event:mingle-round-1:table:2', membersAccepted: 2 }
+    ] });
+    repository.apply('event', 'owner', 'next');
+    expect(stages()).toMatchObject([{ stageStatus: 'F' }, { stageStatus: 'RS', groups: [] }]);
+    repository.apply('event', 'owner', 'next');
+    expect(stages()[1].groups.map(group => group.id)).toEqual([
+      'event:mingle-round-2:table:1', 'event:mingle-round-2:table:2'
+    ]);
+  });
+
   it('rejects an old break confirmation after the next round starts without changing that round', () => {
     repository.apply('event', 'owner', 'start', 0);
     const breakState = repository.apply('event', 'owner', 'next');
@@ -140,6 +160,180 @@ describe('LocalMingleRepository', () => {
     expect(() => repository.apply('event', 'owner', 'start')).toThrow('MINGLE_TABLE_ASSIGNMENT_UNAVAILABLE_GENDER_BALANCE');
     expect(db.read().mingleSessions.ids).toEqual([]);
     expect(db.read().notifications.ids).toEqual([]);
+  });
+  it('only advances a valid live session and leaves repeat actions idempotent', () => {
+    const apply = (action: string) => repository.apply('event', 'owner', action);
+    expect(repository.query(' ')).toBeNull();
+    expect(repository.completedPeers('a', ['unknown'])).toEqual({ unknown: [] });
+    expect(() => apply('pause')).toThrow('MINGLE_SESSION_NOT_STARTED');
+    const running = apply('start');
+    expect(apply('start')).toEqual(running);
+    expect(apply('resume')).toEqual(running);
+    expect(() => apply('invalid')).toThrow('MINGLE_ACTION_UNSUPPORTED');
+    const paused = apply('pause');
+    expect(apply('pause')).toEqual(paused);
+    expect(() => apply('next')).toThrow('MINGLE_STATE_CANNOT_ADVANCE');
+    const stopped = apply('stop');
+    expect(apply('complete')).toEqual(stopped);
+    expect(repository.query('a')).toBeNull();
+    expect(apply('start').roundNumber).toBe(2);
+    expect(apply('next').status).toBe('COMPLETED');
+    expect(() => apply('start')).toThrow('MINGLE_ROUND_LIMIT_REACHED');
+  });
+
+  it('preserves the break if the next round cannot be assigned and resumes after the roster recovers', () => {
+    repository.apply('event', 'owner', 'start');
+    repository.apply('event', 'owner', 'next');
+    const members = TestBed.inject(LocalActivityMembersRepository);
+    const owner = { ownerType: 'event' as const, ownerId: 'event' };
+    const roster = members.peekRecordsByOwner(owner);
+    members.replaceRecordsByOwner(
+      owner,
+      roster.filter(m => m.userId === 'a')
+    );
+    vi.mocked(Date.now).mockReturnValue(start + 61_000);
+    expect(repository.query('owner')?.status).toBe('BREAK');
+    expect(() => repository.apply('event', 'owner', 'next')).toThrow('MINGLE_MEMBERS_INSUFFICIENT');
+    members.replaceRecordsByOwner(owner, roster);
+    expect(repository.query('a')?.roundNumber).toBe(2);
+  });
+
+  it('sends a waiting notification when gender balance leaves two participants out', () => {
+    db.write(state => ({
+      ...state,
+      events: {
+        ...state.events,
+        byId: {
+          event: {
+            ...state.events.byId['event'],
+            mingleConfiguration: {
+              ...state.events.byId['event'].mingleConfiguration!,
+              requireGenderBalance: true,
+              groupSize: 2
+            }
+          }
+        }
+      },
+      activityMembers: {
+        ...state.activityMembers,
+        byId: { ...state.activityMembers.byId, 'event:event:b': member('b', 'woman') }
+      }
+    }));
+    const result = repository.apply('event', 'owner', 'start');
+    expect(result.tables).toHaveLength(1);
+    const waiting = Object.values(db.read().notifications.byId).filter(
+      n => n.kind === 'mingle-table-waiting'
+    );
+    expect(waiting).toHaveLength(2);
+    expect(repository.query(waiting[0].recipientUserId)?.waitingForTable).toBe(true);
+    expect(repository.query('owner', 'event', 42)?.tables).toEqual([]);
+    expect(repository.query('owner', 'event', 42)?.roundNumber).toBe(1);
+  });
+
+  it.each([null, 'summer'])('uses only participant ratings for campaign %s', campaignId => {
+    const stamp = new Date(start).toISOString();
+    const rate = (
+      id: string,
+      fromUserId: string,
+      toUserId: string,
+      value: number,
+      campaignId: string | null = null
+    ) => ({
+      id,
+      fromUserId,
+      toUserId,
+      ownerUserId: fromUserId,
+      rate: value,
+      scoreGiven: value,
+      mode: 'single' as const,
+      campaignId,
+      createdAtIso: stamp,
+      updatedAtIso: stamp
+    });
+    const rows = [
+      rate('summer', 'c', 'b', 10, 'summer'),
+      rate('winter', 'c', 'b', 2, 'winter'),
+      rate('normal', 'a', 'c', 9),
+      rate('unrelated', 'a', 'owner', 10)
+    ];
+    db.write(state => ({
+      ...state,
+      events: { ...state.events, byId: { event: { ...state.events.byId['event'], campaignId } } },
+      userRates: {
+        ...state.userRates,
+        byId: Object.fromEntries(rows.map(row => [row.id, row])),
+        ids: rows.map(row => row.id)
+      }
+    }));
+    const result = repository.apply('event', 'owner', 'start');
+    const a = result.tables.find(t => t.participants.some(person => person.userId === 'a'))!;
+    expect(a.participants.map(p => p.userId)).toEqual(['a', campaignId ? 'd' : 'c']);
+  });
+  it('resumes imported rounds and tolerates missing profile and configuration data on reads', () => {
+    repository.apply('event', 'owner', 'start');
+    repository.apply('event', 'owner', 'pause');
+    const data = db.read();
+    const session = { ...data.mingleSessions.byId['event'], pausedFromStatus: null };
+    db.write(s => ({ ...s, mingleSessions: { ...s.mingleSessions, byId: { event: session } } }));
+    expect(repository.apply('event', 'owner', 'resume').status).toBe('ROUND');
+    repository.apply('event', 'owner', 'pause');
+    repository.apply('event', 'owner', 'complete');
+    db.write(s => ({
+      ...s,
+      events: {
+        ...s.events,
+        byId: { event: { ...s.events.byId['event'], mingleConfiguration: undefined } }
+      },
+      users: { ...s.users, ids: ['owner'], byId: { owner: s.users.byId['owner'] } }
+    }));
+    const saved = repository.query('owner', 'event');
+    expect(saved?.plannedRounds).toBe(1);
+    expect(saved?.tables[0].participants[0]).toMatchObject({ name: 'a', initials: '' });
+    expect(() => repository.apply('event', 'owner', 'start')).toThrow('MINGLE_CONFIGURATION_REQUIRED');
+  });
+
+  it('rejects assignments when a member blocks all peers', () => {
+    db.write(s => ({
+      ...s,
+      users: {
+        ...s.users,
+        byId: { ...s.users.byId, a: { ...s.users.byId['a'], blockedUserIds: ['b', 'c', 'd'] } }
+      }
+    }));
+    expect(() => repository.apply('event', 'owner', 'start')).toThrow(
+      'MINGLE_TABLE_ASSIGNMENT_UNAVAILABLE'
+    );
+  });
+
+  it('skips orphaned sessions, tolerates empty table membership and stops a paused break', () => {
+    const result = repository.apply('event', 'owner', 'start');
+    const memberRepo = TestBed.inject(LocalActivityMembersRepository);
+    memberRepo.replaceRecordsByOwner({ ownerType: 'group', ownerId: result.tables[0].memberOwnerId }, []);
+    const extra = {
+      ...db.read().mingleSessions.byId['event'],
+      eventId: 'gone',
+      updatedAtIso: new Date(start + 1000).toISOString()
+    };
+    db.write(s => ({
+      ...s,
+      mingleSessions: { ids: ['gone', 'event'], byId: { ...s.mingleSessions.byId, gone: extra } }
+    }));
+    expect(repository.query('owner')?.tables[0].participants).toEqual([]);
+    repository.apply('event', 'owner', 'next');
+    repository.apply('event', 'owner', 'pause');
+    expect(repository.apply('event', 'owner', 'complete').status).toBe('COMPLETED');
+    memberRepo.replaceRecordsByOwner({ ownerType: 'event', ownerId: 'event' }, []);
+    expect(() => repository.apply('event', 'owner', 'start')).toThrow('MINGLE_MEMBERS_INSUFFICIENT');
+  });
+  it('uses the owner group for legacy records and checks roster access independently of event visibility', () => {
+    const events = TestBed.inject(LocalEventsRepository);
+    const stored: ActivityEventRecord = { ...db.read().events.byId['event'], adminIds: ['owner'] };
+    Reflect.deleteProperty(stored, 'creatorUserId');
+    vi.spyOn(events, 'queryEventRecordById').mockReturnValue(stored);
+    repository.apply('event', 'owner', 'start');
+    delete stored.adminIds;
+    expect(repository.query('owner', 'event')).toBeNull();
+    expect(repository.query('a', 'event')?.canManage).toBe(false);
   });
 });
 

@@ -14,18 +14,20 @@ export class PartnerInviteService extends BaseRouteModeService {
   private readonly httpService = this.transportAdapters.reference(HTTP_ADAPTER.INTEGRATION);
 
   async externalInviteLink(request: ExternalInviteLinkRequest): Promise<{url: string}> {
-    if (request.ownerType === 'asset') {
-      const [settings, token] = await Promise.all([
-        this.integrations.loadSettings(), this.shareTokens.createToken({ kind: 'asset', entityId: request.entityId, assetType: request.assetType })
-      ]);
+    const asset = request.ownerType === 'asset';
+    if (asset && (this.isLocalRouteEnabled('/integrations') || this.isLocalRouteEnabled('/share-tokens'))) {
+      const settings = await this.integrations.loadSettings();
+      const token = await this.shareTokens.createToken({ kind: 'asset', entityId: request.entityId, assetType: request.assetType });
       if (!token) throw new Error('Share link unavailable');
       const url = new URL(this.integrations.absoluteBaseUrl(settings.affiliate.url));
       url.pathname = '/game';
       url.searchParams.set('sharedAsset', token);
       return {url: url.toString()};
     }
-    const link = await this.resolveRouteService(request.ownerType === 'community' ? '/groups' : '/activities/events',
-      this.localService, this.httpService).externalInviteLink(request);
+    const service = asset ? this.httpService : this.resolveRouteService(
+      request.ownerType === 'community' ? '/groups' : '/activities/events', this.localService, this.httpService
+    );
+    const link = await service.externalInviteLink(request);
     return {url: this.integrations.absoluteBaseUrl(link.url)};
   }
 }

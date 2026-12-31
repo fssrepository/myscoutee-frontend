@@ -1,3 +1,4 @@
+import { patchVisibleRowByKey } from '../../../../../shared/ui/smart-list-row';
 import {
   InfoCardComponent,
   type InfoCardData,
@@ -367,8 +368,6 @@ export class ActivitiesEventsController {
       record: this.buildCheckoutLoadingRecord(row, activeUserId, dto, this.activityEventListTypeForRow(row, dto)),
       loading: true,
       readOnlySummary,
-      title: readOnlySummary ? 'event.checkout.payment.summary' : 'event.checkout.continue.booking',
-      confirmLabel: 'join.resource',
       busyConfirmLabel: 'Joining...',
       failureMessage: readOnlySummary ? 'event.payment.summary.open.error' : 'event.booking.continue.error',
       onSubmit: () => { throw new Error('event.booking.continue.error'); }
@@ -409,9 +408,6 @@ export class ActivitiesEventsController {
       requiresApprovalBeforePayment: this.activityCheckoutRequiresApprovalBeforePayment(record, currentDraft),
       approvalGranted,
       pendingReason,
-      title: readOnlySummary ? 'event.checkout.payment.summary' : 'event.checkout.continue.booking',
-      subtitle: record.timeframe,
-      confirmLabel: 'join.resource',
       busyConfirmLabel: 'Joining...',
       failureMessage: readOnlySummary ? 'event.payment.summary.open.error' : 'event.booking.continue.error',
       onSubmit: (selection: ActivityContracts.EventCheckoutSelection) => this.submitActivityCheckout(row, activeUserId, selection)
@@ -663,7 +659,6 @@ export class ActivitiesEventsController {
       title,
       actionLabel: this.host.i18nService.translate(hosting ? 'notify.participants' : 'ask.organizer'),
       creatorName,
-      hosting,
       notification: hosting
     });
     return {
@@ -702,8 +697,6 @@ export class ActivitiesEventsController {
       userId: activeUserId,
       record: this.buildCheckoutLoadingRecord(row, activeUserId, dto, 'invitations'),
       loading: true,
-      title: 'confirmation.accept.invitation',
-      confirmLabel: 'accept',
       busyConfirmLabel: 'accepting',
       failureMessage: 'event.invitation.accept.error',
       onSubmit: () => { throw new Error('event.invitation.accept.error'); }
@@ -741,9 +734,6 @@ export class ActivitiesEventsController {
         record,
         invitationContext,
         requiresApprovalBeforePayment: requiresAdminApproval,
-        title: 'confirmation.accept.invitation',
-        subtitle: record.timeframe,
-        confirmLabel: 'accept',
         busyConfirmLabel: 'accepting',
         failureMessage: 'event.invitation.accept.error',
         onSubmit: accept
@@ -1012,7 +1002,7 @@ export class ActivitiesEventsController {
     if (this.activitiesEventScope === 'pending') {
       this.activitiesSmartList?.removeVisibleItemByIdentity(this.activityRowIdentity(row));
     } else {
-      this.activitiesSmartList?.patchVisibleItem(
+      patchVisibleRowByKey(this.activitiesSmartList, this.activityRowIdentity(row),
         (item: InfoCardData) => item.id === row.id,
         { status: 'A' }
       );
@@ -1093,9 +1083,9 @@ export class ActivitiesEventsController {
       return;
     }
     const identity = this.activityRowIdentity(row);
-    this.activitiesSmartList?.patchVisibleItem(
+    patchVisibleRowByKey(this.activitiesSmartList, identity,
       (item: InfoCardData) => this.activityRowIdentity(item) === identity,
-      (item: InfoCardData) => ({
+      (item: InfoCardData): InfoCardData => ({
         ...item,
         status,
         surfaceTone: status === 'DR' ? 'draft' : 'published',

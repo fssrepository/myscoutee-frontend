@@ -1,24 +1,27 @@
+import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
+import { generatedSlotSourceId, mapEventSlots } from '../../../common/event-slots';
 import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
+import { ActivityResourceBuilder } from '../../../../base/builders/events/activity-resource.builder';
 import { syncEventChatRequests } from './event-chat-requests';
-import { upsertOwnerCollection } from '../../../common/record-collection';
-import { normalizeOwnerCollection } from '../../../common/record-collection';
+import { partitionPoint, subEventDeletionSelection, upsertOwnerCollection } from '../../../common/record-collection';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { type ListQuery as SharedListQuery, clampNumber, UiDateUtils } from '@fssrepository/myscoutee-components';
 
 import { isCurrentFollowedEvent } from '../../builders/accounts/following-state.builder';
-import { MINGLE_SESSIONS_TABLE_NAME } from '../../entity/events/mingle.entity';
+import { MINGLE_SESSIONS_TABLE_NAME, type LocalMingleTable } from '../../entity/events/mingle.entity';
+import { eventIndex, isGeneratedSlotRecord, isSlotParentRecord, retainEventIndex, sourceAlias } from './event-record-index';
 import { EVENTS_TABLE_NAME } from '../../entity/events/event.entity';
-import { FEEDBACK_STATES_TABLE_NAME } from '../../entity/feedback/feedback.entity';
 import type { ActivityEventRecordCollection } from '../../entity/events/event.entity';
 import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { Injectable, inject } from '@angular/core';
 import { environment } from '../../../../../../../environments/environment';
 
+import type { PhotoFeedEventOption } from '../../../../contracts/content/photo-feed.interface';
 import { ActivityUtils } from '../../../../base/activity-utils';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { LocalActivityMembersRepository } from './activity-members.repository';
-import { LocalActivitySubEventStageRuntimeMapper } from '../../mappers/common/activity.mapper';
-import { LocalActivityEventsMapper } from '../../mappers/events/event.mapper';
+import { LocalActivityMembersBuilder, LocalActivitySubEventStageRuntimeMapper } from '../../mappers/common/activity.mapper';
+import { LocalActivityEventDetailsMapper, LocalActivityEventsMapper } from '../../mappers/events/event.mapper';
 
 import { UserProfileState } from '../../../../common/user-profile-state';
 import {
@@ -46,17 +49,20 @@ import type { LocationCoordinates, UserEventCountersDto } from '../../../../cont
 import type * as ActivityContracts from '../../../../contracts/common/activity.interface';
 
 import * as AppConstants from '../../../../common/workspace-constants';
-import {
-  tournamentCurrentStageFromSubEvents,
-  tournamentGroupCountForIncoming
-} from '../../../../common/tournament-group-count';
+import { tournamentCurrentStageFromSubEvents } from '../../../../common/tournament-group-count';
 
-interface SubEventParticipantSlotCandidate {
-  slot: ActivityContracts.SubEventsSlotDTO;
-  eventOwnerIds: Set<string>;
-  subEventOwnerIdsByIndex: Map<number, Set<string>>;
-  groupOwnerIds: Set<string>;
-}
+const stageActions = {
+  'start-tournament': ['A', 'tournament-started'],
+  'close-stage': ['SR', 'stage-closed'],
+  'finalize-stage': ['F', 'stage-finalized'],
+  'reopen-scores': ['SR', 'scores-reopened'],
+  'suspend-tournament': ['S', 'manual-suspension'],
+  'resume-tournament': ['SR', 'manual-resume']
+} as const;
+
+type LocalStageActionResult = ActivityContracts.ActivityEventStageActionResultDTO & { appliedEvent?: ActivityEventRecord };
+
+type TournamentStage = ContractTypes.SubEventDTO & { mingleTables?: readonly LocalMingleTable[] };
 
 interface ActivityEventActivitiesCursor {
   id: string;
@@ -71,12 +77,6 @@ interface ActivityEventActivitiesRecordQueryResult {
   nextCursor: string | null;
 }
 
-interface ActivityEventActivitiesPageOptions {
-  secondaryFilter: ContractTypes.ActivitiesSecondaryFilter;
-  sort: ContractTypes.ActivityEventActivitiesSort;
-  view: ContractTypes.ActivitiesView;
-}
-
 interface LocalEventRemoval {
   childRooms: ActivityContracts.ActivityMemberOwnerRef[];
   record: ActivityEventRecord;
@@ -88,11 +88,15 @@ interface ActivityEventSubEventsRecordResult {
   parentRecord: ActivityEventRecord;
 }
 
-type ActivityEventExploreSortTuple = readonly [number, number, number, number];
+type NormalizedEvent = ActivityEventRecord & Required<Pick<ActivityEventRecord, 'slotTemplates' | 'subEventDefinitions'>>;
 
-interface ActivityEventExploreCursor {
+type TerminalMember = { memberName: string; participantState: 'DQ' | 'R' };
+
+type EventSortTuple = readonly [number, number, number, number];
+
+interface EventPageCursor {
   id: string;
-  tuple: ActivityEventExploreSortTuple;
+  tuple: EventSortTuple;
 }
 
 @Injectable({
@@ -100,21 +104,22 @@ interface ActivityEventExploreCursor {
 })
 export class LocalEventsRepository {
   private buildGeneratedSlotRecord(parent: ActivityEventRecord, table: ActivityEventRecordCollection, membersTable: ActivityMembersRecordCollection, template: ContractTypes.EventSlotTemplateDTO, startAt: Date, endAt: Date, definitions: ActivityContracts.SubEventDefinitionDTO[]): ActivityEventRecord {
-    const sourceId = this.buildGeneratedSlotSourceId(parent.id, template.id, startAt);
-    const existing = this.computePreferredEventRecords(table)
-          .find(record => record.id === sourceId && this.isGeneratedSlotRecord(record))
-          ?? null;
-    const slotMembers = this.generatedSlotMembers(parent, membersTable, sourceId, existing, definitions);
+    const sourceId = generatedSlotSourceId(parent.id, template.id, startAt);
+    const preferred = this.preferredEventById(table, sourceId);
+    const existing = preferred && isGeneratedSlotRecord(preferred) ? preferred : null;
+    const members = LocalActivityMembersBuilder.eventMemberSets(membersTable, sourceId);
+    const adminIds = this.normalizeUserIds(parent.adminIds);
+    const occupancy = this.slotOccupancy(members, adminIds, existing, definitions, parent.capacityTotal);
     return {
           id: sourceId,
           userId: LocalEventsRepository.SLOT_READ_MODEL_USER_ID,
           type: 'events',
           status: parent.status,
-          adminIds: [...slotMembers.adminUserIds],
+          adminIds,
           avatar: parent.avatar,
           title: parent.title,
           subtitle: parent.subtitle,
-          timeframe: this.buildGeneratedSlotTimeframe(startAt, endAt),
+          timeframe: ActivityEventDetailDTO.formatTimeframeLabel(startAt, endAt, 'One-time'),
           inviter: null,
           unread: 0,
           activity: 0,
@@ -134,17 +139,17 @@ export class LocalEventsRepository {
           imageDetails: parent.imageDetails,
           sourceLink: parent.sourceLink,
           location: parent.location,
-          locationCoordinates: this.normalizeLocationCoordinates(parent.locationCoordinates),
+          locationCoordinates: ActivityUtils.normalizeLocationCoordinates(parent.locationCoordinates),
           capacityMin: parent.capacityMin,
           capacityMax: parent.capacityMax,
-          capacityTotal: slotMembers.capacityTotal,
-          full: this.directRecordFull(slotMembers.acceptedMembers, slotMembers.capacityTotal),
+          ...occupancy,
+          full: this.directRecordFull(occupancy.acceptedMembers, occupancy.capacityTotal),
           autoInviter: parent.autoInviter,
           frequency: parent.frequency,
           ticketing: parent.ticketing,
           approvalRequired: parent.approvalRequired === true,
-          paymentDeadlineHours: parent.paymentDeadlineHours ?? 4,
-          paymentDeadlineEnabled: parent.paymentDeadlineEnabled ?? true,
+          paymentDeadlineHours: parent.paymentDeadlineHours,
+          paymentDeadlineEnabled: parent.paymentDeadlineEnabled,
           slotsEnabled: false,
           slotTemplates: [],
           parentEventId: parent.id,
@@ -153,12 +158,10 @@ export class LocalEventsRepository {
           eventType: 'slot',
           nextSlot: null,
           upcomingSlots: [],
-          acceptedMembers: slotMembers.acceptedMembers,
-          pendingMembers: slotMembers.pendingMembers,
-          acceptedMemberUserIds: slotMembers.acceptedMemberUserIds,
-          pendingMemberUserIds: slotMembers.pendingMemberUserIds,
-          invitedMemberUserIds: slotMembers.invitedMemberUserIds,
-          pendingRequestMemberUserIds: slotMembers.pendingRequestMemberUserIds,
+          acceptedMemberUserIds: [...members.accepted],
+          pendingMemberUserIds: [...members.pending],
+          invitedMemberUserIds: [...members.invited],
+          pendingRequestMemberUserIds: [...members.requests],
           topics: [...parent.topics],
           subEventsEnabled: false,
           subEventDefinitions: ActivityEventDetailDTO.normalizeSubEventDefinitions(definitions),
@@ -172,8 +175,10 @@ export class LocalEventsRepository {
 
   feedbackAdminUserIds(eventId: string): string[] {
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    return [...new Set(table.ids.map(id => table.byId[id]).filter(event => event?.id.trim() === eventId)
-      .flatMap(event => [event.creatorUserId, ...(event.adminIds ?? [])]).map(id => id?.trim()).filter((id): id is string => !!id))];
+    return ActivityUtils.uniqueTrimmedStrings(this.eventKeys(table, eventId).flatMap(key => {
+      const event = table.byId[key];
+      return [event.creatorUserId, ...(event.adminIds ?? [])];
+    }));
   }
 
   private static readonly AFFINITY_DISTANCE_BOOST_SCALE = 10_000;
@@ -181,7 +186,7 @@ export class LocalEventsRepository {
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
   private readonly activityMembersRepository = inject(LocalActivityMembersRepository);
   private readonly localScoreEntriesByGroupKey = new Map<string, ContractTypes.SubEventLeaderboardScoreEntry[]>();
-  private readonly localFifaMatchesByGroupKey = new Map<string, ContractTypes.SubEventLeaderboardFifaMatch[]>();
+  private readonly localFifaMatchesByGroupKey = new Map<string, Map<string, ContractTypes.SubEventLeaderboardFifaMatch>>();
 
   async flushToIndexedDb(): Promise<void> {
     await this.memoryDb.flushToIndexedDb();
@@ -200,62 +205,46 @@ export class LocalEventsRepository {
     const transport = metricsByType[AppConstants.ASSET_TYPE_TRANSPORT];
     const accommodation = metricsByType[AppConstants.ASSET_TYPE_ACCOMMODATION];
     const supplies = metricsByType[AppConstants.ASSET_TYPE_SUPPLIES];
-    this.memoryDb.write(state => {
-      const table = state[EVENTS_TABLE_NAME] as ActivityEventRecordCollection;
-      const byId = { ...table.byId };
-      let changed = false;
-      for (const id of table.ids) {
-        const record = table.byId[id];
-        const sourceId = `${(record as { sourceId?: string } | null)?.sourceId ?? ''}`.trim();
-        if (!record || (record.id !== normalizedOwnerId && sourceId !== normalizedOwnerId)) {
-          continue;
-        }
-        let matched = false;
-        const subEvents = (record.subEvents ?? []).map(item => {
-          if (`${item.id ?? ''}`.trim() !== normalizedSubEventId) {
-            return item;
-          }
-          matched = true;
-          return {
-            ...item,
-            carsAccepted: this.toNonNegativeInteger(transport?.accepted),
-            carsPending: this.toNonNegativeInteger(transport?.pending),
-            carsCapacityMin: this.toNonNegativeInteger(transport?.capacityMin),
-            carsCapacityMax: this.toNonNegativeInteger(transport?.capacityMax),
-            accommodationAccepted: this.toNonNegativeInteger(accommodation?.accepted),
-            accommodationPending: this.toNonNegativeInteger(accommodation?.pending),
-            accommodationCapacityMin: this.toNonNegativeInteger(accommodation?.capacityMin),
-            accommodationCapacityMax: this.toNonNegativeInteger(accommodation?.capacityMax),
-            suppliesAccepted: this.toNonNegativeInteger(supplies?.accepted),
-            suppliesPending: this.toNonNegativeInteger(supplies?.pending),
-            suppliesCapacityMin: this.toNonNegativeInteger(supplies?.capacityMin),
-            suppliesCapacityMax: this.toNonNegativeInteger(supplies?.capacityMax)
-          };
-        });
-        if (!matched) {
-          continue;
-        }
-        byId[id] = { ...record, subEvents };
-        changed = true;
-      }
-      return changed
-        ? {
-            ...state,
-            [EVENTS_TABLE_NAME]: { ...table, byId }
-          }
-        : state;
-    });
+    const metrics = {
+      carsAccepted: LocalActivityEventDetailsMapper.nonNegativeInteger(transport?.accepted),
+      carsPending: LocalActivityEventDetailsMapper.nonNegativeInteger(transport?.pending),
+      carsCapacityMin: LocalActivityEventDetailsMapper.nonNegativeInteger(transport?.capacityMin),
+      carsCapacityMax: LocalActivityEventDetailsMapper.nonNegativeInteger(transport?.capacityMax),
+      accommodationAccepted: LocalActivityEventDetailsMapper.nonNegativeInteger(accommodation?.accepted),
+      accommodationPending: LocalActivityEventDetailsMapper.nonNegativeInteger(accommodation?.pending),
+      accommodationCapacityMin: LocalActivityEventDetailsMapper.nonNegativeInteger(accommodation?.capacityMin),
+      accommodationCapacityMax: LocalActivityEventDetailsMapper.nonNegativeInteger(accommodation?.capacityMax),
+      suppliesAccepted: LocalActivityEventDetailsMapper.nonNegativeInteger(supplies?.accepted),
+      suppliesPending: LocalActivityEventDetailsMapper.nonNegativeInteger(supplies?.pending),
+      suppliesCapacityMin: LocalActivityEventDetailsMapper.nonNegativeInteger(supplies?.capacityMin),
+      suppliesCapacityMax: LocalActivityEventDetailsMapper.nonNegativeInteger(supplies?.capacityMax)
+    };
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    let byId: ActivityEventRecordCollection['byId'] | undefined;
+    for (const id of this.sourceKeys(table, normalizedOwnerId)) {
+      const record = table.byId[id];
+      let subEvents: ContractTypes.SubEventDTO[] | undefined;
+      record.subEvents?.forEach((item, index) => {
+        if (item.id?.trim() !== normalizedSubEventId) return;
+        subEvents ??= [...record.subEvents!];
+        subEvents[index] = { ...item, ...metrics };
+      });
+      if (!subEvents) continue;
+      byId ??= { ...table.byId };
+      byId[id] = { ...record, subEvents };
+    }
+    if (!byId) return;
+    this.writeEventValues(table, byId);
   }
 
-  queryItemsByUser(userId: string): ActivityEventRecord[] {
-    return this.queryUserRecords(userId);
+  queryItemsByUser(userId: string, eventId?: string): ActivityEventRecord[] {
+    const keys = eventId === undefined ? undefined : this.eventKeys(this.memoryDb.read()[EVENTS_TABLE_NAME], eventId.trim());
+    return this.queryUserRecords(userId, keys);
   }
 
   queryCalendarItemsByUser(userId: string): ActivityEventRecord[] {
-    const roots = this.queryUserRecords(userId);
-    const preferred = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME]);
-    const parents = new Map(roots.filter(record => this.isSlotParentRecord(record)).map(record => [record.id, record]));
-    const storedById = new Map(preferred.map(record => [record.id, record]));
+    const { items: roots, preferred: storedById } = this.userEventSnapshot(userId);
+    const parents = new Map(roots.filter(record => isSlotParentRecord(record)).map(record => [record.id, record]));
     const slots = [...parents.values()].flatMap(parent => {
       if (parent.status !== 'A' || parent.cancelled === true
         || ['under-review', 'blocked', 'rejected'].includes(parent.moderationStatus ?? '')) return [];
@@ -277,231 +266,135 @@ export class LocalEventsRepository {
         }));
     });
     const records = [...roots.filter(record => record.slotsEnabled !== true), ...slots];
-    const accepted = this.acceptedParticipantOwnerIds('event', records.map(record => record.id), userId);
     return records.map(record => ({
       ...record,
-      currentUserMembershipStatus: accepted.has(record.id) ? 'accepted' : 'none'
+      currentUserMembershipStatus: this.activityMembersRepository.hasAcceptedParticipant('event', record.id, userId)
+        ? 'accepted' : 'none'
     }));
   }
 
-  queryInvitationItemsByUser(userId: string): ActivityEventRecord[] {
-    return this.queryUserRecords(userId)
-      .filter(record => !this.isTrashStatus(record))
-      .filter(record => this.isInvitationRecordForUser(record, userId));
+  queryInvitationItemsByUser(userId: string, eventId?: string): ActivityEventRecord[] {
+    return this.queryItemsByUser(userId, eventId)
+      .filter(record => !this.isTrashStatus(record) && this.isInvitationRecordForUser(record, userId));
   }
 
-  queryEventItemsByUser(userId: string): ActivityEventRecord[] {
-    return this.queryUserRecords(userId)
-      .filter(record => !this.isEventAdminRecord(record, userId))
-      .filter(record => !this.isInvitationRecordForUser(record, userId));
-  }
-
-  queryFeedbackCandidateItemsByUser(userId: string): ActivityEventRecord[] {
-    return this.queryUserRecords(userId)
-      .filter(record => !this.isTrashStatus(record))
-      .filter(record => !this.isInvitationRecordForUser(record, userId))
-      .filter(record => this.isAcceptedEventRecord(record, userId));
-  }
-
-  queryItemsByUsers(userIds: readonly string[]): Map<string, ActivityEventRecord[]> {
-    return this.queryUserRecordsByUsers(userIds, this.memoryDb.read()[EVENTS_TABLE_NAME]);
-  }
-
-  queryEventItemsByUsers(userIds: readonly string[]): Map<string, ActivityEventRecord[]> {
-    const recordsByUserId = this.queryUserRecordsByUsers(userIds, this.memoryDb.read()[EVENTS_TABLE_NAME]);
-    return new Map(
-      [...recordsByUserId.entries()].map(([userId, records]) => [
-        userId,
-        records
-          .filter(record => !this.isEventAdminRecord(record, userId))
-          .filter(record => !this.isInvitationRecordForUser(record, userId))
-      ])
-    );
+  queryFeedbackCandidateItemsByUser(userId: string, eventId?: string): ActivityEventRecord[] {
+    return this.queryItemsByUser(userId, eventId).filter(record =>
+      !this.isTrashStatus(record) && !this.isInvitationRecordForUser(record, userId)
+      && this.isAcceptedEventRecord(record, userId));
   }
 
   queryHostingItemsByUser(userId: string): ActivityEventRecord[] {
     return this.queryUserRecords(userId).filter(record => this.isEventAdminRecord(record, userId));
   }
 
-  queryTrashedItemsByUser(userId: string): ActivityEventRecord[] {
-    return this.queryTrashRecordsByUser(userId);
-  }
-
   private queryEventRecordsByFilter(
     userId: string,
     filter: ActivityEventScopeFilter,
-    hostingPublicationFilter: 'all' | 'drafts' = 'all',
-    userItems: ActivityEventRecord[] = this.queryUserRecords(userId)
+    hostingPublicationFilter: 'all' | 'drafts' = 'all'
   ): ActivityEventRecord[] {
-    const memberEventItems = userItems
-      .filter(record => !this.isEventAdminRecord(record, userId))
-      .filter(record => !this.isInvitationRecordForUser(record, userId))
-      .filter(record => !this.isTrashStatus(record))
-      .filter(record => this.isAcceptedEventRecord(record, userId) || this.isPendingEventRecord(record, userId));
-    const pendingEventItems = memberEventItems
-      .filter(record => this.isPendingEventRecord(record, userId) || this.isPendingReviewStatus(record));
-    const activeEventItems = memberEventItems
-      .filter(record => this.isAcceptedEventRecord(record, userId) && !this.isPendingReviewStatus(record));
-    const invitationItems = userItems
-      .filter(record => this.isInvitationRecordForUser(record, userId))
-      .filter(record => !this.isTrashStatus(record));
-    const myEventItems = userItems
-      .filter(record => this.isEventAdminRecord(record, userId))
-      .filter(record => !this.isTrashStatus(record));
-    const draftItems = myEventItems.filter(record => this.isDraftStatus(record.status));
-    const reviewItems = myEventItems.filter(record => this.isPendingReviewStatus(record));
-    const watchlistItems = userItems
-      .filter(record => record.watched === true)
-      .filter(record => !this.isTrashStatus(record))
-      .filter(record => this.shouldIncludeExploreRecord(record, userId));
-
-    if (filter === 'all') {
-      return [...activeEventItems, ...pendingEventItems, ...invitationItems, ...myEventItems];
-    }
-    if (filter === 'pending') {
-      return [...pendingEventItems, ...reviewItems];
-    }
-    if (filter === 'invitations') {
-      return invitationItems;
-    }
-    if (filter === 'my-events') {
-      return hostingPublicationFilter === 'drafts' ? draftItems : myEventItems;
-    }
-    if (filter === 'drafts') {
-      return draftItems;
-    }
+    if (filter === 'trash') return this.queryTrashRecordsByUser(userId);
+    if (filter === 'invitations') return this.queryInvitationItemsByUser(userId);
+    const items = this.queryUserRecords(userId);
     if (filter === 'watchlist') {
-      return watchlistItems;
+      return items.filter(record => record.watched === true && !this.isTrashStatus(record)
+        && this.shouldIncludeExploreRecord(record, userId));
     }
-    if (filter === 'trash') {
-      return this.queryTrashRecordsByUser(userId);
+    if (filter === 'my-events' || filter === 'drafts') {
+      const draftsOnly = filter === 'drafts' || hostingPublicationFilter === 'drafts';
+      return items.filter(record => this.isEventAdminRecord(record, userId) && !this.isTrashStatus(record)
+        && (!draftsOnly || this.isDraftStatus(record.status)));
     }
-    return activeEventItems;
+    const { active, pending, invitations, hosting, review } = this.groupUserEvents(userId, items);
+    if (filter === 'all') return [...active, ...pending, ...invitations, ...hosting];
+    if (filter === 'pending') return [...pending, ...review];
+    return active;
   }
 
-  private isPendingEventRecord(record: ActivityEventRecord, userId: string): boolean {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId || this.isEventAdminRecord(record, normalizedUserId)) {
-      return false;
-    }
-    if (this.eventAcceptedMemberUserIds(record).includes(normalizedUserId)) {
-      return false;
-    }
-    return this.eventPendingRequestMemberUserIds(record).includes(normalizedUserId);
+  private groupUserEvents(userId: string, items: readonly ActivityEventRecord[]) {
+    const active: ActivityEventRecord[] = [];
+    const pending: ActivityEventRecord[] = [];
+    const invitations: ActivityEventRecord[] = [];
+    const hosting: ActivityEventRecord[] = [];
+    const review: ActivityEventRecord[] = [];
+    items.forEach(record => {
+      if (this.isTrashStatus(record)) return;
+      const invited = this.isInvitationRecordForUser(record, userId);
+      if (invited) invitations.push(record);
+      if (this.isEventAdminRecord(record, userId)) {
+        hosting.push(record);
+        if (this.isPendingReviewStatus(record)) review.push(record);
+      } else if (!invited) {
+        if (this.eventAcceptedMemberUserIds(record).includes(userId)) {
+          (this.isPendingReviewStatus(record) ? pending : active).push(record);
+        } else if (this.eventPendingRequestMemberUserIds(record).includes(userId)) {
+          pending.push(record);
+        }
+      }
+    });
+    return { active, pending, invitations, hosting, review };
   }
 
   private isPendingReviewStatus(record: ActivityEventRecord): boolean {
-    const status = this.normalizeEventStatus(record.status);
+    const status = LocalActivityEventDetailsMapper.normalizeEventStatus(record.status);
     return status === 'UR' || status === 'B';
   }
 
   private isTrashStatus(record: ActivityEventRecord): boolean {
-    const status = this.normalizeEventStatus(record.status);
+    const status = LocalActivityEventDetailsMapper.normalizeEventStatus(record.status);
     return status === 'T';
   }
 
   private restoredStatusForRecord(record: ActivityEventRecord): ActivityEventRecord['status'] {
-    const previous = this.normalizeEventStatus(record.statusBeforeSuppression);
-    if (previous && !['UR', 'B', 'D', 'I', 'T'].includes(previous)) {
-      return previous as ActivityEventRecord['status'];
-    }
-    return 'A';
-  }
-
-  private normalizeEventStatus(status: string | null | undefined): string {
-    const normalized = `${status ?? ''}`.trim();
-    switch (normalized) {
-      case 'A':
-        return 'A';
-      case 'DR':
-        return 'DR';
-      case 'T':
-        return 'T';
-      case 'UR':
-        return 'UR';
-      case 'B':
-        return 'B';
-      case 'D':
-        return 'D';
-      case 'I':
-        return 'I';
-      default:
-        return 'A';
-    }
+    return LocalActivityEventDetailsMapper.normalizeEventStatus(record.statusBeforeSuppression) === 'DR' ? 'DR' : 'A';
   }
 
   private isPublishedStatus(status: string | null | undefined): boolean {
-    return this.normalizeEventStatus(status) === 'A';
+    return LocalActivityEventDetailsMapper.normalizeEventStatus(status) === 'A';
   }
 
   private isDraftStatus(status: string | null | undefined): boolean {
-    return this.normalizeEventStatus(status) === 'DR';
+    return LocalActivityEventDetailsMapper.normalizeEventStatus(status) === 'DR';
   }
 
-  private resolveStageActionTarget(action: string, reason?: string | null): {
-    action: string;
-    nextStatus: ContractTypes.TournamentStageStatus;
-    reason: string;
-  } | null {
-    const normalizedAction = String(action ?? '').trim();
-    const targets: Record<string, [
-      ContractTypes.TournamentStageStatus,
-      string
-    ]> = {
-      'start-tournament': ['A', 'tournament-started'], 'close-stage': ['SR', 'stage-closed'],
-      'finalize-stage': ['F', 'stage-finalized'], 'reopen-scores': ['SR', 'scores-reopened'],
-      'suspend-tournament': ['S', 'manual-suspension'], 'resume-tournament': ['SR', 'manual-resume']
-    };
-    const target = Object.hasOwn(targets, normalizedAction) ? targets[normalizedAction] : null;
-    return target ? { action: normalizedAction, nextStatus: target[0], reason: String(reason ?? '').trim() || target[1] } : null;
-  }
-
-  private canApplyStageAction(action: string, stages: readonly ContractTypes.SubEventDTO[], stageIndex: number): boolean {
-    const stage = stages[stageIndex];
-    const status = this.normalizeStageStatus(stage?.stageStatus);
+  private canApplyStageAction(
+    action: keyof typeof stageActions,
+    stage: ContractTypes.SubEventDTO,
+    laterStagesUnused: () => boolean
+  ): boolean {
+    const status = this.normalizeStageStatus(stage.stageStatus);
     switch (action) {
       case 'start-tournament':
-        return status === 'RS' && this.hasStageDatePassed(stage?.startAt);
+        return status === 'RS' && this.hasStageDatePassed(stage.startAt);
       case 'close-stage':
-        return (status === 'A' || status === 'RS') && this.hasStageDatePassed(stage?.endAt);
+        return (status === 'A' || status === 'RS') && this.hasStageDatePassed(stage.endAt);
       case 'finalize-stage':
         return status === 'SR';
       case 'reopen-scores':
-        return status === 'F' && this.canReopenScores(stages, stageIndex);
+        return status === 'F' && laterStagesUnused();
       case 'suspend-tournament':
         return status === 'A' && this.isStageInScheduleWindow(stage);
       case 'resume-tournament':
         return status === 'S';
-      default:
-        return false;
     }
   }
 
-  private stageActionNextStatus(
-    actionTarget: {
-      action: string;
-      nextStatus: ContractTypes.TournamentStageStatus;
-    },
-    stage: ContractTypes.SubEventDTO | null | undefined
-  ): ContractTypes.TournamentStageStatus {
-    return actionTarget.action === 'resume-tournament' && !this.hasStageDatePassed(stage?.endAt)
-      ? 'A'
-      : actionTarget.nextStatus;
+  private stageWithRuntime(ownerId: string, stage: ContractTypes.SubEventDTO): ContractTypes.SubEventDTO {
+    const record = this.stageRuntimeRecord(ownerId, stage.id);
+    return record
+      ? LocalActivityEventsMapper.withSubEventStageRuntime(stage, LocalActivitySubEventStageRuntimeMapper.toState(record))
+      : stage;
   }
 
-  private canReopenScores(stages: readonly ContractTypes.SubEventDTO[], stageIndex: number): boolean {
-    if (stageIndex < 0 || stageIndex >= stages.length) {
-      return false;
+  private canReopenScores(ownerId: string, stages: readonly ContractTypes.SubEventDTO[], stageIndex: number): boolean {
+    for (let i = stageIndex + 1; i < stages.length; i++) {
+      if (!this.isGeneratedTournamentStage(stages[i])) continue;
+      const stage = this.stageWithRuntime(ownerId, stages[i]);
+      const status = this.normalizeStageStatus(stage.stageStatus);
+      if (status === 'RS') continue;
+      if (status !== 'A' || stage.stageStatusUpdatedAt?.trim() || stage.stageFinalizedAt?.trim()) return false;
     }
-    return stages.slice(stageIndex + 1)
-      .filter(stage => this.isTournamentSubEvent(stage))
-      .every(stage => {
-        const status = this.normalizeStageStatus(stage.stageStatus);
-        const pristineActive = status === 'A'
-          && !`${stage.stageStatusUpdatedAt ?? ''}`.trim()
-          && !`${stage.stageFinalizedAt ?? ''}`.trim();
-        return status === 'RS' || pristineActive;
-      });
+    return true;
   }
 
   private nextStageResultRevision(
@@ -517,9 +410,9 @@ export class LocalEventsRepository {
       : revision;
   }
 
-  private isStageInScheduleWindow(stage: ContractTypes.SubEventDTO | null | undefined): boolean {
-    const startMs = Date.parse(`${stage?.startAt ?? ''}`);
-    const endMs = Date.parse(`${stage?.endAt ?? ''}`);
+  private isStageInScheduleWindow(stage: ContractTypes.SubEventDTO): boolean {
+    const startMs = Date.parse(stage.startAt);
+    const endMs = Date.parse(stage.endAt);
     const nowMs = Date.now();
     return Number.isFinite(startMs)
       && Number.isFinite(endMs)
@@ -527,25 +420,22 @@ export class LocalEventsRepository {
       && nowMs <= endMs;
   }
 
-  private hasStageDatePassed(value: string | null | undefined): boolean {
-    const parsed = Date.parse(`${value ?? ''}`);
+  private hasStageDatePassed(value: string): boolean {
+    const parsed = Date.parse(value);
     return Number.isFinite(parsed) && parsed <= Date.now();
   }
 
   private toStageActionResult(
     sourceId: string,
-    stage: ContractTypes.SubEventDTO | null | undefined,
+    stage: ContractTypes.SubEventDTO,
     stageIndex: number,
     action: string,
     autoInviter?: boolean | null
-  ): ActivityContracts.ActivityEventStageActionResultDTO | null {
-    if (!stage) {
-      return null;
-    }
+  ): ActivityContracts.ActivityEventStageActionResultDTO {
     return {
       sourceId,
-      subEventId: `${stage.id ?? ''}`.trim() || null,
-      subEventIndex: Math.max(0, Math.trunc(Number(stageIndex) || 0)),
+      subEventId: stage.id,
+      subEventIndex: stageIndex,
       action,
       stageStatus: `${stage.stageStatus ?? ''}`.trim() || 'RS',
       stageStatusReason: `${stage.stageStatusReason ?? ''}`.trim() || null,
@@ -564,11 +454,12 @@ export class LocalEventsRepository {
   ): number {
     const normalizedSubEventId = `${subEventId ?? ''}`.trim();
     if (normalizedSubEventId) {
-      const index = stages.findIndex(stage => `${stage?.id ?? ''}`.trim() === normalizedSubEventId);
+      const index = stages.findIndex(stage => stage.id === normalizedSubEventId);
       if (index >= 0) {
         return index;
       }
     }
+    if (fallbackIndex == null) return -1;
     const index = Math.trunc(Number(fallbackIndex));
     return Number.isFinite(index) && index >= 0 && index < stages.length ? index : -1;
   }
@@ -604,11 +495,9 @@ export class LocalEventsRepository {
 
     const secondaryFilter = this.activitiesSecondaryFilter(query);
     const view = this.activitiesView(query);
-    const pageOptions: ActivityEventActivitiesPageOptions = {
-      secondaryFilter,
-      view,
-      sort: this.activitiesSort(query, view, secondaryFilter)
-    };
+    const distance = view === 'distance' || query.sort === 'distance';
+    const calendar = view === 'week' || view === 'month';
+    const now = Date.now();
     const scopeFilter = this.activitiesEventScopeFilter(query);
     const filteredRecords = this.queryEventRecordsByFilter(
       normalizedUserId,
@@ -616,35 +505,21 @@ export class LocalEventsRepository {
       this.activitiesHostingPublicationFilter(query)
     );
     const viewerCoordinates = this.queryUserLocationCoordinates(normalizedUserId);
-    const normalizedRecords = filteredRecords
-      .filter(record => !query.filters?.campaignId || record.campaignId === query.filters.campaignId)
-      .map(record => this.withResolvedDistance(record, viewerCoordinates))
-      .filter(record => scopeFilter === 'trash' || this.matchesActivitiesSecondaryFilter(record, secondaryFilter))
-      .sort((left, right) => this.compareActivitiesRecords(left, right, pageOptions));
-    const total = normalizedRecords.length;
-
-    if (view === 'week' || view === 'month') {
-      return {
-        records: normalizedRecords,
-        total,
-        nextCursor: null
-      };
-    }
-
-    const cursor = this.parseActivitiesCursor(query.cursor);
-    const remaining = cursor
-      ? normalizedRecords.filter(record => this.compareRecordToCursor(record, cursor, pageOptions) > 0)
-      : normalizedRecords;
-    const limit = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
-    const records = remaining.slice(0, limit);
-    const nextCursor = remaining.length > limit && records.length > 0
-      ? this.serializeActivitiesCursor(this.buildActivitiesCursor(records[records.length - 1]))
-      : null;
-
+    const rows = filteredRecords
+      .filter(record => (!query.filters?.campaignId || record.campaignId === query.filters.campaignId)
+        && (scopeFilter === 'trash' || (this.resolveActivitiesEndTimestamp(record) <= now) === (secondaryFilter === 'past')))
+      .map(item => {
+        const record = this.withResolvedDistance(item, viewerCoordinates);
+        const tuple = this.activitiesSortTuple(this.buildActivitiesCursor(record), distance, secondaryFilter);
+        return { record, tuple };
+      });
+    const cursor = calendar ? null : this.parseActivitiesCursor(query.cursor);
+    const after = cursor ? { id: cursor.id, tuple: this.activitiesSortTuple(cursor, distance, secondaryFilter) } : null;
+    const { page, next } = this.sortedEventPage(rows, after, calendar ? rows.length : query.pageSize);
     return {
-      records,
-      total,
-      nextCursor
+      records: page.map(row => row.record),
+      total: rows.length,
+      nextCursor: next ? JSON.stringify(this.buildActivitiesCursor(next.record)) : null
     };
   }
 
@@ -685,48 +560,40 @@ export class LocalEventsRepository {
     return value === 'month' || value === 'week' || value === 'distance' ? value : 'day';
   }
 
-  private activitiesSort(
-    query: SharedListQuery<ContractTypes.ActivitiesFeedFilters>,
-    view: ContractTypes.ActivitiesView,
-    secondaryFilter: ContractTypes.ActivitiesSecondaryFilter
-  ): ContractTypes.ActivityEventActivitiesSort {
-    const value = query.sort;
-    if (value === 'date' || value === 'distance' || value === 'relevance') {
-      return value;
-    }
-    if (view === 'distance') {
-      return 'distance';
-    }
-    return secondaryFilter === 'relevant' ? 'relevance' : 'date';
-  }
-
   queryExploreItems(userId: string, includeTracked = false): ActivityEventRecord[] {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return [];
     }
+    return this.exploreRecords(normalizedUserId, includeTracked);
+  }
+
+  canExploreEvent(userId: string, eventId: string): boolean {
+    const viewer = userId.trim();
+    if (!viewer || !eventId) return false;
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    return this.eventKeys(table, eventId).some(key => this.isExploreCandidate(table.byId[key], viewer, true));
+  }
+
+  private isExploreCandidate(record: ActivityEventRecord, userId: string, includeTracked: boolean): boolean {
+    return !!record && !isGeneratedSlotRecord(record) && this.shouldIncludeExploreRecord(record, userId, includeTracked);
+  }
+
+  private exploreRecords(normalizedUserId: string, includeTracked: boolean, keys?: readonly string[]): ActivityEventRecord[] {
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
     const byEventId = new Map<string, ActivityEventRecord>();
 
-    for (const id of table.ids) {
+    for (const id of keys ?? table.ids) {
       const record = table.byId[id];
-      if (!record || this.isGeneratedSlotRecord(record)) {
-        continue;
-      }
-      const resolvedRecord = this.withCurrentUserMembershipStatus(
-        this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), normalizedUserId),
-        normalizedUserId
-      );
-      if (!this.shouldIncludeExploreRecord(resolvedRecord, normalizedUserId, includeTracked)) {
-        continue;
-      }
-      const existing = byEventId.get(resolvedRecord.id);
-      if (!existing || this.shouldPreferExploreRecord(resolvedRecord, existing)) {
-        byEventId.set(resolvedRecord.id, resolvedRecord);
-      }
+      if (!this.isExploreCandidate(record, normalizedUserId, includeTracked)) continue;
+      const existing = byEventId.get(record.id);
+      if (!existing || record.activity >= existing.activity) byEventId.set(record.id, record);
     }
 
-    return [...byEventId.values()];
+    const project = this.viewerEventProjection(table, normalizedUserId);
+    const records: ActivityEventRecord[] = [];
+    byEventId.forEach(record => records.push(this.withCurrentUserMembershipStatus(project(record), normalizedUserId)));
+    return records;
   }
 
   queryEventRecordById(userId: string, eventId: string): ActivityEventRecord | null {
@@ -735,8 +602,7 @@ export class LocalEventsRepository {
       return null;
     }
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const record = this.computePreferredEventRecords(table)
-      .find(item => item.id === normalizedEventId);
+    const record = this.preferredEventById(table, normalizedEventId);
     if (!record) {
       return null;
     }
@@ -751,24 +617,48 @@ export class LocalEventsRepository {
       }
     }
     const viewerCoordinates = this.queryUserLocationCoordinates(userId);
-    return this.withResolvedDistance(
-      this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), userId),
-      viewerCoordinates
-    );
+    const project = this.viewerEventProjection(table, userId.trim());
+    return this.withResolvedDistance(project(record), viewerCoordinates);
   }
 
-  queryFeedEventOptions(userId: string): import('../../../../contracts/content/photo-feed.interface').PhotoFeedEventOption[] {
+  private canLinkFeedEvent(record: ActivityEventRecord, userId: string): boolean {
+    const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
+    return this.isRootActivityRecord(record) && this.isPublishedStatus(record.status)
+      && users[record.creatorUserId]?.workspaceGroupId === users[userId]?.workspaceGroupId
+      && (this.isEventAdminRecord(record, userId) || this.hasTrackedUserParticipation(record, userId)
+        || this.shouldIncludeExploreRecord(record, userId, true));
+  }
+
+  private feedEventReference(record: ActivityEventRecord): PhotoFeedEventOption['event'] {
+    return {
+      id: record.id, title: record.title, organizerId: record.creatorUserId,
+      organizerName: record.creatorName, location: record.location ?? ''
+    };
+  }
+
+  feedEventReferences(userId: string, ids: readonly string[]): Map<string, PhotoFeedEventOption['event']> {
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    return this.computePreferredEventRecords(table)
-      .filter(record => this.isRootActivityRecord(record) && !this.isTrashStatus(record)
-        && this.isPublishedStatus(record.status)
-        && (record.creatorUserId === userId || record.adminIds?.includes(userId)
-          || this.hasTrackedUserParticipation(record, userId)
-          || this.shouldIncludeExploreRecord(record, userId, true)))
-      .sort((a, b) => (b.startAtIso ?? '').localeCompare(a.startAtIso ?? '') || a.id.localeCompare(b.id))
-      .map(record => ({ event: { id: record.id, title: record.title, organizerId: record.creatorUserId,
-        organizerName: record.creatorName, location: record.location ?? '' },
-        imageUrl: record.imageUrl, startAtIso: record.startAtIso }));
+    const references = new Map<string, PhotoFeedEventOption['event']>();
+    for (const id of new Set(ids)) {
+      const record = this.preferredEventById(table, id);
+      if (record && this.canLinkFeedEvent(record, userId)) references.set(id, this.feedEventReference(record));
+    }
+    return references;
+  }
+
+  queryFeedEventPage(userId: string, query: SharedListQuery) {
+    const preferred = this.preferredEventMap(this.memoryDb.read()[EVENTS_TABLE_NAME]);
+    const cursor = query.cursor ? preferred.get(query.cursor) : undefined;
+    if (query.cursor && (!cursor || !this.canLinkFeedEvent(cursor, userId))) throw new Error('Invalid event cursor.');
+    const compare = (a: ActivityEventRecord, b: ActivityEventRecord) =>
+      (b.startAtIso ?? '').localeCompare(a.startAtIso ?? '') || a.id.localeCompare(b.id);
+    const rows = [...preferred.values()].filter(row => this.canLinkFeedEvent(row, userId)).sort(compare);
+    const start = cursor ? partitionPoint(rows, row => compare(row, cursor) <= 0) : 0;
+    const size = Math.max(1, Math.min(50, Math.trunc(query.pageSize) || 10));
+    const items = rows.slice(start, start + size).map(record => ({
+      event: this.feedEventReference(record), imageUrl: record.imageUrl, startAtIso: record.startAtIso
+    }));
+    return { items, total: rows.length, nextCursor: start + size < rows.length ? items[items.length - 1].event.id : null };
   }
 
   queryGeneratedTournamentRoomsByParent(parentEventId: string): ActivityEventRecord[] {
@@ -777,10 +667,8 @@ export class LocalEventsRepository {
       return [];
     }
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    return table.ids
+    return (eventIndex(table).byParent.get(normalizedParentEventId) ?? [])
       .map(id => table.byId[id])
-      .filter((record): record is ActivityEventRecord => Boolean(record))
-      .filter(record => record.parentEventId?.trim() === normalizedParentEventId)
       .filter(record => record.generated === true && record.eventType === 'tournament-room')
       .map(record => ({
         ...record,
@@ -798,8 +686,7 @@ export class LocalEventsRepository {
       return false;
     }
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const record = this.computePreferredEventRecords(table)
-      .find(item => item.id === normalizedEventId);
+    const record = this.preferredEventById(table, normalizedEventId);
     const firstTournamentStage = (record?.subEvents ?? [])
       .find(stage => this.isGeneratedTournamentStage(stage));
     if (!firstTournamentStage) {
@@ -819,21 +706,19 @@ export class LocalEventsRepository {
       return null;
     }
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const records = table.ids
-      .map(id => this.normalizePersistedEventRecord(table.byId[id]))
-      .filter((record): record is ActivityEventRecord => Boolean(record));
-    const selectedRecord = this.preferredSubEventsDefinitionRecord(
-      records.filter(item => item.id === normalizedEventId),
-      userId
-    );
+    const recordsFor = (id: string) => this.eventKeys(table, id)
+      .map(key => this.normalizePersistedEventRecord(table.byId[key]))
+      .filter(record => record !== null);
+    const selected = recordsFor(normalizedEventId);
+    const selectedRecord = this.preferredSubEventsDefinitionRecord(selected, userId);
     if (!selectedRecord) {
       return null;
     }
-    const parentEventId = this.isGeneratedSlotRecord(selectedRecord)
+    const parentEventId = isGeneratedSlotRecord(selectedRecord)
       ? `${selectedRecord.parentEventId ?? ''}`.trim() || selectedRecord.id
       : selectedRecord.id;
     const parentRecord = this.preferredSubEventsDefinitionRecord(
-      records.filter(item => item.id === parentEventId && !this.isGeneratedSlotRecord(item)),
+      (parentEventId === normalizedEventId ? selected : recordsFor(parentEventId)).filter(item => !isGeneratedSlotRecord(item)),
       userId
     ) ?? selectedRecord;
     return {
@@ -857,160 +742,44 @@ export class LocalEventsRepository {
     if (!normalizedUserId || slots.length === 0) {
       return [];
     }
-    const candidates = slots.map(slot => this.subEventParticipantSlotCandidate(slot));
-    const acceptedEventOwnerIds = this.acceptedParticipantOwnerIds(
-      'event',
-      this.flattenCandidateOwnerIds(candidates, candidate => candidate.eventOwnerIds),
-      normalizedUserId
-    );
-    const acceptedSubEventOwnerIds = this.acceptedParticipantOwnerIds(
-      'subEvent',
-      candidates.flatMap(candidate => [...candidate.subEventOwnerIdsByIndex.values()]
-        .flatMap(ownerIds => [...ownerIds])),
-      normalizedUserId
-    );
-    const acceptedGroupOwnerIds = this.acceptedParticipantOwnerIds(
-      'group',
-      this.flattenCandidateOwnerIds(candidates, candidate => candidate.groupOwnerIds),
-      normalizedUserId
-    );
+    const joined = (type: AppConstants.ActivityMemberOwnerType, id: string) =>
+      this.activityMembersRepository.hasAcceptedParticipant(type, id, normalizedUserId);
 
-    return candidates.flatMap(candidate => {
-      const items = candidate.slot.subEventItems ?? [];
-      const hasSlotParticipation = this.hasOwnerIntersection(candidate.eventOwnerIds, acceptedEventOwnerIds)
-        || this.hasOwnerIntersection(candidate.groupOwnerIds, acceptedGroupOwnerIds)
-        || items.some((item, index) => this.isTournamentSubEvent(item)
-          && this.hasOwnerIntersection(candidate.subEventOwnerIdsByIndex.get(index), acceptedSubEventOwnerIds));
-      if (hasSlotParticipation) {
-        return [{
-          ...candidate.slot,
-          subEventItems: [...items]
-        }];
-      }
-      const filteredItems = items.filter((_item, index) =>
-        this.hasOwnerIntersection(candidate.subEventOwnerIdsByIndex.get(index), acceptedSubEventOwnerIds));
-      return filteredItems.length > 0
-        ? [{
-            ...candidate.slot,
-            subEventItems: filteredItems
-          }]
-        : [];
+    return slots.flatMap(slot => {
+      const items = slot.subEventItems ?? [];
+      const id = slot.id?.trim() ?? '';
+      // A concrete slot has its own roster. A parent's membership only applies to unsplit slots.
+      const owner = slot.slotSourceId?.trim() || slot.parentEventId?.trim() || id;
+      const selected: ContractTypes.SubEventDTO[] = [];
+      const wholeSlot = joined('event', owner) || (owner !== id && joined('event', id))
+        || items.some((item, index) => {
+          const stage = item.id?.trim() || LocalActivityEventsMapper.fallbackSubEventId(index);
+          if (joined('subEvent', stage) || (owner && joined('subEvent', `${owner}:${stage}`))
+            || (id && id !== owner && joined('subEvent', `${id}:${stage}`))) {
+            if (this.isTournamentSubEvent(item)) return true;
+            selected.push(item);
+          }
+          return this.hasGroupParticipant(owner, stage, item.groupsCount, normalizedUserId);
+        });
+      if (wholeSlot) return [{ ...slot, subEventItems: [...items] }];
+      return selected.length ? [{ ...slot, subEventItems: selected }] : [];
     });
   }
 
   queryAcceptedEventOwnerIdsByUser(ownerIds: readonly string[], userId: string): Set<string> {
-    return this.acceptedParticipantOwnerIds('event', ownerIds, userId);
+    return this.activityMembersRepository.queryAcceptedOwnerIdsByUserAndOwners('event', ownerIds, userId);
   }
 
-  private subEventParticipantSlotCandidate(slot: ActivityContracts.SubEventsSlotDTO): SubEventParticipantSlotCandidate {
-    const slotOwnerId = this.subEventParticipantSlotOwnerId(slot);
-    const concreteSlot = this.isConcreteSubEventSlot(slot);
-    const eventOwnerIds = new Set(this.uniqueParticipantOwnerIds(
-      slotOwnerId,
-      concreteSlot ? null : slot.parentEventId,
-      slot.slotSourceId,
-      slot.id
-    ));
-    const subEventOwnerIdsByIndex = new Map<number, Set<string>>();
-    const groupOwnerIds = new Set<string>();
-    const items = slot.subEventItems ?? [];
-    items.forEach((item, index) => {
-      const subEventId = this.subEventParticipantItemId(item, index);
-      const itemOwnerIds = new Set(this.subEventParticipantOwnerIds(eventOwnerIds, subEventId));
-      subEventOwnerIdsByIndex.set(index, itemOwnerIds);
-      this.groupParticipantOwnerIds(slotOwnerId, subEventId, item)
-        .forEach(ownerId => groupOwnerIds.add(ownerId));
-    });
-    return {
-      slot,
-      eventOwnerIds,
-      subEventOwnerIdsByIndex,
-      groupOwnerIds
-    };
-  }
-
-  private acceptedParticipantOwnerIds(
-    ownerType: AppConstants.ActivityMemberOwnerType,
-    ownerIds: readonly string[],
-    userId: string
-  ): Set<string> {
-    return this.activityMembersRepository.queryAcceptedOwnerIdsByUserAndOwners(
-      ownerType,
-      this.uniqueParticipantOwnerIds(...ownerIds),
-      userId
-    );
-  }
-
-  private flattenCandidateOwnerIds(
-    candidates: readonly SubEventParticipantSlotCandidate[],
-    selectOwnerIds: (candidate: SubEventParticipantSlotCandidate) => ReadonlySet<string>
-  ): string[] {
-    return this.uniqueParticipantOwnerIds(...candidates.flatMap(candidate => [...selectOwnerIds(candidate)]));
-  }
-
-  private subEventParticipantSlotOwnerId(slot: ActivityContracts.SubEventsSlotDTO): string {
-    return `${slot.slotSourceId ?? ''}`.trim()
-      || `${slot.parentEventId ?? ''}`.trim()
-      || `${slot.id ?? ''}`.trim();
-  }
-
-  private isConcreteSubEventSlot(slot: ActivityContracts.SubEventsSlotDTO): boolean {
-    const slotSourceId = `${slot.slotSourceId ?? ''}`.trim();
-    const parentEventId = `${slot.parentEventId ?? ''}`.trim();
-    return !!slotSourceId && slotSourceId !== parentEventId;
-  }
-
-  private subEventParticipantItemId(item: ContractTypes.SubEventDTO | null | undefined, index: number): string {
-    return `${item?.id ?? ''}`.trim() || `subevent-${index + 1}`;
-  }
-
-  private subEventParticipantOwnerIds(eventOwnerIds: ReadonlySet<string>, subEventId: string): string[] {
-    const normalizedSubEventId = `${subEventId ?? ''}`.trim();
-    if (!normalizedSubEventId) {
-      return [];
-    }
-    return this.uniqueParticipantOwnerIds(
-      normalizedSubEventId,
-      ...[...eventOwnerIds].map(ownerId => `${ownerId}:${normalizedSubEventId}`)
-    );
-  }
-
-  private groupParticipantOwnerIds(
-    slotOwnerId: string,
-    subEventId: string,
-    item: ContractTypes.SubEventDTO | null | undefined
-  ): string[] {
-    const normalizedSlotOwnerId = `${slotOwnerId ?? ''}`.trim();
-    const normalizedSubEventId = `${subEventId ?? ''}`.trim();
-    if (!normalizedSubEventId) {
-      return [];
-    }
-    const ownerIds: string[] = [];
-    const groupCount = Math.max(0, Math.trunc(Number(item?.groupsCount) || 0));
-    for (let index = 1; index <= groupCount; index += 1) {
-      ownerIds.push(`${normalizedSubEventId}:group:${index}`);
-      ownerIds.push(`${normalizedSubEventId}-group-${index}`);
-    }
-    if (normalizedSlotOwnerId) {
-      this.manualGroupRecords(normalizedSlotOwnerId, normalizedSubEventId)
-        .forEach(group => ownerIds.push(group.groupId));
-    }
-    return this.uniqueParticipantOwnerIds(...ownerIds);
-  }
-
-  private hasOwnerIntersection(
-    ownerIds: ReadonlySet<string> | null | undefined,
-    acceptedOwnerIds: ReadonlySet<string>
-  ): boolean {
-    if (!ownerIds || ownerIds.size === 0 || acceptedOwnerIds.size === 0) {
-      return false;
-    }
-    for (const ownerId of ownerIds) {
-      if (acceptedOwnerIds.has(ownerId)) {
-        return true;
+  private hasGroupParticipant(owner: string, stage: string, count: number | null | undefined, userId: string): boolean {
+    const joined = (id: string) => this.activityMembersRepository.hasAcceptedParticipant('group', id, userId);
+    const generated = (id: string) => joined(this.groupMembershipOwnerId(owner, stage, id)) || joined(id);
+    const groups = Number(count);
+    if (Number.isFinite(groups)) {
+      for (let index = 1; index <= groups; index++) {
+        if (generated(`${stage}:group:${index}`) || generated(`${stage}-group-${index}`)) return true;
       }
     }
-    return false;
+    return this.manualGroupRecords(owner, stage).some(group => joined(group.groupId));
   }
 
   private isTournamentSubEvent(item: ContractTypes.SubEventDTO | null | undefined): boolean {
@@ -1019,14 +788,8 @@ export class LocalEventsRepository {
       || `${item?.tournamentLeaderboardType ?? ''}`.trim() === 'Fifa';
   }
 
-  private uniqueParticipantOwnerIds(...values: readonly (string | null | undefined)[]): string[] {
-    return Array.from(new Set(values
-      .map(value => `${value ?? ''}`.trim())
-      .filter(value => value.length > 0)));
-  }
-
   private preferredSubEventsDefinitionRecord(
-    records: readonly ActivityEventRecord[],
+    records: readonly NormalizedEvent[],
     userId: string
   ): ActivityEventRecord | null {
     const normalizedUserId = userId.trim();
@@ -1042,12 +805,12 @@ export class LocalEventsRepository {
     return best;
   }
 
-  private subEventsDefinitionRecordScore(record: ActivityEventRecord, userId: string): number {
-    const slotTemplateCount = record.slotTemplates?.length ?? 0;
-    const definitionCount = record.subEventDefinitions?.length ?? 0;
+  private subEventsDefinitionRecordScore(record: NormalizedEvent, userId: string): number {
+    const slotTemplateCount = record.slotTemplates.length;
+    const definitionCount = record.subEventDefinitions.length;
     const runtimeItemCount = record.subEvents?.length ?? 0;
     return (
-      (this.isGeneratedSlotRecord(record) ? -10_000 : 0)
+      (isGeneratedSlotRecord(record) ? -10_000 : 0)
       + (record.userId === userId && record.type === 'hosting' ? 2_000 : 0)
       + (record.creatorUserId === userId ? 1_000 : 0)
       + (record.type === 'hosting' ? 400 : 0)
@@ -1056,7 +819,7 @@ export class LocalEventsRepository {
       + (slotTemplateCount * 100)
       + (definitionCount * 40)
       + (runtimeItemCount * 10)
-      + (this.normalizeEventStatus(record.status) === 'A' ? 5 : 0)
+      + (LocalActivityEventDetailsMapper.normalizeEventStatus(record.status) === 'A' ? 5 : 0)
     );
   }
 
@@ -1066,11 +829,12 @@ export class LocalEventsRepository {
     if (!normalizedUserId || !normalizedItemId) {
       return null;
     }
-    const known = [
-      ...this.queryItemsByUser(normalizedUserId),
-      ...this.queryExploreItems(normalizedUserId)
-    ];
-    return known.find(record => record.id === normalizedItemId) ?? null;
+    const keys = this.eventKeys(this.memoryDb.read()[EVENTS_TABLE_NAME], normalizedItemId);
+    if (!keys.length) return null;
+    // Keep the personal projection ahead of Explore, including watchlist and invitation rules.
+    return this.queryUserRecords(normalizedUserId, keys)[0]
+      ?? this.exploreRecords(normalizedUserId, false, keys)[0]
+      ?? null;
   }
 
   synchronizeEventMemberProjection(eventId: string): ActivityEventRecord | null {
@@ -1078,73 +842,13 @@ export class LocalEventsRepository {
     if (!normalizedEventId) {
       return null;
     }
-    this.memoryDb.write(state => {
-      const eventTable = state[EVENTS_TABLE_NAME];
-      const membersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
-      const nextById = { ...eventTable.byId };
-      let changed = false;
-      const affected: ActivityEventRecord[] = [];
-      for (const recordKey of eventTable.ids) {
-        const current = eventTable.byId[recordKey];
-        if (!current || current.id !== normalizedEventId) {
-          continue;
-        }
-        const acceptedMemberUserIds = this.eventMemberUserIdsByStatusFromTable(
-          membersTable,
-          normalizedEventId,
-          'accepted'
-        ).filter(userId => this.eventMemberParticipatesFromTable(membersTable, normalizedEventId, userId));
-        const capacityOccupyingAcceptedMemberUserIds = this.eventMemberUserIdsByPredicate(
-          membersTable,
-          normalizedEventId,
-          member => member.status === 'accepted' && member.organizerOnly !== true
-        );
-        const pendingMemberUserIds = this.eventMemberUserIdsByStatusFromTable(
-          membersTable,
-          normalizedEventId,
-          'pending'
-        );
-        const invitedMemberUserIds = this.eventMemberUserIdsByPredicate(
-          membersTable,
-          normalizedEventId,
-          member => member.status === 'pending' && this.isInvitationMember(member)
-        );
-        const pendingRequestMemberUserIds = this.eventMemberUserIdsByPredicate(
-          membersTable,
-          normalizedEventId,
-          member => member.status === 'pending' && !this.isInvitationMember(member)
-        );
-        const acceptedMembers = capacityOccupyingAcceptedMemberUserIds.length;
-        const capacityTotal = Math.max(acceptedMembers, current.capacityTotal);
-        nextById[recordKey] = {
-          ...current,
-          acceptedMembers,
-          pendingMembers: pendingMemberUserIds.length,
-          acceptedMemberUserIds,
-          pendingMemberUserIds,
-          invitedMemberUserIds,
-          pendingRequestMemberUserIds,
-          capacityTotal,
-          full: this.directRecordFull(acceptedMembers, capacityTotal)
-        };
-        affected.push(nextById[recordKey]);
-        changed = true;
-      }
-      return changed
-        ? {
-            ...state,
-            [CONTACTS_TABLE_NAME]: syncEventChatRequests(state[CONTACTS_TABLE_NAME], affected, membersTable),
-            [EVENTS_TABLE_NAME]: {
-              ...eventTable,
-              byId: nextById
-            }
-          }
-        : state;
-    });
-    this.materializeSlotRecords();
-    return this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
-      .find(record => record.id === normalizedEventId)
-      ?? null;
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    const keys = this.eventKeys(table, normalizedEventId);
+    if (!keys.length) return null;
+    this.memoryDb.write(state => this.projectEventMemberships(state, state[ACTIVITY_MEMBERS_TABLE_NAME], keys));
+    retainEventIndex(table, this.memoryDb.read()[EVENTS_TABLE_NAME]);
+    this.materializeSlotRecords(table.byId[keys[0]].parentEventId || normalizedEventId);
+    return this.preferredEventById(this.memoryDb.read()[EVENTS_TABLE_NAME], normalizedEventId) ?? null;
   }
 
   queryEventExplorePage(query: ActivityEventExploreQuery): ActivityEventExploreQueryResult {
@@ -1159,59 +863,53 @@ export class LocalEventsRepository {
 
     const selectedTopic = this.normalizeExploreTopic(query.topic);
     const viewerCoordinates = this.queryUserLocationCoordinates(normalizedUserId);
-    const viewerAffinity = this.queryUserAffinity(normalizedUserId);
+    const viewer = this.memoryDb.read()[USERS_TABLE_NAME].byId[normalizedUserId];
+    const viewerAffinity = Math.max(0, Math.trunc(Number(viewer?.affinity) || 0));
     const excludedSourceIds = new Set(this.normalizeUserIds(query.excludedSourceIds));
-    const followedIds = new Set(this.memoryDb.read()[USERS_TABLE_NAME].byId[normalizedUserId]?.following?.organizerIds ?? []);
-    const normalizedRecords = this.queryExploreItems(normalizedUserId, query.followedOnly)
-      .filter(record => !query.followedOnly || (followedIds.has(record.creatorUserId) && isCurrentFollowedEvent(record, normalizedUserId, Date.now())))
-      .filter(record => !excludedSourceIds.has(record.id))
-      .map(record => this.withResolvedDistance(record, viewerCoordinates))
-      .filter(record => !query.mode || record.mode === query.mode)
-      .filter(record => !query.friendsOnly || this.exploreHasFriendGoing(record, normalizedUserId))
-      .filter(record => !query.openSpotsOnly || this.exploreHasOpenSpots(record))
-      .filter(record => !selectedTopic || record.topics.some(topic => this.normalizeExploreTopic(topic) === selectedTopic))
-      .sort((left, right) => this.compareExploreRecords(left, right, query, viewerAffinity));
-    const total = normalizedRecords.length;
-    const cursor = this.parseEventExploreCursor(query.cursor);
-    const remaining = cursor
-      ? normalizedRecords.filter(record => this.compareEventExploreRecordToCursor(record, cursor, query, viewerAffinity) > 0)
-      : normalizedRecords;
-    const limit = Math.max(1, Math.trunc(Number(query.limit) || 10));
-    const records = remaining.slice(0, limit);
-    const nextCursor = remaining.length > limit && records.length > 0
-      ? this.serializeEventExploreCursor(this.buildEventExploreCursor(records[records.length - 1], query, viewerAffinity))
-      : null;
-
+    const followedIds = query.followedOnly
+      ? new Set(viewer?.following?.organizerIds) : null;
+    const selected = followedIds && query.followedOrganizerIds?.length ? new Set(query.followedOrganizerIds) : null;
+    const now = Date.now();
+    const rows = this.queryExploreItems(normalizedUserId, query.followedOnly)
+      .filter(record => (!followedIds || (followedIds.has(record.creatorUserId)
+        && (!selected || selected.has(record.creatorUserId)) && isCurrentFollowedEvent(record, normalizedUserId, now)))
+        && !excludedSourceIds.has(record.id)
+        && (!query.mode || record.mode === query.mode)
+        && (!query.friendsOnly || this.exploreHasFriendGoing(record, normalizedUserId))
+        && (!query.openSpotsOnly || !record.full)
+        && (!selectedTopic || record.topics?.some(topic => this.normalizeExploreTopic(topic) === selectedTopic)))
+      .map(item => {
+        const record = this.withResolvedDistance(item, viewerCoordinates);
+        return { record, tuple: this.buildEventExploreSortTuple(record, query, viewerAffinity, now) };
+      });
+    const { page, next } = this.sortedEventPage(rows, this.parseEventExploreCursor(query.cursor), query.limit);
     return {
-      records: records.map(record => ({
-        ...record,
-        exploreSortKey: this.buildEventExploreSortTuple(record, query, viewerAffinity)
-      })),
-      total,
-      nextCursor
+      records: page.map(({ record, tuple }) => ({ ...record, exploreSortKey: tuple })),
+      total: rows.length,
+      nextCursor: next ? JSON.stringify({ id: next.record.id, tuple: next.tuple }) : null
     };
   }
 
   saveEventSnapshot(record: ActivityEventRecord): ActivityEventRecord | null {
-    if (!record.id || !record.creatorUserId) {
+    if (!record.id?.trim() || !record.creatorUserId) {
       return null;
     }
 
     this.memoryDb.write(state => {
       const table = state[EVENTS_TABLE_NAME];
       const nextById = { ...table.byId };
-      const nextIds = [...table.ids];
-      this.upsertRecord(nextById, nextIds, record);
-      this.removeResolvedInvitationRecords(nextById, nextIds, record);
+      const ids = this.upsertRecord(table, nextById, record);
+      const stale = this.resolvedInvitationKeys(table, record);
+      for (const key of stale) delete nextById[key];
       return {
         ...state,
         [EVENTS_TABLE_NAME]: {
           byId: nextById,
-          ids: nextIds
+          ids: stale.size ? ids.filter(key => !stale.has(key)) : ids
         }
       };
     });
-    this.materializeSlotRecords();
+    this.materializeSlotRecords(record.id);
     this.syncStageRuntimeGroupCountsForDefinitions(record.id);
     return this.peekKnownItemById(record.creatorUserId, record.id);
   }
@@ -1231,36 +929,39 @@ export class LocalEventsRepository {
     if (!normalizedUserId || !normalizedSourceId || !record) {
       return null;
     }
-    this.memoryDb.write(state => {
-      const table = state[EVENTS_TABLE_NAME];
-      const byId = { ...table.byId };
-      let changed = false;
-      for (const recordKey of table.ids) {
-        const current = table.byId[recordKey];
-        if (!current || current.id !== normalizedSourceId || !this.isRootActivityRecord(current)) {
-          continue;
-        }
-        const watchingUserIds = new Set(this.normalizeUserIds(current.watchingUserIds));
-        if (watched) {
-          watchingUserIds.add(normalizedUserId);
-        } else {
-          watchingUserIds.delete(normalizedUserId);
-        }
-        const nextWatchingUserIds = [...watchingUserIds];
-        if (JSON.stringify(nextWatchingUserIds) === JSON.stringify(current.watchingUserIds ?? [])) {
-          continue;
-        }
-        byId[recordKey] = {
-          ...current,
-          watchingUserIds: nextWatchingUserIds
-        };
-        changed = true;
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    let byId: ActivityEventRecordCollection['byId'] | undefined;
+    for (const recordKey of this.eventKeys(table, normalizedSourceId)) {
+      const current = table.byId[recordKey];
+      if (!this.isRootActivityRecord(current)) {
+        continue;
       }
-      return changed
-        ? { ...state, [EVENTS_TABLE_NAME]: { ...table, byId } }
-        : state;
-    });
-    return this.peekKnownItemById(normalizedUserId, normalizedSourceId);
+      const watchingUserIds = new Set(this.normalizeUserIds(current.watchingUserIds));
+      if (watched) {
+        watchingUserIds.add(normalizedUserId);
+      } else {
+        watchingUserIds.delete(normalizedUserId);
+      }
+      const nextWatchingUserIds = [...watchingUserIds];
+      const previous = current.watchingUserIds ?? [];
+      if (nextWatchingUserIds.length === previous.length && nextWatchingUserIds.every((id, i) => id === previous[i])) {
+        continue;
+      }
+      byId ??= { ...table.byId };
+      byId[recordKey] = {
+        ...current,
+        watchingUserIds: nextWatchingUserIds
+      };
+    }
+    if (byId) this.writeEventValues(table, byId);
+    return byId ? this.peekKnownItemById(normalizedUserId, normalizedSourceId) : record;
+  }
+
+  private writeEventValues(table: ActivityEventRecordCollection, byId: ActivityEventRecordCollection['byId']): void {
+    const updated = { ...table, byId };
+    this.memoryDb.write(state => ({ ...state, [EVENTS_TABLE_NAME]: updated }));
+    // Watch and resource metrics preserve keys, aliases, parent links and row order.
+    retainEventIndex(table, this.memoryDb.read()[EVENTS_TABLE_NAME]);
   }
 
   trashItem(userId: string, sourceId: string): void {
@@ -1273,16 +974,13 @@ export class LocalEventsRepository {
     this.memoryDb.write(state => {
       const table = state[EVENTS_TABLE_NAME];
       const nextById = { ...table.byId };
-      const nextIds = [...table.ids];
+      let nextIds = table.ids;
       const recordKeys = this.resolveStateRecordKeysFromTable(table, normalizedUserId, normalizedSourceId);
       let changed = false;
 
       for (const recordKey of recordKeys) {
         const current = table.byId[recordKey];
-        if (!current) {
-          continue;
-        }
-        const currentStatus = this.normalizeEventStatus(current.status) as ActivityEventRecord['status'];
+        const currentStatus = LocalActivityEventDetailsMapper.normalizeEventStatus(current.status);
         nextById[recordKey] = {
           ...current,
           status: 'T',
@@ -1295,13 +993,11 @@ export class LocalEventsRepository {
       }
 
       if (!changed) {
-        const source = table.ids
+        const source = this.eventKeys(table, normalizedSourceId)
           .map(recordKey => table.byId[recordKey])
-          .find(record => !!record
-            && record.id === normalizedSourceId
-            && this.hasTrackedUserParticipation(record, normalizedUserId));
+          .find(record => this.hasTrackedUserParticipation(record, normalizedUserId));
         if (source) {
-          const sourceStatus = this.normalizeEventStatus(source.status) as ActivityEventRecord['status'];
+          const sourceStatus = LocalActivityEventDetailsMapper.normalizeEventStatus(source.status);
           const directRecord: ActivityEventRecord = {
             ...source,
             userId: normalizedUserId,
@@ -1312,7 +1008,7 @@ export class LocalEventsRepository {
               : sourceStatus,
             trashedAtIso
           };
-          this.upsertRecord(nextById, nextIds, directRecord);
+          nextIds = this.upsertRecord(table, nextById, directRecord);
           changed = true;
         }
       }
@@ -1351,9 +1047,8 @@ export class LocalEventsRepository {
   restoreItem(userId: string, sourceId: string): ActivityContracts.ActivityMemberOwnerRef[] | null | undefined {
     const state = this.memoryDb.read();
     const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
-    const suppressed = (table.idsByOwnerKey[`event:${sourceId}`] ?? [])
-      .some(id => table.byId[id]?.userId === userId && table.byId[id].status === 'deleted'
-        && table.byId[id].suppressionRootOwnerId === sourceId);
+    const member = this.memberForOwner(table, `event:${sourceId}`, userId);
+    const suppressed = member?.status === 'deleted' && member.suppressionRootOwnerId === sourceId;
     if (suppressed) {
       const current = this.findItem(userId, sourceId);
       if (!current || current.status !== 'T' || (current.capacityTotal > 0 && current.acceptedMembers >= current.capacityTotal)) {
@@ -1369,17 +1064,31 @@ export class LocalEventsRepository {
     this.requestJoin(userId, sourceId, null, true);
     const childRooms: ActivityContracts.ActivityMemberOwnerRef[] = [];
     this.memoryDb.write(current => {
-      const members = this.normalizeActivityMembersCollection(current[ACTIVITY_MEMBERS_TABLE_NAME]);
-      for (const id of members.ids) {
-        const row = members.byId[id];
-        if (row.userId !== userId || row.status !== 'deleted' || row.suppressionRootOwnerId !== sourceId
-            || (row.ownerType !== 'subEvent' && row.ownerType !== 'group')) continue;
-        members.byId[id] = { ...row, status: 'accepted', suppressionRootOwnerId: undefined };
-        childRooms.push({ ownerType: row.ownerType, ownerId: row.ownerId });
-      }
+      const table = current[ACTIVITY_MEMBERS_TABLE_NAME];
+      const members = { ...table, byId: { ...table.byId } };
+      this.updateChildRoomMemberships(members, sourceId, userId, true, childRooms);
       return { ...current, [ACTIVITY_MEMBERS_TABLE_NAME]: members };
     });
     return childRooms;
+  }
+
+  private updateChildRoomMemberships(
+    table: ActivityMembersRecordCollection, sourceId: string, userId: string,
+    restore: boolean, rooms: ActivityContracts.ActivityMemberOwnerRef[]
+  ): void {
+    const groupPrefix = `group:${sourceId}:`;
+    const subEventPrefix = `subEvent:${sourceId}:`;
+    for (const key of Object.keys(table.idsByOwnerKey)) {
+      if (!key.startsWith(groupPrefix) && !key.startsWith(subEventPrefix)) continue;
+      const row = this.memberForOwner(table, key, userId);
+      if (!row || (restore
+        ? row.status !== 'deleted' || row.suppressionRootOwnerId !== sourceId
+        : row.status !== 'accepted')) continue;
+      table.byId[row.id] = {
+        ...row, status: restore ? 'accepted' : 'deleted', suppressionRootOwnerId: restore ? undefined : sourceId
+      };
+      rooms.push({ ownerType: row.ownerType, ownerId: row.ownerId });
+    }
   }
 
   private updateItemState(
@@ -1398,15 +1107,12 @@ export class LocalEventsRepository {
     this.memoryDb.write(state => {
       const table = state[EVENTS_TABLE_NAME];
       const nextById = { ...table.byId };
-      const nextIds = [...table.ids];
+      let nextIds = table.ids;
       const recordKeys = this.resolveStateRecordKeysFromTable(table, userId, sourceId);
       let changed = false;
 
       for (const recordKey of recordKeys) {
         const current = table.byId[recordKey];
-        if (!current) {
-          continue;
-        }
         nextById[recordKey] = {
           ...current,
           ...resolveUpdates(current)
@@ -1437,9 +1143,9 @@ export class LocalEventsRepository {
       const table = state[EVENTS_TABLE_NAME];
       const nextById = { ...table.byId };
       let changed = false;
-      for (const id of table.ids) {
+      for (const id of this.eventKeys(table, normalizedSourceId)) {
         const current = table.byId[id];
-        if (!current || current.id !== normalizedSourceId || this.normalizeEventStatus(current.status) !== 'UR') {
+        if (LocalActivityEventDetailsMapper.normalizeEventStatus(current.status) !== 'UR') {
           continue;
         }
         const restoredStatus = this.restoredStatusForRecord(current);
@@ -1463,240 +1169,110 @@ export class LocalEventsRepository {
     });
   }
 
-  applyStageAction(request: {
-    userId: string;
-    sourceId: string;
-    slotSourceId?: string | null;
-    subEventId?: string | null;
-    subEventIndex?: number | null;
-    action: string;
-    reason?: string | null;
-  }): ActivityContracts.ActivityEventStageActionResultDTO | null {
+  applyStageAction(request: ActivityContracts.ActivityEventStageActionRequestDTO): LocalStageActionResult | null {
     const normalizedUserId = request.userId.trim();
     const normalizedSourceId = request.sourceId.trim();
     const normalizedSlotSourceId = `${request.slotSourceId ?? ''}`.trim();
     const runtimeOwnerId = normalizedSlotSourceId || normalizedSourceId;
-    const actionTarget = this.resolveStageActionTarget(request.action, request.reason);
-    if (!normalizedUserId || !normalizedSourceId || !actionTarget) {
+    const action = request.action.trim() as keyof typeof stageActions;
+    if (!normalizedUserId || !normalizedSourceId || !Object.hasOwn(stageActions, action)) {
       return null;
     }
-    let result: ActivityContracts.ActivityEventStageActionResultDTO | null = null;
+    let result: LocalStageActionResult | null = null;
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
     this.memoryDb.write(state => {
-      const table = state[EVENTS_TABLE_NAME];
-      const preferred = this.computePreferredEventRecords(table)
-        .find(record => record.id === normalizedSourceId);
+      const preferred = this.preferredEventById(table, normalizedSourceId);
       if (!preferred || !this.isEventAdminRecord(preferred, normalizedUserId)) {
         return state;
       }
-      const preferredSubEvents = normalizedSlotSourceId
-        ? this.generatedSlotSubEvents(table, normalizedSourceId, normalizedSlotSourceId)
-        : (this.cloneSubEvents(preferred?.subEvents) ?? []);
-      const preferredIndex = this.resolveStageIndex(preferredSubEvents, request.subEventId, request.subEventIndex);
-      if (preferredIndex < 0 || !this.canApplyStageAction(actionTarget.action, preferredSubEvents, preferredIndex)) {
-        if (preferredIndex >= 0) {
-          result = this.toStageActionResult(
-            runtimeOwnerId,
-            preferredSubEvents[preferredIndex],
-            preferredIndex,
-            actionTarget.action,
-            preferred.autoInviter
-          );
-        }
+      const generated = !!normalizedSlotSourceId || !preferred.subEvents?.length;
+      const stages = normalizedSlotSourceId
+        ? this.generatedSlotSubEvents(table, preferred, normalizedSlotSourceId)
+        : LocalActivityEventsMapper.tournamentStages(preferred);
+      const index = this.resolveStageIndex(stages, request.subEventId, request.subEventIndex);
+      if (index < 0) return state;
+      const stage = this.stageWithRuntime(runtimeOwnerId, stages[index]);
+      if (!this.canApplyStageAction(action, stage, () => this.canReopenScores(runtimeOwnerId, stages, index))) {
+        result = this.toStageActionResult(runtimeOwnerId, stage, index, action, preferred.autoInviter);
         return state;
       }
-
+      const starting = action === 'start-tournament';
+      const [status, defaultReason] = stageActions[action];
+      const reason = request.reason?.trim() || defaultReason;
+      const nextStatus = action === 'resume-tournament' && !this.hasStageDatePassed(stage.endAt) ? 'A' : status;
       const nowIso = new Date().toISOString();
-      const targetStageId = `${preferredSubEvents[preferredIndex]?.id ?? ''}`.trim();
-      if (normalizedSlotSourceId) {
-        const nextStatus = this.stageActionNextStatus(actionTarget, preferredSubEvents[preferredIndex]);
-        const stageResultRevision = this.nextStageResultRevision(preferredSubEvents[preferredIndex], nextStatus);
-        const updatedStage = {
-          ...preferredSubEvents[preferredIndex],
-          stageStatus: nextStatus,
-          stageStatusReason: actionTarget.reason,
-          stageStatusUpdatedAt: nowIso,
-          stageFinalizedAt: nextStatus === 'F' ? nowIso : null,
-          stageFinalizedByUserId: nextStatus === 'F' ? normalizedUserId : null,
-          stageResultRevision
-        };
-        result = this.toStageActionResult(
-          runtimeOwnerId,
-          updatedStage,
-          preferredIndex,
-          actionTarget.action,
-          actionTarget.action === 'start-tournament' ? false : preferred.autoInviter
-        );
-        if (actionTarget.action !== 'start-tournament') {
-          return state;
-        }
-        const nextById = { ...table.byId };
-        let changed = false;
-        for (const id of table.ids) {
-          const current = table.byId[id];
-          if (!current || current.id !== normalizedSourceId) {
-            continue;
-          }
-          nextById[id] = {
-            ...current,
-            autoInviter: false
-          };
-          changed = true;
-        }
-        return changed
-          ? {
-              ...state,
-              [EVENTS_TABLE_NAME]: {
-                ...table,
-                byId: nextById
-              }
-            }
-          : state;
-      }
-      const nextById = { ...table.byId };
-      let changed = false;
-      for (const id of table.ids) {
+      const change = {
+        stageStatus: nextStatus,
+        stageStatusReason: reason,
+        stageStatusUpdatedAt: nowIso,
+        stageFinalizedAt: nextStatus === 'F' ? nowIso : null,
+        stageFinalizedByUserId: nextStatus === 'F' ? normalizedUserId : null,
+        stageResultRevision: this.nextStageResultRevision(stage, nextStatus)
+      };
+      result = {
+        ...this.toStageActionResult(runtimeOwnerId, { ...stage, ...change }, index, action, starting ? false : preferred.autoInviter),
+        appliedEvent: { ...preferred, subEvents: stages }
+      };
+      if (generated && !starting) return state;
+
+      const byId = { ...table.byId };
+      for (const id of this.eventKeys(table, normalizedSourceId)) {
         const current = table.byId[id];
-        if (!current || current.id !== runtimeOwnerId) {
-          continue;
+        const copy = { ...current };
+        if (!generated) {
+          const subEvents = this.cloneSubEvents(current.subEvents) ?? [];
+          const localIndex = this.resolveStageIndex(subEvents, stage.id, index);
+          if (localIndex < 0) continue;
+          subEvents[localIndex] = { ...subEvents[localIndex], ...change };
+          copy.subEvents = subEvents;
+          copy.currentStage = tournamentCurrentStageFromSubEvents(subEvents);
         }
-        const subEvents = this.cloneSubEvents(current.subEvents) ?? [];
-        const stageIndex = this.resolveStageIndex(subEvents, targetStageId, preferredIndex);
-        if (stageIndex < 0 || !subEvents[stageIndex]) {
-          continue;
+        if (starting) {
+          copy.autoInviter = false;
+          if (!normalizedSlotSourceId && index === 0) copy.visibility = 'Invitation only';
         }
-        const nextStatus = this.stageActionNextStatus(actionTarget, subEvents[stageIndex]);
-        const stageResultRevision = this.nextStageResultRevision(subEvents[stageIndex], nextStatus);
-        const updatedStage = {
-          ...subEvents[stageIndex],
-          stageStatus: nextStatus,
-          stageStatusReason: actionTarget.reason,
-          stageStatusUpdatedAt: nowIso,
-          stageFinalizedAt: nextStatus === 'F' ? nowIso : null,
-          stageFinalizedByUserId: nextStatus === 'F' ? normalizedUserId : null,
-          stageResultRevision
-        };
-        subEvents[stageIndex] = updatedStage;
-        if (!result) {
-          result = this.toStageActionResult(
-            runtimeOwnerId,
-            updatedStage,
-            stageIndex,
-            actionTarget.action,
-            actionTarget.action === 'start-tournament' ? false : current.autoInviter
-          );
-        }
-        nextById[id] = {
-          ...current,
-          autoInviter: actionTarget.action === 'start-tournament' ? false : current.autoInviter,
-          visibility: actionTarget.action === 'start-tournament' && preferredIndex === 0
-            ? 'Invitation only'
-            : current.visibility,
-          subEvents,
-          currentStage: tournamentCurrentStageFromSubEvents(subEvents)
-        };
-        changed = true;
+        byId[id] = copy;
       }
-      return changed
-        ? {
-            ...state,
-            [EVENTS_TABLE_NAME]: {
-              ...table,
-              byId: nextById
-            }
-          }
-        : state;
+      return { ...state, [EVENTS_TABLE_NAME]: { ...table, byId } };
     });
+    const updated = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    if (updated !== table) retainEventIndex(table, updated);
     return result;
   }
 
   private generatedSlotSubEvents(
     table: ActivityEventRecordCollection,
-    parentEventId: string,
-    slotSourceId: string
+    parent: ActivityEventRecord,
+    slotId: string
   ): ContractTypes.SubEventDTO[] {
-    const parentRecord = this.computePreferredEventRecords(table)
-      .find(record => record.id === parentEventId) ?? null;
-    const slotRecord = table.ids
-      .map(id => table.byId[id])
-      .find(record => record?.id === slotSourceId && record.parentEventId === parentEventId);
-    if (slotRecord) {
-      const persisted = this.cloneSubEvents(slotRecord.subEvents) ?? [];
-      if (persisted.length > 0) {
-        return this.withStageRuntimeStates(persisted, slotSourceId, parentRecord ?? slotRecord);
-      }
-      const generated = LocalActivityEventsMapper.toSubEventsSlots(parentEventId, slotRecord, null)[0] ?? null;
-      if (generated) {
-        return this.withStageRuntimeStates(this.cloneSubEvents(generated.subEventItems) ?? [], slotSourceId, parentRecord ?? slotRecord);
-      }
+    const key = this.eventKeys(table, slotId).find(id => table.byId[id].parentEventId === parent.id);
+    const slot = key ? table.byId[key] : undefined;
+    if (slot?.subEvents?.length) {
+      return LocalActivityEventsMapper.tournamentStages({ ...slot, subEvents: ActivityEventDetailDTO.normalizeSubEvents(slot.subEvents) });
     }
-    if (!parentRecord) {
-      return [];
-    }
-    const slotDate = this.generatedSlotDateFromSourceId(parentEventId, slotSourceId);
-    const queries: ActivityEventSubEventsQueryDTO[] = slotDate
-      ? [
-          { userId: '', eventId: parentEventId, order: 'upcoming', view: 'day', anchorDate: slotDate, rangeStart: slotDate, rangeEnd: slotDate },
-          { userId: '', eventId: parentEventId, order: 'past', view: 'day', anchorDate: slotDate, rangeStart: slotDate, rangeEnd: slotDate }
-        ]
-      : [
-          { userId: '', eventId: parentEventId, order: 'upcoming', view: 'day', anchorDate: null, rangeStart: null, rangeEnd: null },
-          { userId: '', eventId: parentEventId, order: 'past', view: 'day', anchorDate: null, rangeStart: null, rangeEnd: null }
-        ];
-    for (const query of queries) {
-      const slot = LocalActivityEventsMapper.toSubEventsSlots(parentEventId, parentRecord, query)
-        .find(candidate => candidate.slotSourceId === slotSourceId || candidate.id === slotSourceId) ?? null;
-      if (slot) {
-        return this.withStageRuntimeStates(this.cloneSubEvents(slot.subEventItems) ?? [], slotSourceId, parentRecord);
-      }
-    }
-    return [];
+    // generatedSlotSourceId appends the ISO instant after the template ID, which can include colons.
+    const instant = slotId.match(/:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/)?.[1];
+    const start = UiDateUtils.parseDate(instant);
+    const date = start ? UiDateUtils.toIsoDate(start) : null;
+    const query: ActivityEventSubEventsQueryDTO = {
+      userId: '', eventId: parent.id, order: 'upcoming', view: 'day', anchorDate: date, rangeStart: date, rangeEnd: date
+    };
+    return LocalActivityEventsMapper.toSubEventsSlots(parent.id, slot ?? parent, query, slotId)[0]?.subEventItems ?? [];
   }
 
-  private withStageRuntimeStates(
-    items: ContractTypes.SubEventDTO[],
-    ownerId: string,
-    eventRecord: ActivityEventRecord | null = null
-  ): ContractTypes.SubEventDTO[] {
-    const normalizedOwnerId = `${ownerId ?? ''}`.trim();
-    if (!normalizedOwnerId || items.length === 0) {
-      return items;
+  private tournamentStage(ownerId: string, stageId: string, eventId = '') {
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    const parentId = eventId && eventId !== ownerId ? eventId : ActivityResourceBuilder.authorizationEventId(ownerId);
+    let record = this.preferredEventBySource(table, ownerId);
+    let stages = this.runtimeSubEvents(record);
+    let stage = stages.find(item => item.id?.trim() === stageId);
+    // A generated slot may have runtime data before it has a persisted event or stage.
+    if (!stage && parentId !== ownerId) {
+      record = this.preferredEventBySource(table, parentId);
+      stages = this.runtimeSubEvents(record);
+      stage = stages.find(item => item.id?.trim() === stageId);
     }
-    const table = this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME] as Partial<ActivitySubEventStageRuntimeRecordCollection> | undefined;
-    const byId = table?.byId ?? {};
-    return items.map(item => {
-      const subEventId = `${item.id ?? ''}`.trim();
-      if (!subEventId) {
-        return item;
-      }
-      const record = byId[`${normalizedOwnerId}:${subEventId}`];
-      const state = record ? LocalActivitySubEventStageRuntimeMapper.toState(record) : null;
-      const groupsCount = this.autoTournamentGroupCount(item, items, eventRecord)
-        + this.manualGroupRecords(normalizedOwnerId, subEventId).length;
-      return {
-        ...item,
-        stageStatus: `${state?.stageStatus ?? ''}`.trim() || item.stageStatus,
-        stageStatusReason: `${state?.stageStatusReason ?? ''}`.trim() || item.stageStatusReason,
-        stageStatusUpdatedAt: `${state?.stageStatusUpdatedAt ?? ''}`.trim() || item.stageStatusUpdatedAt,
-        stageFinalizedAt: `${state?.stageFinalizedAt ?? ''}`.trim() || item.stageFinalizedAt,
-        stageFinalizedByUserId: `${state?.stageFinalizedByUserId ?? ''}`.trim() || item.stageFinalizedByUserId,
-        stageResultRevision: state?.stageResultRevision ?? item.stageResultRevision,
-        groupsCount
-      };
-    });
-  }
-
-  private generatedSlotDateFromSourceId(parentEventId: string, slotSourceId: string): string | null {
-    const prefix = `${parentEventId}:slot:`;
-    if (!slotSourceId.startsWith(prefix)) {
-      return null;
-    }
-    const sourceTail = slotSourceId.slice(prefix.length);
-    const dateStart = sourceTail.indexOf(':');
-    if (dateStart < 0) {
-      return null;
-    }
-    const date = UiDateUtils.parseDate(sourceTail.slice(dateStart + 1));
-    return date ? date.toISOString().slice(0, 10) : null;
+    return stage;
   }
 
   querySubEventLeaderboard(eventId: string, subEventId: string): ContractTypes.SubEventLeaderboardState | null {
@@ -1705,98 +1281,80 @@ export class LocalEventsRepository {
     if (!normalizedEventId || !normalizedSubEventId) {
       return null;
     }
-    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const record = this.computePreferredEventRecords(table)
-      .find(item => item.id === normalizedEventId);
-    const subEvents = this.runtimeSubEvents(record);
-    const stage = subEvents.find(item => `${item.id ?? ''}`.trim() === normalizedSubEventId) ?? null;
-    if (!record || !stage) {
+    const stage = this.tournamentStage(normalizedEventId, normalizedSubEventId);
+    if (!stage) {
       return null;
     }
     const leaderboardType = stage.tournamentLeaderboardType === 'Fifa' ? 'Fifa' : 'Score';
-    const membersTable = this.normalizeActivityMembersCollection(
-      this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]
-    );
-    const groups = this.stageGroupsForDisplay(normalizedEventId, stage, subEvents, record).map((group, groupIndex) => {
-      const groupId = `${group.id ?? `${normalizedSubEventId}-group-${groupIndex + 1}`}`.trim();
+    const membersTable = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const groups = this.stageGroupsForDisplay(normalizedEventId, stage).map(group => {
+      const groupId = group.id;
       const groupMemberRecords = this.groupMemberRecordsFromTable(
         membersTable,
         normalizedEventId,
         normalizedSubEventId,
         groupId
       );
-      const persistedMembers = groupMemberRecords.filter(member => member.status === 'accepted');
-      const terminalMemberStates = new Map(groupMemberRecords
-        .filter(member => member.status === 'disqualified' || member.status === 'removed')
-        .map(member => [member.userId, member.status === 'disqualified' ? 'DQ' : 'R'] as const));
-      const terminalMemberNames = new Map(groupMemberRecords
-        .filter(member => member.status === 'disqualified' || member.status === 'removed')
-        .map(member => [member.userId, member.name.trim() || member.userId] as const));
-      const memberCount = Math.max(
-        persistedMembers.length,
-        2,
-        Math.trunc(Number(group.capacityMax ?? stage.tournamentGroupCapacityMax ?? stage.capacityMax) || 4)
-      );
+      const members: ContractTypes.SubEventLeaderboardMember[] = [];
+      const terminal = new Map<string, TerminalMember>();
+      for (const member of groupMemberRecords) {
+        if (member.status === 'accepted') {
+          members.push({ id: member.userId, name: member.name.trim() || '-----' });
+        } else if (member.status === 'disqualified' || member.status === 'removed') {
+          terminal.set(member.userId, {
+            memberName: member.name.trim() || member.userId,
+            participantState: member.status === 'disqualified' ? 'DQ' : 'R'
+          });
+        }
+      }
+      const memberCount = Math.max(members.length, 2, Math.trunc(Number(group.capacityMax) || 4));
       const advancePerGroup = Math.max(1, Math.trunc(Number(stage.tournamentAdvancePerGroup) || 1));
-      const members = persistedMembers.map(member => ({
-        id: member.userId,
-        name: member.name.trim() || '-----'
-      }));
       for (let memberIndex = members.length; memberIndex < memberCount; memberIndex += 1) {
         members.push({ id: `${groupId}-member-${memberIndex + 1}`, name: '-----' });
       }
-      const scoreEntries = this.localScoreEntriesByGroupKey.get(this.leaderboardGroupKey(normalizedEventId, normalizedSubEventId, groupId)) ?? [];
-      const fifaMatches = this.localFifaMatchesByGroupKey.get(this.leaderboardGroupKey(normalizedEventId, normalizedSubEventId, groupId)) ?? [];
+      const key = this.leaderboardGroupKey(normalizedEventId, normalizedSubEventId, groupId);
+      const scoreEntries = this.localScoreEntriesByGroupKey.get(key) ?? [];
+      const fifaMatches = Array.from(this.localFifaMatchesByGroupKey.get(key)?.values() ?? [], match => ({ ...match }));
+      const scoreRows = this.localScoreRows(members, scoreEntries, terminal);
+      const fifaRows = this.localFifaRows(members, fifaMatches, terminal);
+      // Standings display results against removed players. Advancement excludes those matches.
+      let ranking = leaderboardType === 'Score' ? scoreRows : fifaRows;
+      if (leaderboardType === 'Fifa' && terminal.size) ranking = this.localFifaRows(members, fifaMatches, new Map());
       return {
         groupId,
-        title: `${group.name ?? `Group ${groupIndex + 1}`}`.trim() || `Group ${groupIndex + 1}`,
+        title: group.name,
         memberCount,
         advancePerGroup,
-        advancingMemberIds: this.localAdvancingMemberIds(stage, members, scoreEntries, fifaMatches).slice(0, advancePerGroup),
+        advancingMemberIds: ranking.filter(row => row.participantState === 'A' && row.memberId)
+          .slice(0, advancePerGroup).map(row => row.memberId),
         members,
         scoreEntries: scoreEntries.map(entry => ({ ...entry })),
-        fifaMatches: fifaMatches.map(match => ({ ...match })),
-        scoreRows: this.localScoreRows(members, scoreEntries, terminalMemberStates, terminalMemberNames),
-        fifaRows: this.localFifaRows(members, fifaMatches, terminalMemberStates, terminalMemberNames)
+        fifaMatches,
+        scoreRows,
+        fifaRows
       };
     });
     return {
       eventId: normalizedEventId,
       subEventId: normalizedSubEventId,
-      title: `${stage.name ?? 'Stage results'}`.trim(),
+      title: stage.name.trim(),
       leaderboardType,
       groups
     };
   }
 
-  queryAcceptedTournamentStageMemberUserIds(eventId: string, subEventId: string): string[] {
-    const normalizedEventId = eventId.trim();
-    const normalizedSubEventId = subEventId.trim();
-    if (!normalizedEventId || !normalizedSubEventId) {
-      return [];
+  queryAcceptedTournamentStageMemberUserIds(ownerId: string, stage: ContractTypes.SubEventDTO): string[] | null {
+    const groups = this.stageGroupsForDisplay(ownerId, stage);
+    // An unassigned stage uses the event roster. Empty assigned groups have no audience.
+    if (!groups.length) return null;
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const accepted = new Set<string>();
+    for (const group of groups) {
+      for (const member of this.groupMemberRecordsFromTable(table, ownerId, stage.id, group.id)) {
+        if (member.status === 'accepted' && member.userId.trim()) accepted.add(member.userId.trim());
+      }
     }
-    const record = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
-      .find(item => item.id === normalizedEventId) ?? null;
-    if (!record) {
-      return [];
-    }
-    const stages = this.runtimeSubEvents(record);
-    const stage = stages.find(item => `${item.id ?? ''}`.trim() === normalizedSubEventId) ?? null;
-    if (!stage) {
-      return [];
-    }
-    const membersTable = this.normalizeActivityMembersCollection(
-      this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]
-    );
-    return this.normalizeUserIds(this.stageGroupsForDisplay(normalizedEventId, stage, stages, record)
-      .flatMap(group => this.groupMemberRecordsFromTable(
-        membersTable,
-        normalizedEventId,
-        normalizedSubEventId,
-        `${group.id ?? ''}`.trim()
-      ))
-      .filter(member => member.status === 'accepted')
-      .map(member => member.userId));
+    return [...accepted];
   }
 
   queryTournamentGroups(query: ContractTypes.EventTournamentGroupsQueryDTO): ContractTypes.EventTournamentGroupsStateDTO | null {
@@ -1805,8 +1363,7 @@ export class LocalEventsRepository {
     if (!normalizedUserId || !normalizedEventId) {
       return null;
     }
-    const record = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
-      .find(item => item.id === normalizedEventId) ?? null;
+    const record = this.preferredEventById(this.memoryDb.read()[EVENTS_TABLE_NAME], normalizedEventId) ?? null;
     return this.buildTournamentGroupsState(normalizedUserId, normalizedEventId, record);
   }
 
@@ -1820,29 +1377,18 @@ export class LocalEventsRepository {
     if (!ownerSourceId || !normalizedStageId) {
       return [];
     }
-    const records = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME]);
-    const record = records
-      .find(item => item.id === ownerSourceId || `${(item as { sourceId?: string }).sourceId ?? ''}`.trim() === ownerSourceId)
-      ?? (normalizedSlotId
-        ? records.find(item => item.id === normalizedEventId || `${(item as { sourceId?: string }).sourceId ?? ''}`.trim() === normalizedEventId) ?? null
-        : null);
-    const stage = this.runtimeSubEvents(record)
-      .find(item => `${item.id ?? ''}`.trim() === normalizedStageId) ?? null;
+    const stage = this.tournamentStage(ownerSourceId, normalizedStageId, normalizedEventId);
     if (!stage) {
       return [];
     }
-    const stages = this.runtimeSubEvents(record);
     const stageRuntime = this.stageRuntimeRecord(ownerSourceId, normalizedStageId);
-    const membersTable = this.normalizeActivityMembersCollection(
-      this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]
-    );
-    return this.stageGroupsForDisplay(ownerSourceId, stage, stages, record)
-      .map((group, groupIndex) => this.tournamentGroupDto(
+    const membersTable = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    return this.stageGroupsForDisplay(ownerSourceId, stage)
+      .map(group => this.tournamentGroupDto(
         `${query.userId ?? ''}`.trim(),
         ownerSourceId,
         stage,
         group,
-        groupIndex,
         stageRuntime,
         membersTable
       ));
@@ -1858,15 +1404,12 @@ export class LocalEventsRepository {
     }
     return {
       groups: this.queryTournamentStageGroups(query),
-      leaderboard: this.querySubEventLeaderboard(eventId, stageId)
+      leaderboard: this.querySubEventLeaderboard(query.slotId?.trim() || eventId, stageId)
     };
   }
 
   queryTournamentStagePending(ownerSourceId: string, stageId: string): number {
-    return this.queryTournamentStageGroups({
-      eventId: `${ownerSourceId ?? ''}`.trim(),
-      stageId: `${stageId ?? ''}`.trim()
-    }).reduce((stageTotal, group) => {
+    return this.queryTournamentStageGroups({ eventId: ownerSourceId, stageId }).reduce((stageTotal, group) => {
       const memberPending = Math.max(0, Math.trunc(Number(group.membersPending) || 0));
       const resourcePending = AppConstants.ASSET_TYPES.reduce(
         (groupTotal, type) => groupTotal
@@ -1883,95 +1426,74 @@ export class LocalEventsRepository {
     if (!normalizedOwnerSourceId || !normalizedStageId) {
       return;
     }
-    const slotMarker = normalizedOwnerSourceId.indexOf(':slot:');
-    const parentSourceId = slotMarker > 0
-      ? normalizedOwnerSourceId.slice(0, slotMarker)
-      : normalizedOwnerSourceId;
-    const runtimeTable = this.normalizeStageRuntimeCollection(
-      this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]
-    );
-    const runtimeOwnerIds = new Set<string>([parentSourceId, normalizedOwnerSourceId]);
-    for (const runtimeId of runtimeTable.ids) {
-      const runtime = runtimeTable.byId[runtimeId];
-      if (
-        !runtime
-        || `${runtime.status ?? 'A'}`.trim() === 'D'
-        || `${runtime.subEventId ?? ''}`.trim() !== normalizedStageId
-      ) {
-        continue;
-      }
-      const runtimeOwnerId = `${runtime.ownerId ?? ''}`.trim();
-      if (runtimeOwnerId === parentSourceId || runtimeOwnerId.startsWith(`${parentSourceId}:slot:`)) {
-        runtimeOwnerIds.add(runtimeOwnerId);
+    const parentSourceId = ActivityResourceBuilder.authorizationEventId(normalizedOwnerSourceId);
+    const state = this.memoryDb.read();
+    const table = state[EVENTS_TABLE_NAME];
+    const keys = this.sourceKeys(table, parentSourceId);
+    if (!keys.length) return;
+
+    const runtimeTable = state[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
+    const slotPrefix = `${parentSourceId}:slot:`;
+    let groupsPending = this.queryTournamentStagePending(parentSourceId, normalizedStageId);
+    if (normalizedOwnerSourceId !== parentSourceId) {
+      groupsPending += this.queryTournamentStagePending(normalizedOwnerSourceId, normalizedStageId);
+    }
+    for (const owner of Object.keys(runtimeTable.idsByOwnerKey)) {
+      if (owner === normalizedOwnerSourceId || !owner.startsWith(slotPrefix)) continue;
+      if (this.stageRuntimeRecord(owner, normalizedStageId)) {
+        groupsPending += this.queryTournamentStagePending(owner, normalizedStageId);
       }
     }
-    const groupsPending = [...runtimeOwnerIds].reduce(
-      (total, runtimeOwnerId) => total + this.queryTournamentStagePending(runtimeOwnerId, normalizedStageId),
-      0
-    );
-    this.memoryDb.write(state => {
-      const table = state[EVENTS_TABLE_NAME] as ActivityEventRecordCollection;
-      let changed = false;
-      const byId = { ...table.byId };
-      for (const id of table.ids) {
-        const record = table.byId[id];
-        const sourceId = `${(record as { sourceId?: string } | null)?.sourceId ?? ''}`.trim();
-        if (!record || (record.id !== parentSourceId && sourceId !== parentSourceId)) {
-          continue;
-        }
-        let stageFound = false;
-        const subEvents = (record.subEvents ?? []).map(item => {
-          if (`${item.id ?? ''}`.trim() !== normalizedStageId) {
-            return item;
-          }
+
+    let byId: ActivityEventRecordCollection['byId'] | undefined;
+    for (const key of keys) {
+      const record = table.byId[key];
+      let stageFound = false;
+      let activity = 0;
+      const subEvents = (record.subEvents ?? []).map(item => {
+        if (item.id?.trim() === normalizedStageId) {
           stageFound = true;
+          activity += groupsPending;
           return { ...item, groupsPending };
-        });
-        if (!stageFound) {
-          continue;
         }
-        byId[id] = {
-          ...record,
-          subEvents,
-          activity: subEvents.reduce(
-            (total, item) => total + Math.max(0, Math.trunc(Number(item.groupsPending) || 0)),
-            0
-          )
-        };
-        changed = true;
-      }
-      return changed
-        ? {
-            ...state,
-            [EVENTS_TABLE_NAME]: {
-              ...table,
-              byId
-            }
-          }
-        : state;
-    });
+        activity += LocalActivityEventDetailsMapper.nonNegativeInteger(item.groupsPending);
+        return item;
+      });
+      if (!stageFound) continue;
+      byId ??= { ...table.byId };
+      byId[key] = { ...record, subEvents, activity };
+    }
+    if (byId) this.writeEventValues(table, byId);
+  }
+
+  private tournamentGroupTarget(actorUserId: string, eventId: string, ownerSourceId: string) {
+    const state = this.memoryDb.read();
+    const table = state[EVENTS_TABLE_NAME];
+    const owner = this.preferredEventBySource(table, ownerSourceId);
+    const isSlot = Boolean(eventId && eventId !== ownerSourceId);
+    const parent = isSlot ? this.preferredEventBySource(table, eventId) : owner;
+    const definitionRecord = owner ?? parent;
+    const users = state[USERS_TABLE_NAME].byId;
+    // Match the server for persisted slots and slots that only have a generated source ID.
+    const matchesParent = !isSlot || (owner
+      ? owner.parentEventId === eventId && parent
+        && users[owner.creatorUserId]?.workspaceGroupId === users[parent.creatorUserId]?.workspaceGroupId
+      : ownerSourceId.startsWith(`${eventId}:slot:`));
+    const canManage = Boolean(matchesParent && parent && this.isEventAdminRecord(parent, actorUserId));
+    return { definitionRecord, canManage };
   }
 
   saveTournamentGroup(request: ContractTypes.EventTournamentGroupUpsertRequestDTO): ContractTypes.EventTournamentGroupsStateDTO | null {
     const actorUserId = `${request.actorUserId ?? ''}`.trim();
     const eventId = `${request.eventId ?? ''}`.trim();
-    const slotId = `${request.slotId ?? ''}`.trim();
-    const ownerSourceId = slotId || eventId;
+    const ownerSourceId = `${request.slotId ?? ''}`.trim() || eventId;
     const subEventId = `${request.subEventId ?? ''}`.trim();
     const name = `${request.name ?? ''}`.trim();
     if (!actorUserId || !ownerSourceId || !subEventId || !name) {
-      return this.buildTournamentGroupsState(actorUserId, ownerSourceId, null);
+      return null;
     }
-
-    const preferredRecords = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME]);
-    const ownerRecord = preferredRecords
-      .find(item => item.id === ownerSourceId || `${(item as { sourceId?: string }).sourceId ?? ''}`.trim() === ownerSourceId) ?? null;
-    const parentRecord = eventId
-      ? preferredRecords.find(item => item.id === eventId || `${(item as { sourceId?: string }).sourceId ?? ''}`.trim() === eventId) ?? null
-      : null;
-    const definitionRecord = ownerRecord ?? (slotId ? parentRecord : null);
-    const permissionRecord = parentRecord ?? ownerRecord;
-    if (!definitionRecord || !permissionRecord || !this.isEventAdminRecord(permissionRecord, actorUserId)) {
+    const { definitionRecord, canManage } = this.tournamentGroupTarget(actorUserId, eventId, ownerSourceId);
+    if (!canManage || !definitionRecord) {
       return this.buildTournamentGroupsState(actorUserId, ownerSourceId, definitionRecord);
     }
 
@@ -1979,10 +1501,9 @@ export class LocalEventsRepository {
     const capacityMin = Math.max(0, Math.trunc(Number(request.capacityMin) || 0));
     const capacityMax = Math.max(capacityMin, Math.trunc(Number(request.capacityMax) || capacityMin));
     const stages = this.runtimeSubEvents(definitionRecord);
-    const stage = stages
-      .find(item => `${item.id ?? ''}`.trim() === subEventId) ?? null;
+    const stage = stages.find(item => item.id === subEventId) ?? null;
     this.memoryDb.write(state => {
-      const groupsTable = this.normalizeSubEventGroupsCollection(state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]);
+      const groupsTable = state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME];
       const nextGroupId = groupId || this.nextTournamentGroupId(ownerSourceId, subEventId, groupsTable);
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
@@ -2003,15 +1524,13 @@ export class LocalEventsRepository {
         createdAtIso: existing?.createdAtIso ?? nowIso,
         updatedAtIso: nowIso
       };
-      const nextGroupsTable = this.upsertSubEventGroupRecordCollection(groupsTable, record);
+      const nextGroupsTable = upsertOwnerCollection(groupsTable, record);
       const nextStageRuntimeTable = this.upsertStageRuntimeGroupsCountCollection(
         state[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME],
         nextGroupsTable,
         ownerSourceId,
         subEventId,
         stage,
-        stages,
-        definitionRecord,
         nowMs,
         nowIso
       );
@@ -2021,41 +1540,29 @@ export class LocalEventsRepository {
         [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: nextStageRuntimeTable
       };
     });
-    return this.buildTournamentGroupsState(actorUserId, ownerSourceId, definitionRecord);
+    return this.buildTournamentGroupsState(actorUserId, ownerSourceId, definitionRecord, stages);
   }
 
   deleteTournamentGroup(request: ContractTypes.EventTournamentGroupDeleteRequestDTO): ContractTypes.EventTournamentGroupsStateDTO | null {
     const actorUserId = `${request.actorUserId ?? ''}`.trim();
     const eventId = `${request.eventId ?? ''}`.trim();
-    const slotId = `${request.slotId ?? ''}`.trim();
-    const ownerSourceId = slotId || eventId;
+    const ownerSourceId = `${request.slotId ?? ''}`.trim() || eventId;
     const subEventId = `${request.subEventId ?? ''}`.trim();
     const groupId = `${request.groupId ?? ''}`.trim();
-    const preferredRecords = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME]);
-    const ownerRecord = preferredRecords
-      .find(item => item.id === ownerSourceId || `${(item as { sourceId?: string }).sourceId ?? ''}`.trim() === ownerSourceId) ?? null;
-    const parentRecord = eventId
-      ? preferredRecords.find(item => item.id === eventId || `${(item as { sourceId?: string }).sourceId ?? ''}`.trim() === eventId) ?? null
-      : null;
-    const definitionRecord = ownerRecord ?? (slotId ? parentRecord : null);
-    const permissionRecord = parentRecord ?? ownerRecord;
-    if (!actorUserId || !ownerSourceId || !subEventId || !groupId || !definitionRecord || !permissionRecord || !this.isEventAdminRecord(permissionRecord, actorUserId)) {
+    const { definitionRecord, canManage } = this.tournamentGroupTarget(actorUserId, eventId, ownerSourceId);
+    const recordId = this.manualGroupRecordId(ownerSourceId, subEventId, groupId);
+    const existing = this.memoryDb.read()[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME].byId[recordId];
+    if (!canManage || !definitionRecord || !subEventId || !groupId || !existing || existing.status === 'D') {
       return this.buildTournamentGroupsState(actorUserId, ownerSourceId, definitionRecord);
     }
 
     const stages = this.runtimeSubEvents(definitionRecord);
-    const stage = stages
-      .find(item => `${item.id ?? ''}`.trim() === subEventId) ?? null;
+    const stage = stages.find(item => item.id === subEventId) ?? null;
     this.memoryDb.write(state => {
-      const groupsTable = this.normalizeSubEventGroupsCollection(state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]);
-      const recordId = this.manualGroupRecordId(ownerSourceId, subEventId, groupId);
-      const existing = groupsTable.byId[recordId] ?? null;
-      if (!existing) {
-        return state;
-      }
+      const groupsTable = state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME];
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
-      const nextGroupsTable = this.upsertSubEventGroupRecordCollection(groupsTable, {
+      const nextGroupsTable = upsertOwnerCollection(groupsTable, {
         ...existing,
         status: 'D',
         updatedMs: nowMs,
@@ -2067,8 +1574,6 @@ export class LocalEventsRepository {
         ownerSourceId,
         subEventId,
         stage,
-        stages,
-        definitionRecord,
         nowMs,
         nowIso
       );
@@ -2080,60 +1585,38 @@ export class LocalEventsRepository {
     });
     this.localScoreEntriesByGroupKey.delete(this.leaderboardGroupKey(ownerSourceId, subEventId, groupId));
     this.localFifaMatchesByGroupKey.delete(this.leaderboardGroupKey(ownerSourceId, subEventId, groupId));
-    return this.buildTournamentGroupsState(actorUserId, ownerSourceId, definitionRecord);
+    return this.buildTournamentGroupsState(actorUserId, ownerSourceId, definitionRecord, stages);
   }
 
   markTournamentGroupsDeletedByParentSubEventIds(parentEventId: string, subEventIds: readonly string[]): number {
-    const normalizedParentId = `${parentEventId ?? ''}`.trim();
-    const removed = new Set((subEventIds ?? []).map(id => `${id ?? ''}`.trim()).filter(Boolean));
-    if (!normalizedParentId || removed.size === 0) {
-      return 0;
-    }
+    const selection = subEventDeletionSelection(parentEventId, subEventIds);
+    if (!selection) return 0;
+    const { normalizedParentEventId, normalizedSubEventIds, nowMs, nowIso } = selection;
     let changedCount = 0;
     this.memoryDb.write(state => {
-      const table = this.normalizeSubEventGroupsCollection(state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]);
-      const runtimeTable = this.normalizeStageRuntimeCollection(state[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
-      const runtimeGroupOwnerIds = new Set(runtimeTable.ids
-        .map(id => runtimeTable.byId[id])
-        .filter((record): record is ActivitySubEventStageRuntimeRecord => Boolean(record))
-        .filter(record => `${record.status ?? 'A'}`.trim() !== 'D')
-        .filter(record => this.isRuntimeOwnerRecord(record.ownerId, normalizedParentId))
-        .filter(record => removed.has(`${record.subEventId ?? ''}`.trim()))
-        .map(record => record.id));
-      let nextTable = table;
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      for (const id of table.ids) {
-        const record = table.byId[id];
-        if (!record || `${record.status ?? 'A'}`.trim() === 'D') {
-          continue;
-        }
-        if (!runtimeGroupOwnerIds.has(record.ownerId)) {
-          continue;
-        }
-        nextTable = this.upsertSubEventGroupRecordCollection(nextTable, {
-          ...record,
-          status: 'D',
-          updatedMs: nowMs,
-          updatedAtIso: nowIso
-        });
-        changedCount += 1;
-      }
-      return changedCount > 0
-        ? {
-            ...state,
-            [ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]: nextTable
+      const table = state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME];
+      const runtimes = state[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
+      let byId = table.byId;
+      // The service retires the stage runtimes before asking us to retire their groups.
+      for (const owner of Object.keys(runtimes.idsByOwnerKey)) {
+        if (owner !== normalizedParentEventId && !owner.startsWith(`${normalizedParentEventId}:`)) continue;
+        for (const stageId of normalizedSubEventIds) {
+          const ownerKey = this.manualGroupOwnerId(owner, stageId);
+          for (const id of table.idsByOwnerKey[ownerKey] ?? []) {
+            const record = byId[id];
+            if (record?.ownerId !== ownerKey || record.status?.trim() === 'D') continue;
+            if (byId === table.byId) byId = { ...byId };
+            byId[id] = { ...record, status: 'D', updatedMs: nowMs, updatedAtIso: nowIso };
+            const key = this.leaderboardGroupKey(owner, stageId, record.groupId);
+            this.localScoreEntriesByGroupKey.delete(key);
+            this.localFifaMatchesByGroupKey.delete(key);
+            changedCount += 1;
           }
-        : state;
+        }
+      }
+      return changedCount ? { ...state, [ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]: { ...table, byId } } : state;
     });
     return changedCount;
-  }
-
-  private isRuntimeOwnerRecord(ownerId: string, parentEventId: string): boolean {
-    const normalizedOwnerId = `${ownerId ?? ''}`.trim();
-    const normalizedParentId = `${parentEventId ?? ''}`.trim();
-    return Boolean(normalizedOwnerId && normalizedParentId)
-      && (normalizedOwnerId === normalizedParentId || normalizedOwnerId.startsWith(`${normalizedParentId}:`));
   }
 
   upsertSubEventLeaderboardEntry(request: ContractTypes.SubEventLeaderboardEntryUpsertRequestDTO): ContractTypes.SubEventLeaderboardState | null {
@@ -2150,11 +1633,11 @@ export class LocalEventsRepository {
       if (!homeMemberId || !awayMemberId || homeMemberId === awayMemberId) {
         return this.querySubEventLeaderboard(eventId, subEventId);
       }
-      const pairKey = [homeMemberId, awayMemberId].sort(ActivityUtils.compareCodeUnits).join(':');
-      const matches = [...(this.localFifaMatchesByGroupKey.get(key) ?? [])];
-      const index = matches.findIndex(match => [match.homeMemberId, match.awayMemberId].sort(ActivityUtils.compareCodeUnits).join(':') === pairKey);
+      const pairKey = JSON.stringify(ActivityUtils.compareCodeUnits(homeMemberId, awayMemberId) < 0
+        ? [homeMemberId, awayMemberId] : [awayMemberId, homeMemberId]);
+      const matches = this.localFifaMatchesByGroupKey.get(key) ?? new Map<string, ContractTypes.SubEventLeaderboardFifaMatch>();
       const nextMatch: ContractTypes.SubEventLeaderboardFifaMatch = {
-        id: index >= 0 ? matches[index].id : `local-fifa-${Date.now()}-${secureRandomUuid()}`,
+        id: matches.get(pairKey)?.id ?? `local-fifa-${Date.now()}-${secureRandomUuid()}`,
         stageId: subEventId,
         groupId,
         homeMemberId,
@@ -2164,11 +1647,7 @@ export class LocalEventsRepository {
         note: `${request.note ?? ''}`.trim(),
         createdAtMs: Date.now()
       };
-      if (index >= 0) {
-        matches[index] = nextMatch;
-      } else {
-        matches.push(nextMatch);
-      }
+      matches.set(pairKey, nextMatch);
       this.localFifaMatchesByGroupKey.set(key, matches);
       return this.querySubEventLeaderboard(eventId, subEventId);
     }
@@ -2177,7 +1656,7 @@ export class LocalEventsRepository {
     if (!memberId || request.scoreValue === null || request.scoreValue === undefined) {
       return this.querySubEventLeaderboard(eventId, subEventId);
     }
-    const scoreEntries = [...(this.localScoreEntriesByGroupKey.get(key) ?? [])];
+    const scoreEntries = this.localScoreEntriesByGroupKey.get(key) ?? [];
     scoreEntries.push({
       id: `local-score-${Date.now()}-${secureRandomUuid()}`,
       stageId: subEventId,
@@ -2206,33 +1685,25 @@ export class LocalEventsRepository {
       return null;
     }
 
-    const preferredRecord = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
-      .find(record => record.id === normalizedSourceId);
+    const initialTable = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    const preferredRecord = this.preferredEventById(initialTable, normalizedSourceId);
     if (!preferredRecord || this.organizerHidden(normalizedUserId, preferredRecord.creatorUserId)) {
       return null;
     }
     const acceptedStatus = accepted && !approvalRequested;
 
-    const idsToJoin = Array.from(new Set([
-      normalizedSourceId,
-      normalizedSlotSourceId
-    ].filter(Boolean)));
-    if (idsToJoin.length === 0) {
-      return null;
-    }
-
+    const idsToJoin = normalizedSlotSourceId && normalizedSlotSourceId !== normalizedSourceId
+      ? [normalizedSourceId, normalizedSlotSourceId] : [normalizedSourceId];
     this.memoryDb.write(state => {
       const eventTable = state[EVENTS_TABLE_NAME];
       const usersTable = state[USERS_TABLE_NAME];
-      const nextMembersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
+      const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
+      const nextMembersTable = { ...members, byId: { ...members.byId } };
 
       for (const joinedId of idsToJoin) {
-        const current = eventTable.ids
-          .map(recordKey => eventTable.byId[recordKey])
-          .find(record => record?.id === joinedId);
-        if (!current) {
-          continue;
-        }
+        const key = this.eventKeys(eventTable, joinedId)[0];
+        if (key === undefined) continue;
+        const current = eventTable.byId[key];
         this.upsertEventActivityMember(
           nextMembersTable,
           current,
@@ -2244,65 +1715,12 @@ export class LocalEventsRepository {
         );
       }
 
-      return {
-        ...state,
-        [ACTIVITY_MEMBERS_TABLE_NAME]: nextMembersTable
-      };
+      return this.projectEventMemberships(state, nextMembersTable, this.relatedKeys(eventTable, idsToJoin));
     });
 
-    this.memoryDb.write(state => {
-      const table = state[EVENTS_TABLE_NAME];
-      const membersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
-      const nextById = { ...table.byId };
-      const nextIds = [...table.ids];
-
-      const affected: ActivityEventRecord[] = [];
-      for (const recordKey of table.ids) {
-        const current = table.byId[recordKey];
-        if (!current || !idsToJoin.includes(current.id)) {
-          continue;
-        }
-        const acceptedMemberUserIds = this.eventMemberUserIdsByStatusFromTable(membersTable, current.id, 'accepted')
-          .filter(userId => this.eventMemberParticipatesFromTable(membersTable, current.id, userId));
-        const acceptedMembers = this.eventMemberUserIdsByPredicate(
-          membersTable,
-          current.id,
-          member => member.status === 'accepted' && member.organizerOnly !== true
-        ).length;
-        const pendingMemberUserIds = this.eventMemberUserIdsByStatusFromTable(membersTable, current.id, 'pending');
-        const invitedMemberUserIds = this.eventMemberUserIdsByPredicate(membersTable, current.id, member =>
-          member.status === 'pending' && this.isInvitationMember(member)
-        );
-        const pendingRequestMemberUserIds = this.eventMemberUserIdsByPredicate(membersTable, current.id, member =>
-          member.status === 'pending' && !this.isInvitationMember(member)
-        );
-        nextById[recordKey] = {
-          ...current,
-          acceptedMembers,
-          pendingMembers: pendingMemberUserIds.length,
-          acceptedMemberUserIds,
-          pendingMemberUserIds,
-          invitedMemberUserIds,
-          pendingRequestMemberUserIds,
-          capacityTotal: Math.max(acceptedMembers, current.capacityTotal),
-          full: this.directRecordFull(acceptedMembers, Math.max(acceptedMembers, current.capacityTotal))
-        };
-        affected.push(nextById[recordKey]);
-      }
-
-      return {
-        ...state,
-        [CONTACTS_TABLE_NAME]: syncEventChatRequests(state[CONTACTS_TABLE_NAME], affected, membersTable),
-        [EVENTS_TABLE_NAME]: {
-          byId: nextById,
-          ids: nextIds
-        }
-      };
-    });
-
-    this.materializeSlotRecords();
-    const refreshed = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
-      .find(record => record.id === (normalizedSlotSourceId || normalizedSourceId))
+    retainEventIndex(initialTable, this.memoryDb.read()[EVENTS_TABLE_NAME]);
+    this.materializeSlotRecords(preferredRecord.parentEventId || normalizedSourceId);
+    const refreshed = this.preferredEventById(this.memoryDb.read()[EVENTS_TABLE_NAME], normalizedSlotSourceId || normalizedSourceId)
       ?? preferredRecord;
     return this.buildMembershipProjectionRecord(normalizedUserId, refreshed);
   }
@@ -2339,8 +1757,8 @@ export class LocalEventsRepository {
     normalizedSourceId: string,
     normalizedSlotSourceId: string | null
   ): LocalEventRemoval | null {
-    const preferredRecord = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
-      .find(record => record.id === normalizedSourceId);
+    const initialTable = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    const preferredRecord = this.preferredEventById(initialTable, normalizedSourceId);
     if (!preferredRecord) {
       return null;
     }
@@ -2349,83 +1767,39 @@ export class LocalEventsRepository {
     const joined = preferredRecord.acceptedMemberUserIds?.includes(normalizedUserId)
       && !this.isEventAdminRecord(preferredRecord, normalizedUserId);
     if (joined) this.trashItem(normalizedUserId, normalizedSourceId);
+    const before = this.memoryDb.read()[EVENTS_TABLE_NAME];
     this.memoryDb.write(state => {
       const eventTable = state[EVENTS_TABLE_NAME];
-      const nextMembersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
+      const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
+      const nextMembersTable = { ...members, byId: { ...members.byId } };
       const idsToLeave = this.membershipRemovalEventIds(
-        eventTable,
-        nextMembersTable,
-        normalizedUserId,
-        normalizedSourceId,
-        normalizedSlotSourceId
+        eventTable, members, normalizedUserId, normalizedSourceId, normalizedSlotSourceId
       );
+      const nowIso = new Date().toISOString();
       for (const eventId of idsToLeave) {
-        this.deleteEventActivityMember(nextMembersTable, eventId, normalizedUserId, joined && eventId === normalizedSourceId);
+        const member = this.memberForOwner(members, `event:${eventId}`, normalizedUserId);
+        if (!member) continue;
+        nextMembersTable.byId[member.id] = {
+          ...member,
+          ...(joined && eventId === normalizedSourceId ? { suppressionRootOwnerId: eventId } : {}),
+          status: 'deleted', pendingSource: null, requestKind: null, updatedAtIso: nowIso
+        };
       }
       if (joined) {
-        for (const id of nextMembersTable.ids) {
-          const row = nextMembersTable.byId[id];
-          if (row.userId !== normalizedUserId || row.status !== 'accepted'
-              || (row.ownerType !== 'subEvent' && row.ownerType !== 'group')
-              || !row.ownerId.startsWith(normalizedSourceId + ':')) continue;
-          nextMembersTable.byId[id] = { ...row, status: 'deleted', suppressionRootOwnerId: normalizedSourceId };
-          childRooms.push({ ownerType: row.ownerType, ownerId: row.ownerId });
-        }
+        this.updateChildRoomMemberships(nextMembersTable, normalizedSourceId, normalizedUserId, false, childRooms);
       }
 
-      const nextById = { ...eventTable.byId };
-      const affected: ActivityEventRecord[] = [];
-      for (const recordKey of eventTable.ids) {
-        const current = eventTable.byId[recordKey];
-        if (!current || !idsToLeave.includes(current.id)) {
-          continue;
-        }
-        const acceptedMemberUserIds = this.eventMemberUserIdsByStatusFromTable(nextMembersTable, current.id, 'accepted')
-          .filter(userId => this.eventMemberParticipatesFromTable(nextMembersTable, current.id, userId));
-        const acceptedMembers = this.eventMemberUserIdsByPredicate(
-          nextMembersTable,
-          current.id,
-          member => member.status === 'accepted' && member.organizerOnly !== true
-        ).length;
-        const pendingMemberUserIds = this.eventMemberUserIdsByStatusFromTable(nextMembersTable, current.id, 'pending');
-        const invitedMemberUserIds = this.eventMemberUserIdsByPredicate(nextMembersTable, current.id, member =>
-          member.status === 'pending' && this.isInvitationMember(member)
-        );
-        const pendingRequestMemberUserIds = this.eventMemberUserIdsByPredicate(nextMembersTable, current.id, member =>
-          member.status === 'pending' && !this.isInvitationMember(member)
-        );
-        nextById[recordKey] = {
-          ...current,
-          acceptedMembers,
-          pendingMembers: pendingMemberUserIds.length,
-          acceptedMemberUserIds,
-          pendingMemberUserIds,
-          invitedMemberUserIds,
-          pendingRequestMemberUserIds,
-          capacityTotal: Math.max(acceptedMembers, current.capacityTotal),
-          full: this.directRecordFull(acceptedMembers, Math.max(acceptedMembers, current.capacityTotal))
-        };
-        affected.push(nextById[recordKey]);
+      return this.projectEventMemberships(state, nextMembersTable, this.relatedKeys(eventTable, idsToLeave), (current, updated) => {
         if (current.id !== normalizedSourceId && current.generated && current.eventType === 'tournament-room'
-            && current.acceptedMemberUserIds?.includes(normalizedUserId) && !acceptedMemberUserIds.includes(normalizedUserId)) {
-          rooms.set(current.id, nextById[recordKey]);
+            && current.acceptedMemberUserIds?.includes(normalizedUserId) && !updated.acceptedMemberUserIds?.includes(normalizedUserId)) {
+          rooms.set(current.id, updated);
         }
-      }
-
-      return {
-        ...state,
-        [ACTIVITY_MEMBERS_TABLE_NAME]: nextMembersTable,
-        [CONTACTS_TABLE_NAME]: syncEventChatRequests(state[CONTACTS_TABLE_NAME], affected, nextMembersTable),
-        [EVENTS_TABLE_NAME]: {
-          byId: nextById,
-          ids: [...eventTable.ids]
-        }
-      };
+      });
     });
 
-    this.materializeSlotRecords();
-    const refreshed = this.computePreferredEventRecords(this.memoryDb.read()[EVENTS_TABLE_NAME])
-      .find(record => record.id === normalizedSourceId)
+    retainEventIndex(before, this.memoryDb.read()[EVENTS_TABLE_NAME]);
+    this.materializeSlotRecords(preferredRecord.parentEventId || normalizedSourceId);
+    const refreshed = this.preferredEventById(this.memoryDb.read()[EVENTS_TABLE_NAME], normalizedSourceId)
       ?? preferredRecord;
     return { record: this.buildMembershipProjectionRecord(normalizedUserId, refreshed), rooms: [...rooms.values()], childRooms };
   }
@@ -2433,24 +1807,6 @@ export class LocalEventsRepository {
   isItemTrashed(userId: string, sourceId: string): boolean {
     const record = this.findItem(userId, sourceId);
     return !!record && this.isTrashStatus(record);
-  }
-
-  countTicketItemsByUser(userId: string): number {
-    return this.queryUserRecords(userId)
-      .filter(record => !this.isInvitationRecordForUser(record, userId))
-      .filter(record => !this.isTrashStatus(record))
-      .filter(record => record.ticketing === true)
-      .length;
-  }
-
-  countUpcomingActiveEventItemsByUser(userId: string): number {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return 0;
-    }
-    return this.queryEventRecordsByFilter(normalizedUserId, 'active-events')
-      .filter(record => this.matchesActivitiesSecondaryFilter(record, 'recent'))
-      .length;
   }
 
   queryUserEventCounterSnapshot(userId: string): {
@@ -2468,18 +1824,18 @@ export class LocalEventsRepository {
         event: { all: 0, active: 0, pending: 0, invitations: 0, hosting: 0, drafts: 0, watchlist: 0, trash: 0 }
       };
     }
-    const userItems = this.queryUserRecords(normalizedUserId);
+    const snapshot = this.userEventSnapshot(normalizedUserId);
     const now = Date.now();
-    const currentItems = userItems.filter(record => this.resolveActivitiesEndTimestamp(record) > now);
-    const scope = (filter: ActivityEventScopeFilter) =>
-      this.queryEventRecordsByFilter(normalizedUserId, filter, 'all', currentItems);
-    const invitations = scope('invitations').length;
-    const hostingItems = scope('my-events');
-    const pending = scope('pending').length;
-    const active = scope('active-events').length;
+    const groups = this.groupUserEvents(normalizedUserId,
+      snapshot.items.filter(record => this.resolveActivitiesEndTimestamp(record) > now));
+    const invitations = groups.invitations.length;
+    const hostingItems = groups.hosting;
+    const pending = groups.pending.length + groups.review.length;
+    const active = groups.active.length;
     const hosting = hostingItems.length;
-    const all = new Set(scope('all').map(record => record.id)).size;
-    const watchlist = userItems
+    const all = new Set([...groups.active, ...groups.pending, ...groups.invitations, ...hostingItems]
+      .map(record => record.id)).size;
+    const watchlist = snapshot.items
       .filter(record => record.watched === true && !this.isTrashStatus(record))
       .length;
     return {
@@ -2492,38 +1848,11 @@ export class LocalEventsRepository {
         pending,
         invitations,
         hosting,
-        drafts: hostingItems.filter(record => this.normalizeEventStatus(record.status) === 'DR').length,
+        drafts: hostingItems.filter(record => LocalActivityEventDetailsMapper.normalizeEventStatus(record.status) === 'DR').length,
         watchlist,
-        trash: this.queryTrashedItemsByUser(normalizedUserId).length
+        trash: this.queryTrashRecordsByUser(normalizedUserId, snapshot).length
       }
     };
-  }
-
-  countPendingFeedbackByUser(userId: string, feedbackUnlockDelayMs: number): number {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return 0;
-    }
-    const eventItems = this.queryFeedbackCandidateItemsByUser(normalizedUserId);
-    const feedbackTable = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME];
-    const nowMs = Date.now();
-    return eventItems.filter(item => {
-      if (this.isEventAdminRecord(item, normalizedUserId)) {
-        return false;
-      }
-      const endMs = new Date(item.endAtIso ?? '').getTime();
-      if (!Number.isFinite(endMs) || nowMs < endMs + feedbackUnlockDelayMs) {
-        return false;
-      }
-      const feedbackRecord = feedbackTable.byId[`${normalizedUserId}::${item.id}`];
-      if (!feedbackRecord) {
-        return true;
-      }
-      if (feedbackRecord.removed) {
-        return false;
-      }
-      return !(feedbackRecord.submittedAtIso?.trim());
-    }).length;
   }
 
   private resolveStateRecordKeysFromTable(
@@ -2536,177 +1865,81 @@ export class LocalEventsRepository {
     if (!normalizedUserId || !normalizedSourceId) {
       return [];
     }
-    return table.ids
-      .filter((recordKey, index, recordKeys) => recordKeys.indexOf(recordKey) === index)
-      .filter(recordKey => {
-        const record = table.byId[recordKey];
-        return !!record
-          && record.id === normalizedSourceId
-          && (this.isEventAdminRecord(record, normalizedUserId) || record.userId === normalizedUserId);
-      });
+    return [...new Set(this.eventKeys(table, normalizedSourceId))].filter(key => {
+      const record = table.byId[key];
+      return this.isEventAdminRecord(record, normalizedUserId) || record.userId === normalizedUserId;
+    });
   }
 
   private findItem(
     userId: string,
     sourceId: string
   ): ActivityEventRecord | null {
-    const recordKey = this.resolveRecordKey(userId, sourceId);
-    if (!recordKey) {
-      return null;
-    }
-    const record = this.memoryDb.read()[EVENTS_TABLE_NAME].byId[recordKey];
-    return record ? record : null;
-  }
-
-  private resolveRecordKey(
-    userId: string,
-    sourceId: string
-  ): string | null {
     const normalizedUserId = userId.trim();
     const normalizedSourceId = sourceId.trim();
     if (!normalizedUserId || !normalizedSourceId) {
       return null;
     }
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    return table.ids.find(recordKey => {
-      const record = table.byId[recordKey];
-      return !!record
-        && record.id === normalizedSourceId
-        && (
-          this.isEventAdminRecord(record, normalizedUserId)
-          || record.userId === normalizedUserId
-          || this.hasTrackedUserParticipation(record, normalizedUserId)
-        );
-    }) ?? null;
+    // A participant can have a personal trash copy while the host stays active.
+    const personal = table.byId[`${normalizedUserId}:events:${normalizedSourceId}`]
+      ?? table.byId[`${normalizedUserId}:invitations:${normalizedSourceId}`]
+      ?? table.byId[`${normalizedUserId}:hosting:${normalizedSourceId}`];
+    if (personal?.id === normalizedSourceId && personal.userId === normalizedUserId) return personal;
+
+    const key = this.eventKeys(table, normalizedSourceId).find(id => {
+      const record = table.byId[id];
+      return record.userId === normalizedUserId || this.isEventAdminRecord(record, normalizedUserId)
+        || this.hasTrackedUserParticipation(record, normalizedUserId);
+    });
+    return key ? table.byId[key] : null;
   }
 
-  private queryUserRecords(userId: string): ActivityEventRecord[] {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    if (this.isSetupRequiredDemoProfile(normalizedUserId)) {
-      return [];
-    }
-    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const preferredRecords = this.computePreferredEventRecords(table);
-    const preferredRecordByEventId = new Map(preferredRecords.map(record => [record.id, record]));
-    const directRecords = table.ids
-      .map(id => this.normalizePersistedEventRecord(table.byId[id]))
-      .filter((record): record is ActivityEventRecord => Boolean(record))
-      .filter(record => this.isRootActivityRecord(record))
-      .filter(record => record.userId === normalizedUserId)
-      .filter(record => this.shouldIncludeUserDirectRecord(record, normalizedUserId, preferredRecordByEventId.get(record.id)))
-      .map(record => this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), normalizedUserId));
-    const directIds = new Set(directRecords.map(record => record.id));
-    const membershipRecords = preferredRecords
-      .filter(record => record.creatorUserId !== normalizedUserId)
-      .filter(record => this.isRootActivityRecord(record))
-      .filter(record => !this.isTrashStatus(record))
-      .filter(record => !directIds.has(record.id))
-      .filter(record => this.hasTrackedUserParticipation(record, normalizedUserId))
-      .map(record => this.buildMembershipProjectionRecord(
-        normalizedUserId,
-        this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), normalizedUserId)
-      ));
-    const includedIds = new Set([...directIds, ...membershipRecords.map(record => record.id)]);
-    const watchlistRecords = preferredRecords
-      .filter(record => this.isRootActivityRecord(record))
-      .filter(record => !this.isTrashStatus(record))
-      .filter(record => !includedIds.has(record.id))
-      .filter(record => this.isWatchedByUser(record, normalizedUserId))
-      .filter(record => this.shouldIncludeExploreRecord(record, normalizedUserId))
-      .map(record => this.buildMembershipProjectionRecord(
-        normalizedUserId,
-        this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), normalizedUserId)
-      ));
-    return [...directRecords, ...membershipRecords, ...watchlistRecords];
+  private queryUserRecords(userId: string, keys?: readonly string[]): ActivityEventRecord[] {
+    return this.userEventSnapshot(userId, keys).items;
   }
 
-  private queryTrashRecordsByUser(userId: string): ActivityEventRecord[] {
+  private userEventSnapshot(userId: string, keys?: readonly string[]) {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId || this.isSetupRequiredDemoProfile(normalizedUserId)) {
-      return [];
+      return { items: [], preferred: new Map<string, ActivityEventRecord>() };
     }
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const trashedDirectRecords = this.queryUserRecords(normalizedUserId)
-      .filter(record => this.isTrashStatus(record));
+    const direct: ActivityEventRecord[] = [];
+    const preferredRecordByEventId = this.preferredEventMap(table, keys, record => {
+      if (record.userId === normalizedUserId && this.isRootActivityRecord(record)) direct.push(record);
+    });
+    const project = this.viewerEventProjection(table, normalizedUserId);
+    const directRecords = direct
+      .filter(record => this.shouldIncludeUserDirectRecord(record, normalizedUserId, preferredRecordByEventId.get(record.id)!))
+      .map(project);
+    const directIds = new Set(directRecords.map(record => record.id));
+    const membership: ActivityEventRecord[] = [];
+    const watchlist: ActivityEventRecord[] = [];
+    preferredRecordByEventId.forEach(record => {
+      if (directIds.has(record.id) || !this.isRootActivityRecord(record) || this.isTrashStatus(record)) return;
+      const member = record.creatorUserId !== normalizedUserId && this.hasTrackedUserParticipation(record, normalizedUserId);
+      if (!member && (!this.isWatchedByUser(record, normalizedUserId)
+        || !this.shouldIncludeExploreRecord(record, normalizedUserId))) return;
+      const resolved = project(record);
+      (member ? membership : watchlist).push(this.buildMembershipProjectionRecord(normalizedUserId, resolved));
+    });
+    return { items: [...directRecords, ...membership, ...watchlist], preferred: preferredRecordByEventId };
+  }
+
+  private queryTrashRecordsByUser(userId: string, snapshot = this.userEventSnapshot(userId)): ActivityEventRecord[] {
+    const normalizedUserId = userId.trim();
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    const trashedDirectRecords = snapshot.items.filter(record => this.isTrashStatus(record));
     const trashIds = new Set(trashedDirectRecords.map(record => record.id));
-    const deletedMembershipRecords = this.computePreferredEventRecords(table)
+    const deletedMembershipRecords = [...snapshot.preferred.values()]
       .filter(record => record.creatorUserId !== normalizedUserId)
-      .filter(record => !this.isGeneratedSlotRecord(record))
+      .filter(record => !isGeneratedSlotRecord(record))
       .filter(record => !this.isTrashStatus(record))
       .filter(record => !trashIds.has(record.id))
       .filter(record => this.hasDeletedEventMembership(record, normalizedUserId))
       .map(record => this.buildMembershipProjectionRecord(normalizedUserId, this.withResolvedSlotContext(record, table)));
     return [...trashedDirectRecords, ...deletedMembershipRecords];
-  }
-
-  private queryUserRecordsByUsers(
-    userIds: readonly string[],
-    table: ActivityEventRecordCollection
-  ): Map<string, ActivityEventRecord[]> {
-    const normalizedUserIds = [...new Set(
-      userIds
-        .map(userId => userId.trim())
-        .filter(userId => userId.length > 0)
-        .filter(userId => !this.isSetupRequiredDemoProfile(userId))
-    )];
-    const recordsByUserId = new Map<string, ActivityEventRecord[]>(
-      normalizedUserIds.map(userId => [userId, []])
-    );
-    if (normalizedUserIds.length === 0) {
-      return recordsByUserId;
-    }
-
-    const userIdSet = new Set(normalizedUserIds);
-    const preferredRecords = this.computePreferredEventRecords(table);
-    const preferredRecordByEventId = new Map(preferredRecords.map(record => [record.id, record]));
-    const directIdsByUserId = new Map<string, Set<string>>();
-
-    for (const id of table.ids) {
-      const record = this.normalizePersistedEventRecord(table.byId[id]);
-      const recordUserId = record?.userId?.trim() ?? '';
-      if (!record || !this.isRootActivityRecord(record) || !userIdSet.has(recordUserId)) {
-        continue;
-      }
-      if (!this.shouldIncludeUserDirectRecord(record, recordUserId, preferredRecordByEventId.get(record.id))) {
-        continue;
-      }
-      recordsByUserId.get(recordUserId)?.push(
-        this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), recordUserId)
-      );
-      const directIds = directIdsByUserId.get(recordUserId) ?? new Set<string>();
-      directIds.add(record.id);
-      directIdsByUserId.set(recordUserId, directIds);
-    }
-
-    for (const userId of normalizedUserIds) {
-      const directIds = directIdsByUserId.get(userId) ?? new Set<string>();
-      const membershipRecords = preferredRecords
-        .filter(record => record.creatorUserId !== userId)
-        .filter(record => this.isRootActivityRecord(record))
-        .filter(record => !this.isTrashStatus(record))
-        .filter(record => !directIds.has(record.id))
-        .filter(record => this.hasTrackedUserParticipation(record, userId))
-        .map(record => this.buildMembershipProjectionRecord(
-          userId,
-          this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), userId)
-        ));
-      const includedIds = new Set([...directIds, ...membershipRecords.map(record => record.id)]);
-      const watchlistRecords = preferredRecords
-        .filter(record => this.isRootActivityRecord(record))
-        .filter(record => !this.isTrashStatus(record))
-        .filter(record => !includedIds.has(record.id))
-        .filter(record => this.isWatchedByUser(record, userId))
-        .map(record => this.buildMembershipProjectionRecord(
-          userId,
-          this.withCurrentUserWatchState(this.withResolvedSlotContext(record, table), userId)
-        ));
-      recordsByUserId.get(userId)?.push(...membershipRecords, ...watchlistRecords);
-    }
-
-    return recordsByUserId;
   }
 
   private buildMembershipProjectionRecord(userId: string, record: ActivityEventRecord): ActivityEventRecord {
@@ -2724,15 +1957,8 @@ export class LocalEventsRepository {
     record: ActivityEventRecord,
     userId: string
   ): AppConstants.ActivityPendingReason {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return null;
-    }
-    const table = this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const ownerKey = `event:${record.id.trim()}`;
-    const member = (table.idsByOwnerKey[ownerKey] ?? [])
-      .map(id => table.byId[id])
-      .find(entry => entry?.userId === normalizedUserId && entry.status === 'pending');
+    const membership = this.activityMembersRepository.eventMembership(record.id.trim(), userId);
+    const member = membership?.status === 'pending' ? membership : undefined;
     if (member?.requestKind === 'payment'
       || (member?.requestKind === 'join' && record.pricing?.enabled)) {
       return 'payment';
@@ -2749,22 +1975,10 @@ export class LocalEventsRepository {
   private shouldIncludeUserDirectRecord(
     record: ActivityEventRecord,
     userId: string,
-    preferredRecord: ActivityEventRecord | undefined
+    preferredRecord: ActivityEventRecord
   ): boolean {
-    if (this.isTrashStatus(record)) {
-      return true;
-    }
-    if (this.isInvitationRecordForUser(record, userId)) {
-      return true;
-    }
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return false;
-    }
-    if (this.isEventAdminRecord(record, normalizedUserId)) {
-      return true;
-    }
-    return this.hasTrackedUserParticipation(preferredRecord ?? record, normalizedUserId);
+    return this.isTrashStatus(record) || this.isInvitationRecordForUser(record, userId)
+      || this.isEventAdminRecord(record, userId) || this.hasTrackedUserParticipation(preferredRecord, userId);
   }
 
   private hasTrackedUserParticipation(
@@ -2789,38 +2003,74 @@ export class LocalEventsRepository {
   ): boolean {
     const normalizedUserId = userId.trim();
     return !!normalizedUserId
-      && this.eventMemberUserIdsByStatus(record.id, 'deleted').includes(normalizedUserId);
+      && this.memberForOwner(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME], `event:${record.id.trim()}`, normalizedUserId)?.status === 'deleted';
   }
 
   private isSetupRequiredDemoProfile(userId: string): boolean {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return false;
-    }
-    const user = this.memoryDb.read()[USERS_TABLE_NAME].byId[normalizedUserId] ?? null;
+    const user = this.memoryDb.read()[USERS_TABLE_NAME].byId[userId];
     return user ? UserProfileState.isEmptyOnboardingProfile(user) : false;
   }
 
-  private computePreferredEventRecords(table: ActivityEventRecordCollection): ActivityEventRecord[] {
+  eventKeys(table: ActivityEventRecordCollection, id: string): readonly string[] {
+    return eventIndex(table).byEvent.get(id) ?? [];
+  }
+
+  private relatedKeys(table: ActivityEventRecordCollection, ids: readonly string[]): string[] {
+    const { byEvent, order } = eventIndex(table);
+    return ids.flatMap(id => byEvent.get(id) ?? []).sort((a, b) => order.get(a)! - order.get(b)!);
+  }
+
+  private sourceKeys(table: ActivityEventRecordCollection, id: string): readonly string[] {
+    const keys = this.eventKeys(table, id);
+    const { aliases, order } = eventIndex(table);
+    const extra = aliases.get(id);
+    return extra ? [...keys, ...extra].sort((a, b) => order.get(a)! - order.get(b)!) : keys;
+  }
+
+  private preferredEventById(table: ActivityEventRecordCollection, id: string): ActivityEventRecord | undefined {
+    return this.computePreferredEventRecords(table, this.eventKeys(table, id))[0];
+  }
+
+  private preferredEventBySource(table: ActivityEventRecordCollection, id: string): ActivityEventRecord | null {
+    const aliases = eventIndex(table).aliases.get(id);
+    if (!aliases) return this.preferredEventById(table, id) ?? null;
+    // The winning copy may no longer carry the alias. Resolve all copies of
+    // the candidate events before testing their chosen source.
+    const ids = new Set(aliases.map(key => table.byId[key].id));
+    ids.add(id);
+    return this.computePreferredEventRecords(table, this.relatedKeys(table, [...ids]))
+      .find(record => record.id === id || sourceAlias(record) === id) ?? null;
+  }
+
+  private computePreferredEventRecords(table: ActivityEventRecordCollection, keys: readonly string[] = table.ids): ActivityEventRecord[] {
+    return [...this.preferredEventMap(table, keys).values()];
+  }
+
+  private preferredEventMap(
+    table: ActivityEventRecordCollection,
+    keys: readonly string[] = table.ids,
+    collect?: (record: ActivityEventRecord) => void
+  ): Map<string, ActivityEventRecord> {
     const preferredRecordByEventId = new Map<string, ActivityEventRecord>();
 
-    for (const id of table.ids) {
+    for (const id of keys) {
       const record = this.normalizePersistedEventRecord(table.byId[id]);
       if (!record) {
         continue;
       }
+      collect?.(record);
       const current = preferredRecordByEventId.get(record.id);
       if (!current || this.shouldPreferRecord(record, current)) {
         preferredRecordByEventId.set(record.id, record);
       }
     }
 
-    return [...preferredRecordByEventId.values()];
+    return preferredRecordByEventId;
   }
 
   private shouldPreferRecord(next: ActivityEventRecord, current: ActivityEventRecord): boolean {
-    const nextActive = this.normalizeEventStatus(next.status) === 'A';
-    const currentActive = this.normalizeEventStatus(current.status) === 'A';
+    const nextActive = LocalActivityEventDetailsMapper.normalizeEventStatus(next.status) === 'A';
+    const currentActive = LocalActivityEventDetailsMapper.normalizeEventStatus(current.status) === 'A';
     if (nextActive !== currentActive) {
       return nextActive;
     }
@@ -2833,81 +2083,42 @@ export class LocalEventsRepository {
       return null;
     }
     const user = this.memoryDb.read()[USERS_TABLE_NAME].byId[normalizedUserId];
-    return this.normalizeLocationCoordinates(user?.locationCoordinates);
-  }
-
-  private queryUserAffinity(userId: string): number {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return 0;
-    }
-    const user = this.memoryDb.read()[USERS_TABLE_NAME].byId[normalizedUserId];
-    return Math.max(0, Math.trunc(Number(user?.affinity) || 0));
+    return ActivityUtils.normalizeLocationCoordinates(user?.locationCoordinates);
   }
 
   private withResolvedDistance(
     record: ActivityEventRecord,
     viewerCoordinates: LocationCoordinates | null
   ): ActivityEventRecord {
-    const eventCoordinates = this.normalizeLocationCoordinates(record.locationCoordinates);
-    if (!viewerCoordinates || !eventCoordinates) {
-      return record;
-    }
-    const distanceMeters = this.haversineDistanceMeters(viewerCoordinates, eventCoordinates);
-    return {
-      ...record,
-      distanceKm: Math.round((distanceMeters / 1000) * 10) / 10
-    };
+    if (!viewerCoordinates) return record;
+    const eventCoordinates = ActivityUtils.normalizeLocationCoordinates(record.locationCoordinates);
+    const distance = ActivityUtils.distanceMeters(viewerCoordinates, eventCoordinates ?? undefined);
+    if (distance === null) return record;
+    return { ...record, distanceKm: Math.round(Math.round(distance) / 100) / 10 };
   }
 
-  private compareActivitiesRecords(
-    left: ActivityEventRecord,
-    right: ActivityEventRecord,
-    options: ActivityEventActivitiesPageOptions
-  ): number {
-    if (options.view === 'distance' || options.sort === 'distance') {
-      if (options.secondaryFilter === 'relevant') {
-        return this.distanceOrderValue(left) - this.distanceOrderValue(right)
-          || this.boostOrderValue(right) - this.boostOrderValue(left)
-          || this.timestampOrderValue(right) - this.timestampOrderValue(left)
-          || this.compareRecordIdentity(left, right);
-      }
-      return this.distanceOrderValue(left) - this.distanceOrderValue(right)
-        || this.timestampOrderValue(right) - this.timestampOrderValue(left)
-        || this.compareRecordIdentity(left, right);
-    }
-
-    if (options.secondaryFilter === 'relevant') {
-      return this.dayOrderValue(left) - this.dayOrderValue(right)
-        || this.boostOrderValue(right) - this.boostOrderValue(left)
-        || this.timestampOrderValue(right) - this.timestampOrderValue(left)
-        || this.compareRecordIdentity(left, right);
-    }
-
-    if (options.secondaryFilter === 'past') {
-      return this.dayOrderValue(right) - this.dayOrderValue(left)
-        || this.timestampOrderValue(right) - this.timestampOrderValue(left)
-        || this.compareRecordIdentity(left, right);
-    }
-
-    return this.dayOrderValue(left) - this.dayOrderValue(right)
-      || this.timestampOrderValue(left) - this.timestampOrderValue(right)
-      || this.compareRecordIdentity(left, right);
+  private sortedEventPage(
+    rows: { record: ActivityEventRecord; tuple: EventSortTuple }[],
+    cursor: EventPageCursor | null,
+    pageSize: number
+  ) {
+    rows.sort((a, b) => this.compareEventOrder(a.tuple, b.tuple) || a.record.id.localeCompare(b.record.id));
+    const start = cursor ? partitionPoint(rows, row =>
+      (this.compareEventOrder(row.tuple, cursor.tuple) || row.record.id.localeCompare(cursor.id)) <= 0) : 0;
+    const limit = Math.max(1, Math.trunc(Number(pageSize) || 10));
+    const page = !start && limit >= rows.length ? rows : rows.slice(start, start + limit);
+    return { page, next: start + limit < rows.length ? page[page.length - 1] : null };
   }
 
-  private compareRecordToCursor(
-    record: ActivityEventRecord,
-    cursor: ActivityEventActivitiesCursor,
-    options: ActivityEventActivitiesPageOptions
-  ): number {
-    const cursorRecord: ActivityEventRecord = {
-      ...record,
-      id: cursor.id,
-      distanceKm: cursor.distanceMeters / 1000,
-      boost: cursor.boost,
-      startAtIso: new Date(cursor.startAtMs).toISOString()
-    };
-    return this.compareActivitiesRecords(record, cursorRecord, options);
+  private activitiesSortTuple(
+    { distanceMeters, startAtMs, boost }: ActivityEventActivitiesCursor,
+    distance: boolean,
+    filter: ContractTypes.ActivitiesSecondaryFilter
+  ): EventSortTuple {
+    const rank = filter === 'relevant' ? -boost : 0;
+    if (distance) return [distanceMeters, rank, -startAtMs, 0];
+    const day = this.dayOrderValue(startAtMs);
+    return [filter === 'past' ? -day : day, rank, filter === 'recent' ? startAtMs : -startAtMs, 0];
   }
 
   private buildActivitiesCursor(record: ActivityEventRecord): ActivityEventActivitiesCursor {
@@ -2917,10 +2128,6 @@ export class LocalEventsRepository {
       boost: this.boostOrderValue(record),
       startAtMs: this.timestampOrderValue(record)
     };
-  }
-
-  private serializeActivitiesCursor(cursor: ActivityEventActivitiesCursor): string {
-    return JSON.stringify(cursor);
   }
 
   private parseActivitiesCursor(value: string | null | undefined): ActivityEventActivitiesCursor | null {
@@ -2935,6 +2142,7 @@ export class LocalEventsRepository {
         || !Number.isFinite(parsed.distanceMeters)
         || !Number.isFinite(parsed.boost)
         || !Number.isFinite(parsed.startAtMs)
+        || !Number.isFinite(new Date(parsed.startAtMs!).getTime())
       ) {
         return null;
       }
@@ -2962,85 +2170,20 @@ export class LocalEventsRepository {
     if (Number.isFinite(endAtMs) && endAtMs > 0) {
       return endAtMs;
     }
-    return this.timestampOrderValue(record);
-  }
-
-  private isPastActivitiesRecord(record: ActivityEventRecord): boolean {
-    return this.resolveActivitiesEndTimestamp(record) <= Date.now();
-  }
-
-  private matchesActivitiesSecondaryFilter(
-    record: ActivityEventRecord,
-    secondaryFilter: ContractTypes.ActivitiesSecondaryFilter
-  ): boolean {
-    if (secondaryFilter === 'past') {
-      return this.isPastActivitiesRecord(record);
-    }
-    if (secondaryFilter === 'recent' || secondaryFilter === 'relevant') {
-      return !this.isPastActivitiesRecord(record);
-    }
-    return true;
-  }
-
-  private timestampOrderValue(record: ActivityEventRecord): number {
     return UiDateUtils.toSortableDate(record.startAtIso);
   }
 
-  private dayOrderValue(record: ActivityEventRecord): number {
-    const timestamp = this.timestampOrderValue(record);
-    if (!Number.isFinite(timestamp)) {
-      return 0;
-    }
-    return UiDateUtils.dateOnly(new Date(timestamp)).getTime();
+  private timestampOrderValue(record: ActivityEventRecord): number {
+    // UiDateUtils sorts an absent date as Infinity, which a JSON cursor cannot represent.
+    const start = UiDateUtils.toSortableDate(record.startAtIso);
+    return Number.isFinite(start) ? start : 0;
   }
 
-  private compareRecordIdentity(left: ActivityEventRecord, right: ActivityEventRecord): number {
-    return left.id.localeCompare(right.id);
+  private dayOrderValue(timestamp: number): number {
+    return timestamp === 0 ? 0 : UiDateUtils.dateOnly(new Date(timestamp)).getTime();
   }
 
-  private compareExploreRecords(
-    left: ActivityEventRecord,
-    right: ActivityEventRecord,
-    query: ActivityEventExploreQuery,
-    viewerAffinity: number
-  ): number {
-    return this.compareExploreSortTuple(
-      this.buildEventExploreSortTuple(left, query, viewerAffinity),
-      this.buildEventExploreSortTuple(right, query, viewerAffinity)
-    ) || this.compareRecordIdentity(left, right);
-  }
-
-  private compareEventExploreRecordToCursor(
-    record: ActivityEventRecord,
-    cursor: ActivityEventExploreCursor,
-    query: ActivityEventExploreQuery,
-    viewerAffinity: number
-  ): number {
-    return this.compareExploreSortTuple(
-      this.buildEventExploreSortTuple(record, query, viewerAffinity),
-      cursor.tuple
-    ) || record.id.localeCompare(cursor.id);
-  }
-
-  private buildEventExploreCursor(
-    record: ActivityEventRecord,
-    query: ActivityEventExploreQuery,
-    viewerAffinity: number
-  ): ActivityEventExploreCursor {
-    return {
-      id: record.id,
-      tuple: this.buildEventExploreSortTuple(record, query, viewerAffinity)
-    };
-  }
-
-  private serializeEventExploreCursor(cursor: ActivityEventExploreCursor): string {
-    return JSON.stringify({
-      id: cursor.id,
-      tuple: [...cursor.tuple]
-    });
-  }
-
-  private parseEventExploreCursor(value: string | null | undefined): ActivityEventExploreCursor | null {
+  private parseEventExploreCursor(value: string | null | undefined): EventPageCursor | null {
     const normalized = value?.trim() ?? '';
     if (!normalized) {
       return null;
@@ -3056,12 +2199,7 @@ export class LocalEventsRepository {
       }
       return {
         id: parsed.id,
-        tuple: [
-          tuple[0] ?? 0,
-          tuple[1] ?? 0,
-          tuple[2] ?? 0,
-          tuple[3] ?? 0
-        ]
+        tuple: [tuple[0], tuple[1], tuple[2], tuple[3]]
       };
     } catch {
       return null;
@@ -3071,24 +2209,21 @@ export class LocalEventsRepository {
   private buildEventExploreSortTuple(
     record: ActivityEventRecord,
     query: ActivityEventExploreQuery,
-    viewerAffinity: number
-  ): ActivityEventExploreSortTuple {
+    viewerAffinity: number,
+    now: number
+  ): EventSortTuple {
     const startAtMs = this.timestampOrderValue(record);
     const endAtMs = this.resolveActivitiesEndTimestamp(record);
-    const dayKey = this.dayOrderValue(record);
     const distanceMeters = this.distanceOrderValue(record);
     const ratingValue = -Math.round(clampNumber(Number(record.rating) || 0, 0, 10) * 100);
     const affinityDistance = Math.abs(this.affinityOrderValue(record) - viewerAffinity);
     const boostAffinityRank = this.boostAffinityRank(record, affinityDistance);
-    const isPast = endAtMs < Date.now() ? 1 : 0;
+    const isPast = endAtMs < now ? 1 : 0;
     const pastPriority = isPast === 1 ? 0 : 1;
 
     if (query.view === 'distance') {
       if (query.order === 'past-events') {
         return [distanceMeters, pastPriority, -startAtMs, affinityDistance];
-      }
-      if (query.order === 'nearby') {
-        return [distanceMeters, isPast, startAtMs, affinityDistance];
       }
       if (query.order === 'top-rated') {
         return [distanceMeters, isPast, ratingValue, startAtMs];
@@ -3099,6 +2234,7 @@ export class LocalEventsRepository {
       return [distanceMeters, isPast, startAtMs, affinityDistance];
     }
 
+    const dayKey = this.dayOrderValue(startAtMs);
     if (query.order === 'past-events') {
       return [pastPriority, -dayKey, -startAtMs, distanceMeters];
     }
@@ -3120,9 +2256,9 @@ export class LocalEventsRepository {
     return -Math.round(score * 1_000_000);
   }
 
-  private compareExploreSortTuple(
-    left: ActivityEventExploreSortTuple,
-    right: ActivityEventExploreSortTuple
+  private compareEventOrder(
+    left: EventSortTuple,
+    right: EventSortTuple
   ): number {
     for (let index = 0; index < left.length; index += 1) {
       const delta = left[index] - right[index];
@@ -3146,27 +2282,8 @@ export class LocalEventsRepository {
     );
   }
 
-  private exploreHasOpenSpots(record: ActivityEventRecord): boolean {
-    return !this.isFullRecord(record);
-  }
-
-  private isFullRecord(record: ActivityEventRecord): boolean {
-    if (record.full === true) {
-      return true;
-    }
-    if (this.isSlotParentRecord(record)) {
-      return this.slotParentFull(record.upcomingSlots ?? []);
-    }
-    return this.directRecordFull(record.acceptedMembers, record.capacityTotal);
-  }
-
   private slotParentFull(slots: readonly ContractTypes.EventSlotOccurrenceDTO[]): boolean {
-    return slots.length === 0 || slots.every(slot => this.slotOccurrenceFull(slot));
-  }
-
-  private slotOccurrenceFull(slot: ContractTypes.EventSlotOccurrenceDTO): boolean {
-    const capacityTotal = Math.max(0, Math.trunc(Number(slot.capacityTotal) || 0));
-    return capacityTotal > 0 && Math.max(0, Math.trunc(Number(slot.acceptedMembers) || 0)) >= capacityTotal;
+    return slots.every(slot => this.directRecordFull(slot.acceptedMembers, slot.capacityTotal));
   }
 
   private directRecordFull(acceptedMembers: unknown, capacityTotal: unknown): boolean {
@@ -3179,27 +2296,6 @@ export class LocalEventsRepository {
     return ActivityUtils.normalizeText(`${value ?? ''}`.replace(/^#+\s*/, '').trim());
   }
 
-  private haversineDistanceMeters(
-    from: LocationCoordinates,
-    to: LocationCoordinates
-  ): number {
-    const earthRadiusMeters = 6_371_000;
-    const latitudeDelta = this.toRadians(to.latitude - from.latitude);
-    const longitudeDelta = this.toRadians(to.longitude - from.longitude);
-    const fromLatitude = this.toRadians(from.latitude);
-    const toLatitude = this.toRadians(to.latitude);
-    const sinLatitude = Math.sin(latitudeDelta / 2);
-    const sinLongitude = Math.sin(longitudeDelta / 2);
-    const a = (sinLatitude * sinLatitude)
-      + (Math.cos(fromLatitude) * Math.cos(toLatitude) * sinLongitude * sinLongitude);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return Math.round(earthRadiusMeters * c);
-  }
-
-  private toRadians(value: number): number {
-    return value * (Math.PI / 180);
-  }
-
   private organizerHidden(viewerId: string, organizerId: string): boolean {
     const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
     return !!users[viewerId] && !!users[organizerId] && personalBlockBetween(users[viewerId], users[organizerId]);
@@ -3209,10 +2305,7 @@ export class LocalEventsRepository {
     const users = this.memoryDb.read()[USERS_TABLE_NAME].byId;
     if (users[record.creatorUserId]?.workspaceGroupId !== users[activeUserId]?.workspaceGroupId
       || this.organizerHidden(activeUserId, record.creatorUserId)) return false;
-    if (this.isTrashStatus(record) || (!includeTracked && this.isInvitationRecordForUser(record, activeUserId))) {
-      return false;
-    }
-    if (!this.isPublishedStatus(record.status)) {
+    if (!this.isPublishedStatus(record.status) || (!includeTracked && this.isInvitationRecordForUser(record, activeUserId))) {
       return false;
     }
     if (record.creatorUserId === activeUserId) {
@@ -3232,18 +2325,11 @@ export class LocalEventsRepository {
     viewerUserId: string
   ): ActivityEventRecord {
     const normalizedUserId = viewerUserId.trim();
-    if (!normalizedUserId) {
-      return { ...record, currentUserMembershipStatus: 'none' };
-    }
-    const table = this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const ownerKey = `event:${record.id.trim()}`;
-    const member = (table.idsByOwnerKey[ownerKey] ?? [])
-      .map(id => table.byId[id])
-      .find(entry => entry?.userId === normalizedUserId);
+    const member = this.activityMembersRepository.eventMembership(record.id.trim(), normalizedUserId);
     const currentUserMembershipStatus = member?.status === 'accepted'
       ? 'accepted'
       : member?.status === 'pending'
-        ? (this.isInvitationMember(member) ? 'invited' : 'pending')
+        ? (LocalActivityMembersBuilder.isInvitationMember(member) ? 'invited' : 'pending')
         : 'none';
     return {
       ...record,
@@ -3251,18 +2337,21 @@ export class LocalEventsRepository {
     };
   }
 
-  private withCurrentUserWatchState(
-    record: ActivityEventRecord,
-    viewerUserId: string
-  ): ActivityEventRecord {
-    return {
-      ...record,
-      watched: this.isWatchedByUser(record, viewerUserId),
-      canCancelForFullRefund: Object.values(
-        this.memoryDb.read()[USERS_TABLE_NAME].byId[viewerUserId.trim()]?.affiliatePayments ?? {}
-      ).some(payment => payment.sourceId === record.id
-        && payment.eventRefundEligible === true && payment.refunded < payment.gross)
-    };
+  private viewerEventProjection(table: ActivityEventRecordCollection, userId: string) {
+    const payments = this.memoryDb.read()[USERS_TABLE_NAME].byId[userId]?.affiliatePayments;
+    let refundable: Set<string> | undefined;
+    if (payments) {
+      for (const payment of Object.values(payments)) {
+        if (payment.eventRefundEligible === true && payment.sourceId && payment.refunded < payment.gross) {
+          (refundable ??= new Set()).add(payment.sourceId);
+        }
+      }
+    }
+    return (record: ActivityEventRecord): ActivityEventRecord => ({
+      ...this.withResolvedSlotContext(record, table),
+      watched: this.isWatchedByUser(record, userId),
+      canCancelForFullRefund: refundable?.has(record.id) ?? false
+    });
   }
 
   private isWatchedByUser(record: ActivityEventRecord, viewerUserId: string): boolean {
@@ -3270,75 +2359,43 @@ export class LocalEventsRepository {
     return !!normalizedUserId && this.normalizeUserIds(record.watchingUserIds).includes(normalizedUserId);
   }
 
-  private shouldPreferExploreRecord(next: ActivityEventRecord, current: ActivityEventRecord): boolean {
-    const nextPublished = this.isPublishedStatus(next.status);
-    const currentPublished = this.isPublishedStatus(current.status);
-    if (nextPublished !== currentPublished) {
-      return nextPublished;
-    }
-    return next.activity >= current.activity;
-  }
-
   private upsertRecord(
+    table: ActivityEventRecordCollection,
     byId: Record<string, ActivityEventRecord>,
-    ids: string[],
     record: ActivityEventRecord
-  ): void {
-    const recordKey = `${record.userId}:${record.type}:${record.id}`;
-    byId[recordKey] = record;
-    if (!ids.includes(recordKey)) {
-      ids.push(recordKey);
-    }
+  ): string[] {
+    const key = `${record.userId}:${record.type}:${record.id}`;
+    byId[key] = record;
+    return eventIndex(table).order.has(key) ? table.ids : [...table.ids, key];
   }
 
-  private removeResolvedInvitationRecords(
-    byId: Record<string, ActivityEventRecord>,
-    ids: string[],
-    record: ActivityEventRecord
-  ): void {
-    if (record.type === 'invitations') {
-      return;
-    }
-    const invitedUserIds = new Set(this.eventInvitedMemberUserIds(record));
-    const resolvedUserIds = new Set([
-      ...this.eventAcceptedMemberUserIds(record),
-      ...this.eventPendingRequestMemberUserIds(record)
-    ].filter(userId => !invitedUserIds.has(userId)));
-    if (resolvedUserIds.size === 0) {
-      return;
-    }
-    const staleRecordKeys = ids.filter(recordKey => {
-      const current = byId[recordKey];
-      return !!current
-        && current.id === record.id
-        && current.type === 'invitations'
-        && !this.isTrashStatus(current)
-        && resolvedUserIds.has(current.userId);
-    });
-    for (const recordKey of staleRecordKeys) {
-      delete byId[recordKey];
-      const index = ids.indexOf(recordKey);
-      if (index >= 0) {
-        ids.splice(index, 1);
+  private resolvedInvitationKeys(table: ActivityEventRecordCollection, record: ActivityEventRecord): Set<string> {
+    const stale = new Set<string>();
+    if (record.type === 'invitations') return stale;
+    let resolved: Set<string> | undefined;
+    for (const key of this.eventKeys(table, record.id)) {
+      const current = table.byId[key];
+      if (current.type !== 'invitations' || this.isTrashStatus(current)) continue;
+      if (!resolved) {
+        resolved = new Set([
+          ...this.eventAcceptedMemberUserIds(record),
+          ...this.eventPendingRequestMemberUserIds(record)
+        ]);
+        for (const id of this.eventInvitedMemberUserIds(record)) resolved.delete(id);
       }
+      if (resolved.has(current.userId)) stale.add(key);
     }
+    return stale;
   }
 
-  private normalizeCount(value: unknown): number | null {
-    if (!Number.isFinite(Number(value))) {
-      return null;
-    }
-    return Math.max(0, Math.trunc(Number(value)));
-  }
-
-  private normalizePersistedEventRecord(record: ActivityEventRecord | null | undefined): ActivityEventRecord | null {
+  private normalizePersistedEventRecord(record: ActivityEventRecord | null | undefined): NormalizedEvent | null {
     if (!record) {
       return null;
     }
     const normalized = {
       ...record,
-      acceptedMembers: this.normalizeCount(record.acceptedMembers) ?? 0,
-      pendingMembers: this.normalizeCount(record.pendingMembers) ?? 0,
+      acceptedMembers: LocalActivityEventDetailsMapper.nonNegativeInteger(record.acceptedMembers),
+      pendingMembers: LocalActivityEventDetailsMapper.nonNegativeInteger(record.pendingMembers),
       acceptedMemberUserIds: this.normalizeUserIds(record.acceptedMemberUserIds),
       pendingMemberUserIds: this.normalizeUserIds(record.pendingMemberUserIds),
       invitedMemberUserIds: this.normalizeUserIds(record.invitedMemberUserIds),
@@ -3351,35 +2408,25 @@ export class LocalEventsRepository {
       policies: ActivityEventDetailDTO.normalizePolicies(record.policies ?? []),
       slotTemplates: ActivityEventDetailDTO.normalizeSlotTemplates(record.slotTemplates ?? []),
       upcomingSlots: (record.upcomingSlots ?? []).map(item => ({ ...item })),
-      topics: this.normalizeTopics(record.topics ?? []),
+      topics: LocalActivityEventDetailsMapper.normalizeTopics(record.topics ?? []),
       subEventsEnabled: record.subEventsEnabled !== false,
       subEventDefinitions: ActivityEventDetailDTO.normalizeSubEventDefinitions(record.subEventDefinitions ?? []),
       subEvents: this.cloneSubEvents(record.subEvents)
     };
     return {
       ...normalized,
-      full: this.isFullRecord(normalized)
+      full: normalized.full === true || (isSlotParentRecord(normalized)
+        ? this.slotParentFull(normalized.upcomingSlots)
+        : this.directRecordFull(normalized.acceptedMembers, normalized.capacityTotal))
     };
   }
 
-  private normalizeActivityMembersCollection(
-    table: ActivityMembersRecordCollection | null | undefined
-  ): ActivityMembersRecordCollection {
-    if (table && typeof table === 'object' && table.byId && Array.isArray(table.ids) && table.idsByOwnerKey) {
-      return {
-        byId: { ...table.byId },
-        ids: [...table.ids],
-        idsByOwnerKey: Object.fromEntries(
-          Object.entries(table.idsByOwnerKey)
-            .map(([ownerKey, ids]) => [ownerKey, Array.isArray(ids) ? [...ids] : []])
-        )
-      };
-    }
-    return {
-      byId: {},
-      ids: [],
-      idsByOwnerKey: {}
-    };
+  private memberForOwner(table: ActivityMembersRecordCollection, ownerKey: string, userId: string): ActivityMemberRecord | undefined {
+    const direct = table.byId[`${ownerKey}:${userId}`];
+    if (direct?.ownerKey === ownerKey && direct.userId === userId) return direct;
+    // Seeded and imported memberships may use independent record IDs.
+    const legacy = table.idsByOwnerKey[ownerKey]?.find(key => table.byId[key]?.userId === userId);
+    return legacy ? table.byId[legacy] : undefined;
   }
 
   private upsertEventActivityMember(
@@ -3401,14 +2448,9 @@ export class LocalEventsRepository {
   ): void {
     const normalizedEventId = event.id.trim();
     const normalizedUserId = userId.trim();
-    if (!normalizedEventId || !normalizedUserId) {
-      return;
-    }
     const ownerKey = `event:${normalizedEventId}`;
-    const ownerBucket = [...(table.idsByOwnerKey[ownerKey] ?? [])];
-    const existingId = ownerBucket.find(id => table.byId[id]?.userId === normalizedUserId);
-    const id = existingId ?? `${ownerKey}:${normalizedUserId}`;
-    const existing = existingId ? table.byId[existingId] : null;
+    const existing = this.memberForOwner(table, ownerKey, normalizedUserId);
+    const id = existing?.id ?? `${ownerKey}:${normalizedUserId}`;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const name = profile?.name?.trim() || 'Unknown User';
@@ -3441,11 +2483,8 @@ export class LocalEventsRepository {
       requestKind: pending ? (waitingList ? 'waitlist' : approvalRequested ? 'approval' : 'join') : null,
       invitedByActiveUser: false,
       invitedByUserId: existing?.status === 'pending' || existing?.status === 'accepted' ? existing.invitedByUserId : null,
-      eventVipInvitation: existing?.eventVipInvitation === true
-        && (existing.status === 'pending' || existing.status === 'accepted'),
-      eventVipAcceptedAtIso: existing?.eventVipInvitation === true
-        && (existing.status === 'pending' || existing.status === 'accepted')
-          ? existing.eventVipAcceptedAtIso || nowIso : null,
+      eventVipInvitation: vipInvitation,
+      eventVipAcceptedAtIso: vipInvitation ? existing.eventVipAcceptedAtIso || nowIso : null,
       eventVipOfferedAtIso: existing?.eventVipOfferedAtIso ?? null,
       eventVipOfferedPricing: existing?.eventVipOfferedPricing ?? null,
       eventVipPriceAudit: vipAudit,
@@ -3463,40 +2502,13 @@ export class LocalEventsRepository {
       updatedAtIso: nowIso
     };
     table.byId[id] = record;
-    if (!table.ids.includes(id)) {
-      table.ids.push(id);
+    if (!existing) {
+      table.ids = [...table.ids, id];
+      table.idsByOwnerKey = {
+        ...table.idsByOwnerKey,
+        [ownerKey]: [...(table.idsByOwnerKey[ownerKey] ?? []), id]
+      };
     }
-    if (!ownerBucket.includes(id)) {
-      ownerBucket.push(id);
-    }
-    table.idsByOwnerKey[ownerKey] = ownerBucket;
-  }
-
-  private deleteEventActivityMember(
-    table: ActivityMembersRecordCollection,
-    eventId: string,
-    userId: string,
-    suppress = false
-  ): void {
-    const normalizedEventId = eventId.trim();
-    const normalizedUserId = userId.trim();
-    if (!normalizedEventId || !normalizedUserId) {
-      return;
-    }
-    const ownerKey = `event:${normalizedEventId}`;
-    const ownerBucket = [...(table.idsByOwnerKey[ownerKey] ?? [])];
-    const memberId = ownerBucket.find(id => table.byId[id]?.userId === normalizedUserId);
-    if (!memberId) {
-      return;
-    }
-    table.byId[memberId] = {
-      ...table.byId[memberId],
-      ...(suppress ? { suppressionRootOwnerId: normalizedEventId } : {}),
-      status: 'deleted',
-      pendingSource: null,
-      requestKind: null,
-      updatedAtIso: new Date().toISOString()
-    };
   }
 
   private membershipRemovalEventIds(
@@ -3512,13 +2524,11 @@ export class LocalEventsRepository {
         .map(id => id.trim())
         .filter(Boolean)
     );
-    const records = table.ids
-      .map(id => table.byId[id])
-      .filter((record): record is ActivityEventRecord => Boolean(record));
     const parentIds = new Set<string>();
     for (const id of explicitIds) {
-      const record = records.find(item => item.id === id);
-      const parentId = record && this.isGeneratedSlotRecord(record)
+      const key = this.eventKeys(table, id)[0];
+      const record = key === undefined ? undefined : table.byId[key];
+      const parentId = record && isGeneratedSlotRecord(record)
         ? `${record.parentEventId ?? ''}`.trim()
         : id;
       if (parentId) {
@@ -3526,76 +2536,64 @@ export class LocalEventsRepository {
       }
     }
     const idsToLeave = new Set<string>(explicitIds);
+    const { byParent } = eventIndex(table);
+    // A membership can outlive its generated slot. Match its owner key even without a current event.
+    const prefixes = [...parentIds].map(id => `event:${id}:slot:`);
+    for (const key of Object.keys(membersTable.idsByOwnerKey)) {
+      if (!prefixes.some(prefix => key.startsWith(prefix))) continue;
+      const member = this.memberForOwner(membersTable, key, normalizedUserId);
+      if (member && member.status !== 'deleted') idsToLeave.add(member.ownerId);
+    }
     for (const parentId of parentIds) {
       idsToLeave.add(parentId);
-      const generatedSlotPrefix = `${parentId}:slot:`;
-      for (const member of Object.values(membersTable.byId)) {
-        const ownerId = `${member?.ownerId ?? ''}`.trim();
-        if (
-          member?.ownerType === 'event'
-          && member.userId === normalizedUserId
-          && member.status !== 'deleted'
-          && ownerId.startsWith(generatedSlotPrefix)
-        ) {
-          idsToLeave.add(ownerId);
-        }
-      }
-      for (const record of records) {
-        if (
-          this.isGeneratedSlotRecord(record)
-          && `${record.parentEventId ?? ''}`.trim() === parentId
-          && this.hasEventActivityMemberFromTable(membersTable, record.id, normalizedUserId)
-        ) {
-          idsToLeave.add(record.id);
-        }
+      for (const key of byParent.get(parentId) ?? []) {
+        const { id } = table.byId[key];
+        if (this.memberForOwner(membersTable, `event:${id}`, normalizedUserId)) idsToLeave.add(id);
       }
     }
     return [...idsToLeave];
   }
 
-  private hasEventActivityMemberFromTable(
+  // All owner copies of one event share a membership bucket. Project it once
+  // per write and apply each copy's own capacity when updating that record.
+  private projectEventMemberships(
+    state: WorkspaceMemorySchema,
     table: ActivityMembersRecordCollection,
-    eventId: string,
-    userId: string
-  ): boolean {
-    const normalizedEventId = eventId.trim();
-    const normalizedUserId = userId.trim();
-    if (!normalizedEventId || !normalizedUserId) {
-      return false;
-    }
-    const ownerKey = `event:${normalizedEventId}`;
-    return (table.idsByOwnerKey[ownerKey] ?? [])
-      .some(id => table.byId[id]?.userId === normalizedUserId);
-  }
-
-  private eventMemberUserIdsByStatus(
-    eventId: string,
-    status: AppConstants.ActivityMemberStatus
-  ): string[] {
-    return this.eventMemberUserIdsByStatusFromTable(
-      this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]),
-      eventId,
-      status
-    );
-  }
-
-  private eventMemberParticipatesFromTable(
-    table: ActivityMembersRecordCollection,
-    eventId: string,
-    userId: string
-  ): boolean {
-    const ownerKey = `event:${eventId.trim()}`;
-    const normalizedUserId = userId.trim();
-    return (table.idsByOwnerKey[ownerKey] ?? [])
-      .map(id => table.byId[id])
-      .some(member => member?.userId === normalizedUserId
-        && member.status === 'accepted'
-        && member.organizerOnly !== true);
+    keys: readonly string[],
+    onUpdate?: (previous: ActivityEventRecord, updated: ActivityEventRecord) => void
+  ): WorkspaceMemorySchema {
+    const events = state[EVENTS_TABLE_NAME];
+    const byId = { ...events.byId };
+    const projections = new Map<string, ReturnType<typeof LocalActivityMembersBuilder.eventMembership>>();
+    const affected = keys.map(key => {
+      const record = events.byId[key];
+      let members = projections.get(record.id);
+      if (!members) {
+        members = LocalActivityMembersBuilder.eventMembership(table, record.id);
+        projections.set(record.id, members);
+      }
+      const capacityTotal = Math.max(members.acceptedMembers, record.capacityTotal);
+      const updated = {
+        ...record, ...members, capacityTotal,
+        full: this.directRecordFull(members.acceptedMembers, capacityTotal)
+      };
+      byId[key] = updated;
+      onUpdate?.(record, updated);
+      return updated;
+    });
+    return {
+      ...state,
+      [ACTIVITY_MEMBERS_TABLE_NAME]: table,
+      [CONTACTS_TABLE_NAME]: syncEventChatRequests(state[CONTACTS_TABLE_NAME], affected, table),
+      [EVENTS_TABLE_NAME]: { ...events, byId }
+    };
   }
 
   private eventAcceptedMemberUserIds(record: ActivityEventRecord): string[] {
     const projected = this.normalizeUserIds(record.acceptedMemberUserIds);
-    return projected.length > 0 ? projected : this.eventMemberUserIdsByStatus(record.id, 'accepted');
+    return projected.length > 0 ? projected : this.eventMemberUserIdsByPredicate(
+      this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME], record.id, member => member.status === 'accepted'
+    );
   }
 
   private eventInvitedMemberUserIds(record: ActivityEventRecord): string[] {
@@ -3603,9 +2601,9 @@ export class LocalEventsRepository {
     if (projected.length > 0) {
       return projected;
     }
-    const table = this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
     return this.eventMemberUserIdsByPredicate(table, record.id, member =>
-      member.status === 'pending' && this.isInvitationMember(member)
+      member.status === 'pending' && LocalActivityMembersBuilder.isInvitationMember(member)
     );
   }
 
@@ -3614,9 +2612,9 @@ export class LocalEventsRepository {
     if (projected.length > 0) {
       return projected;
     }
-    const table = this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
     return this.eventMemberUserIdsByPredicate(table, record.id, member =>
-      member.status === 'pending' && !this.isInvitationMember(member)
+      member.status === 'pending' && !LocalActivityMembersBuilder.isInvitationMember(member)
     );
   }
 
@@ -3634,24 +2632,6 @@ export class LocalEventsRepository {
       || (record.adminIds ?? []).includes(normalizedUserId);
   }
 
-  private eventMemberUserIdsByStatusFromTable(
-    table: ActivityMembersRecordCollection,
-    eventId: string,
-    status: AppConstants.ActivityMemberStatus
-  ): string[] {
-    const normalizedEventId = eventId.trim();
-    if (!normalizedEventId) {
-      return [];
-    }
-    const ownerKey = `event:${normalizedEventId}`;
-    const userIds = (table?.idsByOwnerKey?.[ownerKey] ?? [])
-      .map(id => table?.byId?.[id])
-      .filter(record => record?.status === status)
-      .map(record => `${record?.userId ?? ''}`.trim())
-      .filter(Boolean);
-    return this.normalizeUserIds(userIds);
-  }
-
   private eventMemberUserIdsByPredicate(
     table: ActivityMembersRecordCollection,
     eventId: string,
@@ -3661,20 +2641,14 @@ export class LocalEventsRepository {
     if (!normalizedEventId) {
       return [];
     }
-    const ownerKey = `event:${normalizedEventId}`;
-    const userIds = (table?.idsByOwnerKey?.[ownerKey] ?? [])
-      .map(id => table?.byId?.[id])
-      .filter((record): record is ActivityMemberRecord => Boolean(record))
-      .filter(predicate)
-      .map(record => `${record.userId ?? ''}`.trim())
-      .filter(Boolean);
-    return this.normalizeUserIds(userIds);
-  }
-
-  private isInvitationMember(member: ActivityMemberRecord): boolean {
-    return member.pendingSource === 'admin'
-      || member.requestKind === 'invite'
-      || member.requestKind === 'waitlist-invite';
+    const userIds = new Set<string>();
+    for (const id of table.idsByOwnerKey[`event:${normalizedEventId}`] ?? []) {
+      const row = table.byId[id];
+      if (!row || !predicate(row)) continue;
+      const userId = row.userId?.trim();
+      if (userId) userIds.add(userId);
+    }
+    return [...userIds];
   }
 
   private normalizeUserIds(userIds: readonly string[] | null | undefined): string[] {
@@ -3686,13 +2660,6 @@ export class LocalEventsRepository {
       .filter(userId => userId.length > 0)));
   }
 
-  private normalizeTopics(topics: readonly string[]): string[] {
-    return Array.from(new Set(topics
-      .map(topic => `${topic ?? ''}`.trim().replace(/^#+/, ''))
-      .filter(topic => topic.length > 0)
-      .slice(0, 5)));
-  }
-
   private cloneSubEvents(items: readonly ContractTypes.SubEventDTO[] | undefined): ContractTypes.SubEventDTO[] | undefined {
     if (!Array.isArray(items)) {
       return undefined;
@@ -3700,104 +2667,64 @@ export class LocalEventsRepository {
     return ActivityEventDetailDTO.normalizeSubEvents(items);
   }
 
-  private runtimeSubEvents(record: ActivityEventRecord | null | undefined): ContractTypes.SubEventDTO[] {
+  private runtimeSubEvents(record: ActivityEventRecord | null | undefined): TournamentStage[] {
     if (record?.mode === 'Mingle') {
       const config = record.mingleConfiguration;
       if (!config) return [];
       const session = this.memoryDb.read()[MINGLE_SESSIONS_TABLE_NAME].byId[record.id];
-      return Array.from({ length: config.plannedRounds }, (_, index): ContractTypes.SubEventDTO => {
-        const number = index + 1, round = session?.rounds.find(item => item.roundNumber === number);
-        const plannedStart = Date.parse(record.startAtIso ?? '') + index * (config.roundDurationMinutes + config.breakDurationMinutes) * 60_000;
-        const start = round?.startedAtIso ?? (Number.isFinite(plannedStart) ? new Date(plannedStart).toISOString() : '');
-        return { id: `mingle-round-${number}`, name: `Round ${number}`, description: '',
-          startAt: start, endAt: round?.completedAtIso ?? (start ? new Date(Date.parse(start) + config.roundDurationMinutes * 60_000).toISOString() : ''),
+      const rounds = new Map(session?.rounds.map(round => [round.roundNumber, round]));
+      const initialStart = Date.parse(record.startAtIso ?? '');
+      const count = LocalActivityEventsMapper.stageGroupCounter(record.capacityMax);
+      return Array.from({ length: config.plannedRounds }, (_, index): TournamentStage => {
+        const number = index + 1;
+        const round = rounds.get(number);
+        const offset = index * (config.roundDurationMinutes + config.breakDurationMinutes);
+        const start = round ? Date.parse(round.startedAtIso) : initialStart + offset * 60_000;
+        const end = start + config.roundDurationMinutes * 60_000;
+        const stage: TournamentStage = {
+          id: `mingle-round-${number}`, name: `Round ${number}`, description: '',
+          eventId: record.id, mingleTables: round?.tables ?? [],
+          startAt: round?.startedAtIso ?? (Number.isFinite(start) ? new Date(start).toISOString() : ''),
+          endAt: round?.completedAtIso ?? (Number.isFinite(end) ? new Date(end).toISOString() : ''),
           location: record.location, optional: false, capacityMin: 2, capacityMax: record.capacityMax ?? 0,
           tournamentGroupCapacityMin: 2, tournamentGroupCapacityMax: config.groupSize,
-          groupsCount: round?.tables.length ?? 0, membersAccepted: round?.tables.reduce((sum, table) => sum + table.memberUserIds.length, 0) ?? 0,
+          membersAccepted: round?.tables.reduce((sum, table) => sum + table.memberUserIds.length, 0) ?? 0,
           membersPending: 0, carsPending: 0, accommodationPending: 0, suppliesPending: 0,
           stageStatus: round?.completedAtIso ? 'F' : round ? 'A' : 'RS',
           stageFinalizedAt: round?.completedAtIso ?? null,
-          slotStartOffsetMinutes: index * (config.roundDurationMinutes + config.breakDurationMinutes),
-          slotDurationMinutes: config.roundDurationMinutes };
-      });
-    }
-    const persisted = this.cloneSubEvents(record?.subEvents) ?? [];
-    if (persisted.length > 0 || !record) {
-      return persisted;
-    }
-    const definitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(record.subEventDefinitions ?? []);
-    if (definitions.length === 0) {
-      return [];
-    }
-    const slotStart = UiDateUtils.parseDate(`${record.startAtIso ?? ''}`.trim()) ?? new Date();
-    const items = this.subEventDefinitionTimeline(definitions)
-      .map(({ item, startOffsetMinutes, durationMinutes }, index): ContractTypes.SubEventDTO => {
-        const stageId = `${item.id ?? `subevent-${index + 1}`}`.trim() || `subevent-${index + 1}`;
-        const startAt = new Date(slotStart.getTime() + (startOffsetMinutes * 60 * 1000));
-        const endAt = new Date(startAt.getTime() + (durationMinutes * 60 * 1000));
-        const isTournamentStage = this.isGeneratedTournamentStageDefinition(item);
-        return {
-          id: stageId,
-          name: `${item.name ?? `Sub Event ${index + 1}`}`.trim(),
-          description: `${item.description ?? ''}`.trim(),
-          startAt: startAt.toISOString(),
-          endAt: endAt.toISOString(),
-          location: `${item.location ?? ''}`.trim(),
-          tournamentGroupCapacityMin: item.tournamentGroupCapacityMin,
-          tournamentGroupCapacityMax: item.tournamentGroupCapacityMax,
-          tournamentLeaderboardType: item.tournamentLeaderboardType,
-          tournamentAdvancePerGroup: item.tournamentAdvancePerGroup,
-          optional: item.optional,
-          pricing: item.pricing,
-          capacityMin: item.capacityMin,
-          capacityMax: item.capacityMax,
-          membersAccepted: 0,
-          membersPending: 0,
-          carsPending: 0,
-          accommodationPending: 0,
-          suppliesPending: 0,
-          slotStartOffsetMinutes: startOffsetMinutes,
-          slotDurationMinutes: durationMinutes,
-          stageStatus: isTournamentStage ? 'RS' : undefined,
-          stageStatusReason: isTournamentStage ? 'awaiting-tournament-start' : undefined
+          slotStartOffsetMinutes: offset,
+          slotDurationMinutes: config.roundDurationMinutes
         };
+        stage.groupsCount = count(stage);
+        return stage;
       });
-    return items.map(item => ({
-      ...item,
-      groupsCount: this.autoTournamentGroupCount(item, items, record)
-    }));
+    }
+    return record ? LocalActivityEventsMapper.tournamentStages(record) : [];
   }
 
   private buildTournamentGroupsState(
     userId: string,
     eventId: string,
-    record: ActivityEventRecord | null
+    record: ActivityEventRecord | null,
+    subEvents = this.runtimeSubEvents(record)
   ): ContractTypes.EventTournamentGroupsStateDTO | null {
-    const normalizedEventId = `${eventId ?? ''}`.trim();
-    if (!normalizedEventId || !record) {
-      return null;
-    }
-    const subEvents = this.runtimeSubEvents(record);
-    const membersTable = this.normalizeActivityMembersCollection(
-      this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]
-    );
+    if (!record) return null;
+    const membersTable = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
     const stages = subEvents
       .map((stage, index) => ({ stage, index }))
       .filter(entry => this.isGeneratedTournamentStage(entry.stage))
       .map(({ stage, index }) => this.tournamentStageDto(
         userId,
-        normalizedEventId,
+        eventId,
         stage,
         index,
-        subEvents,
-        record,
         membersTable
       ));
     return {
-      eventId: normalizedEventId,
+      eventId,
       title: `${record.title ?? ''}`.trim(),
       subtitle: `${record.subtitle ?? record.timeframe ?? ''}`.trim(),
-      canManage: this.isEventAdminRecord(record, `${userId ?? ''}`.trim()),
+      canManage: this.isEventAdminRecord(record, userId),
       stages
     };
   }
@@ -3805,32 +2732,29 @@ export class LocalEventsRepository {
   private tournamentStageDto(
     userId: string,
     ownerSourceId: string,
-    stage: ContractTypes.SubEventDTO,
+    stage: TournamentStage,
     index: number,
-    stages: readonly ContractTypes.SubEventDTO[],
-    eventRecord: ActivityEventRecord | null,
     membersTable: ActivityMembersRecordCollection
   ): ContractTypes.EventTournamentStageDTO {
-    const subEventId = `${stage.id ?? `subevent-${index + 1}`}`.trim() || `subevent-${index + 1}`;
+    const subEventId = stage.id;
     const stageRuntime = this.stageRuntimeRecord(ownerSourceId, subEventId);
     return {
       subEventId,
-      title: `${stage.name ?? `Stage ${index + 1}`}`.trim() || `Stage ${index + 1}`,
-      description: `${stage.description ?? ''}`.trim(),
-      location: `${stage.location ?? ''}`.trim(),
-      startAt: `${stage.startAt ?? ''}`.trim(),
-      endAt: `${stage.endAt ?? ''}`.trim(),
+      title: stage.name || `Stage ${index + 1}`,
+      description: stage.description,
+      location: stage.location?.trim() ?? '',
+      startAt: stage.startAt,
+      endAt: stage.endAt,
       stageNumber: index + 1,
       stageStatus: `${stage.stageStatus ?? ''}`.trim(),
       leaderboardType: stage.tournamentLeaderboardType === 'Fifa' ? 'Fifa' : 'Score',
       advancePerGroup: Math.max(0, Math.trunc(Number(stage.tournamentAdvancePerGroup) || 0)),
-      groups: this.stageGroupsForDisplay(ownerSourceId, stage, stages, eventRecord)
-        .map((group, groupIndex) => this.tournamentGroupDto(
+      groups: this.stageGroupsForDisplay(ownerSourceId, stage)
+        .map(group => this.tournamentGroupDto(
           userId,
           ownerSourceId,
           stage,
           group,
-          groupIndex,
           stageRuntime,
           membersTable
         ))
@@ -3842,42 +2766,36 @@ export class LocalEventsRepository {
     ownerSourceId: string,
     stage: ContractTypes.SubEventDTO,
     group: ContractTypes.SubEventGroupDTO,
-    groupIndex: number,
     stageRuntime: ActivitySubEventStageRuntimeRecord | null,
     membersTable: ActivityMembersRecordCollection
   ): ContractTypes.EventTournamentGroupDTO {
     const capacityMin = Math.max(0, Math.trunc(Number(group.capacityMin) || 0));
     const capacityMax = Math.max(capacityMin, Math.trunc(Number(group.capacityMax) || capacityMin));
-    const groupId = `${group.id ?? `${stage.id ?? 'stage'}-group-${groupIndex + 1}`}`.trim();
-    const memberOwnerId = this.groupMembershipOwnerId(
-      ownerSourceId,
-      `${stage.id ?? ''}`.trim(),
-      groupId
-    );
-    const groupMembers = this.groupMemberRecordsFromTable(
-      membersTable,
-      ownerSourceId,
-      `${stage.id ?? ''}`.trim(),
-      groupId
-    );
-    const accepted = groupMembers.filter(member => member.status === 'accepted').length;
-    const pending = groupMembers.filter(member => member.status === 'pending').length;
+    const memberOwnerId = this.groupMembershipOwnerId(ownerSourceId, stage.id, group.id);
+    const members = this.groupMemberRecordsFromTable(membersTable, ownerSourceId, stage.id, group.id);
+    let membersAccepted = 0;
+    let membersPending = 0;
+    let viewerAccepted = false;
+    for (const member of members) {
+      if (member.status === 'accepted') {
+        membersAccepted++;
+        if (member.userId === userId) viewerAccepted = true;
+      } else if (member.status === 'pending') {
+        membersPending++;
+      }
+    }
     return {
-      id: groupId,
-      name: `${group.name ?? `Group ${String.fromCharCode(65 + (groupIndex % 26))}`}`.trim(),
+      id: group.id,
+      name: group.name,
       source: group.source === 'manual' ? 'manual' : 'generated',
       capacityMin,
       capacityMax,
-      membersAccepted: accepted,
-      membersPending: pending,
+      membersAccepted,
+      membersPending,
       memberOwnerType: 'group',
       memberOwnerId,
-      viewerAccepted: groupMembers.some(member => member.status === 'accepted' && member.userId === userId),
-      resourceMetricsByType: this.groupResourceMetrics(
-        stageRuntime,
-        `${group.id ?? ''}`.trim(),
-        userId
-      )
+      viewerAccepted,
+      resourceMetricsByType: this.groupResourceMetrics(stageRuntime, group.id)
     };
   }
 
@@ -3888,7 +2806,7 @@ export class LocalEventsRepository {
     groupId: string
   ): ActivityMemberRecord[] {
     const normalizedEventId = eventId.trim();
-    const normalizedSubEventId = subEventId.trim();
+    const normalizedSubEventId = subEventId?.trim();
     const normalizedGroupId = groupId.trim();
     if (!normalizedEventId || !normalizedSubEventId || !normalizedGroupId) {
       return [];
@@ -3916,22 +2834,14 @@ export class LocalEventsRepository {
   }
 
   private stageRuntimeRecord(ownerId: string, subEventId: string): ActivitySubEventStageRuntimeRecord | null {
-    const normalizedOwnerId = ownerId.trim();
-    const normalizedSubEventId = subEventId.trim();
-    if (!normalizedOwnerId || !normalizedSubEventId) {
-      return null;
-    }
-    const table = this.normalizeStageRuntimeCollection(
-      this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]
-    );
-    const record = table.byId[`${normalizedOwnerId}:${normalizedSubEventId}`] ?? null;
-    return record && `${record.status ?? 'A'}`.trim() !== 'D' ? record : null;
+    const table = this.memoryDb.read()[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
+    const record = table.byId[LocalActivitySubEventStageRuntimeMapper.recordId({ ownerId, subEventId })];
+    return record && !LocalActivitySubEventStageRuntimeMapper.isDeleted(record) ? record : null;
   }
 
   private groupResourceMetrics(
     runtime: ActivitySubEventStageRuntimeRecord | null,
-    groupId: string,
-    _userId: string
+    groupId: string
   ): Partial<Record<AppConstants.AssetType, ContractTypes.EventTournamentResourceMetricDTO>> {
     const byAssetOwner = runtime?.groupResourceMetricsByAssetOwnerId?.[groupId] ?? {};
     const result: Partial<Record<AppConstants.AssetType, ContractTypes.EventTournamentResourceMetricDTO>> = {};
@@ -3960,58 +2870,22 @@ export class LocalEventsRepository {
     return result;
   }
 
-  private stageGroupsForMutation(
-    stage: ContractTypes.SubEventDTO,
-    stages?: readonly ContractTypes.SubEventDTO[] | null,
-    eventRecord?: ActivityEventRecord | null
-  ): ContractTypes.SubEventGroupDTO[] {
-    if (eventRecord?.mode === 'Mingle') {
-      const session = this.memoryDb.read()[MINGLE_SESSIONS_TABLE_NAME].byId[eventRecord.id];
-      const number = Number(stage.id.replace('mingle-round-', ''));
-      const round = session?.rounds.find(item => item.roundNumber === number);
-      return (round?.tables ?? []).map(table => ({ id: `${eventRecord.id}:${stage.id}:table:${table.tableNumber}`,
-        name: `Table ${table.tableNumber}`, capacityMin: 2, capacityMax: eventRecord.mingleConfiguration?.groupSize ?? 2, source: 'generated' }));
-    }
-    const generatedGroups = this.hasTournamentGroupCapacityRule(stage)
-      ? this.localGeneratedGroups(stage, stages, eventRecord)
-      : [];
-    const groups = generatedGroups;
-    return groups
-      .map((group, index): ContractTypes.SubEventGroupDTO => {
-        const capacityMin = Math.max(0, Math.trunc(Number(group.capacityMin ?? stage.tournamentGroupCapacityMin ?? 0) || 0));
-        const capacityMax = Math.max(
-          capacityMin,
-          Math.trunc(Number(group.capacityMax ?? stage.tournamentGroupCapacityMax ?? capacityMin) || capacityMin)
-        );
-        return {
-          id: `${group.id ?? `${stage.id ?? 'stage'}-group-${index + 1}`}`.trim(),
-          name: `${group.name ?? `Group ${String.fromCharCode(65 + (index % 26))}`}`.trim(),
-          source: group.source === 'manual' ? 'manual' : 'generated',
-          capacityMin,
-          capacityMax
-        };
-      })
-      .filter(group => group.id && group.name);
-  }
-
-  private stageGroupsForDisplay(
-    ownerSourceId: string,
-    stage: ContractTypes.SubEventDTO,
-    stages?: readonly ContractTypes.SubEventDTO[] | null,
-    eventRecord?: ActivityEventRecord | null
-  ): ContractTypes.SubEventGroupDTO[] {
-    const generated: ContractTypes.SubEventGroupDTO[] = this.stageGroupsForMutation(stage, stages, eventRecord).map(group => ({
-      ...group,
-      source: group.source === 'manual' ? 'manual' as const : 'generated' as const
-    }));
-    const stageId = `${stage.id ?? ''}`.trim();
-    if (!ownerSourceId.trim() || !stageId) {
-      return generated;
-    }
+  private stageGroupsForDisplay(ownerSourceId: string, stage: TournamentStage): ContractTypes.SubEventGroupDTO[] {
+    const stageId = stage.id;
+    const generated = stage.mingleTables
+      ? stage.mingleTables.map(table => ({
+          id: `${stage.eventId}:${stageId}:table:${table.tableNumber}`,
+          name: `Table ${table.tableNumber}`,
+          capacityMin: 2,
+          capacityMax: stage.tournamentGroupCapacityMax,
+          source: 'generated' as const
+        }))
+      : this.localGeneratedGroups(stage);
     const manual = this.manualGroupRecords(ownerSourceId, stageId)
+      .sort((left, right) => left.createdMs - right.createdMs || left.groupId.localeCompare(right.groupId))
       .map(record => this.manualGroupToDto(record))
       .filter((group): group is ContractTypes.SubEventGroupDTO => Boolean(group));
-    return [...generated, ...manual];
+    return manual.length ? [...generated, ...manual] : generated;
   }
 
   private nextTournamentGroupId(
@@ -4019,9 +2893,11 @@ export class LocalEventsRepository {
     subEventId: string,
     table: ActivitySubEventGroupsRecordCollection
   ): string {
-    const prefix = `${this.manualGroupOwnerId(ownerSourceId, subEventId) || 'stage'}:manual-group:`;
-    let index = Math.max(1, this.manualGroupRecords(ownerSourceId, subEventId, table).length + 1);
-    while (this.manualGroupRecords(ownerSourceId, subEventId, table).some(group => group.groupId === `${prefix}${index}`)) {
+    const prefix = `${this.manualGroupOwnerId(ownerSourceId, subEventId)}:manual-group:`;
+    const existing = this.manualGroupRecords(ownerSourceId, subEventId, table);
+    let index = existing.length + 1;
+    const used = new Set(existing.map(record => record.groupId));
+    while (used.has(prefix + index)) {
       index += 1;
     }
     return `${prefix}${index}`;
@@ -4032,32 +2908,28 @@ export class LocalEventsRepository {
   }
 
   private manualGroupOwnerId(ownerSourceId: string, subEventId: string): string {
-    return `${ownerSourceId ?? ''}`.trim() && `${subEventId ?? ''}`.trim()
-      ? `${ownerSourceId.trim()}:${subEventId.trim()}`
-      : '';
+    const owner = `${ownerSourceId ?? ''}`.trim();
+    const stage = `${subEventId ?? ''}`.trim();
+    return owner && stage ? `${owner}:${stage}` : '';
   }
 
   private manualGroupRecords(
-    _ownerSourceId: string,
+    ownerSourceId: string,
     subEventId: string,
     sourceTable?: ActivitySubEventGroupsRecordCollection
   ): ActivitySubEventGroupRecord[] {
-    const table = sourceTable ?? this.normalizeSubEventGroupsCollection(this.memoryDb.read()[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]);
-    const ownerKey = this.manualGroupOwnerId(_ownerSourceId, subEventId);
+    const table = sourceTable ?? this.memoryDb.read()[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME];
+    const ownerKey = this.manualGroupOwnerId(ownerSourceId, subEventId);
     if (!ownerKey) {
       return [];
     }
     return (table.idsByOwnerKey[ownerKey] ?? [])
       .map(id => table.byId[id])
-      .filter((record): record is ActivitySubEventGroupRecord => Boolean(record))
-      .filter(record => `${record.status ?? 'A'}`.trim() !== 'D')
-      .filter(record => record.ownerId === ownerKey)
-      .sort((left, right) => left.createdMs - right.createdMs || left.groupId.localeCompare(right.groupId))
-      .map(record => ({ ...record }));
+      .filter(record => record?.ownerId === ownerKey && record.status?.trim() !== 'D');
   }
 
-  private manualGroupToDto(record: ActivitySubEventGroupRecord | null | undefined): ContractTypes.SubEventGroupDTO | null {
-    if (!record || `${record.status ?? 'A'}`.trim() === 'D' || !record.groupId.trim()) {
+  private manualGroupToDto(record: ActivitySubEventGroupRecord): ContractTypes.SubEventGroupDTO | null {
+    if (!record.groupId.trim()) {
       return null;
     }
     const capacityMin = Math.max(0, Math.trunc(Number(record.capacityMin) || 0));
@@ -4070,36 +2942,18 @@ export class LocalEventsRepository {
     };
   }
 
-  private normalizeSubEventGroupsCollection(value: unknown): ActivitySubEventGroupsRecordCollection {
-    return normalizeOwnerCollection<ActivitySubEventGroupRecord>(value, true);
-  }
-
-  private upsertSubEventGroupRecordCollection(
-    table: ActivitySubEventGroupsRecordCollection,
-    record: ActivitySubEventGroupRecord
-  ): ActivitySubEventGroupsRecordCollection {
-    return upsertOwnerCollection(table, record, true);
-  }
-
-  private normalizeStageRuntimeCollection(value: unknown): ActivitySubEventStageRuntimeRecordCollection {
-    return normalizeOwnerCollection<ActivitySubEventStageRuntimeRecord>(value, true);
-  }
-
   private upsertStageRuntimeGroupsCountCollection(
-    value: unknown,
+    table: ActivitySubEventStageRuntimeRecordCollection,
     groupsTable: ActivitySubEventGroupsRecordCollection,
     ownerSourceId: string,
     subEventId: string,
     stage: ContractTypes.SubEventDTO | null,
-    stages: readonly ContractTypes.SubEventDTO[] | null | undefined,
-    eventRecord: ActivityEventRecord | null | undefined,
     nowMs: number,
     nowIso: string
   ): ActivitySubEventStageRuntimeRecordCollection {
-    const table = this.normalizeStageRuntimeCollection(value);
     const id = `${ownerSourceId.trim()}:${subEventId.trim()}`;
     const existing = table.byId[id] ?? null;
-    const groupsCount = this.autoTournamentGroupCount(stage, stages, eventRecord)
+    const groupsCount = (stage?.groupsCount ?? 0)
       + this.manualGroupRecords(ownerSourceId, subEventId, groupsTable).length;
     const record: ActivitySubEventStageRuntimeRecord = {
       id,
@@ -4125,92 +2979,40 @@ export class LocalEventsRepository {
       createdAtIso: existing?.createdAtIso ?? nowIso,
       updatedAtIso: nowIso
     };
-    const byId = {
-      ...table.byId,
-      [id]: record
-    };
-    const ids = table.ids.includes(id) ? [...table.ids] : [...table.ids, id];
-    const idsByOwnerKey = { ...table.idsByOwnerKey };
-    const bucket = idsByOwnerKey[record.ownerKey] ? [...idsByOwnerKey[record.ownerKey]] : [];
-    if (!bucket.includes(id)) {
-      bucket.push(id);
-    }
-    idsByOwnerKey[record.ownerKey] = bucket;
-    return { byId, ids, idsByOwnerKey };
+    return upsertOwnerCollection(table, record);
   }
 
   private syncStageRuntimeGroupCountsForDefinitions(parentEventId: string): void {
     const normalizedParentId = parentEventId.trim();
-    if (!normalizedParentId) {
-      return;
-    }
     this.memoryDb.write(state => {
-      const runtimeTable = this.normalizeStageRuntimeCollection(state[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]);
-      const groupsTable = this.normalizeSubEventGroupsCollection(state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]);
-      const records = runtimeTable.ids
-        .map(id => runtimeTable.byId[id])
-        .filter((record): record is ActivitySubEventStageRuntimeRecord => Boolean(record))
-        .filter(record => `${record.status ?? 'A'}`.trim() !== 'D')
-        .filter(record => record.ownerId === normalizedParentId || record.ownerId.startsWith(`${normalizedParentId}:`));
-      if (records.length === 0) {
-        return state;
-      }
-      const eventsBySourceId = new Map<string, ActivityEventRecord>();
-      for (const eventRecord of this.computePreferredEventRecords(state[EVENTS_TABLE_NAME])) {
-        const sourceId = `${eventRecord.id ?? ''}`.trim();
-        if (sourceId) {
-          eventsBySourceId.set(sourceId, eventRecord);
-        }
-      }
-      const parentEventRecord = eventsBySourceId.get(normalizedParentId) ?? null;
-      const autoCountByStageKey = new Map<string, number>();
+      const runtimeTable = state[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME];
+      const groupsTable = state[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME];
+      let byId = runtimeTable.byId;
+      let counts: Map<string, number> | undefined;
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
-      let changed = false;
-      let nextTable = runtimeTable;
-      for (const record of records) {
-        const eventRecord = record.ownerId === normalizedParentId
-          ? parentEventRecord
-          : parentEventRecord ?? eventsBySourceId.get(record.ownerId) ?? null;
-        const autoCountKey = `${eventRecord?.id ?? normalizedParentId}:${record.subEventId}`;
-        let autoCount = autoCountByStageKey.get(autoCountKey);
-        if (autoCount === undefined) {
-          const stages = this.runtimeSubEvents(eventRecord);
-          const stage = stages
-            .find(item => `${item.id ?? ''}`.trim() === record.subEventId) ?? null;
-          if (!stage) {
-            continue;
-          }
-          autoCount = this.autoTournamentGroupCount(stage, stages, eventRecord);
-          autoCountByStageKey.set(autoCountKey, autoCount);
+      for (const owner of Object.keys(runtimeTable.idsByOwnerKey)) {
+        if (owner !== normalizedParentId && !owner.startsWith(`${normalizedParentId}:`)) continue;
+        if (!counts) {
+          const parent = this.preferredEventById(state[EVENTS_TABLE_NAME], normalizedParentId);
+          const stages = this.runtimeSubEvents(parent);
+          counts = new Map(stages.map(stage => [stage.id.trim(), LocalActivityEventDetailsMapper.nonNegativeInteger(stage.groupsCount)]));
         }
-        const groupsCount = autoCount
-          + this.manualGroupRecords(record.ownerId, record.subEventId, groupsTable).length;
-        if (record.groupsCount === groupsCount) {
-          continue;
+        for (const id of runtimeTable.idsByOwnerKey[owner]) {
+          const record = byId[id];
+          if (!record || LocalActivitySubEventStageRuntimeMapper.isDeleted(record)) continue;
+          const generated = counts.get(record.subEventId);
+          if (generated === undefined) continue;
+          const groupsCount = generated + this.manualGroupRecords(owner, record.subEventId, groupsTable).length;
+          if (record.groupsCount === groupsCount) continue;
+          if (byId === runtimeTable.byId) byId = { ...byId };
+          byId[id] = { ...record, groupsCount, updatedMs: nowMs, updatedAtIso: nowIso };
         }
-        nextTable = this.upsertStageRuntimeRecordCollection(nextTable, {
-          ...record,
-          groupsCount,
-          updatedMs: nowMs,
-          updatedAtIso: nowIso
-        });
-        changed = true;
       }
-      return changed
-        ? {
-            ...state,
-            [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: nextTable
-          }
-        : state;
+      return byId === runtimeTable.byId
+        ? state
+        : { ...state, [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: { ...runtimeTable, byId } };
     });
-  }
-
-  private upsertStageRuntimeRecordCollection(
-    table: ActivitySubEventStageRuntimeRecordCollection,
-    record: ActivitySubEventStageRuntimeRecord
-  ): ActivitySubEventStageRuntimeRecordCollection {
-    return upsertOwnerCollection(table, record, true);
   }
 
   private leaderboardGroupKey(eventId: string, subEventId: string, groupId: string): string {
@@ -4220,8 +3022,7 @@ export class LocalEventsRepository {
   private localScoreRows(
     members: readonly ContractTypes.SubEventLeaderboardMember[],
     entries: readonly ContractTypes.SubEventLeaderboardScoreEntry[],
-    terminalMemberStates: ReadonlyMap<string, 'DQ' | 'R'> = new Map(),
-    terminalMemberNames: ReadonlyMap<string, string> = new Map()
+    terminal: ReadonlyMap<string, TerminalMember>
   ): ContractTypes.SubEventLeaderboardScoreStandingRow[] {
     const rows = new Map<string, ContractTypes.SubEventLeaderboardScoreStandingRow>();
     for (const member of members) {
@@ -4236,19 +3037,11 @@ export class LocalEventsRepository {
     }
     for (const entry of entries) {
       let row = rows.get(entry.memberId);
-      if (!row && terminalMemberStates.has(entry.memberId)) {
-        row = {
-          memberId: entry.memberId,
-          memberName: terminalMemberNames.get(entry.memberId) ?? entry.memberId,
-          total: 0,
-          updates: 0,
-          positionLabel: '',
-          participantState: (terminalMemberStates.get(entry.memberId) ?? 'R') as 'DQ' | 'R'
-        };
-        rows.set(entry.memberId, row);
-      }
       if (!row) {
-        continue;
+        const former = terminal.get(entry.memberId);
+        if (!former) continue;
+        row = { memberId: entry.memberId, ...former, total: 0, updates: 0, positionLabel: '' };
+        rows.set(entry.memberId, row);
       }
       row.total += Math.trunc(Number(entry.value) || 0);
       row.updates += 1;
@@ -4263,19 +3056,13 @@ export class LocalEventsRepository {
       }
       return left.memberName.localeCompare(right.memberName);
     });
-    let activePosition = 0;
-    return sorted.map(row => ({
-      ...row,
-      positionLabel: row.participantState === 'A' ? `${++activePosition}` : row.participantState,
-      participantState: row.participantState as 'A' | 'DQ' | 'R' | 'V'
-    }));
+    return this.assignPositions(sorted);
   }
 
   private localFifaRows(
     members: readonly ContractTypes.SubEventLeaderboardMember[],
     matches: readonly ContractTypes.SubEventLeaderboardFifaMatch[],
-    terminalMemberStates: ReadonlyMap<string, 'DQ' | 'R'> = new Map(),
-    terminalMemberNames: ReadonlyMap<string, string> = new Map()
+    terminal: ReadonlyMap<string, TerminalMember>
   ): ContractTypes.SubEventLeaderboardFifaStandingRow[] {
     const rows = new Map<string, ContractTypes.SubEventLeaderboardFifaStandingRow>();
     for (const member of members) {
@@ -4294,17 +3081,18 @@ export class LocalEventsRepository {
         participantState: member.name === '-----' ? 'V' : 'A'
       });
     }
+    const player = (id: string) => {
+      const row = rows.get(id);
+      if (row) return row;
+      const former = terminal.get(id);
+      if (!former) return;
+      const added = this.localTerminalFifaRow(id, former);
+      rows.set(id, added);
+      return added;
+    };
     for (const match of matches) {
-      let home = rows.get(match.homeMemberId);
-      let away = rows.get(match.awayMemberId);
-      if (!home && terminalMemberStates.has(match.homeMemberId)) {
-        home = this.localTerminalFifaRow(match.homeMemberId, terminalMemberStates, terminalMemberNames);
-        rows.set(match.homeMemberId, home);
-      }
-      if (!away && terminalMemberStates.has(match.awayMemberId)) {
-        away = this.localTerminalFifaRow(match.awayMemberId, terminalMemberStates, terminalMemberNames);
-        rows.set(match.awayMemberId, away);
-      }
+      const home = player(match.homeMemberId);
+      const away = player(match.awayMemberId);
       if (!home || !away) {
         continue;
       }
@@ -4348,22 +3136,26 @@ export class LocalEventsRepository {
       }
       return left.memberName.localeCompare(right.memberName);
     });
+    return this.assignPositions(sorted);
+  }
+
+  private assignPositions<T extends ContractTypes.SubEventLeaderboardScoreStandingRow | ContractTypes.SubEventLeaderboardFifaStandingRow>(
+    rows: T[]
+  ): T[] {
     let activePosition = 0;
-    return sorted.map(row => ({
-      ...row,
-      positionLabel: row.participantState === 'A' ? `${++activePosition}` : row.participantState,
-      participantState: row.participantState as 'A' | 'DQ' | 'R' | 'V'
-    }));
+    for (const row of rows) {
+      row.positionLabel = row.participantState === 'A' ? String(++activePosition) : row.participantState;
+    }
+    return rows;
   }
 
   private localTerminalFifaRow(
     memberId: string,
-    terminalMemberStates: ReadonlyMap<string, 'DQ' | 'R'>,
-    terminalMemberNames: ReadonlyMap<string, string>
+    former: TerminalMember
   ): ContractTypes.SubEventLeaderboardFifaStandingRow {
     return {
       memberId,
-      memberName: terminalMemberNames.get(memberId) ?? memberId,
+      ...former,
       points: 0,
       played: 0,
       wins: 0,
@@ -4372,32 +3164,12 @@ export class LocalEventsRepository {
       goalsFor: 0,
       goalsAgainst: 0,
       goalDiff: 0,
-      positionLabel: '',
-      participantState: (terminalMemberStates.get(memberId) ?? 'R') as 'DQ' | 'R'
+      positionLabel: ''
     };
   }
 
-  private localAdvancingMemberIds(
-    stage: ContractTypes.SubEventDTO,
-    members: readonly ContractTypes.SubEventLeaderboardMember[],
-    scoreEntries: readonly ContractTypes.SubEventLeaderboardScoreEntry[],
-    fifaMatches: readonly ContractTypes.SubEventLeaderboardFifaMatch[]
-  ): string[] {
-    const rows = stage.tournamentLeaderboardType === 'Fifa'
-      ? this.localFifaRows(members, fifaMatches)
-      : this.localScoreRows(members, scoreEntries);
-    return rows
-      .filter(row => row.participantState === 'A')
-      .map(row => row.memberId)
-      .filter(Boolean);
-  }
-
-  private localGeneratedGroups(
-    stage: ContractTypes.SubEventDTO,
-    stages?: readonly ContractTypes.SubEventDTO[] | null,
-    eventRecord?: ActivityEventRecord | null
-  ): ContractTypes.SubEventGroupDTO[] {
-    const groupCount = this.autoTournamentGroupCount(stage, stages, eventRecord);
+  private localGeneratedGroups(stage: ContractTypes.SubEventDTO): ContractTypes.SubEventGroupDTO[] {
+    const groupCount = stage.groupsCount ?? 0;
     if (groupCount <= 0) {
       return [];
     }
@@ -4415,96 +3187,6 @@ export class LocalEventsRepository {
     });
   }
 
-  private autoTournamentGroupCount(
-    stage: ContractTypes.SubEventDTO | null | undefined,
-    stages?: readonly ContractTypes.SubEventDTO[] | null,
-    eventRecord?: ActivityEventRecord | null
-  ): number {
-    if (!stage) {
-      return 0;
-    }
-    const sequence = stages?.length ? stages : [stage];
-    let incomingCapacityMax = this.toNonNegativeInteger(
-      (eventRecord as { capacityMax?: number | null } | null | undefined)?.capacityMax
-    );
-    for (const candidate of sequence) {
-      const groupCount = this.autoTournamentGroupCountForIncoming(candidate, incomingCapacityMax);
-      if (this.sameStage(candidate, stage)) {
-        return groupCount;
-      }
-      if (this.hasTournamentStageConfig(candidate) && groupCount > 0) {
-        const advancePerGroup = this.toNonNegativeInteger(candidate.tournamentAdvancePerGroup);
-        incomingCapacityMax = advancePerGroup > 0 ? groupCount * advancePerGroup : 0;
-      }
-    }
-    return this.autoTournamentGroupCountForIncoming(stage, incomingCapacityMax);
-  }
-
-  private autoTournamentGroupCountForIncoming(
-    stage: ContractTypes.SubEventDTO | null | undefined,
-    incomingCapacityMax: number
-  ): number {
-    if (!stage) {
-      return 0;
-    }
-    return tournamentGroupCountForIncoming({
-      groupCapacityMin: stage.tournamentGroupCapacityMin,
-      groupCapacityMax: stage.tournamentGroupCapacityMax,
-      incomingCapacityMax,
-      stageCapacityMax: stage.capacityMax
-    });
-  }
-
-  private hasTournamentGroupCapacityRule(stage: ContractTypes.SubEventDTO | null | undefined): boolean {
-    return this.toNonNegativeInteger(stage?.tournamentGroupCapacityMin) > 0
-      || this.toNonNegativeInteger(stage?.tournamentGroupCapacityMax) > 0;
-  }
-
-  private sameStage(left: ContractTypes.SubEventDTO | null | undefined, right: ContractTypes.SubEventDTO | null | undefined): boolean {
-    const leftId = `${left?.id ?? ''}`.trim();
-    const rightId = `${right?.id ?? ''}`.trim();
-    return Boolean(leftId && leftId === rightId);
-  }
-
-  private hasTournamentStageConfig(stage: ContractTypes.SubEventDTO | null | undefined): boolean {
-    return Boolean(stage)
-      && stage?.optional !== true
-      && (
-        this.toNonNegativeInteger(stage?.tournamentGroupCapacityMin) > 0
-        || this.toNonNegativeInteger(stage?.tournamentGroupCapacityMax) > 0
-        || stage?.tournamentLeaderboardType === 'Score'
-        || stage?.tournamentLeaderboardType === 'Fifa'
-      );
-  }
-
-  private toNonNegativeInteger(value: unknown): number {
-    return Math.max(0, Math.trunc(Number(value) || 0));
-  }
-
-  private subEventDefinitionTimeline(
-    items: readonly ActivityContracts.SubEventDefinitionDTO[] | undefined
-  ): Array<{ item: ActivityContracts.SubEventDefinitionDTO; startOffsetMinutes: number; durationMinutes: number }> {
-    return ActivityEventDetailDTO.subEventDefinitionTimeline(items);
-  }
-
-  private subEventDefinitionsDurationMinutes(items: readonly ActivityContracts.SubEventDefinitionDTO[] | undefined): number {
-    return this.subEventDefinitionTimeline(items)
-      .reduce((total, entry) => Math.max(total, entry.startOffsetMinutes + entry.durationMinutes), 0);
-  }
-
-  private slotTemplateSubEventDefinitions(
-    parent: ActivityContracts.ActivityEventRecord,
-    template: ContractTypes.EventSlotTemplateDTO
-  ): ActivityContracts.SubEventDefinitionDTO[] {
-    if (parent.subEventsEnabled !== true) {
-      return [];
-    }
-    const overrideDefinitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(template.subEventDefinitions ?? []);
-    return overrideDefinitions.length > 0
-      ? overrideDefinitions
-      : ActivityEventDetailDTO.normalizeSubEventDefinitions(parent.subEventDefinitions ?? []);
-  }
-
   private isGeneratedTournamentStage(item: ContractTypes.SubEventDTO): boolean {
     return !item.optional
       && (
@@ -4515,70 +3197,43 @@ export class LocalEventsRepository {
       );
   }
 
-  private isGeneratedTournamentStageDefinition(item: ActivityContracts.SubEventDefinitionDTO): boolean {
-    return item.optional !== true
-      && (
-        (item.tournamentGroupCapacityMin ?? 0) > 0
-        || (item.tournamentGroupCapacityMax ?? 0) > 0
-        || item.tournamentLeaderboardType === 'Score'
-        || item.tournamentLeaderboardType === 'Fifa'
-      );
+  private isSlotOf(record: ActivityEventRecord, parentId: string): boolean {
+    // Tournament chat rooms share the parent link with scheduled occurrences.
+    return record.parentEventId === parentId && record.eventType !== 'tournament-room';
   }
 
-  private materializeSlotRecords(): void {
+  private materializeSlotRecords(parentId: string): void {
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const preferredParents = this.computePreferredEventRecords(table)
-      .filter(record => this.isSlotParentRecord(record));
-    if (preferredParents.length === 0) {
-      return;
+    const { slotParents, byParent, order } = eventIndex(table);
+    if (!slotParents.has(parentId)) return;
+    const parent = this.preferredEventById(table, parentId);
+    if (!parent || !isSlotParentRecord(parent)) return;
+
+    const generated = this.buildGeneratedSlotRecordsForParent(parent, table);
+    const desired = new Map(generated.map(record => [record.id, record]));
+    const stale = new Set<string>();
+    for (const key of byParent.get(parent.id) ?? []) {
+      const current = table.byId[key];
+      if (!this.isSlotOf(current, parent.id)) continue;
+      const record = desired.get(current.id);
+      if (!record || key !== `${record.userId}:${record.type}:${record.id}`) stale.add(key);
     }
-
-    const nextById = { ...table.byId };
-    const nextIds = [...table.ids];
-    let changed = false;
-
-    for (const parent of preferredParents) {
-      const generatedRecords = this.buildGeneratedSlotRecordsForParent(parent, table);
-      const generatedBySourceId = new Map(generatedRecords.map(record => [record.id, record]));
-      const staleRecordKeys = nextIds.filter(recordKey => {
-        const current = nextById[recordKey];
-        if (!this.isGeneratedSlotRecord(current) || current?.parentEventId !== parent.id) {
-          return false;
-        }
-        const desired = generatedBySourceId.get(current.id);
-        if (!desired) {
-          return true;
-        }
-        return recordKey !== `${desired.userId}:${desired.type}:${desired.id}`;
-      });
-      for (const recordKey of staleRecordKeys) {
-        delete nextById[recordKey];
-        changed = true;
-      }
-      for (const record of generatedRecords) {
-        const recordKey = `${record.userId}:${record.type}:${record.id}`;
-        const current = nextById[recordKey];
-        if (!current || JSON.stringify(current) !== JSON.stringify(record)) {
-          nextById[recordKey] = record;
-          if (!nextIds.includes(recordKey)) {
-            nextIds.push(recordKey);
-          }
-          changed = true;
-        }
-      }
+    const updates = new Map<string, ActivityEventRecord>();
+    for (const record of generated) {
+      const key = `${record.userId}:${record.type}:${record.id}`;
+      const current = table.byId[key];
+      if (!current || JSON.stringify(current) !== JSON.stringify(record)) updates.set(key, record);
     }
+    if (!stale.size && !updates.size) return;
 
-    if (!changed) {
-      return;
-    }
-
-    this.memoryDb.write(currentState => ({
-      ...currentState,
-      [EVENTS_TABLE_NAME]: {
-        byId: nextById,
-        ids: nextIds.filter(id => Boolean(nextById[id]))
-      }
-    }));
+    const byId = { ...table.byId };
+    for (const key of stale) delete byId[key];
+    const ids = stale.size ? table.ids.filter(key => !stale.has(key)) : [...table.ids];
+    updates.forEach((record, key) => {
+      byId[key] = record;
+      if (!order.has(key)) ids.push(key);
+    });
+    this.memoryDb.write(state => ({ ...state, [EVENTS_TABLE_NAME]: { byId, ids } }));
   }
 
   private buildGeneratedSlotRecordsForParent(
@@ -4599,66 +3254,14 @@ export class LocalEventsRepository {
       return [];
     }
 
-    const records: ActivityEventRecord[] = [];
-    const templates = parent.slotTemplates ?? [];
-    const membersTable = this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const overrideDates = new Set(
-      templates
-        .map(template => this.slotOverrideDateKey(template.overrideDate))
-        .filter((value): value is string => Boolean(value))
-    );
-    for (const template of templates) {
-      if (this.slotOverrideDateKey(template.overrideDate) || template.closed === true) {
-        continue;
-      }
-      const templateStart = this.parseEventDate(template.startAt);
-      if (!templateStart) {
-        continue;
-      }
-      const definitions = this.slotTemplateSubEventDefinitions(parent, template);
-      const definitionDurationMs = Math.max(0, this.subEventDefinitionsDurationMinutes(definitions)) * 60 * 1000;
-      const starts = this.generateSlotOccurrenceStarts(parent.frequency ?? 'One-time', templateStart, horizonStart, horizonEnd);
-      for (const startAt of starts) {
-        const occurrenceDateKey = this.slotOccurrenceAnchorDateKey(startAt, templateStart, parentStart);
-        if (occurrenceDateKey && overrideDates.has(occurrenceDateKey)) {
-          continue;
-        }
-        const endAt = new Date(startAt.getTime() + definitionDurationMs);
-        if (startAt.getTime() < parentStart.getTime() || endAt.getTime() > parentEnd.getTime()) {
-          continue;
-        }
-        records.push(this.buildGeneratedSlotRecord(parent, table, membersTable, template, startAt, endAt, definitions));
-      }
-    }
-    for (const template of templates) {
-      const overrideDateKey = this.slotOverrideDateKey(template.overrideDate);
-      if (!overrideDateKey) {
-        continue;
-      }
-      if (template.closed === true) {
-        continue;
-      }
-      const templateStart = this.parseEventDate(template.startAt);
-      if (!templateStart) {
-        continue;
-      }
-      const definitions = this.slotTemplateSubEventDefinitions(parent, template);
-      const definitionDurationMs = Math.max(0, this.subEventDefinitionsDurationMinutes(definitions)) * 60 * 1000;
-      const startAt = new Date(templateStart);
-      const endAt = new Date(startAt.getTime() + definitionDurationMs);
-      if (startAt.getTime() < horizonStart.getTime() || startAt.getTime() > horizonEnd.getTime()) {
-        continue;
-      }
-      if (startAt.getTime() < parentStart.getTime() || endAt.getTime() > parentEnd.getTime()) {
-        continue;
-      }
-      records.push(this.buildGeneratedSlotRecord(parent, table, membersTable, template, startAt, endAt, definitions));
-    }
-    return records;
+    const membersTable = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    return mapEventSlots(parent, parentStart, parentEnd, { start: horizonStart, end: horizonEnd },
+      (template, start, end, definitions) =>
+        this.buildGeneratedSlotRecord(parent, table, membersTable, template, start, end, definitions));
   }
 
   private withResolvedSlotContext(record: ActivityEventRecord, table: ActivityEventRecordCollection): ActivityEventRecord {
-    if (!this.isSlotParentRecord(record)) {
+    if (!isSlotParentRecord(record)) {
       return {
         ...record,
         nextSlot: null,
@@ -4681,17 +3284,20 @@ export class LocalEventsRepository {
   ): ContractTypes.EventSlotOccurrenceDTO[] {
     const parentEventId = parent.id;
     const nowMs = Date.now() - (60 * 60 * 1000);
-    const membersTable = this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    return table.ids
+    const membersTable = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const adminIds = this.normalizeUserIds(parent.adminIds);
+    return (eventIndex(table).byParent.get(parentEventId) ?? [])
       .map(id => table.byId[id])
-      .filter((record): record is ActivityEventRecord => Boolean(record))
-      .filter(record => this.isGeneratedSlotRecord(record) && record.parentEventId === parentEventId)
+      .filter(record => this.isSlotOf(record, parentEventId))
       .filter(record => !this.isTrashStatus(record))
       .filter(record => this.generatedSlotFitsParentRange(record, parent))
       .filter(record => new Date(record.endAtIso).getTime() >= nowMs)
       .sort((left, right) => new Date(left.startAtIso).getTime() - new Date(right.startAtIso).getTime())
       .map(record => {
-        const occupancy = this.slotRecordOccupancyIncludingParentAdmins(parent, record, membersTable);
+        const members = LocalActivityMembersBuilder.eventMemberSets(membersTable, record.id);
+        // Persisted occurrences can also carry IDs from the server.
+        this.normalizeUserIds(record.acceptedMemberUserIds).forEach(id => members.accepted.add(id));
+        this.normalizeUserIds(record.pendingMemberUserIds).forEach(id => members.pending.add(id));
         return {
           id: record.id,
           parentEventId,
@@ -4700,120 +3306,40 @@ export class LocalEventsRepository {
           timeframe: record.timeframe,
           startAtIso: record.startAtIso,
           endAtIso: record.endAtIso,
-          capacityTotal: occupancy.capacityTotal,
-          acceptedMembers: occupancy.acceptedMembers,
-          pendingMembers: occupancy.pendingMembers
+          ...this.slotOccupancy(members, adminIds, record, record.subEventDefinitions, record.capacityTotal)
         };
       });
   }
 
-  private generatedSlotMembers(
-    parent: ActivityEventRecord,
-    membersTable: ActivityMembersRecordCollection,
-    sourceId: string,
+  // Like Go slotOccurrence, count parent admins once and exclude them from pending totals.
+  private slotOccupancy(
+    members: ReturnType<typeof LocalActivityMembersBuilder.eventMemberSets>,
+    adminIds: string[],
     existing: ActivityEventRecord | null,
-    definitions: readonly ActivityContracts.SubEventDefinitionDTO[] | undefined = []
-  ): {
-    adminUserIds: string[];
-    acceptedMembers: number;
-    pendingMembers: number;
-    capacityTotal: number;
-    acceptedMemberUserIds: string[];
-    pendingMemberUserIds: string[];
-    invitedMemberUserIds: string[];
-    pendingRequestMemberUserIds: string[];
-  } {
-    const adminUserIds = this.normalizeUserIds(parent.adminIds ?? []);
-    const rawAcceptedMemberUserIds = this.eventMemberUserIdsByStatusFromTable(membersTable, sourceId, 'accepted');
-    const acceptedMemberUserIds = this.normalizeUserIds([
-      ...rawAcceptedMemberUserIds,
-      ...adminUserIds
-    ]);
-    const acceptedMemberSet = new Set(acceptedMemberUserIds);
-    const rawPendingMemberUserIds = this.eventMemberUserIdsByStatusFromTable(membersTable, sourceId, 'pending');
-    const pendingMemberUserIds = rawPendingMemberUserIds.filter(userId => !acceptedMemberSet.has(userId));
-    const invitedMemberUserIds = this.eventMemberUserIdsByPredicate(
-      membersTable,
-      sourceId,
-      member => member.status === 'pending' && this.isInvitationMember(member)
-    ).filter(userId => !acceptedMemberSet.has(userId));
-    const pendingRequestMemberUserIds = this.eventMemberUserIdsByPredicate(
-      membersTable,
-      sourceId,
-      member => member.status === 'pending' && !this.isInvitationMember(member)
-    ).filter(userId => !acceptedMemberSet.has(userId));
-    const existingAcceptedMembers = Math.max(0, Math.trunc(Number(existing?.acceptedMembers) || 0));
-    const acceptedMembers = acceptedMemberUserIds.length > 0
-      ? acceptedMemberUserIds.length
-      : existingAcceptedMembers;
-    const existingPendingMembers = Math.max(0, Math.trunc(Number(existing?.pendingMembers) || 0));
-    const pendingMembers = rawPendingMemberUserIds.length > 0
-      ? pendingMemberUserIds.length
-      : Math.max(pendingMemberUserIds.length, existingPendingMembers);
-    const slotCapacityTotal = this.slotDefinitionCapacityTotal(definitions);
-    const baseCapacityTotal = slotCapacityTotal > 0
-      ? slotCapacityTotal
-      : Math.max(0, parent.capacityTotal);
+    definitions: readonly ActivityContracts.SubEventDefinitionDTO[] | undefined,
+    capacity: number
+  ) {
+    const { accepted, pending, invited, requests } = members;
+    adminIds.forEach(id => accepted.add(id));
+    const hasPendingIds = pending.size > 0;
+    for (const id of pending) {
+      if (!accepted.has(id)) continue;
+      pending.delete(id);
+      invited.delete(id);
+      requests.delete(id);
+    }
+    const acceptedMembers = accepted.size || Math.max(0, Math.trunc(Number(existing?.acceptedMembers) || 0));
+    const pendingMembers = hasPendingIds ? pending.size : Math.max(0, Math.trunc(Number(existing?.pendingMembers) || 0));
+    let limit = 0;
+    for (const item of ActivityEventDetailDTO.normalizeSubEventDefinitions(definitions ?? [])) {
+      const max = Math.trunc(Number(item.capacityMax));
+      if (!item.optional && max > 0 && (!limit || max < limit)) limit = max;
+    }
     return {
-      adminUserIds,
-      acceptedMembers,
-      pendingMembers,
-      capacityTotal: Math.max(acceptedMembers, baseCapacityTotal),
-      acceptedMemberUserIds,
-      pendingMemberUserIds,
-      invitedMemberUserIds,
-      pendingRequestMemberUserIds
-    };
-  }
-
-  private slotRecordOccupancyIncludingParentAdmins(
-    parent: ActivityEventRecord,
-    slot: ActivityEventRecord,
-    membersTable: ActivityMembersRecordCollection | null = null
-  ): { capacityTotal: number; acceptedMembers: number; pendingMembers: number } {
-    const adminUserIds = this.normalizeUserIds(parent.adminIds ?? []);
-    const rawAcceptedMemberUserIds = this.normalizeUserIds([
-      ...(slot.acceptedMemberUserIds ?? []),
-      ...(membersTable ? this.eventMemberUserIdsByStatusFromTable(membersTable, slot.id, 'accepted') : [])
-    ]);
-    const acceptedMemberUserIds = this.normalizeUserIds([
-      ...rawAcceptedMemberUserIds,
-      ...adminUserIds
-    ]);
-    const acceptedMembers = acceptedMemberUserIds.length > 0
-      ? acceptedMemberUserIds.length
-      : Math.max(0, Math.trunc(Number(slot.acceptedMembers) || 0));
-    const acceptedMemberSet = new Set(acceptedMemberUserIds);
-    const rawPendingMemberUserIds = this.normalizeUserIds([
-      ...(slot.pendingMemberUserIds ?? []),
-      ...(membersTable ? this.eventMemberUserIdsByStatusFromTable(membersTable, slot.id, 'pending') : [])
-    ]);
-    const pendingMemberUserIds = rawPendingMemberUserIds.filter(userId => !acceptedMemberSet.has(userId));
-    const pendingMembers = rawPendingMemberUserIds.length > 0
-      ? pendingMemberUserIds.length
-      : Math.max(0, Math.trunc(Number(slot.pendingMembers) || 0));
-    const slotCapacityTotal = this.slotDefinitionCapacityTotal(slot.subEventDefinitions);
-    const baseCapacityTotal = slotCapacityTotal > 0
-      ? slotCapacityTotal
-      : Math.max(0, Math.trunc(Number(slot.capacityTotal) || 0));
-    return {
-      capacityTotal: Math.max(acceptedMembers, baseCapacityTotal),
+      capacityTotal: Math.max(acceptedMembers, limit || Math.trunc(Number(capacity) || 0)),
       acceptedMembers,
       pendingMembers
     };
-  }
-
-  private slotDefinitionCapacityTotal(
-    definitions: readonly ActivityContracts.SubEventDefinitionDTO[] | undefined
-  ): number {
-    const capacities = ActivityEventDetailDTO.normalizeSubEventDefinitions(definitions ?? [])
-      .filter(item => item.optional !== true)
-      .map(item => Math.max(0, Math.trunc(Number(item.capacityMax) || 0)))
-      .filter(capacity => capacity > 0);
-    if (capacities.length === 0) {
-      return 0;
-    }
-    return Math.min(...capacities);
   }
 
   private generatedSlotFitsParentRange(record: ActivityEventRecord, parent: ActivityEventRecord): boolean {
@@ -4828,64 +3354,10 @@ export class LocalEventsRepository {
       && recordEnd.getTime() <= parentEnd.getTime();
   }
 
-  private isGeneratedSlotRecord(record: ActivityEventRecord | null | undefined): boolean {
-    return Boolean(record?.generated) || record?.eventType === 'slot' || Boolean(record?.parentEventId);
-  }
-
   private isRootActivityRecord(record: ActivityEventRecord | null | undefined): boolean {
     return Boolean(record)
-      && !this.isGeneratedSlotRecord(record)
+      && !isGeneratedSlotRecord(record)
       && record?.eventType !== 'tournament-room';
-  }
-
-  private isSlotParentRecord(record: ActivityEventRecord | null | undefined): boolean {
-    return Boolean(record?.slotsEnabled) && !this.isGeneratedSlotRecord(record) && (record?.slotTemplates?.length ?? 0) > 0;
-  }
-
-  private buildGeneratedSlotSourceId(parentEventId: string, slotTemplateId: string, startAt: Date): string {
-    return `${parentEventId}:slot:${slotTemplateId}:${startAt.toISOString()}`;
-  }
-
-  private buildGeneratedSlotTimeframe(startAt: Date, endAt: Date): string {
-    const dateLabel = startAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const startLabel = startAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    const endLabel = endAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    return `${dateLabel} · ${startLabel} - ${endLabel}`;
-  }
-
-  private generateSlotOccurrenceStarts(
-    frequency: string,
-    templateStart: Date,
-    horizonStart: Date,
-    horizonEnd: Date
-  ): Date[] {
-    const normalizedFrequency = `${frequency ?? ''}`.trim().toLowerCase();
-    if (normalizedFrequency === 'one-time' || normalizedFrequency === 'custom' || !normalizedFrequency) {
-      return templateStart.getTime() >= horizonStart.getTime() && templateStart.getTime() <= horizonEnd.getTime()
-        ? [new Date(templateStart)]
-        : [];
-    }
-
-    const starts: Date[] = [];
-    const cursor = new Date(horizonStart);
-    cursor.setHours(0, 0, 0, 0);
-    const endDate = new Date(horizonEnd);
-    endDate.setHours(0, 0, 0, 0);
-    while (cursor.getTime() <= endDate.getTime()) {
-      if (this.matchesSlotFrequency(cursor, templateStart, normalizedFrequency)) {
-        const next = new Date(cursor);
-        next.setHours(templateStart.getHours(), templateStart.getMinutes(), templateStart.getSeconds(), templateStart.getMilliseconds());
-        if (next.getTime() >= horizonStart.getTime() && next.getTime() <= horizonEnd.getTime()) {
-          starts.push(next);
-        }
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-    return starts;
-  }
-
-  private matchesSlotFrequency(date: Date, templateStart: Date, frequency: string): boolean {
-    return ActivityEventDetailDTO.matchesSlotFrequency(date, templateStart, frequency);
   }
 
   private parseEventDate(value: string | null | undefined): Date | null {
@@ -4896,21 +3368,4 @@ export class LocalEventsRepository {
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
 
-  private slotOverrideDateKey(value: string | null | undefined): string | null {
-    const parsed = this.parseEventDate(value?.includes('T') ? value : `${value ?? ''}T00:00`);
-    if (!parsed) {
-      return null;
-    }
-    const year = parsed.getFullYear();
-    const month = `${parsed.getMonth() + 1}`.padStart(2, '0');
-    const day = `${parsed.getDate()}`.padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  private slotOccurrenceAnchorDateKey(occurrenceStart: Date, templateStart: Date, parentStart: Date): string | null {
-    const templateOffsetMs = templateStart.getTime() - parentStart.getTime();
-    return this.slotOverrideDateKey(new Date(occurrenceStart.getTime() - templateOffsetMs).toISOString());
-  }
-
-  private normalizeLocationCoordinates(value: unknown): ActivityEventRecord['locationCoordinates'] { return ActivityUtils.normalizeLocationCoordinates(value); }
 }

@@ -123,4 +123,55 @@ describe('External event invitation workspace', () => {
     await operation;
     expect(component.dialogStore.dialog()).toBeNull();
   });
+
+  it('ignores non-game and missing invitation links', async () => {
+    const { component } = setup(null);
+    component.router.parseUrl = () => ({ queryParams: {} });
+    await component.openPartnerInviteTarget('/entry', 'me');
+    await component.openPartnerInviteTarget('/game', 'me');
+    expect(component.dialogStore.open).not.toHaveBeenCalled();
+  });
+
+  it.each(['accepted', 'failed', 'after refresh', 'after selection'])('handles a group invitation %s', async state => {
+    const { component, router, select } = setup(null);
+    component.usersService.claimPartnerInvite.mockResolvedValue({ invitationAvailable: true, groupId: 'target' });
+    component.groupWorkspaces.refresh = vi.fn(async () => {
+      if (state === 'after refresh') router.url = '/other';
+    });
+    if (state === 'failed') select.mockResolvedValue(false);
+    if (state === 'after selection') component.groupWorkspaces.context.accountUserId = () => 'other';
+    await component.openPartnerInviteTarget(router.url, 'group-profile');
+    await component.dialogStore.confirm();
+    expect(component.groupWorkspaces.refresh).toHaveBeenCalledExactlyOnceWith('account');
+    if (state !== 'after refresh') expect(select).toHaveBeenCalledWith('target');
+    else expect(select).not.toHaveBeenCalled();
+    expect(router.navigateByUrl).toHaveBeenCalledTimes(Number(state === 'accepted'));
+    expect(component.activitiesStore.openActivities).not.toHaveBeenCalled();
+    if (state === 'failed') expect(component.dialogStore.dialog().errorMessage).toBe('event.partner.invite.failed');
+  });
+
+  it.each(['expired', 'account', 'workspace', 'profile'])('does not open an event after an invitation change at %s', async stage => {
+    const { component, router, select, setActiveUserId } = setup(null, 'account');
+    component.usersService.claimPartnerInvite.mockImplementationOnce(async () => {
+      if (stage === 'account') setActiveUserId('other');
+      return { invitationAvailable: stage !== 'expired' };
+    });
+    component.groupWorkspaces.context.accountId = (id: string) => id;
+    if (stage === 'workspace') component.groupWorkspaces.context.accountUserId = () => 'other';
+    if (stage === 'profile') component.usersService.loadUserById.mockImplementationOnce(() => setActiveUserId('other'));
+    await component.openPartnerInviteTarget(router.url, 'account');
+    await component.dialogStore.confirm();
+    expect(select).toHaveBeenCalledTimes(Number(stage === 'workspace' || stage === 'profile'));
+    expect(component.activitiesStore.openActivities).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer invitation when the earlier dialog is cancelled after navigation', async () => {
+    const { component, router } = setup(null);
+    await component.openPartnerInviteTarget(router.url, 'account');
+    router.url = '/game?partnerInvite=other';
+    component.openingPartnerInvite = 'account:other';
+    component.dialogStore.cancel();
+    expect(router.navigateByUrl).not.toHaveBeenCalled();
+    expect(component.openingPartnerInvite).toBe('account:other');
+  });
 });

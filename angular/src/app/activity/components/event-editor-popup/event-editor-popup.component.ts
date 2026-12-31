@@ -2,7 +2,6 @@ import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/share
 import { SLOTS_INPUT_LABELS } from '../../../shared/ui/components/core/form/flow/slots-input-labels';
 import {
   normalizeScheduleFrequency,
-  normalizeSlotOverrideDate,
   SlotsInputComponent,
   type SlotsInputConfig,
   type SlotOverrideRequest,
@@ -113,7 +112,7 @@ import {
   EventSubeventDefinitionsPanelComponent
 } from '../event-subevent-definitions-panel';
 import type * as ActivityContracts from '../../../shared/core/contracts/common/activity.interface';
-import type * as AppConstants from '../../../shared/core/common/workspace-constants';
+import * as AppConstants from '../../../shared/core/common/workspace-constants';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import {
   ActivityStore
@@ -133,7 +132,10 @@ interface SlotOverrideEditorState {
   slotIndex: number;
   selectedStartAt: string;
   definitions: ActivityContracts.SubEventDefinitionDTO[];
-  page: number;
+  source: readonly ContractTypes.EventSlotTemplateDTO[];
+  positions: number[];
+  dates: Date[];
+  previousStarts: Date[];
 }
 
 @Component({
@@ -166,6 +168,7 @@ interface SlotOverrideEditorState {
   styleUrls: ['./event-editor-popup.component.scss']
 })
 export class EventEditorPopupComponent implements OnInit, OnDestroy {
+  private static readonly SLOT_PAGE_SIZE = 5;
   private static readonly EVENTS_ROUTE = '/activities/events';
   protected readonly eventEditorStore = inject(EventEditorPopupStore);
   private readonly activitiesStore = inject(ActivitiesPopupStore);
@@ -190,7 +193,8 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   private readonly draftEventId = signal<string | null>(null);
   private readonly currentSourcePublished = signal(false);
   private readonly publishedCapacityOccupancyFloor = signal(0);
-  private currentMemberSummary: ActivityContracts.ActivityMembersSummaryDto | null = null;
+  private readonly acceptedViewerId = signal('');
+  private currentMemberCounts: ActivityContracts.ActivityMemberCounts | null = null;
   private lastHandledActivityMembersSyncMs = 0;
   private eventEditorExplanationContextKey: string | null = null;
   private unregisterEventEditorExplanationContext: (() => void) | null = null;
@@ -255,28 +259,24 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       if (!eventId || sync.id !== eventId) {
         return;
       }
-      const summary = this.activityMembersService.peekSummaryByOwnerId(sync.id);
-      this.currentMemberSummary = summary ?? {
-        ownerType: 'event',
-        ownerId: sync.id,
-        acceptedMembers: Math.max(0, Math.trunc(Number(sync.acceptedMembers) || 0)),
-        pendingMembers: Math.max(0, Math.trunc(Number(sync.pendingMembers) || 0)),
-        capacityTotal: Math.max(
-          Math.max(0, Math.trunc(Number(sync.acceptedMembers) || 0)),
-          Math.max(0, Math.trunc(Number(sync.capacityTotal) || 0))
-        ),
-        acceptedMemberUserIds: [],
-        pendingMemberUserIds: []
+      this.currentMemberCounts = {
+        ownerType: 'event', ownerId: eventId, acceptedMembers: sync.acceptedMembers,
+        pendingMembers: sync.pendingMembers, capacityTotal: sync.capacityTotal
       };
+      if (sync.viewerMembershipRemoved || sync.currentUserMembershipStatus) {
+        this.acceptedViewerId.set(!sync.viewerMembershipRemoved && sync.currentUserMembershipStatus === 'accepted'
+          ? untracked(() => this.activeUserId()) : '');
+      }
     });
 
   }
 
   ngOnInit(): void {
     this.openSubscription = this.eventEditorStore.onOpen$.subscribe(() => {
+      this.eventDetailLoadSequence += 1;
+      this.isLoadingEventData.set(false);
+      this.isSavePending.set(false);
       this.slotOverrideEditor.set(null);
-      const campaignId = this.draft().campaignId;
-      if (campaignId) void this.campaigns.loadReference(campaignId);
     });
 
     this.closeSubscription = this.eventEditorStore.onClose$.subscribe(() => {
@@ -303,8 +303,6 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   protected readonly slotOverrideEditor = signal<SlotOverrideEditorState | null>(null);
   readonly isSavePending = signal(false);
 
-  readonly visibilityOptions: AppConstants.EventVisibility[] = ['Public', 'Friends only', 'Invitation only'];
-  readonly eventFrequencyOptions = ['One-time', 'Daily', 'Weekly', 'Bi-weekly', 'Monthly', 'Yearly'];
   readonly slotFrequencyOptions = ['Custom', 'Daily', 'Weekly', 'Bi-weekly', 'Monthly', 'Yearly'];
 
   protected readonly eventPricingEditorConfig: PricingEditorConfig = {
@@ -436,8 +434,6 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       headerTone: 'accent',
       bodyLayout: 'fill',
       headerControls: this.eventEditorPopupHeaderControls(),
-      toolbarMobileAlign: 'end',
-      toolbarControls: this.eventEditorPopupToolbarControls(),
       onClose: () => this.close(),
       onAction: event => this.onEventEditorPopupAction(event),
       onMenuSelect: event => this.onEventEditorMenuSelect(event.itemSelect)
@@ -455,20 +451,23 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   }
 
   private eventEditorPopupHeaderControls(): readonly PopupControl<EventEditorMenuContext>[] {
+    if (this.checkoutReviewMode()) return [];
     const controls: PopupControl<EventEditorMenuContext>[] = [];
-    if (this.eventVisibilityReady() && !this.eventEditorBodyLoading()) {
+    if (this.showEventPublicationAction()) {
+      const published = this.currentSourcePublished();
+      const label = published ? 'unpublish' : 'publish';
       controls.push({
-        kind: 'menu',
-        id: 'event-editor-visibility',
-        menuKind: 'select',
-        trigger: this.eventVisibilityMenuTrigger(),
-        items: this.eventVisibilityMenuItems(),
+        id: 'event-editor-publication',
+        compactOnMobile: true,
+        label,
+        icon: published ? 'visibility_off' : 'campaign',
+        ariaLabel: label,
+        palette: published ? 'amber' : 'green',
+        disabled: this.eventEditorBodyLoading()
+          || (!published && (!this.canSaveEventDetailDTO() || this.isSavePending()))
       });
     }
     const checkoutDraft = this.eventEditorCheckoutDraft();
-    if (this.checkoutReviewMode()) {
-      return controls;
-    }
     if (this.showEventEditorSaveAction()) {
       controls.push({
         kind: 'menu',
@@ -487,22 +486,6 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       });
     }
     return controls;
-  }
-
-  private eventEditorPopupToolbarControls(): readonly PopupControl<EventEditorMenuContext>[] {
-    if (!this.showEventPublicationAction()) {
-      return [];
-    }
-    return [{
-      id: 'event-editor-publication',
-      align: 'end',
-      label: this.currentSourcePublished() ? 'unpublish' : 'publish',
-      icon: this.currentSourcePublished() ? 'visibility_off' : 'campaign',
-      ariaLabel: this.currentSourcePublished() ? 'unpublish' : 'publish',
-      palette: this.currentSourcePublished() ? 'amber' : 'green',
-      disabled: this.eventEditorBodyLoading()
-        || (!this.currentSourcePublished() && (!this.canSaveEventDetailDTO() || this.isSavePending()))
-    }];
   }
 
   private onEventEditorPopupAction(event: PopupActionEvent): void {
@@ -558,18 +541,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   });
 
   protected readonly checkoutBasketInputItems = computed<readonly EventBasketInputItem[]>(() => {
-    const items = this.resolvePresentationValue(this.eventEditorStore.presentation().basketItems, []);
-    return (items ?? []).map(item => ({
-      id: item.id,
-      title: item.title,
-      meta: item.meta,
-      detail: item.detail ?? null,
-      amount: Number(item.amount) || 0,
-      currency: item.currency || this.checkoutBasketCurrency(),
-      quantity: item.quantity ?? 1,
-      status: item.status ?? null,
-      pricingSummaryRows: (item.pricingSummaryRows ?? []).map(row => ({ ...row }))
-    }));
+    return this.resolvePresentationValue(this.eventEditorStore.presentation().basketItems, []);
   });
 
   protected readonly checkoutBasketTone = computed<EventEditorCheckoutSurfaceTone>(() => {
@@ -601,18 +573,18 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     ) === true;
   });
 
-  protected readonly checkoutPaymentProvider = computed<string>(() => this.resolvePresentationValue(this.eventEditorStore.presentation().paymentProvider, '') ?? '');
+  protected readonly checkoutPaymentProvider = computed<string>(() => this.resolvePresentationValue<string>(this.eventEditorStore.presentation().paymentProvider, ''));
 
-  protected readonly checkoutPaymentStatusLabel = computed<string>(() => this.resolvePresentationValue(this.eventEditorStore.presentation().paymentStatusLabel, '') ?? '');
+  protected readonly checkoutPaymentStatusLabel = computed<string>(() => this.resolvePresentationValue<string>(this.eventEditorStore.presentation().paymentStatusLabel, ''));
 
   protected readonly checkoutPaymentStatusTone = computed<EventPaymentStatusTone>(() => {
-    return this.resolvePresentationValue(
+    return this.resolvePresentationValue<EventPaymentStatusTone>(
       this.eventEditorStore.presentation().paymentStatusTone,
       'neutral'
-    ) ?? 'neutral';
+    );
   });
 
-  protected readonly checkoutPaymentNote = computed<string>(() => this.resolvePresentationValue(this.eventEditorStore.presentation().paymentNote, '') ?? '');
+  protected readonly checkoutPaymentNote = computed<string>(() => this.resolvePresentationValue<string>(this.eventEditorStore.presentation().paymentNote, ''));
 
   protected onCheckoutPaymentMethodChange(paymentMethod: ContractTypes.SavedPaymentMethodDto): void {
     void this.eventEditorStore.presentation().onPaymentMethodChange?.(paymentMethod);
@@ -641,13 +613,12 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
         ? `${dateFormatter.format(start)} · ${timeFormatter.format(start)} - ${timeFormatter.format(end)}`
         : `${dateFormatter.format(start)}, ${timeFormatter.format(start)} - ${dateFormatter.format(end)}, ${timeFormatter.format(end)}`;
     }
-    const value = start ?? end;
-    return value ? `${dateFormatter.format(value)} · ${timeFormatter.format(value)}` : '';
+    const value = start ?? end!;
+    return `${dateFormatter.format(value)} · ${timeFormatter.format(value)}`;
   }
 
   protected readonly checkoutBasketPricingSummaryRows = computed<readonly EventBasketInputPricingSummaryRow[]>(() => {
-    const rows = this.resolvePresentationValue(this.eventEditorStore.presentation().basketPricingSummaryRows, []);
-    return (rows ?? []).map(row => ({ ...row }));
+    return this.resolvePresentationValue(this.eventEditorStore.presentation().basketPricingSummaryRows, []);
   });
 
   protected readonly checkoutBasketTotalAmount = computed<number>(() => {
@@ -727,9 +698,8 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   }
 
   protected onCheckoutBasketItemMenuSelect(event: EventBasketInputItemMenuEvent): void {
-    const presentationItem = this.checkoutBasketInputItems().find(item => item.id === event.item.id) ?? event.item;
     void this.eventEditorStore.presentation().onBasketItemMenuSelect?.(
-      presentationItem,
+      event.item,
       event.menuEvent as AppMenuItemSelectEvent<string>
     );
   }
@@ -778,18 +748,20 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     return Math.max(0, capacityMin, publishedFloor);
   });
 
-  private acceptedCapacityFloor(dto: ActivityEventDetailDTO): number {
+  private applyEventMembership(dto: ActivityEventDetailDTO): void {
     const acceptedUserIds = new Set(
       (dto.acceptedMemberUserIds ?? [])
         .map(userId => `${userId ?? ''}`.trim())
         .filter(Boolean)
     );
-    return Math.max(0, Number(dto.acceptedMembers ?? 0) || 0, acceptedUserIds.size);
+    const viewer = this.activeUserId();
+    this.acceptedViewerId.set(acceptedUserIds.has(viewer) ? viewer : '');
+    this.publishedCapacityOccupancyFloor.set(Math.max(0, Number(dto.acceptedMembers ?? 0) || 0, acceptedUserIds.size));
   }
 
   private readonly slotTemplates = computed(() => this.draft().slotTemplates);
   protected readonly pricingSlotCatalog = computed(() => PricingBuilder.slotCatalogFromEventSlotTemplates(
-    ActivityEventDetailDTO.normalizeSlotTemplates(this.slotTemplates())
+    this.slotTemplates()
   ));
 
   private createEmptyEventDetailDTO(): ActivityEventDetailDTO {
@@ -854,10 +826,6 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       affinity: 0,
       paymentSessionId: null
     });
-  }
-
-  private parseEventEditorDateValue(value: unknown): Date | null {
-    return UiDateUtils.parseDate(value);
   }
 
   protected onEventDateRangeChange(value: {
@@ -946,10 +914,6 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     );
   });
 
-  protected canConfigureSlotsSeries(): boolean {
-    return !this.eventStructureReadOnly() && !this.isGeneratedSlotInstance();
-  }
-
   protected isGeneratedSlotInstance(): boolean {
     return Boolean(this.draft().generated) || this.draft().eventType === 'slot';
   }
@@ -989,30 +953,30 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   }
 
   private readonly visibility = computed(() => this.draft().visibility);
-  protected eventVisibilityMenuTrigger(): AppMenuTrigger {
+  protected readonly eventVisibilityMenuTrigger = computed<AppMenuTrigger>(() => {
+    const visibility = this.visibility();
     return {
-      label: this.visibility(),
-      icon: this.getVisibilityIcon(this.visibility()),
+      ...AppConstants.EVENT_VISIBILITY_MENU[visibility],
       ariaLabel: 'event.editor.visibility.open.aria',
-      palette: this.eventVisibilityPalette(this.visibility()),
+      palette: this.eventVisibilityPalette(visibility),
       disabled: this.eventStructureReadOnly(),
       layout: 'pill'
     };
-  }
+  });
 
-  protected eventVisibilityMenuItems(): readonly AppMenuItem<string, EventEditorMenuContext>[] {
-    return this.visibilityOptions.map(option => ({
+  protected readonly eventVisibilityMenuItems = computed<readonly AppMenuItem<string, EventEditorMenuContext>[]>(() => {
+    const selected = ActivityEventDetailDTO.normalizeVisibility(this.visibility());
+    return AppConstants.EVENT_VISIBILITIES.map(option => ({
       id: `visibility-${option}`,
-      label: option,
-      icon: this.getVisibilityIcon(option),
+      ...AppConstants.EVENT_VISIBILITY_MENU[option],
       kind: 'radio',
-      active: ActivityEventDetailDTO.normalizeVisibility(this.visibility()) === option,
-      checked: ActivityEventDetailDTO.normalizeVisibility(this.visibility()) === option,
+      active: selected === option,
+      checked: selected === option,
       palette: this.eventVisibilityPalette(option),
       surface: 'tinted',
       context: { menu: 'visibility', visibility: option }
     }));
-  }
+  });
 
   private priorityEnabled(): boolean {
     const active = this.workspace.active();
@@ -1038,7 +1002,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
         disabled: this.eventStructureReadOnly(), active: !!draft.campaignId }] : []),
       {
         id: 'event-blind-mode',
-        label: draft.blindMode,
+        label: blind ? 'blind.event' : 'open.event',
         detail: this.eventBlindModeDescription(draft.blindMode),
         icon: this.eventBlindModeIcon(draft.blindMode),
         kind: 'toggle',
@@ -1131,17 +1095,6 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     });
   });
 
-  getVisibilityIcon(visibility: string): string {
-    switch (ActivityEventDetailDTO.normalizeVisibility(visibility)) {
-      case 'Friends only':
-        return 'groups';
-      case 'Invitation only':
-        return 'mail_lock';
-      default:
-        return 'public';
-    }
-  }
-
   protected readonly eventVisibilityClass = computed<string>(() => {
     switch (ActivityEventDetailDTO.normalizeVisibility(this.visibility())) {
       case 'Friends only':
@@ -1231,18 +1184,19 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
 
   protected eventEditorCheckoutStatusMenuItems(draft: EventCheckoutDraft): readonly AppMenuItem<string, EventEditorMenuContext>[] {
     const canContinue = this.eventEditorCanContinueCheckoutDraft(draft);
+    const waiting = draft.pendingReason === 'waitlist';
+    const label = canContinue ? 'continue'
+      : waiting ? 'event.editor.checkout.waiting.place' : 'event.editor.checkout.waiting.approval';
     return [{
       id: `checkout-draft-${draft.sourceId}`,
-      label: this.eventEditorCheckoutStatusLabel(draft),
-      icon: this.eventEditorCheckoutStatusIcon(draft),
+      label,
+      icon: canContinue ? 'event_available' : waiting ? 'hourglass_empty' : 'pending_actions',
       kind: 'action',
       layout: 'pill',
       active: true,
       disabled: !canContinue,
-      palette: this.eventEditorCheckoutStatusPalette(draft),
-      ariaLabel: canContinue
-        ? `Continue checkout for ${draft.eventTitle}`
-        : this.eventEditorCheckoutStatusLabel(draft),
+      palette: canContinue ? 'red' : waiting ? 'amber' : 'orange',
+      ariaLabel: canContinue ? `Continue checkout for ${draft.eventTitle}` : label,
       context: { menu: 'checkout-draft', sourceId: draft.sourceId }
     }];
   }
@@ -1315,6 +1269,9 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       || (publishing && !this.canSaveEventDetailDTO())) {
       return;
     }
+    const sequence = this.eventDetailLoadSequence;
+    const activeUserId = this.activeUserId();
+    const eventId = this.currentEventIdentity();
     this.dialogStore.open({
       title: publishing
         ? 'event.editor.publish.question'
@@ -1331,39 +1288,46 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       failureMessage: publishing
         ? 'event.editor.publish.failure'
         : 'event.editor.unpublish.failure',
-      onConfirm: () => this.confirmEventPublicationChange(publishing)
+      onConfirm: () => {
+        if (!this.isCurrentEventDetailLoad(sequence, eventId, activeUserId)) return;
+        return this.confirmEventPublicationChange(publishing, sequence, activeUserId, eventId);
+      }
     });
   }
 
-  private async confirmEventPublicationChange(publishing: boolean): Promise<void> {
-    const activeUserId = this.activeUserId();
-    const eventId = this.currentEventIdentity();
-    if (!activeUserId || !eventId) {
+  private async confirmEventPublicationChange(
+    publishing: boolean, sequence: number, activeUserId: string, eventId: string
+  ): Promise<void> {
+    if (!activeUserId) {
       this.showEventPublicationFailure(publishing);
       return;
     }
 
+    const status: ActivityContracts.ActivityEventStatus = publishing ? 'A' : 'DR';
+    const sync = this.eventPublicationSync(status);
+    const dialogId = this.dialogStore.dialog()?.id;
     const result = publishing
       ? await this.eventsService.publishItem(activeUserId, eventId)
       : await this.eventsService.unpublishItem(activeUserId, eventId);
-    if (!result || result.changed === false) {
+    const unchanged = !result || result.changed === false;
+    if (unchanged) {
       throw new Error(result?.reason ?? 'Event publication state did not change.');
     }
 
-    const status: ActivityContracts.ActivityEventStatus = publishing ? 'A' : 'DR';
-    this.currentSourcePublished.set(publishing);
-    this.publishedCapacityOccupancyFloor.set(publishing
-      ? this.acceptedCapacityFloor(this.draft())
-      : 0);
-    this.patchDraft({ status });
-    this.activitiesStore.emitActivityEventSaveResult(this.eventPublicationSync(status));
+    if (activeUserId !== this.activeUserId()) return;
+    this.activitiesStore.emitActivityEventSaveResult(sync);
     this.eventSubeventsStore.requestEventSubeventsReload(eventId);
     this.activityStore.patchUserCounterDeltas(
       activeUserId,
       result.counterDelta ?? {},
       null
     );
-    this.dialogStore.close();
+    if (!this.isCurrentEventDetailLoad(sequence, eventId, activeUserId)) return;
+    this.currentSourcePublished.set(publishing);
+    if (publishing) this.applyEventMembership(this.draft());
+    else this.publishedCapacityOccupancyFloor.set(0);
+    this.patchDraft({ status });
+    if (this.dialogStore.dialog()?.id === dialogId) this.dialogStore.close();
     await this.reloadEventEditorAfterPublication(eventId, status);
   }
 
@@ -1387,41 +1351,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     if (!activeUserId || !eventId || !this.eventEditorStore.isOpen()) {
       return;
     }
-    const loadSequence = ++this.eventDetailLoadSequence;
-    this.isLoadingEventData.set(true);
-    this.eventVisibilityReady.set(false);
-    try {
-      const eventDetailDTO = await this.routeDelay.withRequestTimeout(
-        EventEditorPopupComponent.EVENTS_ROUTE,
-        this.eventsService.loadEventDetailById(activeUserId, eventId),
-        'Event editor reload timed out.'
-      );
-      const mingleState = eventDetailDTO?.mode === 'Mingle'
-          && this.isCurrentEventDetailLoad(loadSequence, eventId)
-        ? await this.eventsService.queryMingleState(activeUserId, eventId).catch(() => null)
-        : null;
-      if (!this.isCurrentEventDetailLoad(loadSequence, eventId)) {
-        return;
-      }
-      if (!eventDetailDTO) {
-        this.isLoadingEventData.set(false);
-        this.eventVisibilityReady.set(true);
-        return;
-      }
-      eventDetailDTO.status = status;
-      this.minimumMinglePlannedRounds.set(this.resolveMinimumMinglePlannedRounds(eventDetailDTO, mingleState));
-      this.editorTarget = this.eventDetailDTOBelongsToActiveAdmin(eventDetailDTO)
-        ? 'hosting'
-        : this.editorTarget;
-      this.editingEventId.set(eventDetailDTO.id);
-      this.openEventDetailDTO(eventDetailDTO, false, this.editorTarget);
-      this.isLoadingEventData.set(false);
-    } catch {
-      if (this.isCurrentEventDetailLoad(loadSequence, eventId)) {
-        this.isLoadingEventData.set(false);
-        this.eventVisibilityReady.set(true);
-      }
-    }
+    await this.loadEditorDetail(activeUserId, eventId, false, status);
   }
 
   private eventPublicationSync(status: ActivityContracts.ActivityEventStatus): ActivityContracts.ActivityEventDTO {
@@ -1468,20 +1398,11 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     const existingIndex = normalizedTopics.findIndex(item =>
       ActivityEventDetailDTO.normalizeTopicToken(item) === normalizedTopic
     );
-    if (action === 'remove') {
-      if (existingIndex < 0) {
-        return;
-      }
-      this.patchDraft({ topics: normalizedTopics.filter((_, index) => index !== existingIndex) });
-      return;
-    }
     if (existingIndex >= 0) {
       this.patchDraft({ topics: normalizedTopics.filter((_, index) => index !== existingIndex) });
       return;
     }
-    if (normalizedTopics.length >= 5) {
-      return;
-    }
+    if (action === 'remove' || normalizedTopics.length >= 5) return;
     this.patchDraft({ topics: ActivityEventDetailDTO.normalizeTopics([...normalizedTopics, topic]) });
   }
 
@@ -1492,49 +1413,8 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     if (draft.pendingReason !== 'approval' && draft.pendingReason !== 'waitlist') {
       return true;
     }
-    return this.resolveEventEditorCheckoutMemberStatus(draft.sourceId) === 'accepted';
-  }
-
-  private eventEditorCheckoutStatusLabel(draft: EventCheckoutDraft): string {
-    if (this.eventEditorCanContinueCheckoutDraft(draft)) {
-      return 'continue';
-    }
-    return draft.pendingReason === 'waitlist'
-      ? 'event.editor.checkout.waiting.place'
-      : 'event.editor.checkout.waiting.approval';
-  }
-
-  private eventEditorCheckoutStatusIcon(draft: EventCheckoutDraft): string {
-    if (this.eventEditorCanContinueCheckoutDraft(draft)) {
-      return 'event_available';
-    }
-    return draft.pendingReason === 'waitlist'
-      ? 'hourglass_empty'
-      : 'pending_actions';
-  }
-
-  private eventEditorCheckoutStatusPalette(draft: EventCheckoutDraft): AppMenuPalette {
-    if (this.eventEditorCanContinueCheckoutDraft(draft)) {
-      return 'red';
-    }
-    return draft.pendingReason === 'waitlist' ? 'amber' : 'orange';
-  }
-
-  private resolveEventEditorCheckoutMemberStatus(sourceId: string): 'accepted' | 'pending' | 'none' {
-    const activeUserId = this.activeUserId();
-    const ownerId = sourceId.trim();
-    if (!activeUserId || !ownerId) {
-      return 'none';
-    }
-    const member = this.activityMembersService.peekMembersByOwner({
-      ownerType: 'event',
-      ownerId
-    }).find(item => item.userId === activeUserId);
-    return member?.status === 'accepted'
-      ? 'accepted'
-      : member?.status === 'pending'
-        ? 'pending'
-        : 'none';
+    const viewer = this.acceptedViewerId();
+    return !!viewer && viewer === this.activeUserId() && draft.sourceId.trim() === this.currentEventIdentity();
   }
 
   private continueEventEditorCheckoutDraft(sourceId: string, event?: Event): void {
@@ -1578,7 +1458,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       return;
     }
     const candidates = this.slotOverrideOccurrenceCandidates(request.slot);
-    const selected = candidates[0] ?? this.parseEventEditorDateValue(request.slot.startAt);
+    const selected = candidates[0] ?? UiDateUtils.parseDate(request.slot.startAt);
     if (!selected) {
       return;
     }
@@ -1587,8 +1467,9 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       slot: { ...request.slot },
       slotIndex: request.slotIndex,
       selectedStartAt,
-      definitions: this.slotOverrideDefinitionsForStart(request.slot, selectedStartAt),
-      page: 0
+      ...this.slotOverrideForStart(request.slot, selectedStartAt),
+      dates: candidates,
+      previousStarts: []
     });
   }
 
@@ -1676,7 +1557,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     if (!editor) {
       return [];
     }
-    return this.slotOverrideVisibleCandidates(editor).map(startAt => {
+    return editor.dates.slice(0, EventEditorPopupComponent.SLOT_PAGE_SIZE).map(startAt => {
       const startAtIso = UiDateUtils.toIsoDateTimeLocal(startAt);
       return {
         id: startAtIso,
@@ -1707,7 +1588,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     if (!editor) {
       return;
     }
-    const selected = this.parseEventEditorDateValue(event.id);
+    const selected = UiDateUtils.parseDate(event.id);
     if (!selected) {
       return;
     }
@@ -1715,7 +1596,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     this.slotOverrideEditor.set({
       ...editor,
       selectedStartAt,
-      definitions: this.slotOverrideDefinitionsForStart(editor.slot, selectedStartAt)
+      ...this.slotOverrideForStart(editor.slot, selectedStartAt)
     });
   }
 
@@ -1730,7 +1611,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
         icon: 'chevron_left',
         ariaLabel: 'event.editor.slot.previous.dates.aria',
         palette: 'blue',
-        disabled: editor.page <= 0
+        disabled: !editor.previousStarts.length
       }
     ];
   }
@@ -1740,14 +1621,13 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     if (!editor) {
       return [];
     }
-    const pageCount = this.slotOverridePageCount(editor);
     return [
       {
         id: 'next',
         icon: 'chevron_right',
         ariaLabel: 'event.editor.slot.next.dates.aria',
         palette: 'blue',
-        disabled: editor.page >= pageCount - 1
+        disabled: editor.dates.length <= EventEditorPopupComponent.SLOT_PAGE_SIZE
       }
     ];
   }
@@ -1759,22 +1639,19 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     }
     event.sourceEvent.preventDefault();
     event.sourceEvent.stopPropagation();
-    const pageCount = this.slotOverridePageCount(editor);
-    const delta = event.id === 'prev' ? -1 : event.id === 'next' ? 1 : 0;
-    if (delta === 0) {
-      return;
-    }
-    const page = Math.min(Math.max(editor.page + delta, 0), Math.max(pageCount - 1, 0));
-    const pageEditor = { ...editor, page };
-    const selected = this.slotOverrideVisibleCandidates(pageEditor)[0];
-    const selectedStartAt = selected
-      ? UiDateUtils.toIsoDateTimeLocal(selected)
-      : editor.selectedStartAt;
+    const next = event.id === 'next';
+    const from = next ? editor.dates[EventEditorPopupComponent.SLOT_PAGE_SIZE]
+      : event.id === 'prev' ? editor.previousStarts.at(-1) : undefined;
+    if (!from) return;
+    const dates = this.slotOverrideOccurrenceCandidates(editor.slot, from);
+    if (!dates.length) return;
+    const selectedStartAt = UiDateUtils.toIsoDateTimeLocal(dates[0]);
     this.slotOverrideEditor.set({
       ...editor,
-      page,
+      dates,
+      previousStarts: next ? [...editor.previousStarts, editor.dates[0]] : editor.previousStarts.slice(0, -1),
       selectedStartAt,
-      definitions: this.slotOverrideDefinitionsForStart(editor.slot, selectedStartAt)
+      ...this.slotOverrideForStart(editor.slot, selectedStartAt)
     });
   }
 
@@ -1784,8 +1661,17 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       return;
     }
     const definitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(value);
-    this.slotOverrideEditor.set({ ...editor, definitions });
-    this.upsertSlotOverrideTemplate(editor, definitions);
+    const startAt = editor.selectedStartAt;
+    const overrideDate = startAt.slice(0, 10);
+    const id = this.slotOverrideId(editor.slot, overrideDate);
+    const current = this.slotTemplates();
+    const positions = current === editor.source ? editor.positions : this.slotOverrideIndices(editor.slot, overrideDate);
+    const slots = current.slice();
+    // Positions are descending so that removing a legacy duplicate cannot shift the next one.
+    positions.forEach(index => slots.splice(index, 1));
+    slots.push({ id, startAt, overrideDate, closed: false, subEventDefinitions: definitions });
+    this.patchDraft({ slotTemplates: slots });
+    this.slotOverrideEditor.set({ ...editor, definitions, source: slots, positions: [slots.length - 1] });
   }
 
   protected onSubEventsEnabledChange(enabled: boolean): void {
@@ -1796,16 +1682,12 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     this.emitSubEventDefinitionsDraftPreview();
   }
 
-  protected eventFrequencyUsesSlots(): boolean {
-    return this.draft().slotsEnabled === true;
-  }
-
   private slotOverrideSlotLabel(editor: SlotOverrideEditorState): string {
     return `Slot ${editor.slotIndex + 1}`;
   }
 
   private slotOverrideSummaryLabel(startAtIso: string): string {
-    const startAt = this.parseEventEditorDateValue(startAtIso);
+    const startAt = UiDateUtils.parseDate(startAtIso);
     if (!startAt) {
       return 'event.editor.slot.date.pending';
     }
@@ -1819,7 +1701,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   }
 
   private slotOverrideRuleBadgeLabel(editor: SlotOverrideEditorState): string {
-    const startAt = this.parseEventEditorDateValue(editor.slot.startAt);
+    const startAt = UiDateUtils.parseDate(editor.slot.startAt);
     if (!startAt) {
       return 'event.editor.slot.rule.pending';
     }
@@ -1852,142 +1734,55 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     return value.toLocaleDateString('en-US', { weekday: 'long' });
   }
 
-  private slotOverrideVisibleCandidates(editor: SlotOverrideEditorState): Date[] {
-    const pageSize = 5;
-    const start = Math.max(0, editor.page) * pageSize;
-    return this.slotOverrideOccurrenceCandidates(editor.slot).slice(start, start + pageSize);
+  private slotOverrideOccurrenceCandidates(slot: ContractTypes.EventSlotTemplateDTO, from?: Date): Date[] {
+    const parentStart = from ?? UiDateUtils.parseDate(this.draft().dateRange.startAt);
+    const parentEnd = UiDateUtils.parseDate(this.draft().dateRange.endAt);
+    const templateStart = UiDateUtils.parseDate(slot.startAt);
+    if (!parentStart || !parentEnd || !templateStart) return [];
+    // The extra start is the cursor for the next page. Keep the original day for month ends and leap years.
+    return ActivityEventDetailDTO.generateSlotOccurrenceStarts(
+      normalizeScheduleFrequency(this.draft().frequency), templateStart,
+      parentStart < templateStart ? templateStart : parentStart, parentEnd,
+      false, EventEditorPopupComponent.SLOT_PAGE_SIZE + 1
+    );
   }
 
-  private slotOverridePageCount(editor: SlotOverrideEditorState): number {
-    return Math.max(1, Math.ceil(this.slotOverrideOccurrenceCandidates(editor.slot).length / 5));
+  private slotOverrideId(slot: ContractTypes.EventSlotTemplateDTO, day: string): string {
+    return (slot.id.trim() || 'slot') + '-override-' + day;
   }
 
-  private slotOverrideOccurrenceCandidates(slot: ContractTypes.EventSlotTemplateDTO): Date[] {
-    const parentStart = this.parseEventEditorDateValue(this.draft().dateRange.startAt);
-    const parentEnd = this.parseEventEditorDateValue(this.draft().dateRange.endAt);
-    const templateStart = this.parseEventEditorDateValue(slot.startAt);
-    if (!parentStart || !parentEnd || !templateStart) {
-      return [];
-    }
-    const frequency = normalizeScheduleFrequency(this.draft().frequency);
-    if (frequency === 'One-time' || frequency === 'Custom') {
-      return templateStart.getTime() >= parentStart.getTime() && templateStart.getTime() <= parentEnd.getTime()
-        ? [templateStart]
-        : [];
-    }
+  // DTO loading and SlotsInput already normalize each template. Index only exceptions.
+  private readonly slotOverridePositions = computed(() => {
+    const positions = new Map<string, number[]>();
+    this.slotTemplates().forEach(({ id, overrideDate }, index) => {
+      if (!overrideDate) return;
+      const key = overrideDate + ':' + id;
+      const previous = positions.get(key);
+      if (previous) previous.push(index);
+      else positions.set(key, [index]);
+    });
+    return positions;
+  });
 
-    const candidates: Date[] = [];
-    let cursor = new Date(templateStart);
-    let guard = 0;
-    while (cursor.getTime() < parentStart.getTime() && guard < 500) {
-      cursor = this.nextSlotOverrideOccurrenceDate(cursor, frequency);
-      guard += 1;
-    }
-    while (cursor.getTime() <= parentEnd.getTime() && guard < 1000) {
-      candidates.push(new Date(cursor));
-      cursor = this.nextSlotOverrideOccurrenceDate(cursor, frequency);
-      guard += 1;
-    }
-    return candidates;
+  private slotOverrideIndices(slot: ContractTypes.EventSlotTemplateDTO, day: string): number[] {
+    const index = this.slotOverridePositions();
+    // Imported exceptions can still carry the base ID. Display the first and replace all on save.
+    return [
+      ...(index.get(day + ':' + slot.id.trim()) ?? []),
+      ...(index.get(day + ':' + this.slotOverrideId(slot, day)) ?? [])
+    ].sort((a, b) => b - a);
   }
 
-  private nextSlotOverrideOccurrenceDate(value: Date, frequency: string): Date {
-    const next = new Date(value);
-    switch (frequency) {
-      case 'Daily':
-        next.setDate(next.getDate() + 1);
-        break;
-      case 'Weekly':
-        next.setDate(next.getDate() + 7);
-        break;
-      case 'Bi-weekly':
-        next.setDate(next.getDate() + 14);
-        break;
-      case 'Monthly':
-        next.setMonth(next.getMonth() + 1);
-        break;
-      case 'Yearly':
-        next.setFullYear(next.getFullYear() + 1);
-        break;
-      default:
-        next.setDate(next.getDate() + 1);
-        break;
-    }
-    return next;
-  }
-
-  private slotOverrideDefinitionsForStart(
-    slot: ContractTypes.EventSlotTemplateDTO,
-    selectedStartAt: string
-  ): ActivityContracts.SubEventDefinitionDTO[] {
-    const existing = this.findSlotOverrideTemplate(slot, selectedStartAt);
-    const source = existing?.subEventDefinitions?.length
-      ? existing.subEventDefinitions
-      : this.draft().subEventDefinitions;
-    return ActivityEventDetailDTO.normalizeSubEventDefinitions(source ?? []);
-  }
-
-  private findSlotOverrideTemplate(
-    slot: ContractTypes.EventSlotTemplateDTO,
-    selectedStartAt: string
-  ): ContractTypes.EventSlotTemplateDTO | null {
-    const selectedDateKey = this.slotOverrideDateKey(selectedStartAt);
-    if (!selectedDateKey) {
-      return null;
-    }
-    const expectedId = this.slotOverrideTemplateId(slot, selectedDateKey);
-    return this.draft().slotTemplates.find(item =>
-      normalizeSlotOverrideDate(item.overrideDate) === selectedDateKey
-      && (`${item.id ?? ''}`.trim() === expectedId || `${item.id ?? ''}`.trim() === `${slot.id ?? ''}`.trim())
-    ) ?? null;
-  }
-
-  private upsertSlotOverrideTemplate(
-    editor: SlotOverrideEditorState,
-    definitions: readonly ActivityContracts.SubEventDefinitionDTO[]
-  ): void {
-    const selectedDateKey = this.slotOverrideDateKey(editor.selectedStartAt);
-    if (!selectedDateKey) {
-      return;
-    }
-    const selectedStart = this.parseEventEditorDateValue(editor.selectedStartAt);
-    if (!selectedStart) {
-      return;
-    }
-    const normalizedDefinitions = ActivityEventDetailDTO.normalizeSubEventDefinitions(definitions);
-    const overrideId = this.slotOverrideTemplateId(editor.slot, selectedDateKey);
-    const overrideTemplate: ContractTypes.EventSlotTemplateDTO = {
-      id: overrideId,
-      startAt: UiDateUtils.toIsoDateTimeLocal(selectedStart),
-      overrideDate: selectedDateKey,
-      closed: false,
-      subEventDefinitions: normalizedDefinitions
+  private slotOverrideForStart(slot: ContractTypes.EventSlotTemplateDTO, selectedStartAt: string) {
+    const source = this.slotTemplates();
+    const positions = this.slotOverrideIndices(slot, selectedStartAt.slice(0, 10));
+    const definitions = source[positions[positions.length - 1]]?.subEventDefinitions;
+    return {
+      source, positions,
+      definitions: ActivityEventDetailDTO.normalizeSubEventDefinitions(
+        definitions?.length ? definitions : this.draft().subEventDefinitions
+      )
     };
-    const slotId = `${editor.slot.id ?? ''}`.trim();
-    this.patchDraft({ slotTemplates: ActivityEventDetailDTO.normalizeSlotTemplates([
-      ...this.draft().slotTemplates.filter(item => {
-        const itemDateKey = normalizeSlotOverrideDate(item.overrideDate);
-        const itemId = `${item.id ?? ''}`.trim();
-        return !(itemDateKey === selectedDateKey && (itemId === overrideId || itemId === slotId));
-      }),
-      overrideTemplate
-    ]) });
-  }
-
-  private slotOverrideTemplateId(slot: ContractTypes.EventSlotTemplateDTO, selectedDateKey: string): string {
-    const slotId = `${slot.id ?? ''}`.trim() || 'slot';
-    return `${slotId}-override-${selectedDateKey}`;
-  }
-
-  private slotOverrideDateKey(value: string): string {
-    const parsed = this.parseEventEditorDateValue(value);
-    if (!parsed) {
-      return '';
-    }
-    const year = parsed.getFullYear();
-    const month = `${parsed.getMonth() + 1}`.padStart(2, '0');
-    const day = `${parsed.getDate()}`.padStart(2, '0');
-    return `${year}-${month}-${day}`;
   }
 
   eventTopicLabel(topic: string): string {
@@ -2158,76 +1953,59 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   private openCreateRequest(target: ContractTypes.EventEditorTarget): void {
     this.resetEditorContext();
     this.editorTarget = target;
-    const draftId = this.buildCreatedEventEditorId(target);
-    this.draftEventId.set(draftId);
-    this.currentMemberSummary = this.activityMembersService.peekSummaryByOwnerId(draftId);
+    this.draftEventId.set(this.buildCreatedEventEditorId(target));
     this.resetForm(target);
-    this.eventVisibilityReady.set(true);
     this.eventEditorStore.openCreate();
-    void this.refreshCurrentMemberSummary(draftId);
   }
 
   private async openEditRequest(eventId: string, target: ContractTypes.EventEditorTarget, readOnly: boolean): Promise<void> {
     this.resetEditorContext();
-    this.eventVisibilityReady.set(false);
-    const loadSequence = ++this.eventDetailLoadSequence;
-    const activeUserId = this.activeUserId();
-    if (activeUserId) {
-      this.isLoadingEventData.set(true);
-    }
-
+    this.draft.set(this.createEmptyEventDetailDTO());
     this.editorTarget = target;
     this.editingEventId.set(eventId);
-    this.currentMemberSummary = this.activityMembersService.peekSummaryByOwnerId(eventId);
     this.eventEditorStore.open('edit', undefined, readOnly);
-    void this.refreshCurrentMemberSummary(eventId);
+    const userId = this.activeUserId();
+    if (userId) await this.loadEditorDetail(userId, eventId, readOnly);
+  }
 
-    if (!activeUserId) {
-      return;
-    }
-
+  private async loadEditorDetail(
+    userId: string, eventId: string, readOnly: boolean, publicationStatus?: ActivityContracts.ActivityEventStatus
+  ): Promise<void> {
+    const sequence = ++this.eventDetailLoadSequence;
+    this.isLoadingEventData.set(true);
+    this.eventVisibilityReady.set(false);
     try {
-      const eventDetailDTO = await this.routeDelay.withRequestTimeout(
+      const detail = await this.routeDelay.withRequestTimeout(
         EventEditorPopupComponent.EVENTS_ROUTE,
-        this.eventsService.loadEventDetailById(activeUserId, eventId),
-        'Event editor load timed out.'
+        this.eventsService.loadEventDetailById(userId, eventId),
+        publicationStatus ? 'Event editor reload timed out.' : 'Event editor load timed out.'
       );
-      const mingleState = eventDetailDTO?.mode === 'Mingle'
-          && this.isCurrentEventDetailLoad(loadSequence, eventId)
-        ? await this.eventsService.queryMingleState(activeUserId, eventId).catch(() => null)
+      if (!detail || !this.isCurrentEventDetailLoad(sequence, eventId, userId)) return;
+      const mingleState = detail.mode === 'Mingle'
+        ? await this.eventsService.queryMingleState(userId, eventId).catch(() => null)
         : null;
-
-      if (!this.isCurrentEventDetailLoad(loadSequence, eventId)) {
-        return;
-      }
-      this.isLoadingEventData.set(false);
-      if (!eventDetailDTO) {
-        return;
-      }
-
-      this.minimumMinglePlannedRounds.set(this.resolveMinimumMinglePlannedRounds(eventDetailDTO, mingleState));
-      this.editorTarget = this.eventDetailDTOBelongsToActiveAdmin(eventDetailDTO) ? 'hosting' : target;
-      this.editingEventId.set(eventDetailDTO.id);
-      this.openEventDetailDTO(eventDetailDTO, readOnly, this.editorTarget);
+      if (!this.isCurrentEventDetailLoad(sequence, eventId, userId)) return;
+      if (publicationStatus) detail.status = publicationStatus;
+      this.minimumMinglePlannedRounds.set(this.resolveMinimumMinglePlannedRounds(detail, mingleState));
+      if (this.eventDetailDTOBelongsToActiveAdmin(detail)) this.editorTarget = 'hosting';
+      this.editingEventId.set(detail.id);
+      if (readOnly) this.eventEditorStore.openView(detail);
+      else this.eventEditorStore.openEdit(detail);
     } catch {
-      if (this.isCurrentEventDetailLoad(loadSequence, eventId)) {
+      // A failed refresh keeps the published draft. Initial loads start with an empty form.
+    } finally {
+      if (sequence === this.eventDetailLoadSequence) {
         this.isLoadingEventData.set(false);
+        if (publicationStatus) this.eventVisibilityReady.set(true);
       }
     }
   }
 
-  private isCurrentEventDetailLoad(sequence: number, eventId: string): boolean {
+  private isCurrentEventDetailLoad(sequence: number, eventId: string, userId: string): boolean {
     return this.eventDetailLoadSequence === sequence
       && this.eventEditorStore.isOpen()
-      && this.editingEventId() === eventId;
-  }
-
-  private openEventDetailDTO(eventDetailDTO: ActivityEventDetailDTO, readOnly: boolean, _target: ContractTypes.EventEditorTarget): void {
-    if (readOnly) {
-      this.eventEditorStore.openView(eventDetailDTO);
-      return;
-    }
-    this.eventEditorStore.openEdit(eventDetailDTO);
+      && this.editingEventId() === eventId
+      && this.activeUserId() === userId;
   }
 
   private async persistEventDetailDTO(): Promise<ActivityContracts.ActivityEventDTO | null> {
@@ -2241,7 +2019,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     const normalized = Object.assign(new ActivityEventDetailDTO(), this.draft());
     const normalizedCapacity = normalized.normalizeCapacityRange();
     this.draft.set(normalized);
-    if (!this.canSaveEventDetailDTO()) {
+    if (normalizedCapacity.max === null || !this.canSaveEventDetailDTO()) {
       return null;
     }
 
@@ -2250,28 +2028,31 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       || this.draftEventId()
       || this.buildCreatedEventEditorId(this.editorTarget);
     this.patchDraft({ id: eventId, imageUrl: this.normalizedEventImageUrl() });
-    const memberSummary = await this.resolveCurrentEventMembersSummary(eventId, normalizedCapacity);
-    this.currentMemberSummary = memberSummary;
-    this.draft.update(current => Object.assign(new ActivityEventDetailDTO(), current).apply({
-      id: eventId,
-      acceptedMembers: memberSummary.acceptedMembers,
-      pendingMembers: memberSummary.pendingMembers,
-      capacityTotal: Math.max(memberSummary.acceptedMembers, memberSummary.capacityTotal)
-    }));
+    const counts = this.activityMembersService.peekCountsByOwner({ ownerType: 'event', ownerId: eventId })
+      ?? this.currentMemberCounts ?? this.draft();
+    this.patchDraft({
+      acceptedMembers: counts.acceptedMembers,
+      pendingMembers: counts.pendingMembers,
+      capacityTotal: Math.max(counts.acceptedMembers, counts.capacityTotal, normalizedCapacity.max)
+    });
 
+    const sequence = this.eventDetailLoadSequence;
+    const userId = this.activeUserId();
     const savedDisplaySync = await this.eventsService.saveActivityEvent(this.draft());
+    if (userId !== this.activeUserId()) return null;
     if (!savedDisplaySync) {
       throw new Error('Event sync did not return an event DTO.');
     }
     const displaySync = this.enrichEventDisplaySync(savedDisplaySync);
     const syncedEventId = `${displaySync.id ?? ''}`.trim();
-    if (syncedEventId) {
+    const current = sequence === this.eventDetailLoadSequence && this.currentEventIdentity() === eventId;
+    if (current && syncedEventId) {
       this.patchDraft({ id: syncedEventId });
       if (this.draftEventId() === eventId) {
         this.draftEventId.set(syncedEventId);
       }
     }
-    this.clearSubEventDefinitionsDraftPreview(eventId);
+    if (current) this.clearSubEventDefinitionsDraftPreview(eventId);
     this.eventSubeventsStore.requestEventSubeventsReload(eventId);
     this.activitiesStore.emitActivityEventSaveResult(displaySync);
     return displaySync;
@@ -2282,28 +2063,29 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
   }
 
   private async runImmediateSave(): Promise<void> {
+    const sequence = this.eventDetailLoadSequence;
     this.isSavePending.set(true);
     try {
       const saved = await this.persistEventDetailDTO();
-      if (!saved) {
-        this.isSavePending.set(false);
-        return;
-      }
-      this.isSavePending.set(false);
-      this.eventEditorStore.close();
+      if (saved && sequence === this.eventDetailLoadSequence) this.eventEditorStore.close();
     } catch {
-      this.isSavePending.set(false);
+      // Keep the draft open for retry.
+    } finally {
+      if (sequence === this.eventDetailLoadSequence) this.isSavePending.set(false);
     }
   }
 
   private resetEditorContext(): void {
+    this.isSavePending.set(false);
+    this.locationRoute = undefined;
     this.paymentDeadlineDraft.set(null);
     this.editorTarget = 'events';
     this.editingEventId.set(null);
     this.draftEventId.set(null);
     this.currentSourcePublished.set(false);
     this.publishedCapacityOccupancyFloor.set(0);
-    this.currentMemberSummary = null;
+    this.currentMemberCounts = null;
+    this.acceptedViewerId.set('');
     this.lastHandledActivityMembersSyncMs = 0;
     this.minimumMinglePlannedRounds.set(1);
     this.eventVisibilityReady.set(false);
@@ -2388,62 +2170,19 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     this.eventSubeventsStore.clearEventSubeventsDefinitionDraft(eventId);
   }
 
-  private async refreshCurrentMemberSummary(ownerId: string | null | undefined): Promise<void> {
-    const normalizedOwnerId = `${ownerId ?? ''}`.trim();
-    if (!normalizedOwnerId) {
-      return;
-    }
-    const summary = await this.activityMembersService.querySummaryByOwnerId(normalizedOwnerId);
-    if (this.currentEventIdentity() !== normalizedOwnerId || !this.eventEditorStore.isOpen()) {
-      return;
-    }
-    this.currentMemberSummary = summary;
-  }
-
-  private async resolveCurrentEventMembersSummary(
-    eventId: string,
-    normalizedCapacity: ContractTypes.EventCapacityRange
-  ): Promise<ActivityContracts.ActivityMembersSummaryDto> {
-    const queriedSummary = eventId ? await this.activityMembersService.querySummaryByOwnerId(eventId) : null;
-    const summary = queriedSummary ?? this.currentMemberSummary;
-    const acceptedMembers = summary?.acceptedMembers ?? 0;
-    const pendingMembers = summary?.pendingMembers ?? 0;
-    const capacityFloor = Math.max(0, normalizedCapacity.max ?? normalizedCapacity.min ?? 0);
-    const capacityTotal = Math.max(
-      acceptedMembers,
-      capacityFloor,
-      summary?.capacityTotal ?? 0
-    );
-    return {
-      ownerType: 'event',
-      ownerId: eventId,
-      acceptedMembers,
-      pendingMembers,
-      capacityTotal,
-      acceptedMemberUserIds: [...(summary?.acceptedMemberUserIds ?? [])],
-      pendingMemberUserIds: [...(summary?.pendingMemberUserIds ?? [])]
-    };
-  }
-
   private populateFormFromSourceEvent(sourceEvent: ActivityEventDetailDTO | Record<string, unknown>): void {
     if (!this.isActivityEventDetailDTO(sourceEvent)) {
+      this.resetEditorContext();
+      this.draft.set(this.createEmptyEventDetailDTO());
       return;
     }
     const dto = sourceEvent instanceof ActivityEventDetailDTO
       ? sourceEvent.clone()
       : new ActivityEventDetailDTO().apply(sourceEvent as Partial<ActivityEventDetailDTO>);
-    this.currentMemberSummary = {
-      ownerType: 'event',
-      ownerId: dto.id,
-      acceptedMembers: dto.acceptedMembers,
-      pendingMembers: dto.pendingMembers,
-      capacityTotal: dto.capacityTotal,
-      acceptedMemberUserIds: [...(dto.acceptedMemberUserIds ?? [])],
-      pendingMemberUserIds: [...(dto.pendingMemberUserIds ?? [])]
-    };
-    this.editingEventId.set(dto.id.trim() || this.editingEventId());
+    this.currentMemberCounts = null;
+    this.editingEventId.set(dto.id.trim() || null);
     this.currentSourcePublished.set(this.eventEditorStore.mode() === 'edit' && dto.status === 'A');
-    this.publishedCapacityOccupancyFloor.set(this.acceptedCapacityFloor(dto));
+    this.applyEventMembership(dto);
     dto.mode ??= 'Casual';
     this.draft.set(dto);
     if (dto.campaignId) void this.campaigns.loadReference(dto.campaignId);
@@ -2499,7 +2238,7 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
       this.patchDraft({ frequency: 'One-time' });
     }
     if (this.draft().slotsEnabled && !this.slotFrequencyOptions.includes(this.draft().frequency)) {
-      this.patchDraft({ frequency: this.slotFrequencyOptions[0] ?? 'Custom' });
+      this.patchDraft({ frequency: this.slotFrequencyOptions[0] });
     }
 
     this.applyEventDateRange(this.eventDateRangeWithMinimum({
@@ -2538,27 +2277,12 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     });
   }
 
-  private subEventDefinitionsMinimumDurationMs(): number {
-    let previousStartOffsetMinutes = 0;
-    let previousEndOffsetMinutes = 0;
-    let hasPrevious = false;
-    let maxEndOffsetMinutes = 0;
-    for (const item of ActivityEventDetailDTO.normalizeSubEventDefinitions(this.draft().subEventDefinitions)) {
-      const durationMinutes = Math.max(0, Math.trunc(Number(item.durationMinutes) || 0));
-      const offsetMinutes = Math.max(0, Math.trunc(Number(item.offsetMinutes) || 0));
-      const timing = ActivityEventDetailDTO.normalizeSubEventDefinitionTiming(item.timing);
-      const startOffsetMinutes = !hasPrevious
-        ? offsetMinutes
-        : timing === 'During'
-          ? previousStartOffsetMinutes + offsetMinutes
-          : previousEndOffsetMinutes + offsetMinutes;
-      previousStartOffsetMinutes = startOffsetMinutes;
-      previousEndOffsetMinutes = startOffsetMinutes + durationMinutes;
-      maxEndOffsetMinutes = Math.max(maxEndOffsetMinutes, previousEndOffsetMinutes);
-      hasPrevious = true;
-    }
-    return maxEndOffsetMinutes * 60 * 1000;
-  }
+  private readonly eventDefinitions = computed(() => this.draft().subEventDefinitions);
+  private readonly subEventDefinitionsMinimumDurationMs = computed(() =>
+    ActivityEventDetailDTO.subEventDefinitionTimeline(this.eventDefinitions()).reduce(
+      (end, item) => Math.max(end, item.startOffsetMinutes + item.durationMinutes), 0
+    ) * 60_000
+  );
 
   private normalizeEventSlotTemplates(): void {
     if (!this.draft().slotsEnabled) {
@@ -2568,20 +2292,43 @@ export class EventEditorPopupComponent implements OnInit, OnDestroy {
     this.patchDraft({ slotsEnabled: true, slotTemplates: ActivityEventDetailDTO.normalizeSlotTemplates(this.draft().slotTemplates) });
   }
 
-  private syncFirstSubEventLocationFromMainEvent(): void {
-    if (this.isPublishedManageMode() || this.draft().subEvents.length === 0) {
-      return;
+  // The editor replaces subEvents on load. Location edits keep the dates and IDs intact.
+  private locationRoute?: ReturnType<typeof ActivityEventDetailDTO.subEventRoute> & {
+    source: ActivityEventDetailDTO['subEvents'];
+    location?: string;
+    routeStops?: string[];
+  };
+
+  private locationRouteFor({ subEvents }: ActivityEventDetailDTO) {
+    if (this.locationRoute?.source !== subEvents) {
+      this.locationRoute = { source: subEvents, ...ActivityEventDetailDTO.subEventRoute(subEvents) };
     }
-    this.draft.update(current => Object.assign(new ActivityEventDetailDTO(), current).syncFirstSubEventLocation(current.location));
+    return this.locationRoute;
+  }
+
+  private syncFirstSubEventLocationFromMainEvent(): void {
+    if (this.isPublishedManageMode() || this.draft().subEvents.length === 0) return;
+    this.draft.update(current => {
+      const route = this.locationRouteFor(current);
+      const next = Object.assign(new ActivityEventDetailDTO(), current).syncFirstSubEventLocation(current.location, route.first);
+      if (next.subEvents === current.subEvents) return current;
+      route.source = next.subEvents;
+      const location = ActivityEventDetailDTO.normalizeLocation(next.location);
+      route.stops = location ? [location, ...route.following] : route.following;
+      route.routeStops = undefined;
+      return next;
+    });
   }
 
   private eventLocationRouteStops(): string[] {
-    const mainLocation = ActivityEventDetailDTO.normalizeLocation(this.draft().location).trim();
-    const subEventStops = ActivityEventDetailDTO.sortSubEventsByStartAsc(this.draft().subEvents)
-      .map(item => ActivityEventDetailDTO.normalizeLocation(item.location).trim())
-      .filter(stop => stop.length > 0);
-    const ordered = [mainLocation, ...subEventStops].filter(stop => stop.length > 0);
-    return Array.from(new Set(ordered));
+    const draft = this.draft();
+    const route = this.locationRouteFor(draft);
+    if (route.routeStops && route.location === draft.location) return route.routeStops;
+    route.location = draft.location;
+    const main = ActivityEventDetailDTO.normalizeLocation(draft.location);
+    // LocationInput already removes duplicate stops and blanks for its map URL.
+    route.routeStops = main && main !== route.stops[0] ? [main, ...route.stops] : route.stops;
+    return route.routeStops;
   }
 
   private normalizedEventImageUrl(): string {

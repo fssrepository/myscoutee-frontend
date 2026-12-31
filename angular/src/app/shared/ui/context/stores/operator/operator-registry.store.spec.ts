@@ -32,6 +32,7 @@ describe('OperatorRegistryStore registration', () => {
         {
           provide: SessionService,
           useValue: {
+            identity: session.asReadonly(),
             session: session.asReadonly(),
             currentSession: () => session()
           }
@@ -380,6 +381,7 @@ describe('OperatorRegistryStore registration', () => {
         {
           provide: SessionService,
           useValue: {
+            identity: session.asReadonly(),
             session: session.asReadonly(),
             currentSession: () => session()
           }
@@ -426,6 +428,148 @@ describe('OperatorRegistryStore registration', () => {
     })).not.toBe(operatorRegistryStoreContextKey('http', {
       kind: 'authenticated', accessToken: 'app-token', expiresAt: '2099-07-29T12:00:00Z', sessionId: 'second-session', profile: { id: 'second', name: 'Second', email: 'second@example.test', initials: 'S' },
     }));
+  });
+  function setup() {
+    const session = signal<AppSession | null>({ kind: 'demo', userId: 'operator' });
+    const service = {
+      loadStatus: vi.fn(),
+      register: vi.fn(),
+      replaceRegistration: vi.fn(),
+      disconnect: vi.fn(),
+      synchronizeMeasurements: vi.fn(),
+      measurementReportPage: vi.fn(),
+      requeueMeasurementReport: vi.fn()
+    };
+    const applyMutation = vi.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: OperatorRegistryService, useValue: service },
+        { provide: OperatorLeaderboardStore, useValue: { applyMutation } },
+        { provide: SessionService, useValue: { session, currentSession: session } }
+      ]
+    });
+    return { store: TestBed.inject(OperatorRegistryStore), session, service, applyMutation };
+  }
+
+  it('ignores a partial replacement or failed load that finishes after the session changes', async () => {
+    const { store, service, session, applyMutation } = setup();
+    service.loadStatus.mockResolvedValueOnce(registeredStatus());
+    await store.loadStatus();
+    store.setRegistryBaseUrl('https://new.example.test');
+    service.replaceRegistration.mockResolvedValueOnce({
+      disconnected: registryMutation(disconnectedStatus()),
+      registered: null,
+      registrationError: new Error('failed')
+    });
+    const previous = store.register();
+    expect(store.canRegister()).toBe(false);
+    session.set(null);
+    TestBed.tick();
+    expect(await previous).toBeNull();
+    expect(store.status()).toBeNull();
+    expect(store.error()).toBe('');
+    expect(applyMutation).not.toHaveBeenCalled();
+    service.loadStatus.mockRejectedValueOnce(new Error('offline'));
+    const stale = store.loadStatus();
+    store.reset();
+    expect(await stale).toBeNull();
+    expect(store.error()).toBe('');
+    expect(operatorRegistryStoreContextKey('local', null)).toBe('local:none');
+  });
+
+  it('distinguishes scope changes, inactive targets and old records without a scope', async () => {
+    const { store, service } = setup();
+    expect(store.registryOptions()).toEqual([]);
+    store.setRegistryBaseUrl(null!);
+    store.setExpectedRegistryScope(null!);
+    expect(store.canRegister()).toBe(false);
+    expect(await store.register()).toBeNull();
+    expect(store.error()).toContain('registry.required');
+    const empty = { ...unconfiguredStatus(), candidateDefaults: null, registryOptions: undefined };
+    service.loadStatus.mockResolvedValueOnce(empty);
+    await store.loadStatus();
+    expect(store.registryBaseUrl()).toBe('');
+    store.setRegistryBaseUrl('https://registry.example.test');
+    service.register.mockResolvedValueOnce(registryMutation(empty));
+    await store.register();
+    expect(service.register).toHaveBeenCalledWith({ registryBaseUrl: 'https://registry.example.test' });
+    expect(store.registryBaseUrl()).toBe('https://registry.example.test');
+    const current = registeredStatus();
+    for (const lifecycle of ['PENDING', 'REGISTERING', 'REGISTERED', 'ERROR', 'CONFIGURED'] as const) {
+      store.reset();
+      service.loadStatus.mockResolvedValueOnce({ ...current, lifecycle, enrollment: null });
+      await store.loadStatus();
+      expect(store.replacingBinding()).toBe(false);
+      store.setExpectedRegistryScope('other');
+      expect(store.replacingBinding()).toBe(lifecycle !== 'CONFIGURED');
+    }
+    store.reset();
+    const status = {
+      ...current,
+      selection: { ...current.selection!, baseUrl: 'bad-url/', registryScope: undefined }
+    };
+    service.loadStatus.mockResolvedValueOnce(status);
+    await store.loadStatus();
+    store.setRegistryBaseUrl('bad-url');
+    expect(store.canRegister()).toBe(false);
+    store.setRegistryBaseUrl('');
+    expect(store.replacingBinding()).toBe(true);
+    store.reset();
+    service.loadStatus.mockResolvedValueOnce({ ...unconfiguredStatus(), candidateDefaults: null });
+    await store.loadStatus();
+    expect(store.registryBaseUrl()).toBe('https://registry.example.com');
+  });
+
+  it('preserves the selected registry after failed actions and updates only confirmed counters', async () => {
+    const { store, service } = setup();
+    const failure = new Error('offline');
+    for (const action of [
+      'loadStatus',
+      'disconnect',
+      'synchronizeMeasurements',
+      'requeueMeasurementReport'
+    ] as const) {
+      service[action].mockRejectedValueOnce(failure);
+      expect(
+        await (action === 'requeueMeasurementReport' ? store[action]('id') : store[action]())
+      ).toBeNull();
+      expect(store.error()).toBeTruthy();
+    }
+    const query = { page: 0, pageSize: 5 };
+    const signal = new AbortController().signal;
+    service.measurementReportPage.mockResolvedValueOnce({ items: [], total: 0 });
+    await store.measurementReportPage(query, signal);
+    expect(service.measurementReportPage).toHaveBeenCalledWith(query, signal);
+    service.requeueMeasurementReport.mockResolvedValue({ status: 'PENDING' });
+    await store.requeueMeasurementReport('before');
+    expect(store.measurementSync()).toBeNull();
+    const blocked = { blocked: 2, pending: 1, state: 'BLOCKED', message: 'retry', code: 'blocked' };
+    service.synchronizeMeasurements.mockResolvedValueOnce(blocked);
+    await store.synchronizeMeasurements();
+    service.requeueMeasurementReport.mockResolvedValueOnce({ status: 'BLOCKED' });
+    await store.requeueMeasurementReport('id');
+    expect(store.measurementSync()).toEqual(blocked);
+    await store.requeueMeasurementReport('id');
+    expect(store.measurementSync()).toMatchObject({ ...blocked, blocked: 1, pending: 2 });
+    store.setNotice(' notice ');
+    store.setError(' error ');
+    expect(store.notice()).toBe('notice');
+    expect(store.error()).toBe('error');
+  });
+  it('handles a failed first registration and replacements without a net leaderboard change', async () => {
+    const { store, service, applyMutation } = setup();
+    store.setRegistryBaseUrl('https://new.example.test');
+    service.register.mockRejectedValueOnce(new Error('offline'));
+    expect(await store.register()).toBeNull();
+    expect(store.error()).toBeTruthy();
+    service.loadStatus.mockResolvedValueOnce(registeredStatus());
+    await store.loadStatus();
+    service.replaceRegistration.mockResolvedValueOnce({
+      disconnected: registryMutation(disconnectedStatus()),
+      registered: registryMutation(registeredAtSecondary())
+    });
+    await store.register();
+    expect(applyMutation).toHaveBeenCalledWith(expect.objectContaining({ leaderboardTotalDelta: 0 }));
   });
 });
 

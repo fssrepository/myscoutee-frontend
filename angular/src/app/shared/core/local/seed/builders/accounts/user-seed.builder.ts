@@ -4,28 +4,19 @@ import demoLocations from '../../data/demo-locations.json';
 import { APP_STATIC_DATA } from '../../../../common/app-static-data';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { environment } from '../../../../../../../environments/environment';
-import { DEFAULT_GAME_SETTINGS, type UserDto } from '../../../../contracts/accounts/workspace-user.interface';
+import { workspaceChatCounters } from '../../../../common/workspace-chat-counters';
+import { DEFAULT_GAME_SETTINGS } from '../../../../contracts/accounts/workspace-user.interface';
 import type { LocationCoordinates } from '../../../../contracts/accounts/workspace-user.interface';
 import type { WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
 
 function buildDemoPortraitStack(
   gender: WorkspaceUserRecord['gender'],
-  seedIndex: number,
-  count = 3
+  seedIndex: number
 ): string[] {
-  const normalizedCount = Math.max(1, Math.min(3, Math.trunc(count)));
   const folder = gender === 'woman' ? 'women' : 'men';
-  const normalizedSeed = ((Math.trunc(seedIndex) % 100) + 100) % 100;
-  const indexes: number[] = [];
-
-  for (let offset = 0; offset < 3 && indexes.length < normalizedCount; offset += 1) {
-    const candidate = (normalizedSeed + offset * 17) % 100;
-    if (!indexes.includes(candidate)) {
-      indexes.push(candidate);
-    }
-  }
-
-  return indexes.map(index => `https://randomuser.me/api/portraits/${folder}/${index}.jpg`);
+  return [0, 17, 34].map(offset =>
+    `https://randomuser.me/api/portraits/${folder}/${(seedIndex + offset) % 100}.jpg`
+  );
 }
 
 const CURRENT_PROFILE_FORM_VERSION = 2;
@@ -301,6 +292,8 @@ const BASE_DEMO_USERS: WorkspaceUserRecord[] = [
 
 export class SeedUserBuilder {
   // Every demo account starts inside a supported country, without visitor location.
+  private static readonly CITY_NAMES = Object.keys(demoLocations.cities);
+  private static readonly CITY_BY_ACCOUNT = new Map(demoLocations.accounts.map(account => [account.id, account.city]));
   private static readonly DEMO_CITIES: Readonly<Record<string, LocationCoordinates & { partitionKey: string }>> = demoLocations.cities;
 
   // These are seed values only. Runtime readers consume repository profileDetails.
@@ -336,13 +329,13 @@ export class SeedUserBuilder {
   }
 
   static buildExpandedDemoUsers(totalCount: number, baseUsers: readonly WorkspaceUserRecord[] = BASE_DEMO_USERS): WorkspaceUserRecord[] {
-    const normalizedBaseUsers = baseUsers.map(user => this.withStoredChatCounters(
+    const normalizedBaseUsers = baseUsers.slice(0, totalCount).map(user => this.withStoredChatCounters(
       this.withResolvedLocationCoordinates(baseUsers === BASE_DEMO_USERS
         ? { ...user, ...this.resolveDemoLocation(user.id) }
         : user)
     ));
     if (baseUsers.length >= totalCount) {
-      return this.withUniqueDemoPortraitUrls(normalizedBaseUsers.slice(0, totalCount));
+      return this.withUniqueDemoPortraitUrls(normalizedBaseUsers);
     }
     const expanded: WorkspaceUserRecord[] = [...normalizedBaseUsers];
     const firstNamesWomen = ['Emma', 'Sophia', 'Olivia', 'Mia', 'Lina', 'Nora', 'Chloe', 'Ivy', 'Ava', 'Zoe'];
@@ -365,12 +358,13 @@ export class SeedUserBuilder {
       const firstName = firstNamePool[generatedGenderIndex % firstNamePool.length];
       const lastName = lastNames[(generatedGenderIndex * 3 + Math.floor(generatedGenderIndex / firstNamePool.length)) % lastNames.length];
       const name = `${firstName} ${lastName}`;
-      const initials = `${firstName[0] ?? 'U'}${lastName[0] ?? 'S'}`.toUpperCase();
+      const initials = `${firstName[0]}${lastName[0]}`.toUpperCase();
       const age = 24 + (index % 12);
       const birthday = new Date(1990 + (index % 11), index % 12, 1 + (index % 27));
       const images = this.buildUniquePrimaryPortraitStack(gender, (index * 7) % 100, usedPrimaryPortraitUrls);
       expanded.push(this.withStoredChatCounters(this.withResolvedLocationCoordinates({
         ...template,
+        affinity: undefined,
         id,
         name,
         age,
@@ -392,7 +386,7 @@ export class SeedUserBuilder {
     }));
     // Reserve future raw URLs so replacing one duplicate cannot collide with a later user.
     const reservedPortraitUrls = new Set(
-      usersWithGallerySizes.flatMap(user => (user.images ?? []).map(imageUrl => imageUrl.trim()).filter(Boolean))
+      usersWithGallerySizes.flatMap(user => user.images.map(imageUrl => imageUrl.trim()).filter(Boolean))
     );
     const usedPortraitUrls = new Set<string>();
 
@@ -400,7 +394,7 @@ export class SeedUserBuilder {
       ...user,
       gameSettings: { ...DEFAULT_GAME_SETTINGS, ...user.gameSettings },
       interfaceMode: 'lite',
-      images: (user.images ?? []).map(imageUrl => {
+      images: user.images.map(imageUrl => {
         const normalizedImageUrl = imageUrl.trim();
         if (!normalizedImageUrl || !usedPortraitUrls.has(normalizedImageUrl)) {
           if (normalizedImageUrl) {
@@ -462,18 +456,13 @@ export class SeedUserBuilder {
   ): string[] {
     for (let offset = 0; offset < 100; offset += 1) {
       const images = buildDemoPortraitStack(gender, seedIndex + offset);
-      const primaryImageUrl = images[0]?.trim() ?? '';
-      if (primaryImageUrl && !usedPrimaryPortraitUrls.has(primaryImageUrl)) {
+      const primaryImageUrl = images[0];
+      if (!usedPrimaryPortraitUrls.has(primaryImageUrl)) {
         usedPrimaryPortraitUrls.add(primaryImageUrl);
         return images;
       }
     }
-    const images = buildDemoPortraitStack(gender, seedIndex);
-    const primaryImageUrl = images[0]?.trim() ?? '';
-    if (primaryImageUrl) {
-      usedPrimaryPortraitUrls.add(primaryImageUrl);
-    }
-    return images;
+    return buildDemoPortraitStack(gender, seedIndex);
   }
 
   private static demoLifecycleStatusForIndex(index: number, totalCount: number): Partial<WorkspaceUserRecord> {
@@ -498,8 +487,8 @@ export class SeedUserBuilder {
   }
 
   static resolveDemoLocation(seedKey: string): Pick<WorkspaceUserRecord, 'city' | 'locationCoordinates' | 'partitionKey'> {
-    const cities = Object.keys(this.DEMO_CITIES);
-    const city = demoLocations.accounts.find(account => account.id === seedKey)?.city
+    const cities = this.CITY_NAMES;
+    const city = this.CITY_BY_ACCOUNT.get(seedKey)
       ?? cities[AppUtils.hashText(`partition:${seedKey}`) % cities.length];
     return {
       city,
@@ -520,26 +509,6 @@ export class SeedUserBuilder {
     };
   }
 
-  static resolveUserAffinity(
-    user: Pick<
-      UserDto,
-      | 'id'
-      | 'name'
-      | 'age'
-      | 'city'
-      | 'height'
-      | 'physique'
-      | 'languages'
-      | 'horoscope'
-      | 'gender'
-      | 'hostTier'
-      | 'traitLabel'
-      | 'completion'
-    >
-  ): number {
-    return UserAffinityBuilder.resolveUserAffinity(user);
-  }
-
   private static withResolvedLocationCoordinates(user: WorkspaceUserRecord): WorkspaceUserRecord {
     const nextUser = {
       ...user,
@@ -551,16 +520,22 @@ export class SeedUserBuilder {
       ...nextUser,
       affinity: Number.isFinite(nextUser.affinity)
         ? Number(nextUser.affinity)
-        : this.resolveUserAffinity(nextUser)
+        : UserAffinityBuilder.resolveUserAffinity(nextUser)
     };
   }
 
-  private static withStoredChatCounters(user: WorkspaceUserRecord): WorkspaceUserRecord {
-    const normalize = (value: unknown): number => {
+  static chatTotals(activities: WorkspaceUserRecord['activities']) {
+    const normalize = (value: unknown) => {
       const parsed = Number(value);
       return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
     };
-    const chats = normalize(user.activities?.chats);
+    const chats = normalize(activities?.chats);
+    const { supportCases: _supportCases, ...chat } = workspaceChatCounters(activities?.chat, normalize);
+    if (activities?.chat?.all == null) chat.all = chats;
+    return { chats, chat };
+  }
+
+  private static withStoredChatCounters(user: WorkspaceUserRecord): WorkspaceUserRecord {
     return {
       ...user,
       paymentTotals: user.paymentTotals
@@ -574,22 +549,7 @@ export class SeedUserBuilder {
           incoming: { HUF: 14000 },
           all: { HUF: 48800 }
         },
-      activities: {
-        ...user.activities,
-        chats,
-        chat: {
-          all: normalize(user.activities?.chat?.all ?? chats),
-          event: normalize(user.activities?.chat?.event),
-          subEvent: normalize(user.activities?.chat?.subEvent),
-          group: normalize(user.activities?.chat?.group),
-          service: normalize(user.activities?.chat?.service),
-          appSupport: normalize(user.activities?.chat?.appSupport),
-          contacts: normalize(user.activities?.chat?.contacts),
-          campaign: normalize(user.activities?.chat?.campaign),
-          cases: normalize(user.activities?.chat?.cases),
-          groupSupport: normalize(user.activities?.chat?.groupSupport)
-        }
-      }
+      activities: { ...user.activities, ...this.chatTotals(user.activities) }
     };
   }
 
@@ -608,18 +568,6 @@ export class SeedUserBuilder {
       latitude: this.roundCoordinate(value.latitude),
       longitude: this.roundCoordinate(value.longitude)
     };
-  }
-
-  private static uniqueAffinityTokens(values: readonly string[]): string[] {
-    return UserAffinityBuilder.uniqueAffinityTokens(values);
-  }
-
-  private static resolveAffinityTokenScore(tokens: readonly string[], seedPrefix: string): number {
-    return UserAffinityBuilder.resolveAffinityTokenScore(tokens, seedPrefix);
-  }
-
-  private static parseHeightCm(value: string): number | null {
-    return UserAffinityBuilder.parseHeightCm(value);
   }
 
   private static roundCoordinate(value: number): number {

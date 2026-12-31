@@ -1,3 +1,4 @@
+import { compactAdminNumber } from '../../../../base/builders/administration/admin-configuration.builder';
 import type {
   AdminMonitoringCategoryDto,
   AdminMonitoringEdgeDto,
@@ -212,12 +213,11 @@ export class AdminMonitoringSeedBuilder {
     tone: AdminMonitoringTone,
     status: AdminMonitoringHealth
   ): AdminMonitoringMetricDto {
-    const normalizedValue = Math.max(0, Math.trunc(Number(value) || 0));
-    const valueLabel = this.compactNumber(normalizedValue);
+    const valueLabel = compactAdminNumber(value);
     return {
       key,
       labelKey,
-      value: normalizedValue,
+      value,
       valueLabel,
       tone,
       status,
@@ -228,15 +228,5 @@ export class AdminMonitoringSeedBuilder {
         tone
       }]
     };
-  }
-
-  private static compactNumber(value: number): string {
-    if (value >= 1_000_000) {
-      return `${(value / 1_000_000).toFixed(1)}M`;
-    }
-    if (value >= 1_000) {
-      return `${(value / 1_000).toFixed(1)}k`;
-    }
-    return String(value);
   }
 }

@@ -7,6 +7,13 @@ import * as AppConstants from '../../../common/workspace-constants';
 
 type ActivityResourceAssetDTO = AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO;
 
+interface CapacityMetrics {
+  joined: number;
+  pending: number;
+  capacityMin: number;
+  capacityMax: number;
+}
+
 export interface ActivityRuntimeResourceScopeRef {
   ownerId: string | null | undefined;
   subEventId: string | null | undefined;
@@ -66,12 +73,14 @@ export class ActivityResourceBuilder {
     return start || end || '';
   }
 
-  static assignCapacityMetrics(subEvent: ContractTypes.SubEventDTO, metrics: Record<'cars' | 'accommodation' | 'supplies', { joined: number; pending: number; capacityMin: number; capacityMax: number }>): void {
+  static assignCapacityMetrics(subEvent: ContractTypes.SubEventDTO, metrics: Record<'cars' | 'accommodation' | 'supplies', CapacityMetrics | undefined>): void {
     for (const prefix of ['cars', 'accommodation', 'supplies'] as const) {
-      subEvent[`${prefix}Accepted`] = metrics[prefix].joined;
-      subEvent[`${prefix}Pending`] = metrics[prefix].pending;
-      subEvent[`${prefix}CapacityMin`] = metrics[prefix].capacityMin;
-      subEvent[`${prefix}CapacityMax`] = metrics[prefix].capacityMax;
+      const metric = metrics[prefix];
+      if (!metric) continue;
+      subEvent[`${prefix}Accepted`] = metric.joined;
+      subEvent[`${prefix}Pending`] = metric.pending;
+      subEvent[`${prefix}CapacityMin`] = metric.capacityMin;
+      subEvent[`${prefix}CapacityMax`] = metric.capacityMax;
     }
   }
 
@@ -187,6 +196,22 @@ export class ActivityResourceBuilder {
       carsAccepted: 0,
       accommodationAccepted: 0,
       suppliesAccepted: 0
+    };
+  }
+
+  static normalizeRef(
+    ref: Record<keyof AppDTOs.ActivitySubEventResourceStateRefDTO, string | null | undefined> | null | undefined
+  ): AppDTOs.ActivitySubEventResourceStateRefDTO | null {
+    const ownerId = `${ref?.ownerId ?? ''}`.trim();
+    const subEventId = `${ref?.subEventId ?? ''}`.trim();
+    const assetOwnerUserId = `${ref?.assetOwnerUserId ?? ''}`.trim();
+    if (!ownerId || !subEventId || !assetOwnerUserId) {
+      return null;
+    }
+    return {
+      ownerId,
+      subEventId,
+      assetOwnerUserId
     };
   }
 
@@ -310,31 +335,20 @@ export class ActivityResourceBuilder {
 
   static withPersistedResourceMetrics(
     subEvent: ContractTypes.SubEventDTO,
-    state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined
+    state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
+    fallback?: (type: AppConstants.AssetType) => CapacityMetrics
   ): ContractTypes.SubEventDTO {
     const next = { ...subEvent };
     const metrics = this.cloneResourceMetricsByType(state?.resourceMetricsByType);
-    const transport = metrics[AppConstants.ASSET_TYPE_TRANSPORT];
-    if (transport) {
-      next.carsAccepted = transport.accepted;
-      next.carsPending = transport.pending;
-      next.carsCapacityMin = transport.capacityMin;
-      next.carsCapacityMax = transport.capacityMax;
-    }
-    const accommodation = metrics[AppConstants.ASSET_TYPE_ACCOMMODATION];
-    if (accommodation) {
-      next.accommodationAccepted = accommodation.accepted;
-      next.accommodationPending = accommodation.pending;
-      next.accommodationCapacityMin = accommodation.capacityMin;
-      next.accommodationCapacityMax = accommodation.capacityMax;
-    }
-    const supplies = metrics[AppConstants.ASSET_TYPE_SUPPLIES];
-    if (supplies) {
-      next.suppliesAccepted = supplies.accepted;
-      next.suppliesPending = supplies.pending;
-      next.suppliesCapacityMin = supplies.capacityMin;
-      next.suppliesCapacityMax = supplies.capacityMax;
-    }
+    const capacity = (type: AppConstants.AssetType) => {
+      const metric = metrics[type];
+      return metric ? { ...metric, joined: metric.accepted } : fallback?.(type);
+    };
+    this.assignCapacityMetrics(next, {
+      cars: capacity(AppConstants.ASSET_TYPE_TRANSPORT),
+      accommodation: capacity(AppConstants.ASSET_TYPE_ACCOMMODATION),
+      supplies: capacity(AppConstants.ASSET_TYPE_SUPPLIES)
+    });
     return next;
   }
 
@@ -460,99 +474,44 @@ export class ActivityResourceBuilder {
     ].map(entry => ({ ...entry }));
   }
 
-  static resourceAcceptedCount(
-    subEvent: ContractTypes.SubEventDTO,
-    type: AppConstants.AssetType,
-    state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
-    assets: readonly ActivityResourceAssetDTO[]
-  ): number {
-    const assignedCards = this.resolveAssignedCards(type, state, assets);
-    if (assignedCards.length > 0) {
-      if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-        return assignedCards.reduce((sum, card) => (
-          sum + this.resolveSupplyContributionEntries(state, card.id)
-            .reduce((entrySum, entry) => entrySum + Math.max(0, Math.trunc(Number(entry.quantity) || 0)), 0)
-        ), 0);
-      }
-      return assignedCards.reduce((sum, card) => (
-        sum + this.subEventOccupancyRequestCount(card, subEvent.id, 'accepted', state?.ownerId)
-      ), 0);
-    }
-    if (state) {
-      return 0;
-    }
-    if (type === AppConstants.ASSET_TYPE_TRANSPORT) {
-      return Math.max(0, Math.trunc(Number(subEvent.carsAccepted) || 0));
-    }
-    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return Math.max(0, Math.trunc(Number(subEvent.accommodationAccepted) || 0));
-    }
-    return Math.max(0, Math.trunc(Number(subEvent.suppliesAccepted) || 0));
+  static resourcePrefix(type: AppConstants.AssetType): 'cars' | 'accommodation' | 'supplies' {
+    if (type === AppConstants.ASSET_TYPE_TRANSPORT) return 'cars';
+    return type === AppConstants.ASSET_TYPE_ACCOMMODATION ? 'accommodation' : 'supplies';
   }
 
-  static resourcePendingCount(
+  static chatResourceMetrics(
     subEvent: ContractTypes.SubEventDTO,
     type: AppConstants.AssetType,
-    state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
-    assets: readonly ActivityResourceAssetDTO[]
-  ): number {
-    const assignedCards = this.resolveAssignedCards(type, state, assets);
-    if (assignedCards.length > 0) {
+    state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined
+  ) {
+    if (!state) {
+      const prefix = this.resourcePrefix(type);
+      const accepted = Math.max(0, Math.trunc(Number(subEvent[`${prefix}Accepted`]) || 0));
+      const pending = Math.max(0, Math.trunc(Number(subEvent[`${prefix}Pending`]) || 0));
+      const capacityMin = Math.max(0, Math.trunc(Number(subEvent[`${prefix}CapacityMin`]) || 0));
+      const capacityMax = Math.max(capacityMin, Math.trunc(Number(subEvent[`${prefix}CapacityMax`]) || accepted + pending));
+      return { accepted, pending, capacityMin, capacityMax };
+    }
+    const cards = this.resolveAvailableAssetCards(type, state, [], true);
+    const settings = state.assetSettingsByType?.[type];
+    let accepted = 0;
+    let pending = 0;
+    let capacityMax = 0;
+    for (const id of state.assetAssignmentIds[type] ?? []) {
+      const card = cards.get(id);
+      // Source IDs are lookup aliases for chat links, not additional assignments.
+      if (!card || card.id !== id) continue;
+      capacityMax += Math.max(0, Math.trunc(Number(settings?.[id]?.capacityMax ?? card.capacityTotal) || 0));
       if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-        return 0;
+        for (const entry of state.supplyContributionEntriesByAssetId[id] ?? []) {
+          accepted += Math.max(0, Math.trunc(Number(entry.quantity) || 0));
+        }
+      } else {
+        accepted += this.subEventOccupancyRequestCount(card, subEvent.id, 'accepted', state.ownerId);
+        pending += this.subEventOccupancyRequestCount(card, subEvent.id, 'pending', state.ownerId);
       }
-      return assignedCards.reduce((sum, card) => (
-        sum + this.subEventOccupancyRequestCount(card, subEvent.id, 'pending', state?.ownerId)
-      ), 0);
     }
-    if (state) {
-      return 0;
-    }
-    if (type === AppConstants.ASSET_TYPE_TRANSPORT) {
-      return Math.max(0, Math.trunc(Number(subEvent.carsPending) || 0));
-    }
-    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return Math.max(0, Math.trunc(Number(subEvent.accommodationPending) || 0));
-    }
-    return Math.max(0, Math.trunc(Number(subEvent.suppliesPending) || 0));
-  }
-
-  static resourceCapacityBounds(
-    subEvent: ContractTypes.SubEventDTO,
-    type: AppConstants.AssetType,
-    state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
-    assets: readonly ActivityResourceAssetDTO[],
-    accepted: number,
-    pending: number
-  ): { capacityMin: number; capacityMax: number } {
-    const assignedCards = this.resolveAssignedCards(type, state, assets);
-    if (assignedCards.length > 0) {
-      const settings = this.resolveAssignedAssetSettings(state, type);
-      return {
-        capacityMin: 0,
-        capacityMax: assignedCards.reduce((sum, card) => (
-          sum + Math.max(0, Math.trunc(Number(settings[card.id]?.capacityMax ?? card.capacityTotal) || 0))
-        ), 0)
-      };
-    }
-    if (state) {
-      return { capacityMin: 0, capacityMax: 0 };
-    }
-
-    const observed = Math.max(accepted, accepted + pending);
-    if (type === AppConstants.ASSET_TYPE_TRANSPORT) {
-      const min = Math.max(0, Math.trunc(Number(subEvent.carsCapacityMin) || 0));
-      const max = Math.max(min, Math.trunc(Number(subEvent.carsCapacityMax) || observed));
-      return { capacityMin: min, capacityMax: max };
-    }
-    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      const min = Math.max(0, Math.trunc(Number(subEvent.accommodationCapacityMin) || 0));
-      const max = Math.max(min, Math.trunc(Number(subEvent.accommodationCapacityMax) || observed));
-      return { capacityMin: min, capacityMax: max };
-    }
-    const min = Math.max(0, Math.trunc(Number(subEvent.suppliesCapacityMin) || 0));
-    const max = Math.max(min, Math.trunc(Number(subEvent.suppliesCapacityMax) || observed));
-    return { capacityMin: min, capacityMax: max };
+    return { accepted, pending, capacityMin: 0, capacityMax, cards };
   }
 
   static buildPersistedResourceMetrics(
@@ -604,7 +563,8 @@ export class ActivityResourceBuilder {
   private static resolveAvailableAssetCards(
     type: AppConstants.AssetType,
     state: AppDTOs.ActivitySubEventResourceStateDTO | null | undefined,
-    assets: readonly ActivityResourceAssetDTO[]
+    assets: readonly ActivityResourceAssetDTO[],
+    includeSourceIds = false
   ): Map<string, ActivityResourceAssetDTO> {
     const nextById = new Map<string, ActivityResourceAssetDTO>();
     for (const card of assets) {
@@ -614,10 +574,12 @@ export class ActivityResourceBuilder {
       nextById.set(card.id, card);
     }
     for (const card of state?.fallbackAssetCardsByType?.[type] ?? []) {
-      if (card.type !== type || nextById.has(card.id)) {
-        continue;
-      }
+      if (card.type !== type || nextById.get(card.id)?.id === card.id) continue;
       nextById.set(card.id, card);
+      if (includeSourceIds && 'sourceAssetId' in card) {
+        const source = String(card.sourceAssetId ?? '').trim();
+        if (source && !nextById.has(source)) nextById.set(source, card);
+      }
     }
     return nextById;
   }
@@ -638,24 +600,20 @@ export class ActivityResourceBuilder {
     ownerId?: string | null
   ): boolean {
     const normalizedSubEventId = subEventId.trim();
-    const normalizedOwnerId = `${ownerId ?? ''}`.trim();
-    const bookingOwnerId = `${request.booking?.eventId ?? ''}`.trim();
-    const ownerIdsMatchExactly = bookingOwnerId === normalizedOwnerId;
-    const groupOwnerMarker = normalizedSubEventId ? `:${normalizedSubEventId}:` : '';
-    const ownerIsUngroupedSlotRuntime = normalizedOwnerId.includes(':slot:')
-      && (!groupOwnerMarker || !normalizedOwnerId.includes(groupOwnerMarker));
-    const bookingIsUngroupedSlotRuntime = bookingOwnerId.includes(':slot:')
-      && (!groupOwnerMarker || !bookingOwnerId.includes(groupOwnerMarker));
-    const ownerIdsMatchSlotAuthorizationScope = (
-      ownerIsUngroupedSlotRuntime
-      || bookingIsUngroupedSlotRuntime
-    ) && this.authorizationEventId(normalizedOwnerId, normalizedSubEventId)
-      === this.authorizationEventId(bookingOwnerId, normalizedSubEventId);
-    if (normalizedOwnerId && !ownerIdsMatchExactly && !ownerIdsMatchSlotAuthorizationScope) {
-      return false;
-    }
-    return this.isSubEventManualAssignmentRequest(request, normalizedSubEventId)
-      || `${request.booking?.subEventId ?? ''}`.trim() === normalizedSubEventId;
+    const booking = request.booking;
+    if (`${booking?.subEventId ?? ''}`.trim() !== normalizedSubEventId
+      && !this.isSubEventManualAssignmentRequest(request, normalizedSubEventId)) return false;
+
+    const owner = ownerId?.trim();
+    if (!owner) return true;
+    const bookedOwner = `${booking?.eventId ?? ''}`.trim();
+    if (owner === bookedOwner) return true;
+
+    // Only ungrouped slot owners can also match a base-event booking.
+    const marker = normalizedSubEventId ? `:${normalizedSubEventId}:` : '';
+    const ungroupedSlot = (id: string) => id.includes(':slot:') && (!marker || !id.includes(marker));
+    return (ungroupedSlot(owner) || ungroupedSlot(bookedOwner))
+      && this.authorizationEventId(owner, normalizedSubEventId) === this.authorizationEventId(bookedOwner, normalizedSubEventId);
   }
 
   static assetRequestQuantity(request: AppDTOs.AssetMemberRequestDTO): number {
@@ -696,10 +654,6 @@ export class ActivityResourceBuilder {
     return `${subEventId}:${type}`;
   }
 
-  static subEventSupplyAssignmentKey(subEventId: string, cardId: string): string {
-    return `${subEventId}:${cardId}`;
-  }
-
   static assetDetailText(card: { details?: string | null; description?: string | null }): string {
     return `${card.details ?? card.description ?? ''}`.trim();
   }
@@ -715,13 +669,68 @@ export class ActivityResourceBuilder {
     if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
       return [];
     }
-    const cleaned = (routes ?? [])
-      .map(value => `${value ?? ''}`.trim())
-      .filter((value, index, arr) => value.length > 0 && arr.indexOf(value) === index);
     if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return cleaned.length > 0 ? [cleaned[0]] : [''];
+      const address = routes?.find(value => `${value ?? ''}`.trim());
+      return [`${address ?? ''}`.trim()];
     }
-    return cleaned.length > 0 ? cleaned : [''];
+    const stops = new Set<string>();
+    routes?.forEach(value => {
+      const stop = `${value ?? ''}`.trim();
+      if (stop) stops.add(stop);
+    });
+    return stops.size ? [...stops] : [''];
+  }
+
+  static stageBooking(
+    subEvent: AppDTOs.SubEventDTO,
+    context: { ownerId: string; parentTitle: string },
+    dateTimeSeparator?: string
+  ) {
+    const startAtIso = `${subEvent.startAt ?? ''}`.trim();
+    const endAtIso = `${subEvent.endAt ?? ''}`.trim();
+    return {
+      eventId: context.ownerId,
+      eventTitle: context.parentTitle,
+      subEventId: subEvent.id,
+      subEventTitle: subEvent.name,
+      slotKey: subEvent.id,
+      slotLabel: subEvent.name,
+      timeframe: this.assetRequestTimeframeLabel(startAtIso, endAtIso, dateTimeSeparator),
+      startAtIso: startAtIso || undefined,
+      endAtIso: endAtIso || undefined
+    };
+  }
+
+  static manualAssetRequests(
+    subEvent: AppDTOs.SubEventDTO,
+    context: { ownerId: string; parentTitle: string },
+    user: Pick<AppDTOs.UserDto, 'id' | 'name' | 'initials' | 'gender'>,
+    dateTimeSeparator?: string
+  ) {
+    let stage: ReturnType<typeof ActivityResourceBuilder.stageBooking> | undefined;
+    return (id: string, requestedAtIso: string | null | undefined, quantity: number): AppDTOs.AssetMemberRequestDTO => {
+      stage ??= this.stageBooking(subEvent, context, dateTimeSeparator);
+      return {
+        id,
+        userId: user.id,
+        name: user.name,
+        initials: user.initials,
+        gender: user.gender,
+        status: 'accepted',
+        note: 'Reserved and assigned by the owner.',
+        requestKind: 'manual',
+        requestedAtIso: requestedAtIso ?? new Date().toISOString(),
+        booking: {
+          ...stage,
+          quantity,
+          totalAmount: null,
+          currency: null,
+          acceptedPolicyIds: [],
+          paymentSessionId: null,
+          inventoryApplied: null
+        }
+      };
+    };
   }
 
   private static assetRequestDate?: Intl.DateTimeFormat;

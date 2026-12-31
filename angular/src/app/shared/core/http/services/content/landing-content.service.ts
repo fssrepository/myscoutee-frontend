@@ -6,7 +6,7 @@ import type { HelpCenterStateDto, LandingContentStateDto } from '../../../contra
 import type { UserLocationEligibilityResponseDto } from '../../../contracts/accounts/workspace-user.interface';
 import type { SupportedCountryDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import { WorkspaceHttpHelpService } from '../help/workspace-help-center.service';
-import { HttpIdeaPostsService } from './idea-posts.service';
+import { HttpIdeaPostsService, landingContentOptions } from './idea-posts.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 
 @Injectable({
@@ -38,9 +38,7 @@ export class HttpLandingContentService {
     };
     const lang = this.i18n.currentLanguage();
     const response = await this.http
-      .get<LandingContentResponse | null>(`${this.apiBaseUrl}/landing/content`, {
-        params: { lang, ...(groupId ? { groupId } : {}) }
-      })
+      .get<LandingContentResponse | null>(`${this.apiBaseUrl}/landing/content`, landingContentOptions(lang, groupId))
       .toPromise();
     const ideas = this.ideaPosts.normalizePosts(Array.isArray(response?.ideas) ? response.ideas : []);
     return {

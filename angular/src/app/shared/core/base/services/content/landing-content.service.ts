@@ -44,9 +44,9 @@ export class LandingContentService extends BaseRouteModeService {
     return this.landingService().loadExplanationState(contextKey, language, baseGroupId(this.mode()));
   }
 
-  async loadOnce(groupId: string | null = baseGroupId(this.mode())): Promise<LandingContentStateDto> {
+  async loadOnce(groupId?: string | null): Promise<LandingContentStateDto> {
     if (this.deployment.loading()) await this.deployment.initialize();
-    groupId = baseGroupId(this.workspace.resolveType(baseGroupType(groupId) ?? 'dating'));
+    groupId = baseGroupId(this.workspace.resolveType(groupId === undefined ? null : baseGroupType(groupId) ?? 'dating'));
     const key = `${this.i18n.currentLanguage()}:${groupId ?? 'dating'}`;
     const cached = this.states.get(key);
     if (cached) return this.cloneState(cached);
@@ -64,8 +64,9 @@ export class LandingContentService extends BaseRouteModeService {
   }
 
   async loadDisplayState(groupId: string | null = baseGroupId(this.mode())): Promise<LandingContentDisplayState> {
+    const language = this.i18n.currentLanguage();
     const state = await this.loadOnce(groupId);
-    if ((state.groupId ?? null) === baseGroupId(this.mode())) {
+    if (language === this.i18n.currentLanguage() && (state.groupId ?? null) === baseGroupId(this.mode())) {
       this.helpCenter.landingGroupId.set(state.groupId ?? null);
       this.privacyPolicy.applyState(state.privacy);
       this.termsPolicy.applyState(state.terms);

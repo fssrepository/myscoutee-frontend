@@ -29,16 +29,16 @@ function runtime(entries = [], network = async () => new Response('NEW CONTENT')
       addEventListener: (name, handler) => handlers.set(name, handler)
     }
   });
-  vm.runInContext(source, context);
+  vm.runInContext(source, context, { filename: new URL('../src/app-sw.js', import.meta.url).href });
   return {
     fetched,
     fillStorage() { storageFull = true; },
     get scans() { return scans; },
     settled: () => Promise.all(pending),
-    async load(path) {
+    async load(path, headers) {
       let response;
       handlers.get('fetch')({
-        request: new Request(origin + path),
+        request: new Request(origin + path, { headers }),
         respondWith: result => { response = result; },
         waitUntil: result => pending.push(result)
       });
@@ -116,4 +116,21 @@ test('cache quota failure leaves the network response usable and the refresh set
   assert.equal(await (await app.load(work)).text(), 'NEW CONTENT');
   await app.settled();
   assert.equal(app.fetched.length, 2);
+});
+
+test('explicit revalidation returns updated text on the first read and saves only that locale offline', async () => {
+  let offline = false;
+  const app = runtime([[work, 'OLD'], [dating, 'DATING']], async () => {
+    if (offline) throw Error('Offline');
+    return new Response('UPDATED');
+  });
+  const headers = { 'Cache-Control': 'no-cache' };
+  assert.equal(await (await app.load(work, headers)).text(), 'UPDATED');
+  assert.deepEqual(app.fetched, [origin + work]);
+  offline = true;
+  assert.equal(await (await app.load(work, headers)).text(), 'UPDATED');
+  assert.equal(await (await app.load(dating, headers)).text(), 'DATING');
+  assert.equal((await app.load(work.replace('hu', 'de'), headers)).status, 503);
+  assert.equal((await app.load(community, headers)).status, 503);
+  assert.equal(app.scans, 0);
 });

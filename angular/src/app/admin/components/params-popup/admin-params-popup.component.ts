@@ -4,8 +4,7 @@ import {
 } from '@angular/common';
 import {
   Component,
-  OnDestroy,
-  OnInit,
+  effect,
   computed,
   inject,
   signal,
@@ -67,9 +66,9 @@ interface AdminParamsSaveMenuContext {
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './admin-params-popup.component.scss'
 })
-export class AdminParamsPopupComponent implements OnInit, OnDestroy {
+export class AdminParamsPopupComponent {
   protected readonly admin = inject(AdminMenuStore);
-  protected readonly paramsService = inject(AdminParamsService);
+  private readonly paramsService = inject(AdminParamsService);
   private readonly i18n = inject(I18nService);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   protected readonly loading = signal(false);
@@ -89,35 +88,42 @@ export class AdminParamsPopupComponent implements OnInit, OnDestroy {
   });
   private historyLoadGeneration = 0;
 
-  ngOnInit(): void {
-    void this.load();
+  private readonly scope = computed(() => this.admin.activePopup() === 'params'
+    ? { adminId: this.userProfileStore.activeUserId().trim() } : null);
+
+  constructor() {
+    effect(onCleanup => {
+      const scope = this.scope();
+      if (!scope) return;
+      onCleanup(() => {
+        this.historyLoadGeneration++;
+        this.state.set(null);
+        this.openSectionKey.set('');
+        this.editDraft.set(null);
+        this.history.set(null);
+        this.inspectedVersion.set(null);
+        this.saving.set(false);
+        this.reverting.set(false);
+        this.revertingVersion.set(null);
+        this.historyLoading.set(false);
+      });
+      void this.load(scope);
+    });
   }
 
-  ngOnDestroy(): void {
-    this.historyLoadGeneration += 1;
-    this.editDraft.set(null);
-    this.history.set(null);
-    this.historyLoading.set(false);
-  }
-
-  protected async load(): Promise<void> {
+  private async load(scope: { adminId: string }): Promise<void> {
     this.loading.set(true);
     this.error.set('');
     try {
-      const state = await this.paramsService.loadParamsState(this.activeAdminId());
+      const state = await this.paramsService.loadParamsState(scope.adminId);
+      if (scope !== this.scope()) return;
       this.state.set(state);
-      if (!this.openSectionKey() && state.sections.length) {
-        this.openSectionKey.set(state.sections[0].key);
-      }
+      this.openSectionKey.set(state.sections[0]?.key ?? '');
     } catch (error) {
-      this.error.set(this.messageFromError(error, 'Unable to load parameters.'));
+      if (scope === this.scope()) this.error.set(this.messageFromError(error, 'Unable to load parameters.'));
     } finally {
-      this.loading.set(false);
+      if (scope === this.scope()) this.loading.set(false);
     }
-  }
-
-  protected close(): void {
-    this.admin.closePopup();
   }
 
   protected readonly paramsPopupModel = computed<PopupModel>(() => {
@@ -131,7 +137,7 @@ export class AdminParamsPopupComponent implements OnInit, OnDestroy {
       height: 'full',
       headerTone: 'accent',
       bodyLayout: 'fill',
-      onClose: () => this.close()
+      onClose: () => this.admin.closePopup()
     };
   });
 
@@ -264,7 +270,8 @@ export class AdminParamsPopupComponent implements OnInit, OnDestroy {
 
   protected async saveEdit(): Promise<void> {
     const draft = this.editDraft();
-    if (!draft || this.saving()) {
+    const scope = this.scope();
+    if (!draft || !scope || this.saving()) {
       return;
     }
     this.saving.set(true);
@@ -274,21 +281,23 @@ export class AdminParamsPopupComponent implements OnInit, OnDestroy {
         draft.section.key,
         draft.fields,
         `Updated ${draft.section.label} parameters.`,
-        this.activeAdminId()
+        scope.adminId
       );
+      if (scope !== this.scope()) return;
       this.state.set(state);
       this.openSectionKey.set(draft.section.key);
       this.editDraft.set(null);
     } catch (error) {
-      this.error.set(this.messageFromError(error, 'Unable to save parameters.'));
+      if (scope === this.scope()) this.error.set(this.messageFromError(error, 'Unable to save parameters.'));
     } finally {
-      this.saving.set(false);
+      if (scope === this.scope()) this.saving.set(false);
     }
   }
 
   protected async openHistory(section: AdminParamsSectionDto, event?: Event): Promise<void> {
     event?.stopPropagation();
-    if (this.loading() || this.saving()) {
+    const scope = this.scope();
+    if (!scope || this.loading() || this.saving() || this.reverting()) {
       return;
     }
     const loadGeneration = ++this.historyLoadGeneration;
@@ -302,7 +311,7 @@ export class AdminParamsPopupComponent implements OnInit, OnDestroy {
     });
     this.historyLoading.set(true);
     try {
-      const history = await this.paramsService.loadParamsHistory(section.key, this.activeAdminId());
+      const history = await this.paramsService.loadParamsHistory(section.key, scope.adminId);
       if (this.historyLoadGeneration !== loadGeneration) {
         return;
       }
@@ -337,35 +346,34 @@ export class AdminParamsPopupComponent implements OnInit, OnDestroy {
   protected async revertVersion(item: AdminParamsHistoryItemDto, event?: Event): Promise<void> {
     event?.stopPropagation();
     const history = this.history();
-    if (!history || item.active || this.reverting()) {
+    const scope = this.scope();
+    if (!history || !scope || item.active || this.reverting()) {
       return;
     }
     this.reverting.set(true);
     this.revertingVersion.set(item.version);
     this.error.set('');
-    let loadGeneration = 0;
+    const generation = ++this.historyLoadGeneration;
     try {
-      const state = await this.paramsService.revertParamsSection(history.sectionKey, item.version, this.activeAdminId());
+      const state = await this.paramsService.revertParamsSection(history.sectionKey, item.version, scope.adminId);
+      if (generation !== this.historyLoadGeneration || scope !== this.scope()) return;
       this.state.set(state);
       this.openSectionKey.set(history.sectionKey);
-      loadGeneration = ++this.historyLoadGeneration;
       this.historyLoading.set(true);
-      const refreshedHistory = await this.paramsService.loadParamsHistory(history.sectionKey, this.activeAdminId());
-      if (this.historyLoadGeneration !== loadGeneration) {
-        return;
-      }
-      this.history.set(refreshedHistory);
-      this.inspectedVersion.set(refreshedHistory.versions.find(version => version.active) ?? null);
+      const refreshed = await this.paramsService.loadParamsHistory(history.sectionKey, scope.adminId);
+      if (generation !== this.historyLoadGeneration) return;
+      this.history.set(refreshed);
+      this.inspectedVersion.set(refreshed.versions.find(version => version.active) ?? null);
     } catch (error) {
-      if (loadGeneration === 0 || this.historyLoadGeneration === loadGeneration) {
+      if (generation === this.historyLoadGeneration) {
         this.error.set(this.messageFromError(error, 'Unable to revert parameters.'));
       }
     } finally {
-      if (loadGeneration > 0 && this.historyLoadGeneration === loadGeneration) {
+      if (generation === this.historyLoadGeneration) {
         this.historyLoading.set(false);
+        this.revertingVersion.set(null);
+        this.reverting.set(false);
       }
-      this.revertingVersion.set(null);
-      this.reverting.set(false);
     }
   }
 
@@ -487,42 +495,26 @@ export class AdminParamsPopupComponent implements OnInit, OnDestroy {
   protected onTextFieldSelect(
     event: AppMenuItemSelectEvent<AdminParamSelectMenuItemId, AdminParamSelectMenuContext>
   ): void {
-    const context = event.context;
-    if (!context) {
-      return;
-    }
-    this.selectTextFieldOption(context.field, context.option, event.sourceEvent);
-  }
-
-  protected selectTextFieldOption(field: AdminParamFieldDto, option: AdminParamOption, event?: Event): void {
-    event?.preventDefault();
-    event?.stopPropagation();
-    if (this.saving()) {
-      return;
-    }
-    this.updateTextField(field, option.value);
+    if (!event.context) return;
+    event.sourceEvent?.preventDefault();
+    event.sourceEvent?.stopPropagation();
+    const { field, option } = event.context;
+    if (this.saving() || field.readOnly) return;
+    this.editDraft.update(draft => draft && ({
+      ...draft, fields: draft.fields.map(current =>
+        current === field ? { ...current, textValue: option.value.trim() } : current)
+    }));
   }
 
   protected textFieldOptionSelected(field: AdminParamFieldDto, option: AdminParamOption): boolean {
     return `${field.textValue ?? ''}`.trim() === option.value;
   }
 
-  protected updateTextField(field: AdminParamFieldDto, value: string): void {
-    const textValue = `${value ?? ''}`.trim();
-    this.editDraft.update(draft => draft && ({
-      ...draft, fields: draft.fields.map(current => current.key === field.key ? { ...current, textValue } : current)
-    }));
-  }
-
   protected updateNumberField(field: AdminParamFieldDto, value: string): void {
-    field.numberValue = Number.isFinite(Number(value)) ? Number(value) : 0;
+    if (!field.readOnly && !this.saving()) field.numberValue = Number.isFinite(Number(value)) ? Number(value) : 0;
   }
 
   private messageFromError(error: unknown, fallback: string): string {
     return error instanceof Error && error.message ? error.message : fallback;
-  }
-
-  private activeAdminId(): string {
-    return this.userProfileStore.activeUserId().trim();
   }
 }

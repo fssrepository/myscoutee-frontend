@@ -1207,7 +1207,7 @@
                     <mat-icon>cloud_off</mat-icon>
                     <span>{{ 'operator.revenue.settlement.unavailable' | i18n }}</span>
                   </p>
-                } @else if (workspace.revenueSettlementAvailable() === true) {
+                } @else if (workspace.revenue()) {
                   <app-smart-list
                     [config]="settlementConfig"
                     [loadPage]="loadSettlementPage"

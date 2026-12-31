@@ -2,7 +2,7 @@ import notificationCatalog from './notification-seed.catalog.json';
 import roleNotifications from '../../data/role-notifications.json';
 import type { NotificationCategory } from '@fssrepository/myscoutee-base/app/shared/core/contracts/notifications/notification.interface';
 import type { NotificationRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/notifications/notification.entity';
-import type { WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
+import type { UsersRecordCollection, WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
 import type { ActivityInvitationSeedItem } from '../../entity';
 import { SeedEventsBuilder } from '../events/events-seed.builder';
 
@@ -29,13 +29,13 @@ export class SeedNotificationsBuilder {
 
   static buildForUser(
     recipientUserId: string,
-    users: readonly WorkspaceUserRecord[]
+    users: UsersRecordCollection
   ): NotificationRecord[] {
     const normalizedRecipientUserId = recipientUserId.trim();
     if (!normalizedRecipientUserId) {
       return [];
     }
-    const recipient = users.find(user => user.id === normalizedRecipientUserId);
+    const recipient = users.byId[normalizedRecipientUserId];
     if (recipient?.operator || recipient?.admin) {
       const role = recipient.operator ? 'operator' : 'admin';
       return roleNotifications.filter(item => item.role === role).map(({ role: _role, ...item }, index) => ({
@@ -45,21 +45,28 @@ export class SeedNotificationsBuilder {
         payload: Object.fromEntries(Object.entries(item.payload).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
       }));
     }
-    const senders = users.filter(user =>
-      user.id.trim()
-      && user.id !== normalizedRecipientUserId
-      && user.admin !== true
-    );
-    const invitations = SeedEventsBuilder
-      .buildSeedInvitationItemsByUser()[normalizedRecipientUserId] ?? [];
-    const invitationRecords = invitations.map((invitation, index) =>
-      this.buildInvitationNotification(
-        normalizedRecipientUserId,
-        invitation,
-        users,
-        index
-      )
-    );
+    const invitations = SeedEventsBuilder.buildSeedInvitations(normalizedRecipientUserId);
+    const senders: WorkspaceUserRecord[] = [];
+    const byName = new Map<string, WorkspaceUserRecord>();
+    for (const id of users.ids) {
+      const user = users.byId[id];
+      if (!user?.id.trim() || user.id === normalizedRecipientUserId || user.admin === true) continue;
+      senders.push(user);
+      if (invitations.length) {
+        const name = user.name.trim().toLocaleLowerCase();
+        const first = name.split(/\s+/, 1)[0];
+        if (!byName.has(name)) byName.set(name, user);
+        if (!byName.has(first)) byName.set(first, user);
+      } else if (senders.length === SEED_NOTIFICATION_DEFINITIONS.length) {
+        break;
+      }
+    }
+    const invitationRecords = invitations.map((invitation, index) => {
+      const creator = invitation.creatorUserId?.trim();
+      const name = invitation.inviter.trim().toLocaleLowerCase();
+      const sender = creator ? users.byId[creator] : name ? byName.get(name) : undefined;
+      return this.buildInvitationNotification(normalizedRecipientUserId, invitation, sender, index);
+    });
 
     const generalRecords = SEED_NOTIFICATION_DEFINITIONS.map((definition, index) => {
       const sender = definition.sender && senders.length > 0
@@ -99,11 +106,10 @@ export class SeedNotificationsBuilder {
   private static buildInvitationNotification(
     recipientUserId: string,
     invitation: ActivityInvitationSeedItem,
-    users: readonly WorkspaceUserRecord[],
+    sender: WorkspaceUserRecord | undefined,
     index: number
   ): NotificationRecord {
     const inviterName = invitation.inviter.trim() || 'An event organizer';
-    const sender = this.resolveInvitationSender(invitation, users, recipientUserId);
     const eventTitle = invitation.description.trim() || 'Event invitation';
     const createdAtMs = INVITATION_REFERENCE_TIME_MS - index * 15 * 60_000;
     return {
@@ -132,28 +138,5 @@ export class SeedNotificationsBuilder {
         ...(sender?.id ? { senderUserId: sender.id } : {})
       }
     };
-  }
-
-  private static resolveInvitationSender(
-    invitation: ActivityInvitationSeedItem,
-    users: readonly WorkspaceUserRecord[],
-    recipientUserId: string
-  ): WorkspaceUserRecord | null {
-    const explicitCreatorUserId = invitation.creatorUserId?.trim() || '';
-    if (explicitCreatorUserId) {
-      return users.find(user => user.id === explicitCreatorUserId) ?? null;
-    }
-    const normalizedInviter = invitation.inviter.trim().toLocaleLowerCase();
-    if (!normalizedInviter) {
-      return null;
-    }
-    return users.find(user => {
-      if (!user.id.trim() || user.id === recipientUserId || user.admin === true) {
-        return false;
-      }
-      const normalizedName = user.name.trim().toLocaleLowerCase();
-      const firstName = normalizedName.split(/\s+/)[0] ?? '';
-      return normalizedName === normalizedInviter || firstName === normalizedInviter;
-    }) ?? null;
   }
 }

@@ -22,25 +22,45 @@ export function caseMembershipStatus(c: CommunityCaseRecord, id: string): CaseMe
   if (!c.participantAccountIds.includes(id)) return null;
   return c.memberStates?.[id] ?? c.support.find(s => s.accountId === id)?.status ?? 'accepted';
 }
+// Keep the first support record, as in the single-member lookup.
+// Build a fresh index for each operation because membership changes in place.
+export function indexCaseMembers(c: CommunityCaseRecord) {
+  const support = new Map<string, CaseSupport>();
+  c.support.forEach(item => {
+    if (!support.has(item.accountId)) support.set(item.accountId, item);
+  });
+  const statuses = new Map<string, CaseMembershipStatus>();
+  c.participantAccountIds.forEach(id => {
+    statuses.set(id, c.memberStates?.[id] ?? support.get(id)?.status ?? 'accepted');
+  });
+  const audience = new Set(c.audienceAccountIds);
+  const invited = new Set(c.chatAccountIds);
+  const resident = (id: string) => !support.has(id) || audience.has(id) || id === c.ownerAccountId;
+  const active = (id: string) => statuses.get(id) === 'accepted';
+  const reviewer = (id: string) => active(id) && resident(id);
+  // A chat invitation applies to the common channel only. A quotation
+  // includes just its provider alongside the participating residents.
+  const canChat = (id: string, offer?: CaseOffer) =>
+    active(id) && (resident(id) || (offer ? offer.providerAccountId === id : invited.has(id)));
+  return { statuses, active, reviewer, canChat };
+}
+
 export function activeCaseParticipantIds(c: CommunityCaseRecord): string[] {
-  return c.participantAccountIds.filter(id => caseMembershipStatus(c, id) === 'accepted');
+  return c.participantAccountIds.filter(indexCaseMembers(c).active);
 }
+
 export function notifiedCaseParticipantIds(c: CommunityCaseRecord): string[] {
-  return c.participantAccountIds.filter(id => ['accepted', 'invited'].includes(caseMembershipStatus(c, id) ?? ''));
+  const { statuses } = indexCaseMembers(c);
+  return c.participantAccountIds.filter(id => {
+    const status = statuses.get(id);
+    return status === 'accepted' || status === 'invited';
+  });
 }
 
-/** Providers join the common channel only after an explicit chat invitation. */
-export function caseChatParticipantIds(c: CommunityCaseRecord): string[] {
-  return activeCaseParticipantIds(c).filter(id => !c.support.some(s => s.accountId === id)
-    || c.audienceAccountIds.includes(id) || id === c.ownerAccountId || (c.chatAccountIds ?? []).includes(id));
-}
-
-/** Each quotation has its own group, with the residents and only that quotation's provider. */
-export function caseOfferChatParticipantIds(c: CommunityCaseRecord, offerId: string): string[] {
-  const offer = c.offers.find(o => o.id === offerId);
-  if (!offer) return [];
-  return activeCaseParticipantIds(c).filter(id => id === offer.providerAccountId || !c.support.some(s => s.accountId === id)
-    || c.audienceAccountIds.includes(id) || id === c.ownerAccountId);
+export function canAccessCaseChat(c: CommunityCaseRecord, id: string, offerId?: string | null): boolean {
+  const offer = offerId ? c.offers.find(item => item.id === offerId) : undefined;
+  if (offerId && !offer) return false;
+  return indexCaseMembers(c).canChat(id, offer);
 }
 
 /** Taking responsibility is separate from accepting a case invitation. */

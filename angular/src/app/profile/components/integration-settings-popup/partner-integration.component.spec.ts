@@ -53,8 +53,39 @@ describe('Partner integration in the shared settings popup', () => {
     expect(store.reload).toHaveBeenCalledOnce();
   });
 
+  it('keeps the active currency on revenue and returns to the integration on close', () => {
+    const { fixture, store, root } = render(false);
+    const component = fixture.componentInstance as any;
+    const { affiliate } = store.settings();
+    store.settings.set({ ...store.settings(), affiliate: { ...affiliate, revenue: Object.assign({}, affiliate.revenue, {
+      euroSummary: { currency: 'EUR', missingRates: 0, gross: 72, refunded: 2, net: 70 }
+    }) } });
+    root.querySelector<HTMLButtonElement>('[data-guide-control="affiliate-revenue"] button')!.click();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-guide-field="revenue-net"] dd')?.textContent).toContain('70.00 EUR');
+    const model = component.revenuePopupModel();
+    expect(model.headerControls[0].trigger.label).toBe('EUR');
+    model.onMenuSelect();
+    expect(component.currencyPickerOpen()).toBe(true);
+    model.onClose();
+    expect(component.revenueOpen()).toBe(false);
+  });
+
+  it('leaves out the revenue action while settings are unavailable', () => {
+    const { fixture, store } = render(false);
+    const component = fixture.componentInstance as any;
+    store.settings.set(null!);
+    expect(component.heading().headerControls).toEqual([]);
+    expect(component.affiliateUrl()).toBe('https://example.test');
+    expect(component.revenue()).toMatchObject({ purchases: 0, eventBookings: 0, euroSummary: null });
+  });
+
   it('offers the admin client without partner counters or a currency reload', () => {
     const { fixture, root, currency, store } = render(true);
+    const component = fixture.componentInstance as any;
+    component.heading().onMenuSelect();
+    expect(component.revenueOpen()).toBe(false);
+    expect(component.clientDownloadActions[0].href()).toContain('myscoutee-client-admin#documentation');
     expect(root.querySelector('.integration-client-download')).not.toBeNull();
     expect(root.querySelector('[data-guide-field="affiliate-link"]')).toBeNull();
     expect(root.querySelector('[data-guide-control="affiliate-revenue"] button')).toBeNull();

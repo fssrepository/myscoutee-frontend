@@ -1,6 +1,7 @@
 import chatCatalog from './chats-seed.catalog.json';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import type {
+  ChatMessageAvatarRecord,
   ChatMessageRecord,
   ChatMessageRecordCollection,
   ChatThreadRecord,
@@ -13,8 +14,10 @@ import type { ChatRecord } from '@fssrepository/myscoutee-base/app/shared/core/l
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
+import { EventChatThreadMapper } from '../../../source/mappers/chat/event-chat-thread.mapper';
+import { EventChatMessageMapper } from '../../../source/mappers/chat/event-chat-message.mapper';
 import { SeedEventBuilder } from '../events/event-seed.builder';
-import { SeedUserBuilder } from '../accounts/user-seed.builder';
+import { DEMO_MEMBERS, DEMO_MEMBERS_BY_ID } from '../accounts/demo-members';
 import { SEED_SCHEDULE_REFERENCE_DATE } from '../../seed-constants';
 
 type ChatSeedUser = Pick<UserDto, 'id' | 'name' | 'initials' | 'gender' | 'images'>;
@@ -22,63 +25,30 @@ export interface SeedChatRecordCollection {
   chats: ChatThreadRecordCollection;
   chatMessages: ChatMessageRecordCollection;
 }
-type ChatSeedSubEvent = {
-  id: string;
-  name: string;
-  description?: string;
-  optional?: boolean;
-  startAt: string;
-  endAt?: string;
-  location?: string;
-  capacityMin?: number | null;
-  capacityMax?: number | null;
-  groupsCount?: number | null;
-  tournamentGroupCapacityMin?: number | null;
-  tournamentGroupCapacityMax?: number | null;
-  tournamentLeaderboardType?: string | null;
-  tournamentAdvancePerGroup?: number | null;
-  membersAccepted?: number | null;
-  membersPending?: number | null;
-  carsPending?: number | null;
-  accommodationPending?: number | null;
-  suppliesPending?: number | null;
-};
+type ChatSeedSubEvent = NonNullable<ActivityEventRecord['subEvents']>[number];
 
 const SEED_CHAT_ITEMS_BY_USER: Record<string, ChatRecord[]> = chatCatalog as Record<string, ChatRecord[]>;
 
 export class SeedChatsBuilder {
-  private static readonly DEFAULT_USER_COUNT = 50;
   private static readonly FALLBACK_TIME = '2026-02-21T09:00:00';
-  private static readonly USERS_BY_ID = new Map(
-    SeedUserBuilder.buildExpandedDemoUsers(SeedChatsBuilder.DEFAULT_USER_COUNT)
-      .map(user => [user.id, user] as const)
-  );
   private static readonly ADMIN_USERS_BY_ID = new Map<string, ChatSeedUser>([
     ['admin-demo-ava', { id: 'admin-demo-ava', name: 'Ava', initials: 'AV', gender: 'woman', images: ['https://randomuser.me/api/portraits/women/65.jpg'] }],
     ['admin-demo-noel', { id: 'admin-demo-noel', name: 'Noel', initials: 'NO', gender: 'man', images: ['https://randomuser.me/api/portraits/men/32.jpg'] }]
   ]);
 
   static buildSeedRecordCollection(): SeedChatRecordCollection {
-    return this.buildRecordCollection(
-      Object.fromEntries(
-        Object.entries(SEED_CHAT_ITEMS_BY_USER).map(([ownerUserId, items]) => [
-          ownerUserId,
-          items.map(item => ({
-            ...item,
-            memberIds: [...item.memberIds]
-          }))
-        ])
-      )
-    );
+    return this.buildRecordCollection(SEED_CHAT_ITEMS_BY_USER);
   }
 
   static buildContextualRecordCollectionForUser(
     ownerUserId: string,
-    eventRecords: readonly ActivityEventRecord[]
+    eventRecords: readonly ActivityEventRecord[],
+    existing?: ChatThreadRecordCollection['byId']
   ): SeedChatRecordCollection {
+    const owner = ownerUserId.trim();
     return this.buildRecordCollection({
-      [ownerUserId]: this.buildContextualChatItemsForUser(ownerUserId, eventRecords)
-    });
+      [owner]: this.buildContextualChatItemsForUser(owner, eventRecords)
+    }, existing);
   }
 
   static buildContextualChatItemsForUser(
@@ -89,58 +59,67 @@ export class SeedChatsBuilder {
     if (!normalizedOwnerUserId) {
       return [];
     }
-    const records = eventRecords
-      .filter(record => (record.type === 'events' || record.type === 'hosting') && record.status !== 'T');
-    if (records.length === 0) {
-      return [];
-    }
     const items: ChatRecord[] = [];
-    for (const record of records) {
+    for (const record of eventRecords) {
+      if ((record.type !== 'events' && record.type !== 'hosting') || record.status === 'T') continue;
       items.push(this.buildServiceContextChat(normalizedOwnerUserId, record));
-      const mainChat = this.buildMainContextChat(normalizedOwnerUserId, record);
-      if (mainChat) {
-        items.push(mainChat);
-      }
-      const subEvents = this.sortSubEventsByStartAsc(this.contextSubEvents(record));
-      for (const [index, subEvent] of subEvents.entries()) {
-        const stageLabel = `Stage ${index + 1}`;
-        if (subEvent.optional) {
-          const optionalChat = this.buildOptionalContextChat(normalizedOwnerUserId, record, subEvent, stageLabel);
-          if (optionalChat) {
-            items.push(optionalChat);
-          }
+      const roster = AppUtils.uniqueTrimmedStrings([...(record.acceptedMemberUserIds ?? []), ...(record.adminIds ?? [])]);
+      const position = roster.indexOf(normalizedOwnerUserId);
+      if (position < 0) continue;
+
+      // Main and optional channels put the viewer first. Tournament groups use the original draw order.
+      const members = position === 0 ? roster : [normalizedOwnerUserId, ...roster.slice(0, position), ...roster.slice(position + 1)];
+      items.push(this.buildMainContextChat(normalizedOwnerUserId, record, members));
+      for (const [index, stage] of this.contextSubEvents(record).entries()) {
+        const target = this.contextChatMemberTarget(record, stage);
+        const label = `Stage ${index + 1}`;
+        if (stage.optional) {
+          items.push(this.buildOptionalContextChat(normalizedOwnerUserId, record, stage, label, members.slice(0, target)));
+        } else if (position < target && this.hasTournamentGroupContext(stage)) {
+          const count = Math.max(1, this.countValue(stage.groupsCount));
+          const capacity = Math.max(this.countValue(stage.tournamentGroupCapacityMax), this.countValue(stage.tournamentGroupCapacityMin), 4);
+          const groupIndex = position % count;
+          const limit = Math.min(roster.length, target, groupIndex + capacity * count);
+          if (position >= limit) continue;
+          const team = [];
+          for (let i = groupIndex; i < limit; i += count) team.push(roster[i]);
+          items.push(this.buildGroupContextChat(normalizedOwnerUserId, record, stage, label, groupIndex, team));
         }
-        items.push(...this.buildGroupContextChats(normalizedOwnerUserId, record, subEvent, stageLabel));
       }
     }
     return items;
   }
 
-  static buildRecordCollection(itemsByUser: Record<string, readonly ChatRecord[]>): SeedChatRecordCollection {
+  static buildRecordCollection(
+    itemsByUser: Record<string, readonly ChatRecord[]>,
+    existing?: ChatThreadRecordCollection['byId']
+  ): SeedChatRecordCollection {
     const byId: Record<string, ChatThreadRecord> = {};
     const ids: string[] = [];
     const messageById: Record<string, ChatMessageRecord> = {};
     const messageIds: string[] = [];
     const messageIdsByChatKey: Record<string, string[]> = {};
     for (const [ownerUserId, items] of Object.entries(itemsByUser)) {
+      const owner = this.resolveUser(ownerUserId);
       for (const item of items) {
-        const recordKey = this.buildRecordKey(ownerUserId, item.id);
+        const recordKey = EventChatThreadMapper.buildRecordKey(ownerUserId, item.id);
+        if (existing?.[recordKey]) continue;
         const dateIso = this.buildDateIso(ownerUserId, item);
-        const messageRecords = this.buildMessageRecords(ownerUserId, item, dateIso);
+        const messageRecords = owner ? this.buildMessageRecords(owner, item, dateIso) : [];
         byId[recordKey] = {
           ...item,
           supportCase: this.rebaseSupportCase(item.supportCase),
           memberIds: [...item.memberIds],
-          unread: this.countUnreadMessageRecords(messageRecords, ownerUserId),
+          unread: owner ? this.applySeedUnreadState(messageRecords, item.unread, this.avatar(owner)) : 0,
           ownerUserId,
           dateIso
         };
         ids.push(recordKey);
-        const chatKey = this.buildChatMessageChatKey(ownerUserId, item.id);
+        const chatKey = EventChatMessageMapper.chatKey(ownerUserId, item.id);
         for (const message of messageRecords) {
           messageById[message.recordId] = message;
           messageIds.push(message.recordId);
-          messageIdsByChatKey[chatKey] = [...(messageIdsByChatKey[chatKey] ?? []), message.recordId];
+          (messageIdsByChatKey[chatKey] ??= []).push(message.recordId);
         }
       }
     }
@@ -154,32 +133,8 @@ export class SeedChatsBuilder {
     };
   }
 
-  static cloneRecord(record: ChatThreadRecord): ChatThreadRecord {
-    return {
-      ...record,
-      memberIds: [...record.memberIds],
-      supportCase: this.cloneSupportCase(record.supportCase)
-    };
-  }
-
-  static buildRecordKey(ownerUserId: string, sourceId: string): string {
-    return `${ownerUserId}:${sourceId}`;
-  }
-
-  static buildChatMessageChatKey(ownerUserId: string, chatId: string): string {
-    return `${ownerUserId.trim()}:${chatId.trim()}`;
-  }
-
-  static buildChatMessageRecordKey(ownerUserId: string, chatId: string, messageId: string): string {
-    return `${ownerUserId.trim()}:${chatId.trim()}:${messageId.trim()}`;
-  }
-
-  private static buildMainContextChat(ownerUserId: string, record: ActivityEventRecord): ChatRecord | null {
+  private static buildMainContextChat(ownerUserId: string, record: ActivityEventRecord, memberIds: string[]): ChatRecord {
     const eventTitle = record.title.trim() || 'Event';
-    const memberIds = this.acceptedParentMemberIdsForOwner(ownerUserId, record);
-    if (memberIds.length === 0) {
-      return null;
-    }
     return this.createContextChatItem({
       id: `c-context-main-${record.id}`,
       title: `${eventTitle} · Main Event`,
@@ -199,7 +154,7 @@ export class SeedChatsBuilder {
   private static buildServiceContextChat(ownerUserId: string, record: ActivityEventRecord): ChatRecord {
     const eventTitle = record.title.trim() || 'Event';
     const organizerUserId = `${record.creatorUserId ?? ''}`.trim();
-    const memberIds = this.uniqueUserIds([
+    const memberIds = AppUtils.uniqueTrimmedStrings([
       ownerUserId,
       organizerUserId,
       ...(record.type === 'hosting'
@@ -217,7 +172,7 @@ export class SeedChatsBuilder {
         eventId: record.id,
         ownerStatus: record.status,
         channelType: 'serviceEvent',
-        memberIds: memberIds.length > 0 ? memberIds : [ownerUserId],
+        memberIds,
         dateIso: record.startAtIso,
         contextStartAtIso: record.startAtIso,
         contextEndAtIso: record.endAtIso,
@@ -231,82 +186,51 @@ export class SeedChatsBuilder {
     ownerUserId: string,
     record: ActivityEventRecord,
     subEvent: ChatSeedSubEvent,
-    stageLabel: string
-  ): ChatRecord | null {
-    const acceptedTarget = this.contextChatMemberTarget(record, subEvent);
-    if (acceptedTarget <= 0) {
-      return null;
-    }
+    stageLabel: string,
+    memberIds: string[]
+  ): ChatRecord {
     const eventTitle = record.title.trim() || 'Event';
-    const memberIds = this.acceptedParentMemberIdsForOwner(ownerUserId, record)
-      .slice(0, Math.max(1, acceptedTarget));
-    if (memberIds.length === 0) {
-      return null;
-    }
     return this.createContextChatItem({
       id: `c-context-optional-${record.id}-${subEvent.id}`,
-      title: `${subEvent.name || 'Optional Sub Event'} · Optional`,
+      title: `${subEvent.name} · Optional`,
       lastMessage: `${stageLabel} optional channel in ${eventTitle}.`,
       ownerId: this.subEventOwnerId(record.id, subEvent.id),
       eventId: record.id,
       ownerStatus: record.status,
       channelType: 'optionalSubEvent',
       memberIds,
-      dateIso: subEvent.startAt || record.startAtIso,
-      contextStartAtIso: subEvent.startAt || record.startAtIso,
-      contextEndAtIso: subEvent.endAt || record.endAtIso,
-      unread: this.sumSubEventPending(subEvent, true)
+      dateIso: subEvent.startAt,
+      contextStartAtIso: subEvent.startAt,
+      contextEndAtIso: subEvent.endAt,
+      unread: this.sumSubEventPending(subEvent)
     }, ownerUserId);
   }
 
-  private static buildGroupContextChats(
+  private static buildGroupContextChat(
     ownerUserId: string,
     record: ActivityEventRecord,
     subEvent: ChatSeedSubEvent,
-    stageLabel: string
-  ): ChatRecord[] {
-    if (!this.hasTournamentGroupContext(subEvent)) {
-      return [];
-    }
+    stageLabel: string,
+    groupIndex: number,
+    memberIds: string[]
+  ): ChatRecord {
     const eventTitle = record.title.trim() || 'Event';
-    const groupsCount = Math.max(1, this.countValue(subEvent.groupsCount));
-    const groupCapacity = Math.max(
-      this.countValue(subEvent.tournamentGroupCapacityMax),
-      this.countValue(subEvent.tournamentGroupCapacityMin),
-      4
-    );
-    const acceptedTarget = Math.max(1, this.contextChatMemberTarget(record, subEvent));
-    const parentMemberIds = this.uniqueUserIds([
-      ...(record.acceptedMemberUserIds ?? []),
-      ...(record.adminIds ?? [])
-    ]).slice(0, acceptedTarget);
-    if (!parentMemberIds.includes(ownerUserId)) {
-      return [];
-    }
-    return Array.from({ length: groupsCount }, (_, groupIndex) => {
-      const memberIds = parentMemberIds
-        .filter((_, memberIndex) => memberIndex % groupsCount === groupIndex)
-        .slice(0, groupCapacity);
-      if (!memberIds.includes(ownerUserId)) {
-        return null;
-      }
-      const groupId = `${subEvent.id}-group-${groupIndex + 1}`;
-      const groupName = `Group ${String.fromCharCode(65 + (groupIndex % 26))}`;
-      return this.createContextChatItem({
-        id: `c-context-group-${record.id}-${subEvent.id}-${groupId}`,
-        title: `${groupName} · ${subEvent.name || stageLabel}`,
-        lastMessage: `${stageLabel} group channel in ${eventTitle}.`,
-        ownerId: this.groupOwnerId(record.id, subEvent.id, groupId),
-        eventId: record.id,
-        ownerStatus: record.status,
-        channelType: 'groupSubEvent',
-        memberIds,
-        dateIso: subEvent.startAt || record.startAtIso,
-        contextStartAtIso: subEvent.startAt || record.startAtIso,
-        contextEndAtIso: subEvent.endAt || record.endAtIso,
-        unread: this.sumSubEventPending(subEvent, true)
-      }, ownerUserId);
-    }).filter((item): item is ChatRecord => item !== null);
+    const groupId = `${subEvent.id}-group-${groupIndex + 1}`;
+    const groupName = `Group ${String.fromCharCode(65 + (groupIndex % 26))}`;
+    return this.createContextChatItem({
+      id: `c-context-group-${record.id}-${subEvent.id}-${groupId}`,
+      title: `${groupName} · ${subEvent.name}`,
+      lastMessage: `${stageLabel} group channel in ${eventTitle}.`,
+      ownerId: this.groupOwnerId(record.id, subEvent.id, groupId),
+      eventId: record.id,
+      ownerStatus: record.status,
+      channelType: 'groupSubEvent',
+      memberIds,
+      dateIso: subEvent.startAt,
+      contextStartAtIso: subEvent.startAt,
+      contextEndAtIso: subEvent.endAt,
+      unread: this.sumSubEventPending(subEvent)
+    }, ownerUserId);
   }
 
   private static createContextChatItem(input: {
@@ -323,69 +247,34 @@ export class SeedChatsBuilder {
     contextEndAtIso: string;
     unread: number;
   }, ownerUserId: string): ChatRecord {
-    const memberIds = this.uniqueUserIds(input.memberIds);
-    const senderCandidates = memberIds.filter(id => id !== ownerUserId);
-    const lastSenderId = senderCandidates[0] ?? memberIds[0] ?? ownerUserId;
-    return {
-      id: input.id,
-      avatar: AppUtils.initialsFromText(input.title),
-      title: input.title,
-      lastMessage: input.lastMessage,
-      lastSenderId,
-      memberIds,
-      unread: Math.max(0, Math.trunc(Number(input.unread) || 0)),
-      dateIso: input.dateIso,
-      contextStartAtIso: input.contextStartAtIso,
-      contextEndAtIso: input.contextEndAtIso,
-      channelType: input.channelType,
-      ownerId: input.ownerId,
-      eventId: input.eventId,
-      ownerStatus: input.ownerStatus
-    };
+    const { memberIds } = input;
+    const lastSenderId = memberIds[0] === ownerUserId ? memberIds[1] ?? ownerUserId : memberIds[0];
+    return { ...input, avatar: AppUtils.initialsFromText(input.title), lastSenderId };
   }
 
   private static seedEventMemberIds(ownerUserId: string, record: ActivityEventRecord, targetCount: number): string[] {
-    const explicit = this.uniqueUserIds([
+    const explicit = AppUtils.uniqueTrimmedStrings([
       ownerUserId,
       ...(record.acceptedMemberUserIds ?? [])
     ]);
     if (explicit.length >= Math.max(1, targetCount)) {
       return explicit.slice(0, Math.max(1, targetCount));
     }
-    return this.uniqueUserIds([
+    return AppUtils.uniqueTrimmedStrings([
       ...explicit,
       ...SeedEventBuilder.seededEventMemberIds(
         record.id,
         Math.max(Math.max(4, targetCount), explicit.length),
-        [...this.USERS_BY_ID.values()],
+        DEMO_MEMBERS,
         ownerUserId
       )
     ]);
   }
 
-  private static acceptedParentMemberIdsForOwner(
-    ownerUserId: string,
-    record: ActivityEventRecord
-  ): string[] {
-    const normalizedOwnerUserId = ownerUserId.trim();
-    const acceptedParentMemberIds = this.uniqueUserIds([
-      ...(record.acceptedMemberUserIds ?? []),
-      ...(record.adminIds ?? [])
-    ]);
-    if (!normalizedOwnerUserId || !acceptedParentMemberIds.includes(normalizedOwnerUserId)) {
-      return [];
-    }
-    return [
-      normalizedOwnerUserId,
-      ...acceptedParentMemberIds.filter(userId => userId !== normalizedOwnerUserId)
-    ];
-  }
-
   private static sumSubEventPending(
-    subEvent: ChatSeedSubEvent,
-    includeMembers: boolean
+    subEvent: ChatSeedSubEvent
   ): number {
-    return (includeMembers ? this.countValue(subEvent.membersPending) : 0)
+    return this.countValue(subEvent.membersPending)
       + this.countValue(subEvent.carsPending)
       + this.countValue(subEvent.accommodationPending)
       + this.countValue(subEvent.suppliesPending);
@@ -406,56 +295,28 @@ export class SeedChatsBuilder {
   }
 
   private static hasTournamentGroupContext(subEvent: ChatSeedSubEvent): boolean {
-    return subEvent.optional !== true
-      && (
-        this.countValue(subEvent.tournamentGroupCapacityMin) > 0
-        || this.countValue(subEvent.tournamentGroupCapacityMax) > 0
-        || this.countValue(subEvent.groupsCount) > 0
-      );
+    return this.countValue(subEvent.tournamentGroupCapacityMin) > 0
+      || this.countValue(subEvent.tournamentGroupCapacityMax) > 0
+      || this.countValue(subEvent.groupsCount) > 0;
   }
 
   private static countValue(value: unknown): number {
     return Math.max(0, Math.trunc(Number(value) || 0));
   }
 
-  private static uniqueUserIds(ids: readonly string[]): string[] {
-    const unique: string[] = [];
-    for (const id of ids) {
-      const normalizedId = `${id ?? ''}`.trim();
-      if (!normalizedId || unique.includes(normalizedId)) {
-        continue;
-      }
-      unique.push(normalizedId);
-    }
-    return unique;
-  }
-
   private static contextSubEvents(record: ActivityEventRecord): ChatSeedSubEvent[] {
-    return (record.subEvents ?? []).map((item, index) => ({
-      id: `${item.id ?? ''}`.trim() || `subevent-${index + 1}`,
-      name: `${item.name ?? ''}`.trim() || `Sub Event ${index + 1}`,
-      description: `${item.description ?? ''}`.trim(),
-      optional: item.optional === true,
-      startAt: `${item.startAt ?? ''}`.trim() || record.startAtIso,
-      endAt: `${item.endAt ?? ''}`.trim() || record.endAtIso,
-      location: `${item.location ?? ''}`.trim(),
-      capacityMin: item.capacityMin ?? null,
-      capacityMax: item.capacityMax ?? item.tournamentGroupCapacityMax ?? null,
-      groupsCount: item.groupsCount ?? null,
-      tournamentGroupCapacityMin: item.tournamentGroupCapacityMin ?? null,
-      tournamentGroupCapacityMax: item.tournamentGroupCapacityMax ?? null,
-      tournamentLeaderboardType: item.tournamentLeaderboardType ?? null,
-      tournamentAdvancePerGroup: item.tournamentAdvancePerGroup ?? null,
-      membersAccepted: item.membersAccepted ?? 0,
-      membersPending: item.membersPending ?? 0,
-      carsPending: item.carsPending ?? 0,
-      accommodationPending: item.accommodationPending ?? 0,
-      suppliesPending: item.suppliesPending ?? 0
-    }));
-  }
-
-  private static sortSubEventsByStartAsc(items: readonly ChatSeedSubEvent[]): ChatSeedSubEvent[] {
-    return [...items].sort((left, right) => UiDateUtils.toSortableDate(left.startAt) - UiDateUtils.toSortableDate(right.startAt));
+    return (record.subEvents ?? []).map((item, index) => {
+      const startAt = item.startAt?.trim() || record.startAtIso;
+      return {
+        ...item,
+        id: item.id?.trim() || `subevent-${index + 1}`,
+        name: item.name?.trim() || `Sub Event ${index + 1}`,
+        startAt,
+        endAt: item.endAt?.trim() || record.endAtIso,
+        capacityMax: item.capacityMax ?? item.tournamentGroupCapacityMax ?? 0,
+        time: UiDateUtils.toSortableDate(startAt)
+      };
+    }).sort((a, b) => a.time - b.time);
   }
 
   private static buildDateIso(ownerUserId: string, item: ChatRecord): string {
@@ -470,14 +331,11 @@ export class SeedChatsBuilder {
     return UiDateUtils.toIsoDateTime(value);
   }
 
-  private static buildMessageRecords(ownerUserId: string, item: ChatRecord, anchorIso: string): ChatMessageRecord[] {
-    const me = this.resolveUser(ownerUserId);
-    if (!me) {
-      return [];
-    }
+  private static buildMessageRecords(me: ChatSeedUser, item: ChatRecord, anchorIso: string): ChatMessageRecord[] {
+    const ownerUserId = me.id;
     const members = this.resolveMembers(item, me);
-    const sender = this.resolveSender(item, members, me);
-    const anchor = new Date(anchorIso || this.rebaseDateIso(this.FALLBACK_TIME));
+    const sender = this.resolveUser(item.lastSenderId) ?? members[0];
+    const anchor = new Date(anchorIso);
     const at = (minutesBefore: number): Date => new Date(anchor.getTime() - (minutesBefore * 60 * 1000));
     const mk = (
       id: string,
@@ -486,43 +344,29 @@ export class SeedChatsBuilder {
       sentAt: Date,
       readBy: readonly ChatSeedUser[]
     ): ChatMessageRecord => ({
-      recordId: this.buildChatMessageRecordKey(ownerUserId, item.id, id),
+      recordId: EventChatMessageMapper.recordKey(ownerUserId, item.id, id),
       ownerUserId,
       chatId: item.id,
       messageId: id,
       senderName: author.name,
-      senderAvatar: {
-        userId: author.id,
-        initials: author.initials,
-        gender: author.gender,
-        imageUrl: this.seedAvatarImageUrl(author)
-      },
+      senderAvatar: this.avatar(author),
       bodyText: text,
-      timeLabel: sentAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+      timeLabel: UiDateUtils.clockTimeLabel(sentAt),
       sentAtIso: UiDateUtils.toIsoDateTime(sentAt),
       mine: author.id === me.id,
-      readBy: readBy.map(user => ({
-        userId: user.id,
-        initials: user.initials,
-        gender: user.gender,
-        imageUrl: this.seedAvatarImageUrl(user)
-      })),
+      readBy: readBy.map(user => this.avatar(user)),
       reactions: [],
       attachments: []
     });
 
-    const memberA = members[0] ?? me;
+    const memberA = members[0];
     const memberB = members[1] ?? sender;
     const memberC = members[2] ?? me;
     const chatTopic = item.title.trim() || 'Event';
     const lastLine = item.lastMessage.trim() || `Update shared in ${chatTopic}.`;
 
     if (this.isSupportCaseChat(item)) {
-      return this.applySeedUnreadState(
-        item,
-        me,
-        this.buildSupportCaseMessages(item, me, members, sender, anchor, mk)
-      );
+      return this.buildSupportCaseMessages(item, me, members, sender, anchor, mk);
     }
 
     const seed = AppUtils.hashText(`${ownerUserId}:${item.id}:${chatTopic}`);
@@ -557,70 +401,24 @@ export class SeedChatsBuilder {
       mk(`${item.id}-5`, sender, lastLine, at(12), [memberA, memberB])
     ];
 
-    return this.applySeedUnreadState(
-      item,
-      me,
-      [...olderMessages, ...recentMessages]
-        .sort((first, second) => UiDateUtils.toSortableDate(first.sentAtIso) - UiDateUtils.toSortableDate(second.sentAtIso))
-    );
+    return [...olderMessages, ...recentMessages];
   }
 
-  private static applySeedUnreadState(
-    item: ChatRecord,
-    owner: ChatSeedUser,
-    messages: readonly ChatMessageRecord[]
-  ): ChatMessageRecord[] {
-    const unreadTarget = this.countValue(item.unread);
-    const incomingIndexes = messages
-      .map((message, index) => ({ message, index }))
-      .filter(entry => !entry.message.mine && entry.message.senderAvatar.userId !== owner.id)
-      .sort((left, right) => UiDateUtils.toSortableDate(right.message.sentAtIso) - UiDateUtils.toSortableDate(left.message.sentAtIso))
-      .map(entry => entry.index);
-    const unreadIndexes = new Set(incomingIndexes.slice(0, unreadTarget));
-    return messages.map((message, index) => {
-      if (message.mine || message.senderAvatar.userId === owner.id) {
-        return message;
+  // Seed records are freshly allocated and ordered oldest first. Count only incoming messages.
+  static applySeedUnreadState(messages: readonly ChatMessageRecord[], target: number, owner: ChatMessageAvatarRecord): number {
+    const limit = this.countValue(target);
+    let unread = 0;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message.mine || message.senderAvatar.userId === owner.userId) continue;
+      if (unread < limit) {
+        unread++;
+        message.readBy = message.readBy.filter(reader => reader.userId !== owner.userId);
+      } else if (!message.readBy.some(reader => reader.userId === owner.userId)) {
+        message.readBy.push({ ...owner });
       }
-      return unreadIndexes.has(index)
-        ? this.withoutMessageReader(message, owner.id)
-        : this.withMessageReader(message, owner);
-    });
-  }
-
-  private static withoutMessageReader(message: ChatMessageRecord, userId: string): ChatMessageRecord {
-    const nextReadBy = (message.readBy ?? []).filter(reader => reader.userId !== userId);
-    return nextReadBy.length === message.readBy.length
-      ? message
-      : {
-          ...message,
-          readBy: nextReadBy
-        };
-  }
-
-  private static withMessageReader(message: ChatMessageRecord, user: ChatSeedUser): ChatMessageRecord {
-    if ((message.readBy ?? []).some(reader => reader.userId === user.id)) {
-      return message;
     }
-    return {
-      ...message,
-      readBy: [
-        ...(message.readBy ?? []),
-        {
-          userId: user.id,
-          initials: user.initials,
-          gender: user.gender,
-          imageUrl: this.seedAvatarImageUrl(user)
-        }
-      ]
-    };
-  }
-
-  private static countUnreadMessageRecords(messages: readonly ChatMessageRecord[], ownerUserId: string): number {
-    return messages.filter(message =>
-      !message.mine
-      && message.senderAvatar.userId !== ownerUserId
-      && !(message.readBy ?? []).some(reader => reader.userId === ownerUserId)
-    ).length;
+    return unread;
   }
 
   private static rebaseOptionalDateIso(value: string | null | undefined): string | undefined {
@@ -643,16 +441,6 @@ export class SeedChatsBuilder {
       ...supportCase,
       assignee: supportCase.assignee ? { ...supportCase.assignee } : supportCase.assignee,
       updatedAtIso: this.rebaseOptionalDateIso(supportCase.updatedAtIso)
-    };
-  }
-
-  private static cloneSupportCase(supportCase: ChatSupportCase | null | undefined): ChatSupportCase | null | undefined {
-    if (!supportCase) {
-      return supportCase;
-    }
-    return {
-      ...supportCase,
-      assignee: supportCase.assignee ? { ...supportCase.assignee } : supportCase.assignee
     };
   }
 
@@ -685,8 +473,8 @@ export class SeedChatsBuilder {
       ?? me;
     const reviewer = members.find(user => this.isAdminSeedUser(user.id) && user.id !== assignedAdmin.id)
       ?? assignedAdmin;
-    const readByAdmins = this.uniqueSeedUsers([assignedAdmin, reviewer]);
-    const readByRequesterAndReviewer = this.uniqueSeedUsers([requester, reviewer]);
+    const readByAdmins = assignedAdmin.id === reviewer.id ? [assignedAdmin] : [assignedAdmin, reviewer];
+    const readByRequesterAndReviewer = requester.id === reviewer.id ? [requester] : [requester, reviewer];
     const lastLine = item.lastMessage.trim() || 'Please check this support case.';
 
     const messages: ChatMessageRecord[] = [
@@ -744,7 +532,7 @@ export class SeedChatsBuilder {
       );
     }
 
-    return messages.sort((first, second) => UiDateUtils.toSortableDate(first.sentAtIso) - UiDateUtils.toSortableDate(second.sentAtIso));
+    return messages;
   }
 
   private static supportCaseOpeningLine(item: ChatRecord): string {
@@ -762,19 +550,8 @@ export class SeedChatsBuilder {
 
   private static isSupportCaseChat(item: ChatRecord): boolean {
     return item.channelType === 'supportCase'
-      || `${item.id ?? ''}`.trim().startsWith('c-support-admin-')
+      || item.id.trim().startsWith('c-support-admin-')
       || Boolean(item.supportCase);
-  }
-
-  private static uniqueSeedUsers(users: readonly ChatSeedUser[]): ChatSeedUser[] {
-    const unique: ChatSeedUser[] = [];
-    for (const user of users) {
-      if (!user.id || unique.some(item => item.id === user.id)) {
-        continue;
-      }
-      unique.push(user);
-    }
-    return unique;
   }
 
   private static isAdminSeedUser(userId: string): boolean {
@@ -783,28 +560,20 @@ export class SeedChatsBuilder {
 
   private static resolveUser(userId: string): ChatSeedUser | null {
     const normalized = userId.trim();
-    return this.USERS_BY_ID.get(normalized) ?? this.ADMIN_USERS_BY_ID.get(normalized) ?? null;
+    return DEMO_MEMBERS_BY_ID.get(normalized) ?? this.ADMIN_USERS_BY_ID.get(normalized) ?? null;
   }
 
   private static resolveMembers(item: ChatRecord, fallback: ChatSeedUser): ChatSeedUser[] {
-    const resolved = (item.memberIds ?? [])
+    const resolved = item.memberIds
       .map(id => this.resolveUser(id))
       .filter((entry): entry is ChatSeedUser => Boolean(entry));
     if (resolved.length > 0) {
       return resolved;
     }
-    return [fallback, ...[...this.USERS_BY_ID.values()].filter(user => user.id !== fallback.id).slice(0, 2)];
+    return [fallback, ...DEMO_MEMBERS.slice(0, 3).filter(user => user.id !== fallback.id).slice(0, 2)];
   }
 
-  private static resolveSender(item: ChatRecord, members: readonly ChatSeedUser[], fallback: ChatSeedUser): ChatSeedUser {
-    const explicit = item.lastSenderId ? this.resolveUser(item.lastSenderId) : null;
-    if (explicit) {
-      return explicit;
-    }
-    return members[0] ?? fallback;
-  }
-
-  private static seedAvatarImageUrl(user: ChatSeedUser): string | null {
-    return user.images?.map(image => `${image ?? ''}`.trim()).find(Boolean) ?? null;
+  private static avatar(user: ChatSeedUser): ChatMessageAvatarRecord {
+    return { userId: user.id, initials: user.initials, gender: user.gender, imageUrl: AppUtils.firstImageUrl(user.images) || null };
   }
 }

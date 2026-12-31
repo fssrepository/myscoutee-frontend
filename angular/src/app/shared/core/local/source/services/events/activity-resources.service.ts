@@ -18,33 +18,27 @@ import * as AppConstants from '../../../../common/workspace-constants';
 
 import type * as AppDTOs from '../../../../contracts';
 
-interface SupplyContributionAddition {
-  assetId: string;
-  entryId: string;
-  contributorUserId: string;
-  quantity: number;
+interface GroupResourceScope {
+  runtimeOwnerId: string;
+  subEventId: string;
+  groupId: string;
 }
 
-interface SupplyContributionRemoval {
+interface ResourceNotificationContext {
+  actorId: string;
+  eventId: string;
+  recipients: string[];
+}
+
+interface SupplyContributionChange {
   assetId: string;
-  entryId: string;
-  contributorUserId: string;
-  quantity: number;
+  entry: AppDTOs.SubEventSupplyContributionEntryDTO;
 }
 
 @Injectable({
   providedIn: 'root'
 })
 export class LocalActivityResourcesService extends LocalRouteDelayService {
-
-  private supplyNotificationContext(state: AppDTOs.ActivitySubEventResourceStateDTO, actorUserId: string | null | undefined) {
-    const actorId = `${actorUserId ?? state.assetOwnerUserId}`.trim();
-    const eventId = ActivityResourceBuilder.authorizationEventId(state.ownerId, state.subEventId);
-    const recipients = [...new Set(this.resourceNotificationMembers(state)
-      .map(member => member.userId.trim())
-      .filter(userId => userId.length > 0 && userId !== actorId))];
-    return { actorId, eventId, recipients };
-  }
 
   private static readonly ROUTE = '/activities/events/subevent-resources';
   private readonly repository = inject(LocalActivityResourcesRepository);
@@ -59,20 +53,7 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
     ref: AppDTOs.ActivitySubEventResourceStateRefDTO
   ): AppDTOs.ActivitySubEventResourceStateDTO | null {
     const record = this.repository.peekSubEventResourceRecord(ref);
-    return record ? this.toState(record) : null;
-  }
-
-  async querySubEventResourceState(
-    ref: AppDTOs.ActivitySubEventResourceStateRefDTO
-  ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalActivityResourcesService.ROUTE),
-      (async (): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> => {
-        const record = await this.repository.querySubEventResourceRecord(ref);
-        return record ? this.toState(record) : null;
-      })()
-    ]);
-    return response;
+    return record ? LocalActivityResourcesMapper.toState(record) : null;
   }
 
   async querySubEventResourceScope(
@@ -80,17 +61,15 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
   ): Promise<AppDTOs.ActivitySubEventResourceScopeDTO | null> {
     const [, response] = await Promise.all([
       this.waitForRouteDelay(LocalActivityResourcesService.ROUTE),
-      (async (): Promise<AppDTOs.ActivitySubEventResourceScopeDTO | null> => {
-        return this.peekSubEventResourceScope(ref);
-      })()
+      this.peekSubEventResourceScope(ref)
     ]);
     return response;
   }
 
-  peekSubEventResourceScope(
+  private peekSubEventResourceScope(
     ref: AppDTOs.ActivitySubEventResourceStateRefDTO
   ): AppDTOs.ActivitySubEventResourceScopeDTO | null {
-    const viewerRef = LocalActivityResourcesMapper.normalizeRef(ref);
+    const viewerRef = ActivityResourceBuilder.normalizeRef(ref);
     if (!viewerRef) {
       return null;
     }
@@ -104,31 +83,22 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
   }
 
   peekAssignedAssetManagerUserId(ownerId: string, subEventId: string, assetId: string): string | null {
-    const normalizedOwnerId = ownerId.trim();
-    const normalizedSubEventId = subEventId.trim();
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedOwnerId || !normalizedSubEventId || !normalizedAssetId) {
-      return null;
-    }
-    const states = this.repository
-      .peekSubEventResourceRecords(normalizedOwnerId, normalizedSubEventId)
-      .map(record => this.toVisibleState(record))
-      .filter((state): state is AppDTOs.ActivitySubEventResourceStateDTO => Boolean(state));
-    for (const state of states) {
-      for (const settingsByAssetId of Object.values(state.assetSettingsByType ?? {})) {
-        const managerUserId = `${settingsByAssetId?.[normalizedAssetId]?.addedByUserId ?? ''}`.trim();
-        if (managerUserId) {
-          return managerUserId;
-        }
+    return this.assignedAsset(ownerId, subEventId, assetId.trim(), false)?.manager ?? null;
+  }
+
+  private assignedAsset(ownerId: string, subEventId: string, assetId: string, requireAssignment = true) {
+    if (!assetId) return null;
+    // A settings-only entry can identify a manager, but cannot be transferred or removed as an assignment.
+    let manager = '';
+    for (const record of this.repository.activeResources(ownerId, subEventId)) {
+      const provider = record.assetOwnerUserId.trim();
+      if (!provider) continue;
+      let assigned = false;
+      for (const type of AppConstants.ASSET_TYPES) {
+        manager ||= record.assetSettingsByType[type]?.[assetId]?.addedByUserId?.trim() ?? '';
+        assigned ||= record.assetAssignmentIds[type]?.includes(assetId) ?? false;
       }
-      const assigned = Object.values(state.assetAssignmentIds ?? {})
-        .some(ids => (ids ?? []).some(id => id.trim() === normalizedAssetId));
-      if (assigned) {
-        const fallbackManagerUserId = state.assetOwnerUserId.trim();
-        if (fallbackManagerUserId) {
-          return fallbackManagerUserId;
-        }
-      }
+      if (assigned || (manager && !requireAssignment)) return { record, manager: manager || provider };
     }
     return null;
   }
@@ -143,15 +113,11 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
     const normalizedAssetId = assetId.trim();
     const normalizedExpectedManagerUserId = expectedManagerUserId.trim();
     const normalizedSuccessorUserId = successorUserId.trim();
-    const state = this.assignedAssetState(ownerId, subEventId, normalizedAssetId);
-    if (
-      !state
-      || !normalizedExpectedManagerUserId
-      || !normalizedSuccessorUserId
-      || normalizedExpectedManagerUserId === normalizedSuccessorUserId
-    ) {
-      return false;
-    }
+    if (!normalizedExpectedManagerUserId || !normalizedSuccessorUserId
+      || normalizedExpectedManagerUserId === normalizedSuccessorUserId) return false;
+    const assignment = this.assignedAsset(ownerId, subEventId, normalizedAssetId);
+    if (!assignment) return false;
+    const state = this.toVisibleState(assignment.record)!;
     let changed = false;
     const nextSettingsByType = { ...state.assetSettingsByType };
     for (const type of AppConstants.ASSET_TYPES) {
@@ -184,14 +150,10 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
   ): Promise<boolean> {
     const normalizedAssetId = assetId.trim();
     const normalizedExpectedManagerUserId = expectedManagerUserId.trim();
-    const state = this.assignedAssetState(ownerId, subEventId, normalizedAssetId);
-    if (
-      !state
-      || !normalizedExpectedManagerUserId
-      || this.peekAssignedAssetManagerUserId(ownerId, subEventId, normalizedAssetId) !== normalizedExpectedManagerUserId
-    ) {
-      return false;
-    }
+    if (!normalizedExpectedManagerUserId) return false;
+    const assignment = this.assignedAsset(ownerId, subEventId, normalizedAssetId);
+    if (assignment?.manager !== normalizedExpectedManagerUserId) return false;
+    const state = this.toVisibleState(assignment.record)!;
     const nextAssignmentIds = { ...state.assetAssignmentIds };
     const nextSettingsByType = { ...state.assetSettingsByType };
     for (const type of AppConstants.ASSET_TYPES) {
@@ -209,25 +171,6 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
       assetSettingsByType: nextSettingsByType,
       supplyContributionEntriesByAssetId: nextSupplyEntries
     }, undefined, normalizedExpectedManagerUserId));
-  }
-
-  private assignedAssetState(
-    ownerId: string,
-    subEventId: string,
-    assetId: string
-  ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    const normalizedOwnerId = ownerId.trim();
-    const normalizedSubEventId = subEventId.trim();
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedOwnerId || !normalizedSubEventId || !normalizedAssetId) {
-      return null;
-    }
-    return this.repository
-      .peekSubEventResourceRecords(normalizedOwnerId, normalizedSubEventId)
-      .map(record => this.toVisibleState(record))
-      .filter((state): state is AppDTOs.ActivitySubEventResourceStateDTO => Boolean(state))
-      .find(state => Object.values(state.assetAssignmentIds ?? {})
-        .some(ids => (ids ?? []).some(id => id.trim() === normalizedAssetId))) ?? null;
   }
 
   async markResourceTypeRead(
@@ -308,32 +251,34 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
   ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
 
     signal?.throwIfAborted();
-    const normalizedState = LocalActivityResourcesMapper.normalizeState(state, state);
+    const normalizedState = LocalActivityResourcesMapper.normalizeState(state);
     if (!normalizedState) {
       return null;
     }
-    const assets = this.assetsRepository.peekOwnedAssetsByUser(normalizedState.assetOwnerUserId);
+    const assets = Object.values(normalizedState.assetAssignmentIds).flat()
+      .map(id => this.assetsRepository.peekOwnedAssetById(normalizedState.assetOwnerUserId, id))
+      .filter((asset): asset is AppDTOs.AssetDTO => asset !== null);
     normalizedState.resourceMetricsByType = ActivityResourceBuilder.buildPersistedResourceMetrics(
       normalizedState,
       assets
     );
     const existing = this.repository.peekSubEventResourceRecord(normalizedState);
     const addedSupplyAssetIds = this.addedSupplyAssignmentIds(existing, normalizedState);
-    const addedSupplyContributions = this.addedSupplyContributions(existing, normalizedState);
-    const removedSupplyContributions = this.removedSupplyContributions(existing, normalizedState);
+    const previous = existing?.supplyContributionEntriesByAssetId ?? {};
+    const current = normalizedState.supplyContributionEntriesByAssetId;
+    const added = this.contributionDifference(current, previous);
+    const removed = this.contributionDifference(previous, current);
     const removedAssetIds = this.removedAssignmentIds(existing, normalizedState);
     const resourceBecameEmpty = Boolean(existing) && !ActivityResourceBuilder.hasResourceData(normalizedState);
     const savedRecord = await this.repository.replaceSubEventResourceRecord(
       LocalActivityResourcesMapper.toRecord(normalizedState, existing, resourceBecameEmpty ? 'D' : 'A')
     );
+    if (!savedRecord) return null;
     const groupScope = this.groupRuntimeScope(normalizedState.ownerId, normalizedState.subEventId);
-    const groupMetricsByType = this.persistGroupRuntimeMetrics(normalizedState, actorUserId);
     const commonMetricsByType = groupScope
-      ? groupMetricsByType
+      ? this.persistGroupRuntimeMetrics(normalizedState, groupScope, actorUserId)
       : this.buildCommonResourceMetrics(
-          this.repository.peekSubEventResourceRecords(normalizedState.ownerId, normalizedState.subEventId)
-            .map(record => this.toVisibleState(record))
-            .filter((item): item is AppDTOs.ActivitySubEventResourceStateDTO => Boolean(item))
+          this.repository.activeResources(normalizedState.ownerId, normalizedState.subEventId)
         );
     if (!groupScope) {
       this.eventsRepository.updateSubEventResourceMetrics(
@@ -342,35 +287,31 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
         commonMetricsByType
       );
     }
-    this.appendSupplyContributionOpenNotifications(
-      normalizedState,
-      actorUserId,
-      addedSupplyAssetIds
-    );
-    this.appendSupplyContributionAddedNotifications(
-      normalizedState,
-      actorUserId,
-      addedSupplyContributions
-    );
-    this.appendSupplyContributionRemovedNotifications(
-      normalizedState,
-      actorUserId,
-      removedSupplyContributions
-    );
-    this.appendAssetAssignmentRemovedNotifications(
-      normalizedState,
-      actorUserId,
-      removedAssetIds
-    );
-    this.assetsRepository.statusDeleteAssignmentScopeRequests(
-      normalizedState.assetOwnerUserId,
-      removedAssetIds,
-      normalizedState.ownerId,
-      ActivityResourceBuilder.authorizationEventId(normalizedState.ownerId, normalizedState.subEventId),
-      normalizedState.subEventId
-    );
+    if (addedSupplyAssetIds.length || added.length || removed.length || removedAssetIds.length) {
+      const actorId = (actorUserId ?? normalizedState.assetOwnerUserId).trim();
+      const eventId = ActivityResourceBuilder.authorizationEventId(normalizedState.ownerId, normalizedState.subEventId);
+      const recipients = [...new Set(this.resourceNotificationMembers(normalizedState, groupScope, eventId)
+        .map(member => member.userId.trim())
+        .filter(userId => userId && userId !== actorId))];
+      const context = { actorId, eventId, recipients };
+      if (recipients.length) {
+        this.appendSupplyContributionOpenNotifications(normalizedState, context, addedSupplyAssetIds);
+        this.appendContributionNotifications(normalizedState, context, added, 'added');
+        this.appendContributionNotifications(normalizedState, context, removed, 'removed');
+      }
+      if (removedAssetIds.length) {
+        this.appendAssetAssignmentRemovedNotifications(normalizedState, context, removedAssetIds);
+        this.assetsRepository.statusDeleteAssignmentScopeRequests(
+          normalizedState.assetOwnerUserId,
+          removedAssetIds,
+          normalizedState.ownerId,
+          eventId,
+          normalizedState.subEventId
+        );
+      }
+    }
     await this.repository.flushToIndexedDb();
-    const savedState = savedRecord ? this.toState(savedRecord) : null;
+    const savedState = LocalActivityResourcesMapper.toState(savedRecord);
     return {
       ...(savedState ?? normalizedState),
       resourceMetricsByType: commonMetricsByType
@@ -383,10 +324,10 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
   ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
     const actorUserId = request.userId.trim();
     const assetId = request.assetId.trim();
-    const state = this.assignedAssetState(request.ownerId, request.subEventId, assetId);
-    if (!state || !actorUserId || !assetId) {
-      return null;
-    }
+    if (!actorUserId) return null;
+    const assignment = this.assignedAsset(request.ownerId, request.subEventId, assetId);
+    if (!assignment) return null;
+    const state = this.toVisibleState(assignment.record)!;
     const managedType = AppConstants.ASSET_TYPES.find(type =>
       (state.assetAssignmentIds[type] ?? []).includes(assetId)
       && `${state.assetSettingsByType[type]?.[assetId]?.addedByUserId ?? ''}`.trim() === actorUserId
@@ -394,7 +335,7 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
     if (!managedType) {
       return null;
     }
-    state.assetAssignmentIds[managedType] = (state.assetAssignmentIds[managedType] ?? [])
+    state.assetAssignmentIds[managedType] = state.assetAssignmentIds[managedType]!
       .filter(id => id !== assetId);
     delete state.assetSettingsByType[managedType]?.[assetId];
     delete state.supplyContributionEntriesByAssetId[assetId];
@@ -419,40 +360,57 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
       }
       let changed = false;
       for (const type of AppConstants.ASSET_TYPES) {
-        const assignmentIds = [...(state.assetAssignmentIds[type] ?? [])];
-        const settingsByAssetId = { ...(state.assetSettingsByType[type] ?? {}) };
-        const retainedIds: string[] = [];
-        for (const assetId of assignmentIds) {
-          const managerUserId = `${settingsByAssetId[assetId]?.addedByUserId ?? record.assetOwnerUserId}`.trim();
-          if (managerUserId !== normalizedRemovedUserId) {
-            retainedIds.push(assetId);
-            continue;
-          }
+        const assignments = new Set(state.assetAssignmentIds[type]);
+        const settings = state.assetSettingsByType[type] ?? {};
+        const supplies = state.supplyContributionEntriesByAssetId;
+        const candidates = new Set([...assignments, ...Object.keys(settings)]);
+        if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
+          for (const id of Object.keys(supplies)) candidates.add(id);
+        }
+        for (const id of candidates) {
+          const manager = settings[id]?.addedByUserId || state.assetOwnerUserId;
+          if (manager !== normalizedRemovedUserId) continue;
+          changed = true;
           if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-            const remainingEntries = (state.supplyContributionEntriesByAssetId[assetId] ?? [])
-              .filter(entry => entry.userId.trim() !== normalizedRemovedUserId);
-            if (remainingEntries.length > 0) {
-              retainedIds.push(assetId);
-              state.supplyContributionEntriesByAssetId[assetId] = remainingEntries;
-              settingsByAssetId[assetId] = {
-                ...settingsByAssetId[assetId],
-                addedByUserId: remainingEntries[0].userId
-              };
-              changed = true;
+            const remaining = supplies[id]?.filter(entry => entry.userId !== normalizedRemovedUserId);
+            if (remaining?.length) {
+              assignments.add(id);
+              supplies[id] = remaining;
+              settings[id] = this.successorSettings(remaining, settings[id]);
               continue;
             }
-            delete state.supplyContributionEntriesByAssetId[assetId];
+            delete supplies[id];
           }
-          delete settingsByAssetId[assetId];
-          changed = true;
+          assignments.delete(id);
+          delete settings[id];
         }
-        state.assetAssignmentIds[type] = retainedIds;
-        state.assetSettingsByType[type] = settingsByAssetId;
+        state.assetAssignmentIds[type] = [...assignments];
+        state.assetSettingsByType[type] = settings;
       }
       if (changed) {
         await this.writeSubEventResourceState(state, undefined, actorUserId);
       }
     }
+  }
+
+  private successorSettings(
+    entries: readonly AppDTOs.SubEventSupplyContributionEntryDTO[],
+    settings?: AppDTOs.SubEventAssignedAssetSettingsDTO
+  ): AppDTOs.SubEventAssignedAssetSettingsDTO {
+    let oldest = Infinity;
+    let addedByUserId = '';
+    let quantity = 0;
+    for (const entry of entries) {
+      quantity += entry.quantity;
+      const timestamp = Date.parse(entry.addedAtIso);
+      const time = Number.isFinite(timestamp) ? timestamp : Infinity;
+      if (time < oldest || (time === oldest && (!addedByUserId || entry.userId < addedByUserId))) {
+        oldest = time;
+        addedByUserId = entry.userId;
+      }
+    }
+    return settings ? { ...settings, addedByUserId }
+      : { addedByUserId, quantity, capacityMin: 0, capacityMax: quantity, routeEnabled: false, routes: [] };
   }
 
   private removedAssignmentIds(
@@ -481,68 +439,27 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
       .filter(assetId => assetId.length > 0 && !previousIds.has(assetId));
   }
 
-  private addedSupplyContributions(
-    previous: ActivitySubEventResourceRecord | null,
-    next: AppDTOs.ActivitySubEventResourceStateDTO
-  ): SupplyContributionAddition[] {
-    const previousEntryIdsByAsset = new Map<string, Set<string>>(
-      Object.entries(previous?.supplyContributionEntriesByAssetId ?? {}).map(([assetId, entries]) => [
-        assetId,
-        new Set(entries.map(entry => entry.id.trim()).filter(Boolean))
-      ] as const)
-    );
-    return Object.entries(next.supplyContributionEntriesByAssetId ?? {}).flatMap(([assetId, entries]) => {
-      const normalizedAssetId = assetId.trim();
-      const previousEntryIds = previousEntryIdsByAsset.get(normalizedAssetId) ?? new Set<string>();
-      return entries
-        .map(entry => ({
-          assetId: normalizedAssetId,
-          entryId: entry.id.trim(),
-          contributorUserId: entry.userId.trim(),
-          quantity: Math.max(0, Math.trunc(Number(entry.quantity) || 0))
-        }))
-        .filter(entry => entry.assetId.length > 0
-          && entry.entryId.length > 0
-          && entry.quantity > 0
-          && !previousEntryIds.has(entry.entryId));
-    });
+  // The mapper has already normalized asset ids, entry ids, contributors and positive quantities.
+  private contributionDifference(
+    source: AppDTOs.ActivitySubEventSupplyContributionsByAssetIdDTO,
+    other: AppDTOs.ActivitySubEventSupplyContributionsByAssetIdDTO
+  ): SupplyContributionChange[] {
+    const changes: SupplyContributionChange[] = [];
+    for (const [assetId, entries] of Object.entries(source)) {
+      const known = new Set(other[assetId]?.map(entry => entry.id));
+      for (const entry of entries) {
+        if (!known.has(entry.id)) changes.push({ assetId, entry });
+      }
+    }
+    return changes;
   }
 
-  private removedSupplyContributions(
-    previous: ActivitySubEventResourceRecord | null,
-    next: AppDTOs.ActivitySubEventResourceStateDTO
-  ): SupplyContributionRemoval[] {
-    const nextEntryIdsByAsset = new Map<string, Set<string>>(
-      Object.entries(next.supplyContributionEntriesByAssetId ?? {}).map(([assetId, entries]) => [
-        assetId.trim(),
-        new Set(entries.map(entry => entry.id.trim()).filter(Boolean))
-      ] as const)
-    );
-    return Object.entries(previous?.supplyContributionEntriesByAssetId ?? {}).flatMap(([assetId, entries]) => {
-      const normalizedAssetId = assetId.trim();
-      const nextEntryIds = nextEntryIdsByAsset.get(normalizedAssetId) ?? new Set<string>();
-      return entries
-        .map(entry => ({
-          assetId: normalizedAssetId,
-          entryId: entry.id.trim(),
-          contributorUserId: entry.userId.trim(),
-          quantity: Math.max(0, Math.trunc(Number(entry.quantity) || 0))
-        }))
-        .filter(entry => entry.assetId.length > 0
-          && entry.entryId.length > 0
-          && entry.quantity > 0
-          && !nextEntryIds.has(entry.entryId));
-    });
-  }
-
-  private appendSupplyContributionOpenNotifications(state: AppDTOs.ActivitySubEventResourceStateDTO, actorUserId: string | null | undefined, assetIds: readonly string[]): void {
-    if (assetIds.length === 0) {
-      return;
-    }
-    const { actorId, eventId, recipients } = this.supplyNotificationContext(state, actorUserId);
-    if (recipients.length === 0) {
-      return;
-    }
+  private appendSupplyContributionOpenNotifications(
+    state: AppDTOs.ActivitySubEventResourceStateDTO,
+    { actorId, eventId, recipients }: ResourceNotificationContext,
+    assetIds: readonly string[]
+  ): void {
+    if (!assetIds.length) return;
     const createdAtIso = new Date().toISOString();
     const notificationRevision = Date.parse(createdAtIso);
     const notifications: NotificationRecord[] = assetIds.flatMap(assetId => {
@@ -576,25 +493,25 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
     this.notificationsRepository.append(notifications);
   }
 
-  private appendSupplyContributionAddedNotifications(state: AppDTOs.ActivitySubEventResourceStateDTO, actorUserId: string | null | undefined, additions: readonly SupplyContributionAddition[]): void {
-    if (additions.length === 0) {
-      return;
-    }
-    const { actorId, eventId, recipients } = this.supplyNotificationContext(state, actorUserId);
-    if (recipients.length === 0) {
-      return;
-    }
+  private appendContributionNotifications(
+    state: AppDTOs.ActivitySubEventResourceStateDTO,
+    { actorId, eventId, recipients }: ResourceNotificationContext,
+    changes: readonly SupplyContributionChange[],
+    action: 'added' | 'removed'
+  ): void {
+    if (!changes.length) return;
+    const kind = `event-supplies-contribution-${action}`;
     const createdAtIso = new Date().toISOString();
-    const notifications: NotificationRecord[] = additions.flatMap(addition => {
-      const asset = this.assetsRepository.peekAssetDetailForMembershipById(addition.assetId);
+    const notifications: NotificationRecord[] = changes.flatMap(({ assetId, entry }) => {
+      const asset = this.assetsRepository.peekAssetDetailForMembershipById(assetId);
       const assetTitle = `${asset?.title ?? 'Supplies'}`.trim() || 'Supplies';
       return recipients.map(recipientUserId => ({
-        id: `event-supplies-contribution-added:${state.ownerId}:${state.subEventId}:${addition.assetId}:${addition.entryId}:${recipientUserId}`,
+        id: `${kind}:${state.ownerId}:${state.subEventId}:${assetId}:${entry.id}:${recipientUserId}`,
         recipientUserId,
-        kind: 'event-supplies-contribution-added',
+        kind,
         category: 'event' as const,
-        title: 'Supplies contribution added',
-        message: `${addition.quantity} added · ${assetTitle}`,
+        title: `Supplies contribution ${action}`,
+        message: `${entry.quantity} ${action} · ${assetTitle}`,
         createdAtIso,
         readAtIso: null,
         senderUserId: actorId || null,
@@ -605,54 +522,11 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
           eventId,
           ownerId: state.ownerId,
           subEventId: state.subEventId,
-          assetId: addition.assetId,
+          assetId,
           assetTitle,
-          contributionEntryId: addition.entryId,
-          contributorUserId: addition.contributorUserId || actorId,
-          quantity: `${addition.quantity}`,
-          resourceType: AppConstants.ASSET_TYPE_SUPPLIES,
-          notification_tone: 'info'
-        },
-        revision: 1
-      }));
-    });
-    this.notificationsRepository.append(notifications);
-  }
-
-  private appendSupplyContributionRemovedNotifications(state: AppDTOs.ActivitySubEventResourceStateDTO, actorUserId: string | null | undefined, removals: readonly SupplyContributionRemoval[]): void {
-    if (removals.length === 0) {
-      return;
-    }
-    const { actorId, eventId, recipients } = this.supplyNotificationContext(state, actorUserId);
-    if (recipients.length === 0) {
-      return;
-    }
-    const createdAtIso = new Date().toISOString();
-    const notifications: NotificationRecord[] = removals.flatMap(removal => {
-      const asset = this.assetsRepository.peekAssetDetailForMembershipById(removal.assetId);
-      const assetTitle = `${asset?.title ?? 'Supplies'}`.trim() || 'Supplies';
-      return recipients.map(recipientUserId => ({
-        id: `event-supplies-contribution-removed:${state.ownerId}:${state.subEventId}:${removal.assetId}:${removal.entryId}:${recipientUserId}`,
-        recipientUserId,
-        kind: 'event-supplies-contribution-removed',
-        category: 'event' as const,
-        title: 'Supplies contribution removed',
-        message: `${removal.quantity} removed · ${assetTitle}`,
-        createdAtIso,
-        readAtIso: null,
-        senderUserId: actorId || null,
-        actionPath: '/game',
-        sourceType: 'event',
-        sourceId: eventId,
-        payload: {
-          eventId,
-          ownerId: state.ownerId,
-          subEventId: state.subEventId,
-          assetId: removal.assetId,
-          assetTitle,
-          contributionEntryId: removal.entryId,
-          contributorUserId: removal.contributorUserId || actorId,
-          quantity: `${removal.quantity}`,
+          contributionEntryId: entry.id,
+          contributorUserId: entry.userId,
+          quantity: `${entry.quantity}`,
           resourceType: AppConstants.ASSET_TYPE_SUPPLIES,
           notification_tone: 'info'
         },
@@ -664,16 +538,9 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
 
   private appendAssetAssignmentRemovedNotifications(
     state: AppDTOs.ActivitySubEventResourceStateDTO,
-    actorUserId: string | null | undefined,
+    { actorId, eventId, recipients: participantUserIds }: ResourceNotificationContext,
     assetIds: readonly string[]
   ): void {
-    if (assetIds.length === 0) {
-      return;
-    }
-    const actorId = `${actorUserId ?? state.assetOwnerUserId}`.trim();
-    const eventId = ActivityResourceBuilder.authorizationEventId(state.ownerId, state.subEventId);
-    const participantUserIds = this.resourceNotificationMembers(state)
-      .map(member => member.userId.trim());
     const createdAtIso = new Date().toISOString();
     const occurrenceId = secureRandomUuid();
     const notifications: NotificationRecord[] = assetIds.flatMap(assetId => {
@@ -720,13 +587,14 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
   }
 
   private resourceNotificationMembers(
-    state: AppDTOs.ActivitySubEventResourceStateDTO
+    state: AppDTOs.ActivitySubEventResourceStateDTO,
+    scope: GroupResourceScope | null,
+    eventId: string
   ): ActivityMemberRecord[] {
-    const scope = this.groupRuntimeScope(state.ownerId, state.subEventId);
     if (!scope) {
       return this.activityMembersRepository.peekRecordsByOwner({
         ownerType: 'event',
-        ownerId: ActivityResourceBuilder.authorizationEventId(state.ownerId, state.subEventId)
+        ownerId: eventId
       }).filter(member => member.status === 'accepted');
     }
     const candidates = [
@@ -738,65 +606,67 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
       { ownerType: 'group' as const, ownerId: scope.groupId }
     ];
     for (const owner of candidates) {
-      const members = this.activityMembersRepository.peekRecordsByOwner(owner)
-        .filter(member => member.status === 'accepted');
-      if (members.length > 0) {
-        return members;
-      }
+      // An existing room owns its roster even if it has no accepted members left.
+      const members = this.activityMembersRepository.peekRecordsByOwner(owner, true);
+      if (members.length > 0) return members.filter(member => member.status === 'accepted');
     }
     return [];
   }
 
   private buildCommonResourceMetrics(
-    states: readonly AppDTOs.ActivitySubEventResourceStateDTO[]
+    records: Iterable<Readonly<ActivitySubEventResourceRecord>>
   ): Partial<Record<AppConstants.AssetType, AppDTOs.SubEventResourceMetricDTO>> {
     const totals = new Map<AppConstants.AssetType, AppDTOs.SubEventResourceMetricDTO>();
-    const capacityByAsset = new Map<string, { type: AppConstants.AssetType; min: number; max: number }>();
+    const capacities = new Map<AppConstants.AssetType, Map<string, { min: number; max: number }>>();
     const supplyQuantityByEntry = new Map<string, number>();
-    for (const state of states) {
-      for (const [assetId, entries] of Object.entries(state.supplyContributionEntriesByAssetId ?? {})) {
-        for (const [index, entry] of entries.entries()) {
-          const entryId = entry.id.trim() || `${ActivityResourceBuilder.recordId(state)}:${index}`;
-          supplyQuantityByEntry.set(
-            `${assetId}:${entryId}`,
-            Math.max(0, Math.trunc(Number(entry.quantity) || 0))
-          );
-        }
+    for (const record of records) {
+      const state = LocalActivityResourcesMapper.toState(record);
+      if (!state) continue;
+      for (const [assetId, entries] of Object.entries(state.supplyContributionEntriesByAssetId)) {
+        for (const entry of entries) supplyQuantityByEntry.set(`${assetId}:${entry.id}`, entry.quantity);
       }
       for (const type of AppConstants.ASSET_TYPES) {
         const metric = state.resourceMetricsByType?.[type];
         const total = totals.get(type) ?? { accepted: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
-        total.accepted += Math.max(0, Math.trunc(Number(metric?.accepted) || 0));
-        total.pending += Math.max(0, Math.trunc(Number(metric?.pending) || 0));
-        total.capacityMin += Math.max(0, Math.trunc(Number(metric?.capacityMin) || 0));
-        total.capacityMax += Math.max(0, Math.trunc(Number(metric?.capacityMax) || 0));
+        total.accepted += metric?.accepted ?? 0;
+        total.pending += metric?.pending ?? 0;
+        total.capacityMin += metric?.capacityMin ?? 0;
+        total.capacityMax += metric?.capacityMax ?? 0;
         totals.set(type, total);
 
-        const assetIds = new Set([
-          ...(state.assetAssignmentIds[type] ?? []),
-          ...Object.keys(state.assetSettingsByType[type] ?? {})
-        ]);
-        for (const assetId of assetIds) {
-          const settings = state.assetSettingsByType[type]?.[assetId];
-          const card = (state.fallbackAssetCardsByType?.[type] ?? []).find(item => item.id === assetId);
-          const quantity = Math.max(1, Math.trunc(Number(settings?.quantity) || 1));
-          const key = `${type}:${assetId}`;
-          const current = capacityByAsset.get(key) ?? { type, min: 0, max: 0 };
-          current.min = Math.max(current.min, Math.max(0, Math.trunc(Number(settings?.capacityMin) || 0)));
-          current.max = Math.max(
-            current.max,
-            Math.max(0, Math.trunc(Number(settings?.capacityMax ?? card?.capacityTotal) || 0)) * quantity
-          );
-          capacityByAsset.set(key, current);
+        const byId = capacities.get(type) ?? new Map<string, { min: number; max: number }>();
+        capacities.set(type, byId);
+        const settings = state.assetSettingsByType[type] ?? {};
+        const assetIds = new Set([...(state.assetAssignmentIds[type] ?? []), ...Object.keys(settings)]);
+        let fallback: Map<string, number> | undefined;
+        for (const id of assetIds) {
+          const value = settings[id];
+          let max = value?.capacityMax;
+          if (!value) {
+            const card = this.assetsRepository.peekAssetForMembershipById(id);
+            if (card?.type === type) {
+              max = card.capacityTotal;
+            } else {
+              fallback ??= new Map(state.fallbackAssetCardsByType?.[type]?.map(item => [item.id, item.capacityTotal]));
+              max = fallback.get(id) ?? 0;
+            }
+          }
+          const current = byId.get(id) ?? { min: 0, max: 0 };
+          current.min = Math.max(current.min, value?.capacityMin ?? 0);
+          current.max = Math.max(current.max, Math.trunc(Number(max) || 0) * (value?.quantity || 1));
+          byId.set(id, current);
         }
       }
     }
     for (const type of AppConstants.ASSET_TYPES) {
       const total = totals.get(type) ?? { accepted: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
-      const capacities = [...capacityByAsset.values()].filter(item => item.type === type);
-      if (capacities.length > 0) {
-        total.capacityMin = capacities.reduce((sum, item) => sum + item.min, 0);
-        total.capacityMax = capacities.reduce((sum, item) => sum + item.max, 0);
+      const byId = capacities.get(type);
+      if (byId?.size) {
+        total.capacityMin = total.capacityMax = 0;
+        for (const { min, max } of byId.values()) {
+          total.capacityMin += min;
+          total.capacityMax += max;
+        }
       }
       if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
         total.accepted = [...supplyQuantityByEntry.values()].reduce((sum, quantity) => sum + quantity, 0);
@@ -810,28 +680,22 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
 
   private persistGroupRuntimeMetrics(
     state: AppDTOs.ActivitySubEventResourceStateDTO,
+    scope: GroupResourceScope,
     actorUserId?: string | null
   ): Partial<Record<AppConstants.AssetType, AppDTOs.SubEventResourceMetricDTO>> {
-    const scope = this.groupRuntimeScope(state.ownerId, state.subEventId);
-    if (!scope || !state.assetOwnerUserId.trim()) {
-      return ActivityResourceBuilder.cloneResourceMetricsByType(state.resourceMetricsByType);
-    }
     const ref: AppDTOs.ActivitySubEventStageRuntimeStateRefDTO = {
       ownerId: scope.runtimeOwnerId,
       subEventId: scope.subEventId
     };
-    const existing = this.stageRuntimeRepository.peekRecord(ref);
-    let runtime = existing
-      ? LocalActivitySubEventStageRuntimeMapper.cloneRecord(existing)
-      : LocalActivitySubEventStageRuntimeMapper.toRecord({
-          ...ref,
-          stageStatus: null,
-          stageStatusReason: null,
-          stageStatusUpdatedAt: null,
-          stageFinalizedAt: null,
-          stageFinalizedByUserId: null,
-          groupsCount: null
-        });
+    const runtime = this.stageRuntimeRepository.peekRecord(ref) ?? LocalActivitySubEventStageRuntimeMapper.toRecord({
+      ...ref,
+      stageStatus: null,
+      stageStatusReason: null,
+      stageStatusUpdatedAt: null,
+      stageFinalizedAt: null,
+      stageFinalizedByUserId: null,
+      groupsCount: null
+    });
     const existingMetricsByType = runtime.groupResourceMetricsByAssetOwnerId?.[scope.groupId]?.[state.assetOwnerUserId] ?? {};
     const nextMetricsByType = ActivityResourceBuilder.cloneResourceMetricsByType(
       state.resourceMetricsByType
@@ -840,17 +704,7 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
       existingMetricsByType[type],
       nextMetricsByType[type]
     ));
-    if (changedTypes.length > 0 && existing) {
-      runtime = this.stageRuntimeRepository.clearResourceTypeReads(
-        ref,
-        scope.groupId,
-        changedTypes
-      ) ?? runtime;
-    }
-    const normalizedActorUserId = `${actorUserId ?? ''}`.trim();
-    const byGroup = LocalActivitySubEventStageRuntimeMapper.cloneGroupResourceMetrics(
-      runtime.groupResourceMetricsByAssetOwnerId
-    );
+    const byGroup = runtime.groupResourceMetricsByAssetOwnerId;
     const byAssetOwner = { ...(byGroup[scope.groupId] ?? {}) };
     if (ActivityResourceBuilder.hasResourceData(state)) {
       byAssetOwner[state.assetOwnerUserId] = nextMetricsByType;
@@ -862,17 +716,7 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
     } else {
       delete byGroup[scope.groupId];
     }
-    runtime.groupResourceMetricsByAssetOwnerId = byGroup;
-    this.stageRuntimeRepository.replaceRecord(runtime);
-    if (changedTypes.length > 0 && normalizedActorUserId) {
-      this.stageRuntimeRepository.markResourceTypesRead(
-        ref,
-        scope.groupId,
-        normalizedActorUserId,
-        changedTypes
-      );
-      runtime = this.stageRuntimeRepository.peekRecord(ref) ?? runtime;
-    }
+    this.stageRuntimeRepository.replaceGroupResources(runtime, scope.groupId, changedTypes, actorUserId);
     this.eventsRepository.syncTournamentStagePending(scope.runtimeOwnerId, scope.subEventId);
     return this.aggregateGroupRuntimeMetrics(byAssetOwner);
   }
@@ -906,7 +750,7 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
   private groupRuntimeScope(
     ownerId: string,
     subEventId: string
-  ): { runtimeOwnerId: string; subEventId: string; groupId: string } | null {
+  ): GroupResourceScope | null {
     const normalizedOwnerId = ownerId.trim();
     const normalizedSubEventId = subEventId.trim();
     const marker = `:${normalizedSubEventId}:`;
@@ -931,18 +775,12 @@ export class LocalActivityResourcesService extends LocalRouteDelayService {
       && Math.max(0, Math.trunc(Number(left?.capacityMax) || 0)) === Math.max(0, Math.trunc(Number(right?.capacityMax) || 0));
   }
 
-  private toState(record: ActivitySubEventResourceRecord): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    return LocalActivityResourcesMapper.toState(record);
-  }
-
   private toVisibleState(record: ActivitySubEventResourceRecord): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    const state = this.toState(record);
+    const state = LocalActivityResourcesMapper.toState(record);
     if (!state) {
       return null;
     }
-    const fallbackAssetCardsByType = ActivityResourceBuilder.cloneFallbackAssetCardsByType(
-      state.fallbackAssetCardsByType
-    );
+    const fallbackAssetCardsByType = state.fallbackAssetCardsByType!;
     for (const type of AppConstants.ASSET_TYPES) {
       const cardsById = new Map((fallbackAssetCardsByType[type] ?? []).map(card => [card.id, card] as const));
       for (const assetId of state.assetAssignmentIds[type] ?? []) {

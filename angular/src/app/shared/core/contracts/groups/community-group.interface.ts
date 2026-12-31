@@ -56,8 +56,9 @@ export function communityGroupSummary(group: CommunityGroup | CommunityGroupSumm
 export interface GroupFilters { bucket: GroupBucket; category?: GroupCategory | null; }
 export interface GroupCounters { hosting: number; participation: number; pending: number; invitations: number; trash: number; }
 export const GROUP_COUNTER_BUCKETS = ['hosting', 'participation', 'pending', 'invitations', 'trash'] as const;
-export function groupCounters(values: Record<string, number> = {}): GroupCounters {
-  return Object.fromEntries(GROUP_COUNTER_BUCKETS.map(bucket => [bucket, Math.max(0, values[`groups_${bucket}`] ?? 0)])) as unknown as GroupCounters;
+export interface GroupWorkspaceSnapshot extends GroupCounters { workspaces: GroupWorkspace[]; }
+export function emptyWorkspaceSnapshot(): GroupWorkspaceSnapshot {
+  return { hosting: 0, participation: 0, pending: 0, invitations: 0, trash: 0, workspaces: [] };
 }
 export interface GroupWorkspace {
   groupType?: GroupType;
@@ -70,11 +71,11 @@ export interface GroupWorkspace {
 }
 export interface GroupWorkspaceSelection { workspace: GroupWorkspace | null; profile: UserDto; accountProfile?: UserDto | null; }
 export interface GroupSyncRequest { bucket: GroupBucket; category?: GroupCategory | null; sort?: GroupSort; limit: number; knownItems: readonly { id: string; revision: string }[]; tailId: string | null; }
-export interface GroupSyncResponse { upserts: CommunityGroupSummary[]; removedIds: string[]; total: number; }
+export interface GroupSyncResponse { context?: GroupWorkspaceSnapshot; upserts: CommunityGroupSummary[]; removedIds: string[]; total: number; }
 export interface ICommunityGroupsService {
   sync(userId: string, request: GroupSyncRequest, signal?: AbortSignal): Promise<GroupSyncResponse>;
-  workspaces(userId: string): Promise<GroupWorkspace[]>;
-  page(userId: string, query: ListQuery<GroupFilters>, signal?: AbortSignal): Promise<PageResult<CommunityGroupSummary, GroupCounters>>;
+  workspaces(userId: string): Promise<GroupWorkspaceSnapshot>;
+  page(userId: string, query: ListQuery<GroupFilters>, signal?: AbortSignal): Promise<PageResult<CommunityGroupSummary, GroupWorkspaceSnapshot>>;
   detail(userId: string, id: string, signal?: AbortSignal): Promise<CommunityGroup>;
   save(request: SaveCommunityGroup): Promise<CommunityGroup>;
   join(userId: string, groupId: string): Promise<CommunityGroup>;

@@ -8,9 +8,11 @@ import {
   signal
 } from '@angular/core';
 
+import { transportCount } from '@fssrepository/myscoutee-base/app/shared/core/common/chat-counters';
+import { workspaceChatCounters } from '../../../../core/common/workspace-chat-counters';
 import { USER_BY_ID_LOAD_CONTEXT_KEY } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/account-actions';
-import type { AdminDashboardDto, AdminFeedbackDto, AdminReportedUserDto, AdminUserDto } from '../../../../core/contracts/administration/admin.interface';
-import type { AdminModerationUserPatch } from '../../../../core/base/services/content/admin-moderation.service';
+import type { AdminDashboardDto, AdminFeedbackDto, AdminReportDto, AdminReportedUserDto, AdminUserDto } from '../../../../core/contracts/administration/admin.interface';
+import type { AdminModerationActionResult, AdminModerationUserPatch } from '../../../../core/base/services/content/admin-moderation.service';
 import type { ProfileExtDto, UserDto } from '../../../../core/contracts/accounts/workspace-user.interface';
 import { APP_STORAGE_KEYS } from '@fssrepository/myscoutee-base/app/shared/core/common/storage-scope';
 import {
@@ -36,6 +38,44 @@ export class AdminWorkspaceStore {
   private readonly accessDeniedRef = signal(false);
 
   readonly dashboard = this.dashboardRef.asReadonly();
+  private readonly reported = computed(() => this.dashboardRef()?.reportedUsers);
+  private readonly blocked = computed(() => this.dashboardRef()?.blockedUsers);
+  private readonly reportedPositions = computed(() => this.positions(this.reported()));
+  private readonly blockedPositions = computed(() => this.positions(this.blocked()));
+  private readonly reportsById = computed(() => {
+    const reports = new Map<string, AdminReportDto>();
+    // A user may be in both lists. The review queue has precedence.
+    const add = (user: AdminReportedUserDto) => user.reports.forEach(report => {
+      if (!reports.has(report.id)) reports.set(report.id, report);
+    });
+    this.reported()?.forEach(add);
+    this.blocked()?.forEach(add);
+    return reports;
+  });
+
+  private positions(users: AdminReportedUserDto[] | undefined) {
+    const positions = new Map<string, number>();
+    users?.forEach((user, i) => {
+      if (!positions.has(user.userId)) positions.set(user.userId, i);
+    });
+    return positions;
+  }
+
+  reportedUser(userId: string): AdminReportedUserDto | undefined {
+    const id = userId.trim();
+    const position = this.reportedPositions().get(id);
+    return position === undefined ? this.blockedUser(id) : this.reported()![position];
+  }
+
+  blockedUser(userId: string): AdminReportedUserDto | undefined {
+    const position = this.blockedPositions().get(userId.trim());
+    return position === undefined ? undefined : this.blocked()![position];
+  }
+
+  report(reportId: string): AdminReportDto | undefined {
+    return this.reportsById().get(reportId.trim());
+  }
+
   readonly reviewCounts = computed(() => this.dashboardRef()?.reviewCounts ?? null);
   reviewCountsForScope(groupId: string | null) {
     return this.dashboardRef()?.reviewCountsByScope?.[groupId ?? 'main'] ?? null;
@@ -43,8 +83,8 @@ export class AdminWorkspaceStore {
   readonly menuReviewCounts = computed(() => {
     const counts = this.reviewCounts();
     return {
-      reports: this.nonNegativeInteger(counts?.reportsUnresolved),
-      feedback: this.nonNegativeInteger(counts?.feedbackUnresolved)
+      reports: transportCount(counts?.reportsUnresolved),
+      feedback: transportCount(counts?.feedbackUnresolved)
     };
   });
   readonly busy = this.busyRef.asReadonly();
@@ -82,21 +122,9 @@ export class AdminWorkspaceStore {
     return normalized;
   }
 
-  applyReportedUsers(users: readonly AdminReportedUserDto[]): AdminReportedUserDto[] {
-    const normalized = users.map(user => this.normalizeReportedUser(user));
-    this.patchDashboard({ reportedUsers: normalized });
-    return normalized;
-  }
-
   applyBlockedUsers(users: readonly AdminReportedUserDto[]): AdminReportedUserDto[] {
     const normalized = users.map(user => this.normalizeReportedUser(user, true));
     this.patchDashboard({ blockedUsers: normalized });
-    return normalized;
-  }
-
-  applyFeedback(feedback: readonly AdminFeedbackDto[]): AdminFeedbackDto[] {
-    const normalized = feedback.map(item => this.normalizeFeedback(item));
-    this.patchDashboard({ feedback: normalized });
     return normalized;
   }
 
@@ -120,6 +148,23 @@ export class AdminWorkspaceStore {
     });
   }
 
+  applyModerationActionResult(userId: string, result: AdminModerationActionResult | null): void {
+    if (!result) return;
+    if (result.dashboard) this.applyDashboard(result.dashboard);
+    const patched = this.patchModerationUser(result.userPatch);
+    const selected = this.adminMenuStore.selectedReportedUser();
+    if (selected?.userId !== userId) return;
+
+    const user = patched?.userId === userId ? patched : this.reportedUser(userId) ?? selected;
+    const reportId = this.adminMenuStore.selectedReport()?.id;
+    const report = result.dashboard && reportId ? this.report(reportId) : undefined;
+    if (report?.targetUserId === userId) {
+      this.adminMenuStore.openReportDetail(user, report);
+    } else {
+      this.adminMenuStore.setSelectedReportedUser(user);
+    }
+  }
+
   patchModerationUser(patch: AdminModerationUserPatch | null | undefined): AdminReportedUserDto | null {
     const dashboard = this.dashboardRef();
     const normalizedUserId = `${patch?.userId ?? ''}`.trim();
@@ -127,9 +172,7 @@ export class AdminWorkspaceStore {
       return null;
     }
 
-    const currentUser = dashboard.reportedUsers.find(user => user.userId === normalizedUserId)
-      ?? dashboard.blockedUsers.find(user => user.userId === normalizedUserId)
-      ?? null;
+    const currentUser = this.reportedUser(normalizedUserId);
     if (!currentUser) {
       return null;
     }
@@ -142,28 +185,22 @@ export class AdminWorkspaceStore {
       supportChatId: patch?.supportChatId !== undefined ? patch.supportChatId : currentUser.supportChatId
     });
 
-    const reportedUsers = dashboard.reportedUsers.map(user =>
-      user.userId === normalizedUserId ? patchedUser : user
-    );
-    let blockedUsers = dashboard.blockedUsers.map(user =>
-      user.userId === normalizedUserId ? patchedUser : user
-    );
-
-    if (patchedUser.profileStatus === 'blocked') {
-      if (!blockedUsers.some(user => user.userId === normalizedUserId)) {
-        blockedUsers = this.sortReportedUsersByDate([...blockedUsers, patchedUser]);
-      }
-    } else {
-      blockedUsers = blockedUsers.filter(user => user.userId !== normalizedUserId);
+    const reportedIndex = this.reportedPositions().get(normalizedUserId);
+    let reportedUsers = dashboard.reportedUsers;
+    if (reportedIndex !== undefined) {
+      reportedUsers = reportedUsers.slice();
+      reportedUsers[reportedIndex] = patchedUser;
     }
-
-    const nextDashboard = {
-      ...dashboard,
-      reportedUsers,
-      blockedUsers
-    };
-    this.dashboardRef.set(nextDashboard);
-    this.activateAdminProfile(nextDashboard);
+    const blockedIndex = this.blockedPositions().get(normalizedUserId);
+    let blockedUsers = dashboard.blockedUsers;
+    if (blockedIndex !== undefined) {
+      blockedUsers = blockedUsers.slice();
+      if (patchedUser.profileStatus === 'blocked') blockedUsers[blockedIndex] = patchedUser;
+      else blockedUsers.splice(blockedIndex, 1);
+    } else if (patchedUser.profileStatus === 'blocked') {
+      blockedUsers = this.sortReportedUsersByDate([...blockedUsers, patchedUser]);
+    }
+    this.patchDashboard({ reportedUsers, blockedUsers });
     return patchedUser;
   }
 
@@ -184,8 +221,8 @@ export class AdminWorkspaceStore {
     this.userProfileStore.setActiveUserId(sessionUserId.trim());
   }
 
-  currentAdminUserId(): string | undefined {
-    return this.dashboardRef()?.activeAdmin.id ?? this.readStoredAdminId() ?? undefined;
+  currentAdminUserId(): string {
+    return this.dashboardRef()?.activeAdmin.id ?? this.readStoredAdminId();
   }
 
   persistAdminSession(adminUserId: string): void {
@@ -256,16 +293,16 @@ export class AdminWorkspaceStore {
       reviewCountsByScope: dashboard.reviewCountsByScope,
       reviewCounts: dashboard.reviewCounts
         ? {
-            reportsUnresolved: this.nonNegativeInteger(dashboard.reviewCounts.reportsUnresolved),
-            reportsResolved: this.nonNegativeInteger(dashboard.reviewCounts.reportsResolved),
-            feedbackUnresolved: this.nonNegativeInteger(dashboard.reviewCounts.feedbackUnresolved),
-            feedbackResolved: this.nonNegativeInteger(dashboard.reviewCounts.feedbackResolved)
+            reportsUnresolved: transportCount(dashboard.reviewCounts.reportsUnresolved),
+            reportsResolved: transportCount(dashboard.reviewCounts.reportsResolved),
+            feedbackUnresolved: transportCount(dashboard.reviewCounts.feedbackUnresolved),
+            feedbackResolved: transportCount(dashboard.reviewCounts.feedbackResolved)
           }
         : null
     };
   }
 
-  private patchDashboard(patch: Partial<Pick<AdminDashboardDto, 'reportedUsers' | 'blockedUsers' | 'feedback'>>): void {
+  private patchDashboard(patch: Partial<Pick<AdminDashboardDto, 'reportedUsers' | 'blockedUsers'>>): void {
     const dashboard = this.dashboardRef();
     if (!dashboard) {
       return;
@@ -285,17 +322,13 @@ export class AdminWorkspaceStore {
     };
   }
 
-  private nonNegativeInteger(value: unknown): number {
-    return Math.max(0, Math.trunc(Number(value) || 0));
-  }
-
   private normalizeReportedUser(user: AdminReportedUserDto, blockedFallback = false): AdminReportedUserDto {
     return {
       ...user,
       imageUrl: `${user.imageUrl ?? ''}`.trim() || null,
       blockedAtIso: `${user.blockedAtIso ?? (blockedFallback ? user.lastReportedAtIso : '') ?? ''}`.trim() || null,
       hasSupportChat: user.hasSupportChat === true,
-      supportChatUnread: Math.max(0, Math.trunc(Number(user.supportChatUnread) || 0)),
+      supportChatUnread: transportCount(user.supportChatUnread),
       supportChatId: `${user.supportChatId ?? ''}`.trim() || null,
       reports: (user.reports ?? []).map(report => ({
         ...report,
@@ -305,10 +338,10 @@ export class AdminWorkspaceStore {
     };
   }
 
-  private sortReportedUsersByDate(users: readonly AdminReportedUserDto[]): AdminReportedUserDto[] {
-    return [...users].sort((first, second) =>
-      Date.parse(`${second.lastReportedAtIso ?? second.blockedAtIso ?? ''}`)
-        - Date.parse(`${first.lastReportedAtIso ?? first.blockedAtIso ?? ''}`)
+  private sortReportedUsersByDate(users: AdminReportedUserDto[]): AdminReportedUserDto[] {
+    return users.sort((first, second) =>
+      (Date.parse(second.lastReportedAtIso ?? second.blockedAtIso ?? '') || 0)
+        - (Date.parse(first.lastReportedAtIso ?? first.blockedAtIso ?? '') || 0)
     );
   }
 
@@ -321,33 +354,14 @@ export class AdminWorkspaceStore {
     this.activityStore.patchUserCounterOverrides(user.id, {
       game: dashboard.reviewCounts?.reportsUnresolved ?? 0,
       chats: user.activities.chats,
-      chat: {
-        all: this.nonNegativeInteger(user.activities.chat?.all ?? user.activities.chats),
-        event: this.nonNegativeInteger(user.activities.chat?.event),
-        subEvent: this.nonNegativeInteger(user.activities.chat?.subEvent),
-        group: this.nonNegativeInteger(user.activities.chat?.group),
-        service: this.nonNegativeInteger(user.activities.chat?.service),
-        appSupport: this.nonNegativeInteger(user.activities.chat?.appSupport),
-        contacts: this.nonNegativeInteger(user.activities.chat?.contacts),
-        campaign: this.nonNegativeInteger(user.activities.chat?.campaign),
-        cases: this.nonNegativeInteger(user.activities.chat?.cases),
-        groupSupport: this.nonNegativeInteger(user.activities.chat?.groupSupport),
-        supportCases: {
-          pending: this.nonNegativeInteger(user.activities.chat?.supportCases?.pending),
-          warned: this.nonNegativeInteger(user.activities.chat?.supportCases?.warned),
-          picked: this.nonNegativeInteger(user.activities.chat?.supportCases?.picked),
-          solved: this.nonNegativeInteger(user.activities.chat?.supportCases?.solved),
-          blocked: this.nonNegativeInteger(user.activities.chat?.supportCases?.blocked),
-          all: this.nonNegativeInteger(user.activities.chat?.supportCases?.all)
-        }
-      },
+      chat: workspaceChatCounters({ ...user.activities.chat, all: user.activities.chat?.all ?? user.activities.chats }),
       events: dashboard.reportedUsers.length,
       hosting: 0,
       invitations: 0,
       tickets: 0,
       feedback: dashboard.reviewCounts?.feedbackUnresolved ?? 0,
-      adminJobs: user.activities.adminJobs ?? 0,
-      adminMetrics: user.activities.adminMetrics ?? 0
+      adminJobs: user.activities.adminJobs,
+      adminMetrics: user.activities.adminMetrics
     });
   }
 
@@ -357,7 +371,7 @@ export class AdminWorkspaceStore {
     const initials = `${existingAdminProfile?.initials ?? admin.initials}`.trim() || this.initialsFromName(name, admin.initials);
     const headline = `${existingAdminProfile?.headline ?? admin.headline ?? ''}`.trim() || 'Moderation workspace';
     const about = `${existingAdminProfile?.about ?? admin.about ?? ''}`.trim() || 'Reviews reports, feedback, and support chats.';
-    const images = (existingAdminProfile?.images?.length ? existingAdminProfile.images : admin.images ?? [])
+    const images = (existingAdminProfile?.images?.length ? existingAdminProfile.images : admin.images!)
       .map(image => `${image ?? ''}`.trim())
       .filter(image => image.length > 0);
     return {
@@ -384,7 +398,7 @@ export class AdminWorkspaceStore {
       admin: true,
       activities: {
         game: dashboard.reviewCounts?.reportsUnresolved ?? 0,
-        chats: Math.max(0, Math.trunc(Number(existingAdminProfile?.activities?.chats) || 0)),
+        chats: transportCount(existingAdminProfile?.activities?.chats),
         chat: existingAdminProfile?.activities?.chat
           ? { ...existingAdminProfile.activities.chat }
           : {
@@ -408,8 +422,8 @@ export class AdminWorkspaceStore {
         tickets: 0,
         contacts: 0,
         feedback: dashboard.reviewCounts?.feedbackUnresolved ?? 0,
-        adminJobs: Math.max(0, Math.trunc(Number(existingAdminProfile?.activities?.adminJobs) || 0)),
-        adminMetrics: Math.max(0, Math.trunc(Number(existingAdminProfile?.activities?.adminMetrics) || 0))
+        adminJobs: transportCount(existingAdminProfile?.activities?.adminJobs),
+        adminMetrics: transportCount(existingAdminProfile?.activities?.adminMetrics)
       }
     };
   }

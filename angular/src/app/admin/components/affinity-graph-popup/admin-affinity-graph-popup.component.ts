@@ -5,7 +5,6 @@ import {
 } from '@angular/common';
 import {
   Component,
-  OnDestroy,
   computed,
   effect,
   inject,
@@ -36,7 +35,7 @@ import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/con
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './admin-affinity-graph-popup.component.scss'
 })
-export class AdminAffinityGraphPopupComponent implements OnDestroy {
+export class AdminAffinityGraphPopupComponent {
   protected readonly admin = inject(AdminMenuStore);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly runtimeStore = inject(AppRuntimeStore);
@@ -45,9 +44,6 @@ export class AdminAffinityGraphPopupComponent implements OnDestroy {
   private readonly document = inject(DOCUMENT);
   private readonly affinityGraph = inject(AdminAffinityGraphService);
   private readonly sanitizer = inject(DomSanitizer);
-  private readonly originalBodyOverflow = this.document.body.style.overflow;
-  private readonly originalHtmlOverflow = this.document.documentElement.style.overflow;
-  private readonly graphMessageHandler = (event: MessageEvent) => this.handleGraphMessage(event);
   protected readonly graphZoomProgress = signal(0);
   protected readonly graphFrameLoaded = signal(false);
   private readonly graphStaticShellVisible = signal(false);
@@ -57,52 +53,48 @@ export class AdminAffinityGraphPopupComponent implements OnDestroy {
   protected readonly graphProgressVisible = computed(() => this.admin.activePopup() === this.popupKey);
   protected readonly graphDataLoading = signal(false);
   private graphStaticShellHideTimer: ReturnType<typeof setTimeout> | null = null;
-  private graphOpenRequestId = 0;
   private graphLoadingCounter = 0;
-  private readonly graphRequestControllers = new Map<string, AbortController>();
+  private readonly graphRequests = new Map<string, { controller: AbortController; loading: boolean }>();
 
   constructor() {
-    this.document.defaultView?.addEventListener('message', this.graphMessageHandler);
-    effect(() => {
-      const shouldLockScroll = this.admin.activePopup() === this.popupKey;
-      this.document.body.style.overflow = shouldLockScroll ? 'hidden' : this.originalBodyOverflow;
-      this.document.documentElement.style.overflow = shouldLockScroll ? 'hidden' : this.originalHtmlOverflow;
-      if (shouldLockScroll) {
-        queueMicrotask(() => this.prepareGraphFrame());
-      } else {
-        this.graphOpenRequestId += 1;
-        this.abortGraphRequests();
+    effect(onCleanup => {
+      if (this.admin.activePopup() !== this.popupKey) return;
+      const adminId = this.userProfileStore.activeUserId().trim();
+      const body = this.document.body;
+      const html = this.document.documentElement;
+      const bodyOverflow = body.style.overflow;
+      const htmlOverflow = html.style.overflow;
+      body.style.overflow = html.style.overflow = 'hidden';
+      this.prepareGraphFrame();
+      const handle = (event: MessageEvent) => this.handleGraphMessage(event, adminId);
+      this.document.defaultView?.addEventListener('message', handle);
+      onCleanup(() => {
+        this.document.defaultView?.removeEventListener('message', handle);
+        this.clearGraphStaticShellHideTimer();
+        for (const request of this.graphRequests.values()) request.controller.abort();
+        this.graphRequests.clear();
+        this.graphLoadingCounter = 0;
+        this.graphDataLoading.set(false);
         this.graphZoomProgress.set(0);
         this.graphFrameLoaded.set(false);
         this.graphStaticShellVisible.set(false);
-        this.clearGraphStaticShellHideTimer();
-        queueMicrotask(() => this.graphUrl.set(null));
-      }
+        this.graphUrl.set(null);
+        body.style.overflow = bodyOverflow;
+        html.style.overflow = htmlOverflow;
+      });
     });
   }
 
-  ngOnDestroy(): void {
-    this.clearGraphStaticShellHideTimer();
-    this.abortGraphRequests();
-    this.document.defaultView?.removeEventListener('message', this.graphMessageHandler);
-    this.document.body.style.overflow = this.originalBodyOverflow;
-    this.document.documentElement.style.overflow = this.originalHtmlOverflow;
-  }
-
-  protected close(): void {
-    this.admin.closePopup();
-  }
-
   protected readonly affinityGraphPopupModel: PopupModel = {
-      ariaLabel: 'admin.affinity.graph.view',
-      closeAriaLabel: 'admin.affinity.graph.close.aria',
-      showHeader: false,
-      showClose: true,
-      size: 'fullscreen',
-      bodyLayout: 'flush',
-      backdropTone: 'dim',
-      onClose: () => this.close()
-    };
+    ariaLabel: 'admin.affinity.graph.view',
+    closeAriaLabel: 'admin.affinity.graph.close.aria',
+    showHeader: false,
+    showClose: true,
+    size: 'fullscreen',
+    bodyLayout: 'flush',
+    backdropTone: 'dim',
+    onClose: () => this.admin.closePopup()
+  };
 
   protected onGraphFrameLoad(): void {
     this.graphFrameLoaded.set(true);
@@ -114,14 +106,7 @@ export class AdminAffinityGraphPopupComponent implements OnDestroy {
   }
 
   private prepareGraphFrame(): void {
-    if (this.admin.activePopup() !== this.popupKey) {
-      return;
-    }
-    this.graphOpenRequestId += 1;
-    this.clearGraphStaticShellHideTimer();
-    this.graphFrameLoaded.set(false);
     this.graphStaticShellVisible.set(true);
-    this.graphUrl.set(null);
     const params = new URLSearchParams({
       v: Date.now().toString()
     });
@@ -130,9 +115,10 @@ export class AdminAffinityGraphPopupComponent implements OnDestroy {
     ));
   }
 
-  private handleGraphMessage(event: MessageEvent): void {
+  private handleGraphMessage(event: MessageEvent, adminId: string): void {
     const win = this.document.defaultView;
-    if (!win || event.origin !== win.location.origin || this.admin.activePopup() !== this.popupKey) {
+    if (!win || event.origin !== win.location.origin || this.admin.activePopup() !== this.popupKey
+      || this.userProfileStore.activeUserId().trim() !== adminId) {
       return;
     }
     const data = event.data as {
@@ -151,7 +137,7 @@ export class AdminAffinityGraphPopupComponent implements OnDestroy {
       return;
     }
     if (data.type === 'cancel' && data.requestId) {
-      this.cancelGraphRequest(data.requestId);
+      this.finishGraphRequest(data.requestId, true);
       return;
     }
     if (data.type !== 'request' || !data.requestId || !data.method) {
@@ -162,9 +148,15 @@ export class AdminAffinityGraphPopupComponent implements OnDestroy {
       return;
     }
     const requestId = data.requestId;
+    if (this.graphRequests.has(requestId)) return;
     const controller = new AbortController();
-    this.graphRequestControllers.set(requestId, controller);
-    void this.resolveGraphRequest(data.method, data.params ?? {}, controller.signal)
+    const loading = data.method !== 'lazyImage';
+    this.graphRequests.set(requestId, { controller, loading });
+    if (loading) {
+      this.graphLoadingCounter++;
+      this.graphDataLoading.set(true);
+    }
+    void this.resolveGraphRequest(data.method, data.params ?? {}, adminId, controller.signal)
       .then(result => {
         if (controller.signal.aborted) {
           return;
@@ -189,102 +181,62 @@ export class AdminAffinityGraphPopupComponent implements OnDestroy {
           error: error instanceof Error ? error.message : 'Affinity graph request failed.'
         }, win.location.origin);
       })
-      .finally(() => this.graphRequestControllers.delete(requestId));
+      .finally(() => {
+        if (!controller.signal.aborted) this.finishGraphRequest(requestId);
+      });
   }
 
-  private resolveGraphRequest(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const adminUserId = this.userProfileStore.activeUserId().trim();
+  private async resolveGraphRequest(method: string, params: Record<string, unknown>, adminUserId: string, signal: AbortSignal): Promise<unknown> {
     switch (method) {
       case 'initialGraph':
-        return this.withGraphDataLoading(() => this.affinityGraph.loadInitialGraph(adminUserId, signal));
-      case 'meta':
-        return this.withGraphDataLoading(() => this.affinityGraph.loadMeta(adminUserId, this.rangeParams(params), signal));
+        return this.affinityGraph.loadInitialGraph(adminUserId, signal);
       case 'forests':
-        return this.withGraphDataLoading(() => this.affinityGraph.loadForests(adminUserId, this.forestParams(params), signal));
+        return this.affinityGraph.loadForests(adminUserId, this.forestParams(params), signal);
       case 'tile':
-        return this.withGraphDataLoading(() => this.affinityGraph.loadTile(adminUserId, {
+        return this.affinityGraph.loadTile(adminUserId, {
           ...this.rangeParams(params),
           layoutVersion: this.optionalString(params['layoutVersion']),
           componentId: this.optionalString(params['componentId']),
           z: this.optionalNumber(params['z']),
           x: this.optionalNumber(params['x']),
           y: this.optionalNumber(params['y'])
-        }, signal));
+        }, signal);
       case 'neighborhood':
-        return this.withGraphDataLoading(() => this.affinityGraph.loadNeighborhood(
+        return this.affinityGraph.loadNeighborhood(
           this.optionalString(params['userId']) ?? '',
           this.optionalNumber(params['depth']),
           adminUserId,
           this.rangeParams(params),
           signal
-        ));
+        );
       case 'lazyImage':
-        return this.loadLazyImage(params, signal);
+        return this.loadLazyImage(params);
       default:
-        return Promise.reject(new Error(`Unsupported affinity graph request: ${method}`));
+        throw new Error(`Unsupported affinity graph request: ${method}`);
     }
   }
 
-  private async loadLazyImage(params: Record<string, unknown>, signal?: AbortSignal): Promise<{ imageUrl: string; loaded: boolean }> {
-    this.throwIfAborted(signal);
+  private async loadLazyImage(params: Record<string, unknown>): Promise<{ imageUrl: string; loaded: boolean }> {
     const imageUrl = this.optionalString(params['imageUrl']) ?? '';
     const loaded = await LazyBgImageDirective.preloadImageUrl(imageUrl);
-    this.throwIfAborted(signal);
     return {
       imageUrl,
       loaded
     };
   }
 
-  private async withGraphDataLoading<T>(work: () => Promise<T>): Promise<T> {
-    this.beginGraphDataLoading();
-    try {
-      return await work();
-    } finally {
-      this.endGraphDataLoading();
-    }
-  }
-
   protected readonly graphAvailable = computed(() => this.runtimeStore.isDataSourceAvailable());
 
-  private beginGraphDataLoading(): void {
-    this.graphLoadingCounter += 1;
-    this.graphDataLoading.set(true);
-  }
-
-  private endGraphDataLoading(): void {
-    this.graphLoadingCounter = Math.max(0, this.graphLoadingCounter - 1);
-    if (this.graphLoadingCounter === 0) {
-      this.graphDataLoading.set(false);
-    }
-  }
-
-  private cancelGraphRequest(requestId: string): void {
-    const controller = this.graphRequestControllers.get(requestId);
-    if (!controller) {
-      return;
-    }
-    controller.abort();
-    this.graphRequestControllers.delete(requestId);
-  }
-
-  private abortGraphRequests(): void {
-    for (const controller of this.graphRequestControllers.values()) {
-      controller.abort();
-    }
-    this.graphRequestControllers.clear();
-  }
-
-  private throwIfAborted(signal?: AbortSignal): void {
-    if (signal?.aborted) {
-      const error = new Error('Affinity graph request aborted.');
-      error.name = 'AbortError';
-      throw error;
-    }
+  private finishGraphRequest(requestId: string, cancel = false): void {
+    const request = this.graphRequests.get(requestId);
+    if (!request) return;
+    this.graphRequests.delete(requestId);
+    if (cancel) request.controller.abort();
+    if (request.loading && --this.graphLoadingCounter === 0) this.graphDataLoading.set(false);
   }
 
   private isAbortError(error: unknown): boolean {
-    return error instanceof Error && error.name === 'AbortError';
+    return (error instanceof Error || error instanceof DOMException) && error.name === 'AbortError';
   }
 
   private rangeParams(params: Record<string, unknown>): { minWeight?: number; maxWeight?: number } {

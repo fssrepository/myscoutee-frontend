@@ -86,13 +86,12 @@ export class LocalAdminModerationService extends LocalRouteDelayService {
       }
       this.requireScope(resolvedAdmin.id, normalizedUserId);
       const user = this.supportSession.findUser(normalizedUserId);
-      if (user) {
-        await this.supportSession.saveUser({
-          ...user,
-          previousProfileStatus: user.profileStatus,
-          profileStatus: 'blocked'
-        });
-      }
+      if (!user || user.profileStatus === 'blocked') return null;
+      await this.supportSession.saveUser({
+        ...user,
+        previousProfileStatus: user.profileStatus,
+        profileStatus: 'blocked'
+      });
       const supportPatch = await this.appendSupportMessage(normalizedUserId, resolvedAdmin, message, 'blocked');
       return {
         userPatch: {
@@ -119,24 +118,21 @@ export class LocalAdminModerationService extends LocalRouteDelayService {
       }
       this.requireScope(resolvedAdmin.id, normalizedUserId);
       const user = this.supportSession.findUser(normalizedUserId);
-      const nextStatus = user?.previousProfileStatus && user.previousProfileStatus !== 'blocked'
+      if (user?.profileStatus !== 'blocked') return null;
+      const nextStatus = user.previousProfileStatus && user.previousProfileStatus !== 'blocked'
         ? user.previousProfileStatus
         : 'public';
-      if (user) {
-        await this.supportSession.saveUser({
-          ...user,
-          previousProfileStatus: undefined,
-          profileStatus: nextStatus
-        });
-      }
+      await this.supportSession.saveUser({
+        ...user,
+        previousProfileStatus: undefined,
+        profileStatus: nextStatus
+      });
       return {
         userPatch: {
           userId: normalizedUserId,
           profileStatus: nextStatus,
           blockedAtIso: null,
-          hasSupportChat: this.supportChatExists(resolvedAdmin.id, normalizedUserId),
-          supportChatUnread: this.supportChatUnread(resolvedAdmin.id, normalizedUserId),
-          supportChatId: this.supportChatId(resolvedAdmin.id, normalizedUserId)
+          ...this.supportSession.supportChatSummary(resolvedAdmin.id, normalizedUserId)
         }
       };
     });
@@ -231,8 +227,9 @@ export class LocalAdminModerationService extends LocalRouteDelayService {
     }
     const now = new Date();
     const nowIso = now.toISOString();
-    const chatId = `${!appSupport && workspaceGroupId ? 'c-moderation-group-' : 'c-support-admin-'}${userId}`;
-    const chatTitle = !appSupport && workspaceGroupId ? (this.groups.find(workspaceGroupId)?.name ?? workspaceGroupId) : 'MyScoutee Support';
+    const groupSupport = !appSupport && workspaceGroupId;
+    const chatId = `${groupSupport ? 'c-moderation-group-' : 'c-support-admin-'}${userId}`;
+    const chatTitle = groupSupport ? (this.groups.find(groupSupport)?.name ?? groupSupport) : 'MyScoutee Support';
     const messageId = stableMessageId || `m-admin-${Date.now()}`;
     const adminAvatar = {
       id: admin.id,
@@ -248,10 +245,10 @@ export class LocalAdminModerationService extends LocalRouteDelayService {
       memberIds: [userId, admin.id],
       unread: 1,
       dateIso: nowIso,
-      channelType: !appSupport && workspaceGroupId ? 'groupSupport' : 'appSupport',
+      channelType: groupSupport ? 'groupSupport' : 'appSupport',
       ownerUserId: userId,
       supportBaseGroupId: appSupport ? this.baseGroupId(admin.id) : null,
-      supportCase: !appSupport && workspaceGroupId ? undefined : this.supportCase(status, admin, nowIso)
+      supportCase: groupSupport ? undefined : this.supportCase(status, admin, nowIso)
     };
     const userMessage: ChatMessageDto = {
       id: messageId,
@@ -264,18 +261,11 @@ export class LocalAdminModerationService extends LocalRouteDelayService {
       readBy: []
     };
     const adminChat: ChatThreadRecord = {
-      id: chatId,
+      ...userChat,
       avatar: reportedUser?.initials || 'U',
       title: `${chatTitle} · ${reportedUser?.name || 'Reported user'}`,
-      lastMessage: text,
-      lastSenderId: admin.id,
-      memberIds: [userId, admin.id],
       unread: 0,
-      dateIso: nowIso,
-      channelType: !appSupport && workspaceGroupId ? 'groupSupport' : 'appSupport',
-      ownerUserId: admin.id,
-      supportBaseGroupId: appSupport ? this.baseGroupId(admin.id) : null,
-      supportCase: !appSupport && workspaceGroupId ? undefined : this.supportCase(status, admin, nowIso)
+      ownerUserId: admin.id
     };
     const adminMessage: ChatMessageDto = {
       ...userMessage,
@@ -302,26 +292,6 @@ export class LocalAdminModerationService extends LocalRouteDelayService {
       },
       updatedAtIso
     };
-  }
-
-  private supportChatExists(adminId: string, userId: string): boolean {
-    return this.supportSession.supportChatExists(adminId, userId);
-  }
-
-  private supportChatUnread(adminId: string, userId: string): number {
-    return this.supportSession.supportChatUnread(adminId, userId);
-  }
-
-  private supportChatId(adminId: string, userId: string): string | null {
-    const normalizedAdminId = adminId.trim();
-    const normalizedUserId = userId.trim();
-    if (!normalizedAdminId || !normalizedUserId) {
-      return null;
-    }
-    return this.supportSession.findChatById(
-      normalizedAdminId,
-      `c-support-admin-${normalizedUserId}`
-    )?.id ?? null;
   }
 
   private resolveAdmin(admin: AdminUserDto | null | undefined): AdminUserDto | null {

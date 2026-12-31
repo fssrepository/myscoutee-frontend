@@ -10,8 +10,8 @@ import {
   type AppMenuPalette,
   type AppMenuTrigger,
   FormFlowComponent,
+  type FormFlowControlModel,
   type FormFlowModel,
-  type FormFlowTone,
   PopupComponent,
   type PopupControl,
   type PopupModel,
@@ -74,11 +74,10 @@ import type * as AppDTOs from '../../../shared/core/contracts';
 import { ActivityStore } from '../../../shared/ui/context/stores/activity/activity.store';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 type AssetEditorMenuContext =
-  | { menu: 'visibility'; visibility: AppConstants.EventVisibility }
-  | { menu: 'category'; category: AppConstants.AssetCategory }
   | { menu: 'save' }
   | { menu: 'runtime-route-save' };
 type AssetEditorFlowValue = AssetFormState & {
+  visibility: AppConstants.EventVisibility;
   imageUrls: string[];
   routeLocation: string;
   runtimeRoutes: string[];
@@ -250,13 +249,49 @@ export class AssetEditorPopupComponent implements OnDestroy {
     const runtimeAssignment = this.assetStore.assetFormRuntimeAssignment();
     const checkout = this.assetCheckout();
     const assetDefinitionDisabled = disabled || runtimeRoute !== null || runtimeAssignment !== null;
+    const showSettings = !checkout && !this.assetEditorReadOnly();
+    const category: FormFlowControlModel = {
+      id: 'category',
+      bind: 'category',
+      kind: 'menu',
+      label: 'category',
+      disabled,
+      config: {
+        kind: 'select',
+        trigger: this.assetCategoryMenuTrigger(),
+        items: this.assetCategoryMenuItems(),
+        closeOnSelect: true
+      }
+    };
     const steps: FormFlowModel['steps'] = [
       ...this.assetCheckoutFlowSteps(checkout),
+      ...(showSettings ? [{
+        id: 'settings',
+        title: 'settings',
+        icon: 'tune',
+        controls: [
+          {
+            id: 'visibility',
+            bind: 'visibility',
+            guideFieldId: 'asset-editor-visibility:trigger',
+            kind: 'menu',
+            label: 'visibility',
+            disabled,
+            config: {
+              kind: 'select',
+              trigger: this.visibilityMenuTrigger(),
+              items: this.visibilityMenuItems(),
+              closeOnSelect: true
+            }
+          },
+          category
+        ]
+      } satisfies FormFlowModel['steps'][number]] : []),
       {
         id: 'basics',
         title: 'basics',
         icon: this.assetCategoryIcon(this.formCategory()),
-        palette: this.assetCategoryPalette(this.formCategory()),
+        palette: this.assetTypePalette(),
         presentation: 'media',
         controls: [
           {
@@ -314,7 +349,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
             max: runtimeAssignment?.quantityMax,
             step: 1,
             layout: 'half',
-            disabled: runtimeAssignment ? this.assetRuntimeAssignmentControlDisabled() : disabled
+            disabled: runtimeAssignment ? this.assetRuntimeAssignmentControlDisabled(runtimeAssignment) : disabled
           }
         ]
       },
@@ -331,19 +366,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
             placeholder: 'https://...',
             disabled
           },
-          {
-            id: 'category',
-            bind: 'category',
-            kind: 'menu',
-            label: 'category',
-            disabled,
-            config: {
-              kind: 'select',
-              trigger: this.assetCategoryMenuTrigger(),
-              items: this.assetCategoryMenuItems(),
-              closeOnSelect: true
-            }
-          },
+          ...(!showSettings ? [category] : []),
           {
             id: 'details',
             bind: 'details',
@@ -396,7 +419,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
     return {
       title: this.title,
       layout: 'grouped',
-      tone: this.assetEditorFlowTone(),
+      tone: this.visibilityPalette(this.assetFormVisibility),
       header: false,
       completion: {
         controls: 'required'
@@ -464,7 +487,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
           bind: 'runtimeRoutes',
           kind: 'route',
           layout: 'wide',
-          disabled: this.assetRuntimeRouteControlDisabled(),
+          disabled: this.assetRuntimeRouteControlDisabled(runtimeRoute),
           config: {
             model: this.assetRuntimeRouteInputConfig()
           }
@@ -492,14 +515,12 @@ export class AssetEditorPopupComponent implements OnDestroy {
     };
   }
 
-  private assetRuntimeRouteControlDisabled(): boolean {
-    const runtimeRoute = this.assetStore.assetFormRuntimeRoute();
-    return this.isLoading || this.isSavePending || runtimeRoute?.editable !== true;
+  private assetRuntimeRouteControlDisabled(runtimeRoute: AssetEditorRuntimeRouteState): boolean {
+    return this.isLoading || this.isSavePending || !runtimeRoute.editable;
   }
 
-  private assetRuntimeAssignmentControlDisabled(): boolean {
-    const runtimeAssignment = this.assetStore.assetFormRuntimeAssignment();
-    return this.isLoading || this.isSavePending || runtimeAssignment?.editable !== true
+  private assetRuntimeAssignmentControlDisabled(runtimeAssignment: AssetEditorRuntimeAssignmentState): boolean {
+    return this.isLoading || this.isSavePending || !runtimeAssignment.editable
       || runtimeAssignment.quantityReadOnly === true;
   }
 
@@ -510,6 +531,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
     }
     const value: AssetEditorFlowValue = {
       ...this.cloneAssetFormForFlow(this.assetForm),
+      visibility: this.assetFormVisibility,
       imageUrls: this.assetImageUrls(),
       routeLocation: this.assetFormRouteStops()[0] ?? '',
       runtimeRoutes: [...(this.assetStore.assetFormRuntimeRoute()?.routes ?? [])],
@@ -532,7 +554,8 @@ export class AssetEditorPopupComponent implements OnDestroy {
     if (this.assetEditorReadOnly()) {
       return;
     }
-    this.assetStore.setAssetEditorForm(this.assetFormFromFlowValue(value));
+    const source = this.isRecord(value) ? value as Partial<AssetEditorFlowValue> : {};
+    this.assetStore.setAssetEditorForm(this.assetFormFromFlowValue(source), source.visibility);
     this.assetEditorFlowValueCacheKey = '';
   }
 
@@ -552,13 +575,6 @@ export class AssetEditorPopupComponent implements OnDestroy {
       return this.runtimeRouteHeaderControls();
     }
     return [
-      {
-        kind: 'menu',
-        id: 'asset-editor-visibility',
-        menuKind: 'select',
-        trigger: this.visibilityMenuTrigger(),
-        items: this.visibilityMenuItems(),
-      },
       {
         kind: 'menu',
         id: 'asset-editor-save',
@@ -648,7 +664,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
       icon: 'done',
       layout: 'action',
       palette: canSave || this.isSavePending ? 'success' : 'danger',
-      disabled: !canSave || this.isLoading,
+      disabled: !canSave,
       ariaLabel: 'save.route.assignment',
       progress: this.isSavePending
         ? {
@@ -660,28 +676,27 @@ export class AssetEditorPopupComponent implements OnDestroy {
     }];
   }
 
+  private readonly assetMenuDisabled = () => this.assetEditorReadOnly() || this.isLoading || this.isSavePending;
+
   protected visibilityMenuTrigger(): AppMenuTrigger {
     return {
-      label: this.assetFormVisibility,
-      icon: this.visibilityIcon(this.assetFormVisibility),
+      ...AppConstants.EVENT_VISIBILITY_MENU[this.assetFormVisibility],
       palette: this.visibilityPalette(this.assetFormVisibility),
-      disabled: () => this.assetEditorReadOnly() || this.isLoading || this.isSavePending,
-      layout: 'pill',
+      disabled: this.assetMenuDisabled,
+      layout: 'field',
       ariaLabel: 'open.asset.visibility.selector'
     };
   }
 
   protected visibilityMenuItems(): readonly AppMenuItem<string, AssetEditorMenuContext>[] {
     return this.assetVisibilityOptions.map(option => ({
-      id: `visibility-${option}`,
-      label: option,
-      icon: this.visibilityIcon(option),
+      id: option,
+      ...AppConstants.EVENT_VISIBILITY_MENU[option],
       kind: 'radio',
       active: option === this.assetFormVisibility,
       palette: this.visibilityPalette(option),
       surface: 'tinted',
-      disabled: () => this.assetEditorReadOnly() || this.isLoading || this.isSavePending,
-      context: { menu: 'visibility', visibility: option }
+      disabled: this.assetMenuDisabled
     }));
   }
 
@@ -689,9 +704,9 @@ export class AssetEditorPopupComponent implements OnDestroy {
     return {
       label: this.assetCategoryLabel(this.formCategory()),
       icon: this.assetCategoryIcon(this.formCategory()),
-      palette: this.assetCategoryPalette(this.formCategory()),
+      palette: this.assetTypePalette(),
       layout: 'field',
-      disabled: () => this.assetEditorReadOnly() || this.isLoading || this.isSavePending,
+      disabled: this.assetMenuDisabled,
       ariaLabel: 'open.asset.category'
     };
   }
@@ -703,10 +718,9 @@ export class AssetEditorPopupComponent implements OnDestroy {
       icon: this.assetCategoryIcon(option),
       kind: 'radio',
       active: option === this.formCategory(),
-      palette: this.assetCategoryPalette(option),
+      palette: this.assetTypePalette(),
       surface: 'tinted',
-      disabled: () => this.assetEditorReadOnly() || this.isLoading || this.isSavePending,
-      context: { menu: 'category', category: option }
+      disabled: this.assetMenuDisabled
     }));
   }
 
@@ -719,18 +733,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
       void this.saveRuntimeRouteAssignment();
       return;
     }
-    if (context.menu === 'save') {
-      this.submitForm();
-      return;
-    }
-    if (this.isLoading || this.isSavePending || this.assetEditorReadOnly()) {
-      return;
-    }
-    if (context.menu === 'visibility') {
-      this.assetStore.setAssetEditorVisibility(context.visibility);
-      return;
-    }
-    this.setAssetEditorCategory(context.category);
+    this.submitForm();
   }
 
   private canSaveRuntimeRoute(): boolean {
@@ -740,19 +743,9 @@ export class AssetEditorPopupComponent implements OnDestroy {
       && currentAssignment?.editable === true
       && typeof currentAssignment.onSave === 'function'
       && (
-        this.runtimeAssignmentDirty(currentAssignment, this.assetStore.assetFormSavedRuntimeAssignment())
+        currentAssignment.quantity !== this.assetStore.assetFormSavedRuntimeAssignment()?.quantity
         || this.runtimeRouteDirty(this.assetStore.assetFormRuntimeRoute(), this.assetStore.assetFormSavedRuntimeRoute())
       );
-  }
-
-  private runtimeAssignmentDirty(
-    current: AssetEditorRuntimeAssignmentState | null,
-    saved: AssetEditorRuntimeAssignmentState | null
-  ): boolean {
-    if (!current || !saved) {
-      return false;
-    }
-    return current.quantity !== saved.quantity;
   }
 
   private runtimeRouteDirty(
@@ -776,8 +769,9 @@ export class AssetEditorPopupComponent implements OnDestroy {
     ) {
       return;
     }
+    const generation = this.assetStore.assetFormLoadGeneration();
     try {
-      const [saved] = await Promise.all([
+      await Promise.all([
         currentAssignment.onSave({
           quantity: currentAssignment.quantity,
           routeEnabled: currentRoute?.routeEnabled === true,
@@ -785,13 +779,9 @@ export class AssetEditorPopupComponent implements OnDestroy {
         }),
         this.waitForRuntimeRouteSaveIndicator()
       ]);
-      this.assetStore.completeAssetEditorRuntimeAssignmentSave(saved ?? {
-        quantity: currentAssignment.quantity,
-        routeEnabled: currentRoute?.routeEnabled === true,
-        routes: currentRoute?.routes ?? []
-      });
+      this.assetStore.completeAssetEditorSave(generation);
     } catch {
-      this.assetStore.failAssetEditorSave();
+      this.assetStore.failAssetEditorSave(generation);
     }
   }
 
@@ -803,9 +793,8 @@ export class AssetEditorPopupComponent implements OnDestroy {
     return AssetCardBuilder.normalizeAssetRoutes(this.formType(), this.assetForm.routes);
   }
 
-  private assetFormFromFlowValue(value: unknown): AssetFormState {
+  private assetFormFromFlowValue(source: Partial<AssetEditorFlowValue>): AssetFormState {
     const current = this.assetForm;
-    const source = this.isRecord(value) ? value as Partial<AssetEditorFlowValue> : {};
     const type = current.type;
     const category = AssetDefaultsBuilder.normalizeCategory(
       type,
@@ -819,9 +808,8 @@ export class AssetEditorPopupComponent implements OnDestroy {
     const imageUrl = hasImageUrlsInput
       ? imageUrls[0] ?? ''
       : `${source.imageUrl ?? current.imageUrl ?? ''}`.trim();
-    const routeLocation = `${source.routeLocation ?? this.assetFormRouteStops()[0] ?? ''}`.trim();
     const routes = type === AppConstants.ASSET_TYPE_ACCOMMODATION
-      ? AssetCardBuilder.normalizeAssetRoutes(type, [routeLocation])
+      ? AssetCardBuilder.normalizeAssetRoutes(type, [source.routeLocation ?? this.assetFormRouteStops()[0]])
       : AssetCardBuilder.normalizeAssetRoutes(type, source.routes ?? current.routes);
     return {
       type,
@@ -836,7 +824,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
       sourceLink: `${source.sourceLink ?? current.sourceLink ?? ''}`,
       routes,
       topics: this.cloneStringList(source.topics ?? current.topics),
-      policiesEnabled: source.policiesEnabled === true,
+      policiesEnabled: source.policiesEnabled ?? current.policiesEnabled,
       policies: this.cloneAssetPolicies(source.policies ?? current.policies),
       pricing: PricingBuilder.clonePricingConfig(
         source.pricing ?? current.pricing ?? PricingBuilder.createDefaultPricingConfig('asset')
@@ -868,21 +856,22 @@ export class AssetEditorPopupComponent implements OnDestroy {
   }
 
   private async saveAssetCard(): Promise<void> {
-    if (!this.canSubmitAssetEditor() || !this.assetStore.beginAssetEditorSave()) {
+    if (!this.assetStore.showAssetForm() || !this.canSubmitAssetEditor() || !this.assetStore.beginAssetEditorSave()) {
       return;
     }
+    const generation = this.assetStore.assetFormLoadGeneration();
     try {
       const assetForm = this.assetStore.assetFormRef();
       const ownerUserId = this.assetStore.activeOwnerUserIdRef().trim()
         || this.userProfileStore.getActiveUserId().trim();
       const ownerName = this.userProfileStore.activeUserProfile()?.name?.trim() || undefined;
       const editingAssetId = this.assetStore.editingAssetIdRef();
-      const assetId = editingAssetId || this.assetStore.assetFormDraftIdRef() || `asset-${Date.now()}`;
+      const assetId = editingAssetId || this.assetStore.assetFormDraftId();
       const payload = AssetCardBuilder.buildAssetSavePayload(assetForm, assetForm.imageUrl);
       const resolvedVisibility: AppConstants.EventVisibility = this.assetStore.assetFormVisibilityRef();
 
       if (editingAssetId) {
-        const existing = this.assetStore.assetCards().find(card => card.id === editingAssetId);
+        const existing = this.assetStore.findAsset(editingAssetId);
         const nextCard: AppDTOs.AssetDetailDTO = {
           id: editingAssetId,
           ...payload,
@@ -893,11 +882,9 @@ export class AssetEditorPopupComponent implements OnDestroy {
           requests: existing?.requests.map(request => ({ ...request })) ?? [],
           menuActions: [...(existing?.menuActions ?? [])]
         };
-        this.assetStore.applyAssetCards(this.assetStore.assetCards().map(card =>
-          card.id === editingAssetId
-            ? nextCard
-            : card
-        ), { reloadList: false, mutation: true });
+        if (existing) {
+          this.assetStore.replaceAssetCard(nextCard, { reloadList: false, mutation: true });
+        }
         const persistPromise = ownerUserId
           ? this.assetsService.saveOwnedAsset(ownerUserId, nextCard).then(savedCard => {
               if (this.assetStore.isActiveOwnerUser(ownerUserId)) {
@@ -916,7 +903,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
           requests: [],
           menuActions: ['share', 'edit', 'delete']
         };
-        this.assetStore.applyAssetCards([nextCard, ...this.assetStore.assetCards()], {
+        this.assetStore.replaceAssetCard(nextCard, {
           reloadList: false,
           mutation: true
         });
@@ -936,19 +923,10 @@ export class AssetEditorPopupComponent implements OnDestroy {
           : Promise.resolve();
         await persistPromise;
       }
-      this.assetStore.completeAssetEditorSave();
+      this.assetStore.completeAssetEditorSave(generation);
     } catch {
-      this.assetStore.failAssetEditorSave();
+      this.assetStore.failAssetEditorSave(generation);
     }
-  }
-
-  private setAssetEditorCategory(category: AppConstants.AssetCategory): void {
-    if (this.isLoading || this.isSavePending) {
-      return;
-    }
-    const assetForm = this.assetStore.assetFormRef();
-    assetForm.category = AssetDefaultsBuilder.normalizeCategory(assetForm.type, category);
-    this.assetStore.touchUiState();
   }
 
   private canSubmitAssetEditor(): boolean {
@@ -971,10 +949,6 @@ export class AssetEditorPopupComponent implements OnDestroy {
 
   protected assetCategoryOptions(): AppConstants.AssetCategory[] {
     return AssetDefaultsBuilder.assetCategoryOptions(this.formType());
-  }
-
-  protected assetCategoryClass(category: AppConstants.AssetCategory | null | undefined): string {
-    return AssetDefaultsBuilder.assetCategoryClass(category, this.formType());
   }
 
   protected assetCategoryIcon(category: AppConstants.AssetCategory | null | undefined): string {
@@ -1099,7 +1073,7 @@ export class AssetEditorPopupComponent implements OnDestroy {
 
   private applyRuntimeRouteValueFromFlow(value: unknown): void {
     const runtimeRoute = this.assetStore.assetFormRuntimeRoute();
-    if (!runtimeRoute || !this.isRecord(value)) {
+    if (!runtimeRoute || this.assetRuntimeRouteControlDisabled(runtimeRoute) || !this.isRecord(value)) {
       return;
     }
     const sourceRoutes = (value as Partial<AssetEditorFlowValue>).runtimeRoutes;
@@ -1116,14 +1090,14 @@ export class AssetEditorPopupComponent implements OnDestroy {
 
   private applyRuntimeAssignmentValueFromFlow(value: unknown): void {
     const runtimeAssignment = this.assetStore.assetFormRuntimeAssignment();
-    if (!runtimeAssignment || runtimeAssignment.quantityReadOnly === true || !this.isRecord(value)) {
+    if (!runtimeAssignment || this.assetRuntimeAssignmentControlDisabled(runtimeAssignment) || !this.isRecord(value)) {
       return;
     }
     const sourceQuantity = (value as Partial<AssetEditorFlowValue>).quantity;
     if (sourceQuantity === undefined) {
       return;
     }
-    const nextQuantity = this.normalizeRuntimeQuantity(sourceQuantity, runtimeAssignment.quantityMax, runtimeAssignment.quantity);
+    const nextQuantity = AssetCardBuilder.runtimeQuantity(sourceQuantity, runtimeAssignment.quantityMax, runtimeAssignment.quantity);
     if (nextQuantity === runtimeAssignment.quantity) {
       return;
     }
@@ -1158,35 +1132,15 @@ export class AssetEditorPopupComponent implements OnDestroy {
       && left.precision === right.precision;
   }
 
-  private normalizeRuntimeQuantity(value: unknown, max: unknown, fallback = 1): number {
-    const parsedMax = Math.trunc(Number(max));
-    const limit = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 1;
-    const parsed = Math.trunc(Number(value));
-    const fallbackValue = Math.trunc(Number(fallback));
-    const resolved = Number.isFinite(parsed) && parsed > 0
-      ? parsed
-      : (Number.isFinite(fallbackValue) && fallbackValue > 0 ? fallbackValue : 1);
-    return Math.min(limit, Math.max(1, resolved));
-  }
-
-  private stringListsEqual(left: readonly string[], right: readonly string[] | null | undefined): boolean {
-    const normalizedRight = (right ?? []).map(item => `${item ?? ''}`.trim()).filter(Boolean);
-    return left.length === normalizedRight.length && left.every((item, index) => item === normalizedRight[index]);
+  private stringListsEqual(left: readonly string[], right: readonly string[]): boolean {
+    return left.length === right.length && left.every((item, index) => item === right[index]);
   }
 
   protected isAccommodationAssetForm(): boolean {
     return this.formType() === AppConstants.ASSET_TYPE_ACCOMMODATION;
   }
 
-  protected eventVisibilityClass(option: AppConstants.EventVisibility): string {
-    return AssetDefaultsBuilder.eventVisibilityClass(option);
-  }
-
-  protected visibilityIcon(option: AppConstants.EventVisibility): string {
-    return AssetDefaultsBuilder.visibilityIcon(option);
-  }
-
-  private visibilityPalette(option: AppConstants.EventVisibility): AppMenuPalette {
+  private visibilityPalette(option: AppConstants.EventVisibility): 'green' | 'blue' | 'orange' {
     if (option === 'Public') {
       return 'green';
     }
@@ -1196,41 +1150,10 @@ export class AssetEditorPopupComponent implements OnDestroy {
     return 'orange';
   }
 
-  private assetEditorFlowTone(): FormFlowTone {
-    if (this.assetFormVisibility === 'Public') {
-      return 'green';
-    }
-    if (this.assetFormVisibility === 'Friends only') {
-      return 'blue';
-    }
-    return 'orange';
-  }
-
-  private assetTypePalette(type: AppConstants.AssetFilterType): AppMenuPalette {
-    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return 'green';
-    }
-    if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return 'brown';
-    }
-    if (type === AppConstants.ASSET_FILTER_TICKET) {
-      return 'sky';
-    }
+  private assetTypePalette(): AppMenuPalette {
+    const type = this.formType();
+    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) return 'green';
+    if (type === AppConstants.ASSET_TYPE_SUPPLIES) return 'brown';
     return 'blue';
   }
-
-  private assetCategoryPalette(category: AppConstants.AssetCategory | null | undefined): AppMenuPalette {
-    const className = this.assetCategoryClass(category);
-    if (className.includes('accommodation')) {
-      return 'green';
-    }
-    if (className.includes('supply') || className.includes('supplies')) {
-      return 'brown';
-    }
-    if (className.includes('transport') || className.includes('vehicle')) {
-      return 'blue';
-    }
-    return this.assetTypePalette(this.formType());
-  }
-
 }

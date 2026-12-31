@@ -1,4 +1,5 @@
 import { Injectable, inject } from '@angular/core';
+import { partitionPoint } from '../../../common/record-collection';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { PHOTO_FEED_TABLE_NAME, type PhotoFeedRecord } from '../../entity/content/photo-feed.entity';
 import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
@@ -65,24 +66,35 @@ export class LocalPhotoFeedRepository {
     const status = query.filters?.status ?? 'public';
     if (status !== 'public' && status !== 'seen' && !MODERATION_STATUSES.includes(status)) throw new Error('Invalid feed status.');
     const discovery = status === 'public' || status === 'seen';
-    const items = table.ids.map(id => table.byId[id]).filter(record => this.visibleTo(viewer, record) && record.moderationStatus === (discovery ? 'accepted' : status)
-      && (discovery ? record.creatorUserId !== viewer && seen.has(record.id) === (status === 'seen') : record.creatorUserId === viewer))
-      .map(record => LocalPhotoFeedMapper.toDto(record, origin))
-      .sort((a, b) => Math.floor(a.distanceKm / 5) - Math.floor(b.distanceKm / 5)
-        || b.createdAtIso.localeCompare(a.createdAtIso) || a.id.localeCompare(b.id));
-    let remaining = items;
+    const items = table.ids.map(id => table.byId[id]).filter(record =>
+      record.moderationStatus === (discovery ? 'accepted' : status)
+      && (discovery ? record.creatorUserId !== viewer && seen.has(record.id) === (status === 'seen') : record.creatorUserId === viewer)
+      && this.visibleTo(viewer, record))
+      .map(record => {
+        const distanceKm = LocalPhotoFeedMapper.distanceKm(record, origin);
+        return { record, distanceKm, bucket: Math.floor(distanceKm / 5) };
+      });
+    const compare = (item: typeof items[number], bucket: number, date: string, id: string) =>
+      item.bucket - bucket || date.localeCompare(item.record.createdAtIso) || item.record.id.localeCompare(id);
+    items.sort((a, b) => compare(a, b.bucket, b.record.createdAtIso, b.record.id));
+    let start = 0;
     if (query.cursor) {
       const [bucketValue, date, id, extra] = query.cursor.split('|');
       const bucket = Number(bucketValue);
-      if (!Number.isInteger(bucket) || bucket < 0 || !Number.isFinite(Date.parse(date)) || !id || extra) throw new Error('Invalid feed cursor.');
-      remaining = items.filter(item => Math.floor(item.distanceKm / 5) > bucket
-        || (Math.floor(item.distanceKm / 5) === bucket && (item.createdAtIso < date || (item.createdAtIso === date && item.id > id))));
+      if (!Number.isInteger(bucket) || bucket < 0 || !Number.isFinite(Date.parse(date)) || !id || extra !== undefined) {
+        throw new Error('Invalid feed cursor.');
+      }
+      start = partitionPoint(items, item => compare(item, bucket, date, id) <= 0);
     }
-    const size = Math.max(1, Math.min(50, query.pageSize || 10));
-    const page = remaining.slice(0, size);
-    const last = page.at(-1);
+    const size = Math.max(1, Math.min(50, Math.trunc(query.pageSize) || 10));
+    const page = items.slice(start, start + size);
+    const last = page[page.length - 1];
     const counters = this.counters(viewer);
-    return { items: page, context: counters, total: status === 'public' || status === 'seen' ? items.length : counters.counts[status] ?? 0, nextCursor: remaining.length > size && last
-      ? `${Math.floor(last.distanceKm / 5)}|${last.createdAtIso}|${last.id}` : null };
+    return {
+      items: page.map(({ record, distanceKm }) => LocalPhotoFeedMapper.toDto(record, origin, distanceKm)),
+      context: counters,
+      total: discovery ? items.length : counters.counts[status] ?? 0,
+      nextCursor: start + size < items.length ? `${last.bucket}|${last.record.createdAtIso}|${last.record.id}` : null
+    };
   }
 }

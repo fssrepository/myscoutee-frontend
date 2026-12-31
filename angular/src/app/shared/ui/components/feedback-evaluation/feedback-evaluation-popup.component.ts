@@ -36,23 +36,27 @@ export class FeedbackEvaluationPopupComponent implements OnDestroy {
     size: 'wide', height: 'full', errorMessage: this.error(), onClose: () => this.store.close()
   }));
   protected readonly flow = computed<FormFlowModel>(() => {
-    const readOnly = this.store.readOnly(), t = (key: string) => this.i18n.translate(key);
+    const item = this.store.selected();
+    const t = (key: string) => this.i18n.translate(key);
+    if (!item) return { title: t('feedback.list.title'), steps: [] };
+    const readOnly = this.store.readOnly();
+    const title = item.serviceTitle || item.feedback.caseTitle;
     return {
       title: t('feedback.list.title'), layout: 'carousel',
       save: readOnly ? null : { label: 'submit.feedback', icon: 'send' },
       summary: readOnly ? { enabled: false } : { title: 'feedback.evaluation.overview.title', subtitle: 'feedback.evaluation.overview.description', icon: 'fact_check' },
       steps: [{
-        id: 'service-rating', title: this.store.selected()?.providerName ?? '',
-        subtitle: this.store.selected()?.feedback.caseTitle, icon: 'home_repair_service', palette: 'gold',
+        id: 'service-rating', title: item.providerName,
+        subtitle: item.feedback.caseTitle, icon: 'home_repair_service', palette: 'gold',
         header: {
-          title: this.store.selected()?.serviceTitle || this.store.selected()?.feedback.caseTitle,
-          subtitle: this.store.selected()?.providerName,
+          title,
+          subtitle: item.providerName,
           imageCard: {
-            id: this.store.selected()!.feedback.id,
-            title: this.store.selected()?.serviceTitle || this.store.selected()!.feedback.caseTitle,
-            subtitle: this.store.selected()?.providerName,
-            detail: this.store.selected()?.feedback.caseTitle,
-            imageUrl: this.store.selected()?.serviceImageUrl || '', layout: 'overlay',
+            id: item.feedback.id,
+            title,
+            subtitle: item.providerName,
+            detail: item.feedback.caseTitle,
+            imageUrl: item.serviceImageUrl || '', layout: 'overlay',
             placeholderIcon: 'home_repair_service', placeholderLabel: 'feedback.evaluation.title'
           }
         },
@@ -81,8 +85,11 @@ export class FeedbackEvaluationPopupComponent implements OnDestroy {
     this.busy.set(true); this.error.set('');
     try {
       await this.store.action(item, { action: 'submit', ...this.form(), comment: '' });
-      this.store.close();
-    } catch { this.error.set('feedback.evaluation.failed'); }
-    finally { this.busy.set(false); }
+      if (item === this.store.selected()) this.store.close();
+    } catch {
+      if (item === this.store.selected()) this.error.set('feedback.evaluation.failed');
+    } finally {
+      this.busy.set(false);
+    }
   }
 }

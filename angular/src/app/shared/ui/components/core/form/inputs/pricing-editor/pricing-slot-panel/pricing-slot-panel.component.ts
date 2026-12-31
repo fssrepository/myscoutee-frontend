@@ -38,6 +38,9 @@ export class PricingSlotPanelComponent implements OnChanges {
   @Input() title = 'pricing.slot.customize.title';
   @Input() description = 'pricing.slot.customize.subtitle';
 
+  private static readonly slotTime = new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+  });
   private workingOverrides: ContractTypes.PricingSlotOverride[] = [];
   protected rows: ReturnType<PricingSlotPanelComponent['slotRow']>[] = [];
   protected remaining: ContractTypes.PricingSlotReference[] = [];
@@ -87,44 +90,19 @@ export class PricingSlotPanelComponent implements OnChanges {
     this.emitOverrides();
   }
 
-  protected onSlotIdChange(index: number, slotId: string | null | undefined): void {
-    if (this.readOnly) {
-      return;
-    }
-    const normalizedSlotId = `${slotId ?? ''}`.trim();
-    const slot = this.slotCatalog.find(item => item.id === normalizedSlotId) ?? null;
-    if (!slot || index < 0 || index >= this.workingOverrides.length) {
-      return;
-    }
-    this.workingOverrides = this.workingOverrides.map((override, itemIndex) => itemIndex === index
-      ? {
-          ...override,
-          id: `slot-override-${slot.id}`,
-          slotId: slot.id,
-          label: slot.label,
-          startAt: slot.startAt ?? null,
-          endAt: slot.endAt ?? null,
-          currency: this.currency
-        }
-      : override);
-    this.emitOverrides();
-  }
-
   private prepareRows(): void {
     const selected = new Set(this.workingOverrides.map(item => item.slotId?.trim() || ''));
     this.remaining = this.slotCatalog.filter(slot => !selected.has(slot.id));
-    const descriptions = new Map(this.slotCatalog.map(slot => [slot.id, this.windowLabel(slot, 'pricing.slot.time.follows')]));
-    this.rows = this.workingOverrides.map((override, index) => this.slotRow(override, index, selected, descriptions));
+    this.rows = this.workingOverrides.map((override, index) => this.slotRow(override, index, selected));
   }
 
   private slotRow(
-    override: ContractTypes.PricingSlotOverride, index: number,
-    selected: ReadonlySet<string>, descriptions: ReadonlyMap<string, string>
+    override: ContractTypes.PricingSlotOverride, index: number, selected: ReadonlySet<string>
   ) {
     const id = `pricing-slot-override-${override.id}`;
     const trigger: AppMenuTrigger = {
       id,
-      label: override.label || 'pricing.slot.select',
+      label: override.label,
       icon: 'calendar_month',
       trailingIcon: 'expand_more',
       openTrailingIcon: 'expand_less',
@@ -132,36 +110,51 @@ export class PricingSlotPanelComponent implements OnChanges {
       layout: 'field',
       disabled: this.readOnly
     };
+    const context = {
+      pricingItems: () => this.slotItems(id, index, override, selected)
+    };
+    return { override, id, trigger, context, window: this.windowLabel(override, 'pricing.slot.time.window.follows') };
+  }
+
+  private slotItems(
+    id: string, index: number, override: ContractTypes.PricingSlotOverride, selected: ReadonlySet<string>
+  ): AppMenuItem<string, PricingSlotMenuContext>[] {
     const items: AppMenuItem<string, PricingSlotMenuContext>[] = [];
-    for (const slot of this.slotCatalog) {
-      if (slot.id !== override.slotId && selected.has(slot.id)) continue;
+    this.slotCatalog.forEach(slot => {
+      if (slot.id !== override.slotId && selected.has(slot.id)) return;
       items.push({
         id: `${id}-${slot.id}`,
         label: slot.label,
-        description: descriptions.get(slot.id),
+        description: this.windowLabel(slot, 'pricing.slot.time.follows'),
         icon: 'event',
         kind: 'radio',
         palette: 'blue',
         surface: 'tinted',
         checked: slot.id === override.slotId,
-        context: { select: () => this.onSlotIdChange(index, slot.id) }
+        context: { select: () => {
+          // A menu can outlive its row when another edit removes a slot.
+          if (this.readOnly || this.workingOverrides[index] !== override) return;
+          this.workingOverrides[index] = {
+            ...override,
+            ...PricingBuilder.slotOverrideFromReference(slot, override.price, this.currency)
+          };
+          this.emitOverrides();
+        } }
       });
-    }
-    return { override, id, trigger, items, window: this.windowLabel(override, 'pricing.slot.time.window.follows') };
+    });
+    return items;
   }
 
   protected onPriceChange(index: number, value: number | string): void {
     if (this.readOnly || index < 0 || index >= this.workingOverrides.length) {
       return;
     }
-    this.workingOverrides = this.workingOverrides.map((override, itemIndex) => itemIndex === index
-      ? {
-          ...override,
-          currency: this.currency,
-          price: this.parseNullableMoney(value)
-        }
-      : override);
-    this.emitOverrides();
+    // Rows reference the panel's private draft. Changing a price keeps the
+    // slot selection and all other menu triggers intact.
+    const override = this.workingOverrides[index];
+    override.currency = this.currency;
+    override.price = PricingBuilder.parsePriceInput(value);
+    this.publishOverrides();
   }
 
   private windowLabel(slot: Pick<ContractTypes.PricingSlotReference, 'startAt' | 'endAt'>, fallback: string): string {
@@ -183,27 +176,20 @@ export class PricingSlotPanelComponent implements OnChanges {
     const normalized = PricingBuilder.syncSlotOverrides({
       ...PricingBuilder.createDefaultPricingConfig('event'),
       currency: this.currency,
-      slotOverrides: (overrides ?? []).map(item => ({ ...item }))
+      slotOverrides: [...overrides]
     }, this.slotCatalog);
-    this.workingOverrides = normalized.slotOverrides.map(item => ({ ...item }));
+    this.workingOverrides = normalized.slotOverrides;
     this.prepareRows();
   }
 
   private emitOverrides(): void {
     this.syncWorkingOverrides(this.workingOverrides);
-    this.overridesChange.emit(this.workingOverrides.map(item => ({ ...item })));
-    this.cdr.markForCheck();
+    this.publishOverrides();
   }
 
-  private parseNullableMoney(value: number | string): number | null {
-    if (value === '' || value === null || value === undefined) {
-      return null;
-    }
-    const parsed = Number(value);
-    if (!Number.isFinite(parsed)) {
-      return null;
-    }
-    return Math.max(0, Math.round(parsed * 100) / 100);
+  private publishOverrides(): void {
+    this.overridesChange.emit(this.workingOverrides.map(item => ({ ...item })));
+    this.cdr.markForCheck();
   }
 
   private formatDateTime(value: string | null | undefined): string {
@@ -215,11 +201,6 @@ export class PricingSlotPanelComponent implements OnChanges {
     if (Number.isNaN(parsed.getTime())) {
       return raw;
     }
-    return parsed.toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit'
-    });
+    return PricingSlotPanelComponent.slotTime.format(parsed);
   }
 }

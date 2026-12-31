@@ -16,6 +16,12 @@ import { COMMUNITY_BASE_GROUP_ID } from '../../../../core/contracts/groups/group
 import type { ServiceOfferingItem, ServiceOfferingFilters, SaveServiceOffering, ServiceAction } from '../../../../core/contracts/community/service-offering.interface';
 
 import type { ActivityMemberDTO } from '../../../../core/contracts/common/activity.interface';
+
+interface ServiceSession {
+  pick: ((item: ServiceOfferingItem) => void) | null;
+  providers?: { title: string; ids: string[] };
+}
+
 @Injectable({providedIn:'root'})
 export class ServiceOfferingsStore {
   private readonly popupAdapters = inject(POPUP_ADAPTERS);
@@ -34,45 +40,62 @@ export class ServiceOfferingsStore {
   readonly profileId=computed(()=>{
     const active=this.workspace.active();
     return (active?.groupId===COMMUNITY_BASE_GROUP_ID?active.profileId
-      :this.workspaces.workspaces().find(workspace=>workspace.groupId===COMMUNITY_BASE_GROUP_ID)?.profileId)??'';
+      :this.workspaces.workspaceIndex().get(COMMUNITY_BASE_GROUP_ID)?.profileId)??'';
   });
-  readonly session=signal<{pick:((item:ServiceOfferingItem)=>void)|null;providers?:{title:string;ids:string[]}}|null>(null);
+  readonly session = signal<ServiceSession | null>(null);
   readonly selected=signal<ServiceOfferingItem|null>(null);
   readonly component=signal<Type<unknown>|null>(null);
   readonly editor=signal<{value:ServiceOfferingItem|null;readOnly:boolean}|null>(null);
   readonly changed=signal<ServiceOfferingItem|null>(null);
   readonly busy=signal(false);
   readonly error=signal('');
-  readonly scores=signal<Record<string,number>>({});
-  readonly staffMembers=signal<ActivityMemberDTO[]>([]);
+  private readonly scores = signal(new Map<string, number>(), { equal: () => false });
+  private readonly staffMembers = signal<ReadonlyMap<string, ActivityMemberDTO>>(new Map());
   private staffMembersRequest:Promise<ActivityMemberDTO[]>|null=null;
   private generation=0;
   private account=this.accountId();
-  constructor(){effect(()=>{if(!this.workspace.isCommunity()&&(this.session()||this.editor()))this.close();const account=this.accountId();if(account!==this.account){this.account=account;this.close();this.scores.set({});this.changed.set(null);}});}
-  async open(pick:((item:ServiceOfferingItem)=>void)|null=null):Promise<void>{if(!this.workspace.isCommunity())return;
-    this.close();const gen=this.generation;this.session.set({pick});
-    if(!this.component()){const component=(await this.popupAdapters.load(POPUP_ADAPTER.SERVICE_OFFERINGS_POPUP)).ServiceOfferingsPopupComponent;if(gen===this.generation)this.component.set(component);}}
-  async openProviders(title:string,ids:string[]):Promise<void>{
-    await this.open();if(this.session())this.session.set({pick:null,providers:{title,ids:[...new Set(ids)]}});
+  constructor(){effect(()=>{if(!this.workspace.isCommunity()&&(this.session()||this.editor()))this.close();const account=this.accountId();if(account!==this.account){this.account=account;this.close();this.scores.set(new Map());this.changed.set(null);}});}
+  async open(pick: ServiceSession['pick'] = null, providers?: ServiceSession['providers']): Promise<ServiceSession | null> {
+    if (!this.workspace.isCommunity()) return null;
+    this.close();
+    const session = { pick, providers };
+    this.session.set(session);
+    if (!this.component()) {
+      const loaded = await this.popupAdapters.load(POPUP_ADAPTER.SERVICE_OFFERINGS_POPUP);
+      if (this.session() !== session) return null;
+      this.component.set(loaded.ServiceOfferingsPopupComponent);
+    }
+    return session;
+  }
+  async openProviders(title: string, ids: string[]): Promise<void> {
+    await this.open(null, { title, ids: [...new Set(ids)] });
   }
   close():void{this.generation++;this.session.set(null);this.selected.set(null);this.editor.set(null);this.clearStaffMembers();this.busy.set(false);this.error.set('');}
   closeEditor():void{this.generation++;this.editor.set(null);this.clearStaffMembers();this.busy.set(false);this.error.set('');}
   select(item:ServiceOfferingItem):void{const pick=this.session()?.pick;if(pick){this.close();pick(item);}}
   toggleSelection(item:ServiceOfferingItem):void{if(this.session()?.pick)this.selected.update(current=>current?.service.id===item.service.id?null:item);}
   confirmSelection():void{const item=this.selected();if(item)this.select(item);}
-  async page(query:ListQuery<ServiceOfferingFilters>,signal?:AbortSignal){const id=this.profileId(),providers=this.session()?.providers;
+  async page(query:ListQuery<ServiceOfferingFilters>,signal?:AbortSignal){
+    const id = this.profileId();
+    const discovery = query.filters?.scope === 'discover';
+    const session = discovery ? null : this.session();
+    const providers = session?.providers;
     if(providers&&!providers.ids.length)return {items:[],total:0,nextCursor:null};
     const page=await this.service.page(id,providers?{...query,filters:{scope:'all',serviceIds:providers.ids}}:query,signal);
-    if(id!==this.profileId())throw new DOMException('Workspace changed','AbortError');
-    this.scores.update(scores=>({...scores,...Object.fromEntries(page.items.map(i=>[i.ownerUserId,i.viewerRating]))}));return page;}
-  score(item:ServiceOfferingItem):number{return this.scores()[item.ownerUserId]??item.viewerRating;}
+    if (id !== this.profileId() || (!discovery && session !== this.session())) throw new DOMException('Workspace changed', 'AbortError');
+    return page;
+  }
+  score(item:ServiceOfferingItem):number{return this.scores().get(item.ownerUserId)??item.viewerRating;}
   rate(item:ServiceOfferingItem,rating:number,snapshot?:RatingSnapshot):void{if(item.canManage)return;
-    this.game.recordUserGameCardRating(this.profileId(),item.ownerUserId,rating,'single',undefined,undefined,undefined,snapshot);this.scores.update(scores=>({...scores,[item.ownerUserId]:rating}));}
+    this.game.recordUserGameCardRating(this.profileId(),item.ownerUserId,rating,'single',undefined,undefined,undefined,snapshot);
+    this.scores.update(scores => scores.set(item.ownerUserId, rating));
+  }
   async openReference(id:string):Promise<void>{
-    await this.open();
+    const session = await this.open();
+    if (!session || session !== this.session()) return;
     await this.mutate(async()=>{const value=await this.service.detail(this.profileId(),id);return()=>this.edit(value,true);});
   }
-  edit(value:ServiceOfferingItem|null=null,readOnly=false):void{this.error.set('');this.clearStaffMembers();const editor={value,readOnly};this.editor.set(editor);
+  edit(value:ServiceOfferingItem|null=null,readOnly=false):void{this.closeEditor();const editor={value,readOnly};this.editor.set(editor);
     void this.loadStaffMembers().catch(()=>{if(this.editor()===editor)this.error.set('service.failed');});}
   async save(value:SaveServiceOffering):Promise<void>{await this.mutate(async()=>{const result=await this.service.save({...value,userId:this.profileId()});return()=>{this.changed.set(result);this.editor.set(null);};});}
   async action(item:ServiceOfferingItem,action:ServiceAction,menuItem:AppMenuItem):Promise<void>{
@@ -82,20 +105,35 @@ export class ServiceOfferingsStore {
       return () => this.changed.set(result);
     });
   }
+  selectedStaff(ids: readonly string[]): ActivityMemberDTO[] {
+    const members = this.staffMembers();
+    return ids.flatMap(id => {
+      const member = members.get(id);
+      return member ? [member] : [];
+    });
+  }
   async chooseStaff(selected:readonly string[],apply:(ids:string[])=>void):Promise<void>{const gen=this.generation;
     const rows=await this.loadStaffMembers();
-    await this.picker.ensureAssetMemberPickerPopupLoaded();if(gen!==this.generation)return;
-    this.picker.openActivityInvitePopup({ownerType:'community',ownerId:COMMUNITY_BASE_GROUP_ID,headerTitle:'service.staff',parentZIndex:15100,initialCandidates:rows,initialSelection:rows.filter(m=>selected.includes(m.userId)),
+    if (gen !== this.generation) return;
+    await this.picker.ensureAssetMemberPickerPopupLoaded();
+    if (gen !== this.generation) return;
+    this.picker.openActivityInvitePopup({ownerType:'community',ownerId:COMMUNITY_BASE_GROUP_ID,headerTitle:'service.staff',parentZIndex:15100,initialCandidates:rows,initialSelection: this.selectedStaff(selected),
       onApply:members=>{if(gen===this.generation)apply(members.map(m=>m.userId));}});}
   openMemberProfile(accountId:string):void{
-    const member=this.staffMembers().find(m=>m.userId===accountId);
+    const member = this.staffMembers().get(accountId);
     if(member)void this.profiles.openProfileView({userId:accountId,label:member.name});
   }
-  private clearStaffMembers():void{this.staffMembersRequest=null;this.staffMembers.set([]);}
+  private clearStaffMembers():void{this.staffMembersRequest=null;this.staffMembers.set(new Map());}
   private loadStaffMembers():Promise<ActivityMemberDTO[]>{
     if(this.staffMembersRequest)return this.staffMembersRequest;
     const request=this.members.queryMembersByOwner({ownerType:'community',ownerId:COMMUNITY_BASE_GROUP_ID})
-      .then(members=>{const rows=members.filter(m=>m.status==='accepted');if(this.staffMembersRequest===request)this.staffMembers.set(rows);return rows;})
+      .then(members => {
+        const rows = members.filter(member => member.status === 'accepted');
+        if (this.staffMembersRequest === request) {
+          this.staffMembers.set(new Map(rows.map(member => [member.userId, member])));
+        }
+        return rows;
+      })
       .catch(error=>{if(this.staffMembersRequest===request)this.staffMembersRequest=null;throw error;});
     this.staffMembersRequest=request;return request;
   }

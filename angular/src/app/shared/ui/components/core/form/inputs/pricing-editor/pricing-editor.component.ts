@@ -156,10 +156,9 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   private static ownerSequence = 0;
   protected readonly popupPresentation: boolean = false;
   @Input() popup: FormFlowPricingEditorPopupState | null = null;
-  protected draftValue: ContractTypes.PricingConfig = PricingBuilder.createDefaultPricingConfig('event');
   protected showPricingInfoPanel = true;
   private locallyDirty = false;
-  private originalValue: ContractTypes.PricingConfig = PricingBuilder.createDefaultPricingConfig('event');
+  private originalSnapshot = '';
 
   @Input() config: PricingEditorConfig = {};
   @Input() readOnly = false;
@@ -187,7 +186,6 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     'decrease_amount',
     'set_exact_price'
   ];
-  protected readonly ruleScopeOptions: readonly AppConstants.PricingRuleScope[] = ['all_slots', 'selected_slots'];
   protected readonly timeTriggerOptions: readonly AppConstants.PricingTimeRuleTrigger[] = ['days_before_start', 'hours_before_start', 'specific_date'];
   protected readonly cancellationUnitOptions: readonly AppConstants.PricingCancellationUnit[] = ['hours', 'days', 'weeks', 'months'];
   protected readonly cancellationRefundKindOptions: readonly AppConstants.PricingCancellationRefundKind[] = ['percent', 'fixed_amount', 'full', 'none'];
@@ -196,7 +194,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   protected wizardOpen = false;
   private readonly formFlowPopupStore = inject(FormFlowPopupStore);
   private readonly i18n = inject(I18nService);
-  private readonly ownerId = this.nextOwnerId();
+  private ownerId = this.nextOwnerId();
   protected readonly pricingEditorPopupOutletInputs = computed(() => {
     const popup = this.formFlowPopupStore.pricingEditorPopupRef();
     return {
@@ -208,8 +206,13 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   private readonly scopeDraft = signal<RuleScopePickerState | null>(null);
   private ruleScopeMenuSession: AppMenuDispatchState | null = null;
   private readonly ruleScopeMenuDispatcher = inject(AppMenuDispatcher);
+  // Repositioning the outlet replaces its rectangle, but keeps this trigger's
+  // open menu and unsaved slot choices. Closing it ends the session.
+  private readonly pricingMenu = computed(() => this.ruleScopeMenuDispatcher.activeMenu(), {
+    equal: (previous, next) => previous?.id === next?.id && previous?.context === next?.context
+      && previous?.triggerElement === next?.triggerElement
+  });
   private pricingValue: ContractTypes.PricingConfig | null | undefined = null;
-  private pricingPopupDraft: ContractTypes.PricingConfig | null = null;
   private onModelChange: (value: ContractTypes.PricingConfig) => void = () => {};
   private onModelTouched: () => void = () => {};
   private lastPricingEditorPopupActionRequestId = 0;
@@ -257,8 +260,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       this.syncResolvedConfig();
       this.cdr.markForCheck();
       this.writeValue(PricingBuilder.clonePricingConfig(this.popup.value as ContractTypes.PricingConfig));
-      this.originalValue = PricingBuilder.clonePricingConfig(this.workingPricing);
-      this.draftValue = PricingBuilder.clonePricingConfig(this.workingPricing);
+      this.originalSnapshot = JSON.stringify(this.workingPricing);
       this.locallyDirty = false;
       this.popupModel = this.pricingPopupModel(this.popup);
       return;
@@ -347,11 +349,17 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     };
   }
 
+  private pricedSlotCount = 0;
+  private slotExamples: ContractTypes.PricingSlotOverride[] = [];
+  private readonly rulesByMenu = new Map<string, PricingScopedRule>();
+  private readonly slotLabels = new Map<string, string>();
+
   private prepareEditor(): void {
+    this.rulesByMenu.clear();
     this.locked = this.editorLocked();
     this.sections = this.visibleSections();
     this.selectedCurrency.set(this.workingPricing.currency);
-    this.currentPreview = this.calculatePreviewState();
+    this.currentPreview = this.calculatePreviewState(this.slotExamples[0]);
     this.summary = this.resolvedConfig.showPreview ? this.pricingSummaryItems() : [];
     this.runtime = this.runtimeDisplay(this.previousPreview);
     this.demandMenus = this.workingPricing.demandRules.map(rule => this.scopeMenu('demand', rule));
@@ -360,10 +368,12 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   private scopeMenu(kind: 'demand' | 'time', rule: PricingScopedRule) {
+    const id = this.ruleScopeMenuId(kind, rule);
+    if (!this.rulesByMenu.has(id)) this.rulesByMenu.set(id, rule);
     return {
-      id: this.ruleScopeMenuId(kind, rule), title: this.ruleScopeMenuTitle(kind),
+      id, title: this.ruleScopeMenuTitle(kind),
       trigger: this.ruleScopeMenuTrigger(kind, rule),
-      items: this.resolvedConfig.allowSlotFeatures ? this.ruleScopeMenuItems(kind, rule) : []
+      context: { pricingItems: () => this.ruleScopeMenuItems(kind, rule) }
     };
   }
 
@@ -463,10 +473,6 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     return operator === 'lte' ? '<=' : '>=';
   }
 
-  protected ruleScopeLabel(scope: AppConstants.PricingRuleScope): string {
-    return scope === 'selected_slots' ? 'pricing.slots.selected' : 'pricing.slots.all';
-  }
-
   protected timeTriggerLabel(trigger: AppConstants.PricingTimeRuleTrigger): string {
     switch (trigger) {
       case 'hours_before_start':
@@ -540,7 +546,8 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     if (this.editorLocked() || !this.usesSummaryPopup()) {
       return;
     }
-    this.pricingPopupDraft = PricingBuilder.clonePricingConfig(this.workingPricing);
+    // A delayed action from a closed popup must not target a reopened editor.
+    this.ownerId = this.nextOwnerId();
     this.wizardOpen = true;
     this.formFlowPopupStore.openPricingEditorPopup(this.buildPricingEditorPopupState());
     this.cdr.markForCheck();
@@ -550,7 +557,6 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     event?.preventDefault();
     event?.stopPropagation();
     this.wizardOpen = false;
-    this.pricingPopupDraft = null;
     this.formFlowPopupStore.closePricingEditorPopup(this.ownerId);
     this.closeRuleScopePicker();
     this.cdr.markForCheck();
@@ -581,10 +587,10 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       title: this.pricingWizardTitle(),
       subtitle: this.pricingWizardSubtitle(),
       zIndex: this.pricingWizardPopupZIndex(),
-      value: PricingBuilder.clonePricingConfig(this.pricingPopupDraft ?? this.workingPricing),
+      value: PricingBuilder.clonePricingConfig(this.workingPricing),
       config: this.pricingPopupEditorConfig(),
       readOnly: this.editorLocked(),
-      canSave: this.canSavePricingPopupDraft()
+      canSave: false
     };
   }
 
@@ -594,13 +600,6 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       presentation: 'inline',
       embedded: true
     };
-  }
-
-  private updatePricingEditorPopupState(): void {
-    if (!this.pricingEditorPopupIsOpen()) {
-      return;
-    }
-    this.formFlowPopupStore.updatePricingEditorPopup(this.buildPricingEditorPopupState());
   }
 
   protected readonly pricingEditorPopupComponent = computed<Type<unknown> | null>(() => {
@@ -616,29 +615,16 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   private commitPricingPopupDraft(value: unknown, event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
-    this.pricingPopupDraft = this.normalizePricingWithCapabilities(value as ContractTypes.PricingConfig);
-    if (this.hasInvalidPriceBounds(this.pricingPopupDraft)) {
-      return;
-    }
-    if (!this.canSavePricingPopupDraft()) {
-      return;
-    }
-    this.workingPricing = this.normalizePricingWithCapabilities(this.pricingPopupDraft ?? this.workingPricing);
+    if (this.editorLocked() || !value) return;
+    const draft = this.normalizePricingWithCapabilities(value as ContractTypes.PricingConfig);
+    if (this.hasInvalidPriceBounds(draft) || JSON.stringify(draft) === JSON.stringify(this.workingPricing)) return;
+    this.workingPricing = draft;
     this.emitPricing();
     this.closeWizard();
   }
 
-  private canSavePricingPopupDraft(): boolean {
-    if (this.editorLocked()) {
-      return false;
-    }
-    const draft = this.normalizePricingWithCapabilities(this.pricingPopupDraft ?? this.workingPricing);
-    const current = this.normalizePricingWithCapabilities(this.pricingValue ?? this.workingPricing);
-    return JSON.stringify(draft) !== JSON.stringify(current);
-  }
-
   private handlePricingEditorPopupActionRequest(request: FormFlowPricingEditorPopupActionRequest): void {
-    if (request.ownerId !== this.ownerId) {
+    if (request.ownerId !== this.ownerId || !this.pricingEditorPopupIsOpen()) {
       return;
     }
     switch (request.kind) {
@@ -680,12 +666,12 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected onBasePriceChange(value: number | string): void {
-    this.workingPricing.basePrice = this.parseMoney(value) ?? 0;
+    this.workingPricing.basePrice = PricingBuilder.parsePriceInput(value) ?? 0;
     this.emitPricing();
   }
 
   protected onNullableMoneyFieldChange(field: 'minPrice' | 'maxPrice', value: number | string): void {
-    this.workingPricing[field] = this.parseMoney(value);
+    this.workingPricing[field] = PricingBuilder.parsePriceInput(value);
     this.priceBoundsInvalid = false;
     this.emitPricing();
   }
@@ -712,7 +698,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected onAudienceMoneyFieldChange(field: 'memberPrice' | 'vipPrice', value: number | string): void {
-    this.workingPricing.audience[field] = this.parseMoney(value);
+    this.workingPricing.audience[field] = PricingBuilder.parsePriceInput(value);
     this.emitPricing();
   }
 
@@ -722,7 +708,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected toggleDemandRulesEnabled(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.demandRulesEnabled = !this.workingPricing.demandRulesEnabled;
@@ -733,7 +719,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected toggleQuantityRulesEnabled(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.quantityRulesEnabled = !this.workingPricing.quantityRulesEnabled;
@@ -744,7 +730,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected toggleTimeRulesEnabled(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.timeRulesEnabled = !this.workingPricing.timeRulesEnabled;
@@ -755,7 +741,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected toggleAudienceEnabled(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.audience.enabled = !this.workingPricing.audience.enabled;
@@ -763,7 +749,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected toggleCancellationPolicyEnabled(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.cancellationPolicy.enabled = !this.workingPricing.cancellationPolicy.enabled;
@@ -774,7 +760,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected addDemandRule(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.demandRules = [
@@ -786,7 +772,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected removeDemandRule(index: number): void {
-    if (this.readOnly || index < 0 || index >= this.workingPricing.demandRules.length) {
+    if (this.editorLocked() || index < 0 || index >= this.workingPricing.demandRules.length) {
       return;
     }
     this.workingPricing.demandRules = this.workingPricing.demandRules.filter((_, itemIndex) => itemIndex !== index);
@@ -794,7 +780,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected addQuantityRule(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.quantityRules = [
@@ -806,7 +792,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected removeQuantityRule(index: number): void {
-    if (this.readOnly || index < 0 || index >= this.workingPricing.quantityRules.length) {
+    if (this.editorLocked() || index < 0 || index >= this.workingPricing.quantityRules.length) {
       return;
     }
     this.workingPricing.quantityRules = this.workingPricing.quantityRules.filter((_, itemIndex) => itemIndex !== index);
@@ -814,7 +800,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected addTimeRule(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.timeRules = [
@@ -826,7 +812,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected removeTimeRule(index: number): void {
-    if (this.readOnly || index < 0 || index >= this.workingPricing.timeRules.length) {
+    if (this.editorLocked() || index < 0 || index >= this.workingPricing.timeRules.length) {
       return;
     }
     this.workingPricing.timeRules = this.workingPricing.timeRules.filter((_, itemIndex) => itemIndex !== index);
@@ -834,7 +820,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected addCancellationRule(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.cancellationPolicy.rules = [
@@ -846,7 +832,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected removeCancellationRule(index: number): void {
-    if (this.readOnly || index < 0 || index >= this.workingPricing.cancellationPolicy.rules.length) {
+    if (this.editorLocked() || index < 0 || index >= this.workingPricing.cancellationPolicy.rules.length) {
       return;
     }
     this.workingPricing.cancellationPolicy.rules = this.workingPricing.cancellationPolicy.rules
@@ -855,7 +841,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected addPromoCode(): void {
-    if (this.readOnly) {
+    if (this.editorLocked()) {
       return;
     }
     this.workingPricing.audience.promoCodes = [
@@ -874,7 +860,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected removePromoCode(index: number): void {
-    if (this.readOnly || index < 0 || index >= this.workingPricing.audience.promoCodes.length) {
+    if (this.editorLocked() || index < 0 || index >= this.workingPricing.audience.promoCodes.length) {
       return;
     }
     this.workingPricing.audience.promoCodes = this.workingPricing.audience.promoCodes.filter((_, itemIndex) => itemIndex !== index);
@@ -886,34 +872,17 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     this.emitPricing();
   }
 
-
-
   protected onRuleActionValueChange(
     rule: { action: ContractTypes.PricingAction },
     value: number | string
   ): void {
-    rule.action.value = this.parseMoney(value) ?? 0;
+    rule.action.value = PricingBuilder.parsePriceInput(value) ?? 0;
     this.emitPricing();
   }
 
   protected onQuantityRuleMinChange(rule: ContractTypes.PricingQuantityRule, value: number | string): void {
     rule.minQuantity = this.parseInteger(value) ?? rule.minQuantity;
     rule.minQuantity = Math.max(1, rule.minQuantity);
-    this.emitPricing();
-  }
-
-
-
-  protected onDemandRuleScopeChange(rule: ContractTypes.PricingDemandRule, scope: AppConstants.PricingRuleScope): void {
-    rule.appliesTo = scope;
-    if (scope === 'all_slots') {
-      rule.slotIds = [];
-    }
-    this.emitPricing();
-  }
-
-  protected onDemandRuleSlotIdsChange(rule: ContractTypes.PricingDemandRule, value: string[] | null | undefined): void {
-    rule.slotIds = Array.isArray(value) ? value.map(item => `${item}`.trim()).filter(item => item.length > 0) : [];
     this.emitPricing();
   }
 
@@ -1011,20 +980,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   protected onCancellationRuleRefundValueChange(rule: ContractTypes.PricingCancellationRule, value: number | string): void {
     rule.refundValue = rule.refundKind === 'percent'
       ? this.parsePercent(value)
-      : this.parseMoney(value);
-    this.emitPricing();
-  }
-
-  protected onTimeRuleScopeChange(rule: ContractTypes.PricingTimeRule, scope: AppConstants.PricingRuleScope): void {
-    rule.appliesTo = scope;
-    if (scope === 'all_slots') {
-      rule.slotIds = [];
-    }
-    this.emitPricing();
-  }
-
-  protected onTimeRuleSlotIdsChange(rule: ContractTypes.PricingTimeRule, value: string[] | null | undefined): void {
-    rule.slotIds = Array.isArray(value) ? value.map(item => `${item}`.trim()).filter(item => item.length > 0) : [];
+      : PricingBuilder.parsePriceInput(value);
     this.emitPricing();
   }
 
@@ -1034,7 +990,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected onPromoCodeActionValueChange(code: ContractTypes.PricingPromoCode, value: number | string): void {
-    code.action.value = this.parseMoney(value) ?? 0;
+    code.action.value = PricingBuilder.parsePriceInput(value) ?? 0;
     this.emitPricing();
   }
 
@@ -1044,7 +1000,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected onSlotOverridesChange(overrides: ContractTypes.PricingSlotOverride[]): void {
-    this.workingPricing.slotOverrides = overrides.map(item => ({ ...item }));
+    this.workingPricing.slotOverrides = overrides;
     this.emitPricing();
   }
 
@@ -1052,7 +1008,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     return kind === 'time' ? 'pricing.time.rule.slots' : 'pricing.demand.rule.slots';
   }
 
-  protected ruleScopeMenuId(kind: 'demand' | 'time', rule: PricingScopedRule): string {
+  protected ruleScopeMenuId(kind: 'demand' | 'time', rule: Pick<PricingScopedRule, 'id'>): string {
     return `pricing-${kind}-scope-${rule.id}`;
   }
 
@@ -1060,11 +1016,11 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     if (rule.appliesTo !== 'selected_slots') {
       return 'pricing.slots.all';
     }
-    if ((rule.slotIds?.length ?? 0) === 0) {
+    if (rule.slotIds.length === 0) {
       return 'pricing.slots.specific';
     }
     if (rule.slotIds.length === 1) {
-      return this.slotLabelById(rule.slotIds[0]) || 'pricing.slots.specific';
+      return this.slotLabels.get(rule.slotIds[0].trim()) || 'pricing.slots.specific';
     }
     return `${rule.slotIds.length} slots selected`;
   }
@@ -1078,7 +1034,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       openTrailingIcon: 'expand_less',
       palette: 'mint',
       layout: 'field',
-      disabled: this.readOnly
+      disabled: this.editorLocked()
     };
   }
 
@@ -1087,7 +1043,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     rule: PricingScopedRule,
     state: PricingScopedRule | RuleScopePickerState = rule
   ): readonly AppMenuItem<string, RuleScopeMenuContext>[] {
-    const selectedSlots = new Set(state?.slotIds ?? []);
+    const selectedSlots = new Set(state.slotIds);
     const items: AppMenuItem<string, RuleScopeMenuContext>[] = [
       {
         id: `${kind}-${rule.id}-all-slots`,
@@ -1095,7 +1051,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
         icon: 'view_week',
         kind: 'radio',
         palette: 'mint',
-        checked: state?.appliesTo === 'all_slots',
+        checked: state.appliesTo === 'all_slots',
         closeOnSelect: false,
         context: {
           action: 'select-scope',
@@ -1110,7 +1066,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
         icon: 'view_list',
         kind: 'radio',
         palette: 'teal',
-        checked: state?.appliesTo === 'selected_slots',
+        checked: state.appliesTo === 'selected_slots',
         disabled: this.resolvedConfig.slotCatalog.length === 0,
         closeOnSelect: false,
         context: {
@@ -1121,7 +1077,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
         }
       }
     ];
-    if (state?.appliesTo === 'selected_slots') {
+    if (state.appliesTo === 'selected_slots') {
       items.push({
         id: `${kind}-${rule.id}-slot-section`,
         label: 'event.editor.slots.title',
@@ -1156,7 +1112,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
         kind: 'action',
         layout: 'action',
         palette: 'green',
-        disabled: !state || (state.appliesTo === 'selected_slots' && state.slotIds.length === 0),
+        disabled: state.appliesTo === 'selected_slots' && state.slotIds.length === 0,
         closeOnSelect: false,
         context: {
           action: 'apply',
@@ -1169,15 +1125,20 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   protected readonly activeScopeItems = computed(() => {
-    const activeMenu = this.ruleScopeMenuDispatcher.activeMenu();
+    const activeMenu = this.pricingMenu();
+    if (!activeMenu) return null;
     const state = this.scopeDraft();
     const rule = this.currentRuleScopeRule();
-    return state && rule && activeMenu && this.ruleScopeMenuSession === activeMenu
-      ? this.ruleScopeMenuItems(state.kind, rule, state)
-      : null;
+    if (state && rule && this.ruleScopeMenuSession === activeMenu) {
+      return this.ruleScopeMenuItems(state.kind, rule, state);
+    }
+    // Both slot prices and rule scopes use the editor's single menu outlet.
+    const context = activeMenu.context as { pricingItems?: () => readonly AppMenuItem[] } | undefined;
+    return context?.pricingItems?.() ?? null;
   });
 
   protected onRuleScopeMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
+    if (this.editorLocked()) return;
     const routedContext = event.context as { select?: () => void } | undefined;
     if (typeof routedContext?.select === 'function') {
       routedContext.select();
@@ -1290,16 +1251,11 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       this.closeRuleScopePicker();
       return;
     }
-    if (this.wizardOpen) {
-      this.closeWizard();
-    }
+    this.closeWizard();
   }
 
-  private calculatePreviewState() {
+  private calculatePreviewState(activeSlotOverride?: ContractTypes.PricingSlotOverride) {
     const normalized = this.workingPricing;
-    const activeSlotOverride = normalized.slotPricingEnabled
-      ? normalized.slotOverrides.find(item => item.price !== null) ?? null
-      : null;
     const previewSlotId = activeSlotOverride?.slotId ?? null;
     let runningPrice = activeSlotOverride?.price ?? normalized.basePrice;
     const basePrice = runningPrice;
@@ -1307,9 +1263,9 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
 
     if (this.showQuantitySection() && normalized.quantityRulesEnabled && normalized.quantityRules.length > 0) {
       const previewQuantity = this.previewQuantityForRules(normalized.quantityRules);
-      quantityLabel = `Quantity pricing (per ${previewQuantity} ${previewQuantity === 1 ? 'item' : 'items'})`;
+      quantityLabel = `Quantity pricing (per ${previewQuantity} items)`;
       for (const rule of normalized.quantityRules) {
-        if (!this.matchesQuantityRule(rule, previewQuantity)) {
+        if (previewQuantity < rule.minQuantity) {
           continue;
         }
         runningPrice = this.applyRuleAction(runningPrice, rule.action);
@@ -1347,7 +1303,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       quantityAmount: this.formatAdjustment(quantityDelta, normalized.currency),
       demandAmount: this.formatAdjustment(demandDelta, normalized.currency),
       timeAmount: this.formatAdjustment(timeDelta, normalized.currency),
-      finalPrice: PricingBuilder.formatMoney(this.applyRounding(clamped), normalized.currency)
+      finalPrice: PricingBuilder.formatMoney(PricingBuilder.applyPricingRounding(clamped, normalized.rounding), normalized.currency)
     };
   }
 
@@ -1360,35 +1316,55 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     if (!preview) {
       return null;
     }
-    const currency = `${preview.currency ?? this.workingPricing.currency ?? 'USD'}`.trim() || 'USD';
-    const rows = (preview.rows ?? []).map(row => ({
-      key: `${row.key ?? row.label ?? 'pricing'}`.trim() || 'pricing',
-      label: `${row.label ?? 'Pricing'}`.trim() || 'Pricing',
-      detail: `${row.detail ?? ''}`.trim() || null,
-      amount: Number.isFinite(row.amount) ? Number(row.amount) : null,
-      currency: `${row.currency ?? currency}`.trim() || currency,
-      multiplier: Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : null
-    })).filter(row => row.label);
-    const normalized = { ...preview, currency, rows };
-    const base = this.runtimeBaseRow(normalized);
-    return {
-      rows,
-      baseLabel: this.i18n.translate(base?.label || this.fields.pricingBaseSummaryLabel),
-      baseAmount: PricingBuilder.formatMoney(Math.max(0, Number(base?.amount) || 0), currency),
-      adjustments: rows.filter(row => row.key !== base?.key).map((row, index) => ({
-        id: `${row.key || row.label || 'row'}-${index}`,
+    const currency = `${preview.currency ?? this.workingPricing.currency}`.trim() || 'USD';
+    const rows = preview.rows ?? [];
+    let baseIndex = -1;
+    let days: number | undefined;
+    let quantity: number | undefined;
+    let dailyRate = 0;
+    const asset = this.resolvedConfig.context === 'asset';
+    const normalized = rows.map((row, index) => {
+      const key = `${row.key ?? row.label ?? 'pricing'}`.trim() || 'pricing';
+      const label = `${row.label ?? 'Pricing'}`.trim() || 'Pricing';
+      const amount = Number.isFinite(row.amount) ? Number(row.amount) : null;
+      const multiplier = Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : 1;
+      if (baseIndex < 0 && (key.toLowerCase().startsWith('base') || label.toLowerCase().includes('base'))) {
+        baseIndex = index;
+      }
+      if (asset) {
+        if (key === 'duration') days ??= multiplier;
+        else if (key === 'quantity') quantity ??= multiplier;
+        else dailyRate += amount ?? 0;
+      }
+      return { key, label, amount, multiplier, detail: `${row.detail ?? ''}`.trim() || null, currency: `${row.currency ?? currency}`.trim() || currency };
+    });
+    const base = normalized[baseIndex];
+    const adjustments: { id: string; label: string; amount: number; amountLabel: string }[] = [];
+    normalized.forEach(row => {
+      if (row.key === base?.key) return;
+      adjustments.push({
+        id: `${row.key}-${adjustments.length}`,
         label: this.runtimeRowLabel(row),
         amount: row.amount ?? 0,
-        amountLabel: this.runtimeRowAmount(row, currency)
-      })),
-      billing: this.runtimeAssetBillingExplanation(normalized),
+        amountLabel: row.amount === null ? '' : this.formatAdjustment(row.amount, row.currency)
+      });
+    });
+    return {
+      rows: normalized,
+      baseLabel: this.i18n.translate(base?.label || this.fields.pricingBaseSummaryLabel),
+      baseAmount: PricingBuilder.formatMoney(Math.max(0, base?.amount ?? 0), currency),
+      adjustments,
+      billing: asset && rows.length ? this.i18n.translateParams('pricing.asset.billing.explanation', {
+        rate: PricingBuilder.formatMoney(Math.max(0, dailyRate), currency),
+        days: days ?? 1, quantity: quantity ?? 1
+      }) : '',
       total: PricingBuilder.formatMoney(Math.max(0, Number(preview.totalAmount) || 0), currency),
       emptyLabel: preview.emptyLabel?.trim() || null
     };
   }
 
-  protected runtimeRowLabel(row: PricingEditorRuntimePreviewRow): string {
-    const multiplier = Math.max(1, Math.trunc(Number(row.multiplier) || 1));
+  private runtimeRowLabel(row: PricingEditorRuntimePreviewRow & {multiplier: number}): string {
+    const multiplier = row.multiplier;
     const translatedLabel = this.i18n.translate(row.label);
     const label = row.detail
       ? `${translatedLabel} · ${row.detail}`
@@ -1396,30 +1372,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     return multiplier > 1 ? `${label} × ${multiplier}` : label;
   }
 
-  protected runtimeRowAmount(row: PricingEditorRuntimePreviewRow, fallbackCurrency: string): string {
-    if (!Number.isFinite(row.amount)) {
-      return '';
-    }
-    return this.formatAdjustment(Number(row.amount), row.currency || fallbackCurrency);
-  }
-
-  protected runtimeAssetBillingExplanation(preview: PricingEditorRuntimePreview): string {
-    if (this.resolvedConfig.context !== 'asset' || preview.rows.length === 0) {
-      return '';
-    }
-    const durationMultiplier = preview.rows.find(row => row.key === 'duration')?.multiplier ?? 1;
-    const quantityMultiplier = preview.rows.find(row => row.key === 'quantity')?.multiplier ?? 1;
-    const dailyRate = preview.rows
-      .filter(row => row.key !== 'duration' && row.key !== 'quantity')
-      .reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
-    return this.i18n.translateParams('pricing.asset.billing.explanation', {
-      rate: PricingBuilder.formatMoney(Math.max(0, dailyRate), preview.currency || this.workingPricing.currency),
-      days: Math.max(1, durationMultiplier),
-      quantity: Math.max(1, quantityMultiplier)
-    });
-  }
-
-  protected pricingSummaryItems(): PricingSummaryItem[] {
+  private pricingSummaryItems(): PricingSummaryItem[] {
     const pricing = this.workingPricing;
     const items: PricingSummaryItem[] = [{
       id: 'charge',
@@ -1458,16 +1411,13 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       });
     }
 
-    if (this.resolvedConfig.allowSlotFeatures && pricing.slotPricingEnabled) {
-      const pricedOverrides = pricing.slotOverrides.filter(item => item.price !== null);
-      if (pricedOverrides.length > 0) {
-        items.push({
-          id: 'slots',
-          label: 'event.editor.slots.title',
-          value: this.countLabel(pricedOverrides.length, 'override'),
-          detail: pricedOverrides.slice(0, 2).map(item => `${item.label}: ${this.formatMoney(item.price)}`).join('; ')
-        });
-      }
+    if (this.pricedSlotCount) {
+      items.push({
+        id: 'slots',
+        label: 'event.editor.slots.title',
+        value: this.countLabel(this.pricedSlotCount, 'override'),
+        detail: this.slotExamples.map(item => `${item.label}: ${this.formatMoney(item.price)}`).join('; ')
+      });
     }
 
     if (this.showCancellationSection()) {
@@ -1505,29 +1455,22 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
 
   private syncWorkingPricing(): void {
     this.priceBoundsInvalid = false;
-    this.workingPricing = this.normalizePricingWithCapabilities(this.pricingValue);
-    this.prepareEditor();
+    this.preparePricing(this.pricingValue);
   }
 
   protected emitPricing(): void {
     this.syncMode();
-    this.workingPricing = this.normalizePricingWithCapabilities(this.workingPricing);
-    this.prepareEditor();
+    this.preparePricing(this.workingPricing);
 
     const nextPricing = PricingBuilder.clonePricingConfig(this.workingPricing);
     this.pricingValue = nextPricing;
     this.onModelChange(nextPricing);
     this.onModelTouched();
-    this.afterPricingChange(nextPricing);
-    if (this.popup) this.popupModel = this.pricingPopupModel(this.popup);
-    this.cdr.markForCheck();
-  }
-
-  protected afterPricingChange(nextPricing: ContractTypes.PricingConfig): void {
     if (this.popup) {
-      this.draftValue = PricingBuilder.clonePricingConfig(nextPricing);
-      this.locallyDirty = this.hasDraftChanges();
+      this.locallyDirty = JSON.stringify(this.workingPricing) !== this.originalSnapshot;
+      this.popupModel = this.pricingPopupModel(this.popup);
     }
+    this.cdr.markForCheck();
   }
 
   private syncMode(): void {
@@ -1557,7 +1500,12 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       })) {
       return;
     }
-    this.resolvedConfig = { ...nextConfig, slotCatalog: nextConfig.slotCatalog.map(slot => ({ ...slot })) };
+    this.slotLabels.clear();
+    const slotCatalog = nextConfig.slotCatalog.map(slot => {
+      if (!this.slotLabels.has(slot.id)) this.slotLabels.set(slot.id, slot.label);
+      return { ...slot };
+    });
+    this.resolvedConfig = { ...nextConfig, slotCatalog };
     this.fields = this.fieldLabels();
     if (!this.usesSummaryPopup()) {
       this.wizardOpen = false;
@@ -1567,13 +1515,13 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
 
   private resolveConfig(): ResolvedPricingEditorConfig {
     const context = this.resolveConfigValue(this.config.context, 'event');
-    const allowSlotFeatures = this.resolveConfigValue(this.config.allowSlotFeatures, context === 'event') ?? context === 'event';
+    const allowSlotFeatures = this.resolveConfigValue(this.config.allowSlotFeatures, context === 'event');
     return {
       context,
       presentation: this.resolveConfigValue(this.config.presentation, 'inline'),
       slotCatalog: this.resolveConfigValue(this.config.slotCatalog, []),
-      showAudienceSection: this.resolveConfigValue(this.config.showAudienceSection, context === 'event') ?? context === 'event',
-      showPreview: this.resolveConfigValue(this.config.showPreview, true) ?? true,
+      showAudienceSection: this.resolveConfigValue(this.config.showAudienceSection, context === 'event'),
+      showPreview: this.resolveConfigValue(this.config.showPreview, true),
       allowSlotFeatures,
       embedded: this.resolveConfigValue(this.config.embedded, false) === true,
       chargeTypeOptions: this.resolvedConfig?.context === context && this.resolvedConfig.allowSlotFeatures === allowSlotFeatures
@@ -1582,11 +1530,11 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   private resolveConfigValue<TValue>(
-    value: PricingEditorConfigValue<TValue> | null | undefined,
+    value: PricingEditorConfigValue<TValue | null> | null | undefined,
     fallback: TValue
   ): TValue {
     if (typeof value === 'function') {
-      return (value as () => TValue)() ?? fallback;
+      return (value as () => TValue | null)() ?? fallback;
     }
     return value ?? fallback;
   }
@@ -1604,8 +1552,21 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     return base;
   }
 
+  private preparePricing(value: ContractTypes.PricingConfig | null | undefined): void {
+    // Collect the first preview price and the two examples as the builder
+    // normalizes unique overrides. Never rescan the catalog for a summary.
+    this.pricedSlotCount = 0;
+    this.slotExamples = [];
+    this.workingPricing = this.normalizePricingWithCapabilities(value, slot => {
+      this.pricedSlotCount++;
+      if (this.pricedSlotCount <= 2) this.slotExamples.push(slot);
+    });
+    this.prepareEditor();
+  }
+
   private normalizePricingWithCapabilities(
-    value: ContractTypes.PricingConfig | null | undefined
+    value: ContractTypes.PricingConfig | null | undefined,
+    onPricedSlot?: (slot: ContractTypes.PricingSlotOverride) => void
   ): ContractTypes.PricingConfig {
     return PricingBuilder.normalizePricingConfig(value, {
       context: this.resolvedConfig.context,
@@ -1613,7 +1574,8 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       allowSlotFeatures: this.resolvedConfig.allowSlotFeatures,
       allowedChargeTypes: this.resolvedConfig.chargeTypeOptions,
       preserveEmptyPromoCodes: true,
-      preservePriceBounds: true
+      preservePriceBounds: true,
+      onPricedSlot
     });
   }
 
@@ -1687,7 +1649,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
 
   private prepareRuleScopeDraft(context: RuleScopeMenuContext): boolean {
     const draft = this.scopeDraft();
-    const activeMenu = this.ruleScopeMenuDispatcher.activeMenu();
+    const activeMenu = this.pricingMenu();
     const rule = this.ruleScopeRule(context.kind, context.ruleId);
     if (!activeMenu || !rule || activeMenu.id !== this.ruleScopeMenuId(context.kind, rule)) {
       return false;
@@ -1701,7 +1663,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
         kind: context.kind,
         ruleId: context.ruleId,
         appliesTo: rule.appliesTo,
-        slotIds: [...(rule.slotIds ?? [])]
+        slotIds: [...rule.slotIds]
       });
       this.ruleScopeMenuSession = activeMenu;
     }
@@ -1717,10 +1679,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   private ruleScopeRule(kind: 'demand' | 'time', ruleId: string): PricingScopedRule | null {
-    const rules = kind === 'demand'
-      ? this.workingPricing.demandRules
-      : this.workingPricing.timeRules;
-    return rules.find(rule => rule.id === ruleId) ?? null;
+    return this.rulesByMenu.get(this.ruleScopeMenuId(kind, { id: ruleId })) ?? null;
   }
 
   private defaultDraftSlotIds(): string[] {
@@ -1728,13 +1687,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     return firstSlotId ? [firstSlotId] : [];
   }
 
-  private slotLabelById(slotId: string | null | undefined): string {
-    const normalizedSlotId = `${slotId ?? ''}`.trim();
-    if (!normalizedSlotId) {
-      return '';
-    }
-    return this.resolvedConfig.slotCatalog.find(slot => slot.id === normalizedSlotId)?.label ?? '';
-  }
+  private static readonly slotTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
 
   private formatSlotTime(value: string | null | undefined): string {
     const raw = `${value ?? ''}`.trim();
@@ -1745,25 +1698,11 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     if (Number.isNaN(parsed.getTime())) {
       return raw;
     }
-    return parsed.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit'
-    });
-  }
-
-  private parseMoney(value: number | string): number | null {
-    if (value === '' || value === null || value === undefined) {
-      return null;
-    }
-    const parsed = Number(value);
-    if (!Number.isFinite(parsed)) {
-      return null;
-    }
-    return Math.max(0, Math.round(parsed * 100) / 100);
+    return PricingEditorInputComponent.slotTime.format(parsed);
   }
 
   private parsePercent(value: number | string): number | null {
-    const parsed = this.parseMoney(value);
+    const parsed = PricingBuilder.parsePriceInput(value);
     if (parsed === null) {
       return null;
     }
@@ -1795,10 +1734,6 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       return capacityFilledPercent <= rule.capacityFilledPercent;
     }
     return capacityFilledPercent >= rule.capacityFilledPercent;
-  }
-
-  private matchesQuantityRule(rule: ContractTypes.PricingQuantityRule, quantity: number): boolean {
-    return Math.max(1, Math.trunc(Number(quantity) || 1)) >= Math.max(1, Math.trunc(Number(rule.minQuantity) || 1));
   }
 
   private matchesTimeRule(
@@ -1857,34 +1792,16 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
     return Math.max(0, nextPrice);
   }
 
-  private applyRounding(price: number): number {
-    switch (this.workingPricing.rounding) {
-      case 'whole':
-        return Math.round(price);
-      case 'half':
-        return Math.round(price * 2) / 2;
-      default:
-        return Math.round(price * 100) / 100;
-    }
-  }
-
   private formatMoney(value: number | null | undefined): string {
     return PricingBuilder.formatMoney(Math.max(0, Number(value) || 0), this.workingPricing.currency);
   }
 
-  private runtimeBaseRow(preview: PricingEditorRuntimePreview): PricingEditorRuntimePreviewRow | null {
-    return preview.rows.find(row => {
-      const key = `${row.key ?? ''}`.trim().toLowerCase();
-      const label = `${row.label ?? ''}`.trim().toLowerCase();
-      return key.startsWith('base') || label.includes('base');
-    }) ?? null;
-  }
-
   private previewQuantityForRules(rules: readonly ContractTypes.PricingQuantityRule[]): number {
-    const quantities = rules
-      .map(rule => Math.max(1, Math.trunc(Number(rule.minQuantity) || 1)))
-      .filter(quantity => quantity > 1);
-    return quantities.length > 0 ? Math.min(...quantities) : 5;
+    // The preview uses the lowest multi-item threshold, or five items when
+    // all configured rules also apply to single items.
+    const minimum = rules.reduce((min, rule) =>
+      rule.minQuantity > 1 ? Math.min(min, rule.minQuantity) : min, Infinity);
+    return Number.isFinite(minimum) ? minimum : 5;
   }
 
   private priceBasisDetail(pricing: ContractTypes.PricingConfig): string {
@@ -1906,8 +1823,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   private quantityRuleSummary(rule: ContractTypes.PricingQuantityRule): string {
-    const quantity = Math.max(1, Math.trunc(Number(rule.minQuantity) || 1));
-    return `${quantity}+ items: ${this.compactActionLabel(rule.action)} each`;
+    return `${rule.minQuantity}+ items: ${this.compactActionLabel(rule.action)} each`;
   }
 
   private demandRuleSummary(rule: ContractTypes.PricingDemandRule): string {
@@ -1998,10 +1914,9 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   private countLabel(count: number, singular: string): string {
-    const normalized = Math.max(0, Math.trunc(Number(count) || 0));
     return this.i18n.translateParams(
-      `pricing.summary.${singular}.${normalized === 1 ? 'one' : 'many'}`,
-      { count: normalized }
+      `pricing.summary.${singular}.${count === 1 ? 'one' : 'many'}`,
+      { count }
     );
   }
 
@@ -2048,6 +1963,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   private onPricingPopupAction(popup: FormFlowPricingEditorPopupState, event: PopupActionEvent): void {
+    if (this.popup !== popup) return;
     if (event.action.id === 'pricing-info-toggle') {
       event.sourceEvent.preventDefault();
       event.sourceEvent.stopPropagation();
@@ -2055,13 +1971,15 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
       this.popupModel = this.pricingPopupModel(popup);
       return;
     }
-    if (event.action.id !== 'pricing-save') {
+    if (event.action.id !== 'pricing-save' || !this.canSubmit(popup)) {
       return;
     }
     if (!this.validatePriceBounds(true)) {
       return;
     }
-    this.formFlowPopupStore.requestPricingEditorPopupSave(popup.ownerId, this.draftValue, event.sourceEvent);
+    this.formFlowPopupStore.requestPricingEditorPopupSave(
+      popup.ownerId, PricingBuilder.clonePricingConfig(this.workingPricing), event.sourceEvent
+    );
   }
 
   private pricingPopupHeaderActions(popup: FormFlowPricingEditorPopupState): readonly PopupAction[] {
@@ -2088,11 +2006,7 @@ export class PricingEditorInputComponent implements OnChanges, DoCheck, OnDestro
   }
 
   private canSubmit(popup: FormFlowPricingEditorPopupState): boolean {
-    return !popup.readOnly && (popup.canSave || this.locallyDirty || this.hasDraftChanges());
-  }
-
-  private hasDraftChanges(): boolean {
-    return JSON.stringify(this.draftValue) !== JSON.stringify(this.originalValue);
+    return !this.editorLocked() && (popup.canSave || this.locallyDirty);
   }
 
   private popupEditorConfig(popup: FormFlowPricingEditorPopupState): PricingEditorConfig {

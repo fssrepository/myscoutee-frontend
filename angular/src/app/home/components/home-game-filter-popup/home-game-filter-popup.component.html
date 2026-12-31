@@ -4,9 +4,12 @@
       <app-form-flow [loading]="true"></app-form-flow>
     } @else {
       <div class="game-filter-body">
-        <div class="game-filter-layout-columns">
+        <div [class.game-filter-layout-columns]="columns.length > 1">
           @for (column of columns; track column.id) {
             <div class="game-filter-layout-col game-filter-layout-col-{{ column.id }}">
+              @if (column.id === 'basics' && typeDraft) {
+                <app-form-flow class="game-type-flow" [model]="typeFlow" [(ngModel)]="typeDraft" [disabled]="saving()"></app-form-flow>
+              }
               @for (section of column.sections; track section.id) {
                 <section class="game-filter-group game-filter-group-{{ section.id }}"
                   [attr.data-guide-field]="section.id === 'basics' ? 'home-filter-basics' : null">

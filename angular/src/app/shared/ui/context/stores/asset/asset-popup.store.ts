@@ -15,7 +15,6 @@ export class AssetPopupStore {
   readonly stackedVisibleRef = signal(false);
   readonly basketVisibleRef = signal(false);
   readonly ticketScanModeRef = signal<AssetTicketScanMode | null>(null);
-  readonly ticketRowsRef = signal<AssetContracts.AssetTicketDTO[]>([]);
   readonly ticketTotalCountRef = signal(0);
   readonly ticketDateOrderRef = signal<'upcoming' | 'past'>('upcoming');
   readonly selectedTicketRowRef = signal<AssetContracts.AssetTicketDTO | null>(null);
@@ -24,7 +23,6 @@ export class AssetPopupStore {
   readonly ticketScannerResultRef = signal<AssetContracts.TicketScanPayloadDTO | null>(null);
   readonly ticketScannerReasonRef = signal<AssetContracts.AssetTicketValidationReason | null>(null);
   private readonly assetPopupComponentRef = signal<Type<unknown> | null>(null);
-  private readonly assetMemberPickerPopupComponentRef = signal<Type<unknown> | null>(null);
 
   readonly visible = computed(() =>
     this.primaryVisibleRef()
@@ -39,17 +37,14 @@ export class AssetPopupStore {
   readonly ticketScannerReason = this.ticketScannerReasonRef.asReadonly();
   readonly ticketDateOrder = this.ticketDateOrderRef.asReadonly();
   readonly assetPopupComponent = this.assetPopupComponentRef.asReadonly();
-  readonly assetMemberPickerPopupComponent = this.assetMemberPickerPopupComponentRef.asReadonly();
   readonly ticketDateOrderIcon = computed(() => this.ticketDateOrderRef() === 'upcoming' ? 'schedule' : 'history');
 
   prepareTicketPopupOpen(totalCount: number): void {
-    this.ticketRowsRef.set([]);
     this.ticketTotalCountRef.set(this.normalizedCount(totalCount));
     this.clearTicketSelection();
   }
 
   resetTicketState(): void {
-    this.ticketRowsRef.set([]);
     this.ticketTotalCountRef.set(0);
     this.clearTicketSelection();
   }
@@ -59,24 +54,15 @@ export class AssetPopupStore {
       return false;
     }
     this.ticketDateOrderRef.set(order);
-    this.ticketRowsRef.set([]);
     this.ticketTotalCountRef.set(this.normalizedCount(totalCount));
     return true;
   }
 
-  updateTicketList(items: readonly AssetContracts.AssetTicketDTO[], total: number): void {
-    const nextItems = [...items];
-    this.ticketRowsRef.set(nextItems);
+  updateTicketList(total: number, refreshed?: AssetContracts.AssetTicketDTO): void {
     this.ticketTotalCountRef.set(this.normalizedCount(total));
-    const selectedTicket = this.selectedTicketRowRef();
-    if (!selectedTicket) {
-      return;
-    }
-    const selectedTicketKey = this.ticketIdentity(selectedTicket);
-    const nextSelectedTicket = nextItems.find(item => this.ticketIdentity(item) === selectedTicketKey);
-    if (nextSelectedTicket) {
-      this.selectedTicketRowRef.set(nextSelectedTicket);
-      this.selectedTicketCodeValueRef.set(nextSelectedTicket.scanCode.trim());
+    if (refreshed && refreshed.holderUserId === this.selectedTicketRowRef()?.holderUserId) {
+      this.selectedTicketRowRef.set(refreshed);
+      this.selectedTicketCodeValueRef.set(refreshed.scanCode.trim());
     }
   }
 
@@ -144,14 +130,6 @@ export class AssetPopupStore {
     this.assetPopupComponentRef.set(module.AssetPopupComponent);
   }
 
-  async ensureAssetMemberPickerPopupLoaded(): Promise<void> {
-    if (this.assetMemberPickerPopupComponentRef()) {
-      return;
-    }
-    const module = await this.popupAdapters.load(POPUP_ADAPTER.ASSET_MEMBER_PICKER_POPUP);
-    this.assetMemberPickerPopupComponentRef.set(module.AssetMemberPickerPopupComponent);
-  }
-
   private clearTicketSelection(): void {
     this.selectedTicketRowRef.set(null);
     this.selectedTicketCodeValueRef.set('');
@@ -163,9 +141,5 @@ export class AssetPopupStore {
 
   private normalizedCount(value: number): number {
     return Math.max(0, Math.trunc(Number(value) || 0));
-  }
-
-  private ticketIdentity(ticket: AssetContracts.AssetTicketDTO): string {
-    return `${ticket.type}:${ticket.id}:${ticket.holderUserId}`;
   }
 }

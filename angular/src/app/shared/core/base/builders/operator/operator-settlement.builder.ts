@@ -19,6 +19,13 @@ export class OperatorSettlementBuilder {
     return { limit, currencyCode, fromPeriod, throughPeriod, cursor };
   }
 
+  static encodeSettlementCursor(afterPeriod: string, afterSettlementId: string): string {
+    if (!this.validSettlementPeriod(afterPeriod) || !/^stl_[0-9a-f]{32}$/.test(afterSettlementId)) {
+      throw new Error('operator.revenue.settlement.cursor.invalid');
+    }
+    return `operator-settlement:${encodeURIComponent(JSON.stringify({ afterPeriod, afterSettlementId }))}`;
+  }
+
   static decodeSettlementCursor(
     cursor: string | null | undefined
   ): {

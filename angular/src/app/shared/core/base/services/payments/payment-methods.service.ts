@@ -36,9 +36,10 @@ export class PaymentMethodsService extends BaseRouteModeService {
   displayTotal(rows: readonly { amount: number; currency: string }[]): { amount: number | null; currency: string; converted: boolean } {
     const { currency, eurRates } = this.displayExchange();
     let amount = 0;
-    const converted = rows.some(row => row.currency !== currency);
+    let converted = false;
     for (const row of rows) {
       if (row.currency === currency) { amount += row.amount; continue; }
+      converted = true;
       const source = eurRates[row.currency], target = eurRates[currency];
       if (!(source > 0 && target > 0 && Number.isFinite(source) && Number.isFinite(target))) {
         return { amount: null, currency, converted };
@@ -49,8 +50,9 @@ export class PaymentMethodsService extends BaseRouteModeService {
   }
 
   readonly summaryCurrencyRevision = signal(0);
-  async selectSummaryCurrency(userId: string, currency: string): Promise<void> {
+  async selectSummaryCurrency(userId: string, currency: string, isCurrentUser: () => boolean): Promise<void> {
     await this.service.selectSummaryCurrency(userId, currency);
+    if (!isCurrentUser()) return;
     this.displayExchangeRef.update(value => ({ ...value, currency }));
     this.summaryCurrencyRevision.update(value => value + 1);
   }
@@ -100,26 +102,28 @@ export class PaymentMethodsService extends BaseRouteModeService {
     const service = this.service;
     const size = Math.max(20, Math.trunc(query.pageSize || 20));
     const cursorOffset = /^history:(\d+)$/.exec(query.cursor ?? '');
-    const offset = cursorOffset ? Number(cursorOffset[1]) : Math.max(0, query.page) * size;
+    const offset = cursorOffset ? Number(cursorOffset[1]) : Math.max(0, Math.trunc(query.page)) * size;
     const firstPage = Math.floor(offset / 20);
     // SmartList polls its entire loaded window. Read bounded adapter pages
     // and retain an item offset, since a mutation can change that window by
     // one row without advancing by a whole page.
-    const first = await service.queryAllHistory(userId, {
+    let latest = await service.queryAllHistory(userId, {
       ...query, page: firstPage, pageSize: 20, cursor: undefined
     }, signal);
-    const items = [...first.items];
-    const skip = offset % 20;
-    for (let page = firstPage + 1; items.length < Math.min(skip + size, first.total - firstPage * 20); page++) {
+    const items = latest.items.slice(offset % 20);
+    let page = firstPage;
+    while (latest.items.length && items.length < size && offset + items.length < latest.total) {
       signal?.throwIfAborted();
-      const next = await service.queryAllHistory(userId, { ...query, page, pageSize: 20, cursor: undefined }, signal);
-      if (!next.items.length) break;
-      items.push(...next.items);
+      page++;
+      latest = await service.queryAllHistory(userId, { ...query, page, pageSize: 20, cursor: undefined }, signal);
+      items.push(...latest.items);
     }
-    const window = items.slice(skip, skip + size);
+    // A refund or deletion can shrink the window between adapter pages.
+    items.length = Math.min(items.length, size, Math.max(0, latest.total - offset));
+    const end = offset + items.length;
     return {
-      ...first, items: window,
-      nextCursor: offset + window.length < first.total ? `history:${offset + window.length}` : null
+      ...latest, items,
+      nextCursor: latest.items.length && end < latest.total ? `history:${end}` : null
     };
   }
 

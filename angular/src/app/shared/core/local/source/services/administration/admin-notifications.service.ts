@@ -1,3 +1,4 @@
+import { INTERVAL_UNIT_SECONDS } from '../../../../base/builders/administration/admin-configuration.builder';
 import { LocalFeedbackService } from '../feedback/feedback.service';
 import { LocalCommunityAnnouncementsService } from '../community/community-announcements.service';
 import { LocalCommunityCasesService } from '../community/community-cases.service';
@@ -10,6 +11,7 @@ import type {
   AdminNotificationProcessFilter,
   AdminNotificationRule,
   AdminNotificationRuleLiveEvent,
+  AdminNotificationRunHistoryEntry,
   AdminNotificationRunResult
 } from '../../../../contracts/administration/admin.interface';
 import { LocalAdminNotificationsRepository } from '../../repositories/administration/admin-notifications.repository';
@@ -27,16 +29,6 @@ const PROCESS_FILTER_SUSPENDED = 'suspended';
 const PROCESS_FILTER_RUNNING = 'running';
 const PROCESS_FILTER_FAILED = 'failed';
 const PROCESS_PROBLEM_STATUSES = new Set(['failed', 'error', 'missed', 'skipped']);
-const INTERVAL_UNIT_MILLIS: Record<string, number> = {
-  seconds: 1000,
-  minutes: 60_000,
-  hours: 3_600_000,
-  days: 86_400_000,
-  weeks: 604_800_000,
-  months: 2_592_000_000,
-  years: 31_536_000_000
-};
-
 export interface LocalAdminNotificationDelayOptions {
   skipDemoDelay?: boolean;
   filter?: AdminNotificationProcessFilter | null;
@@ -46,7 +38,7 @@ export interface LocalAdminNotificationDelayOptions {
   providedIn: 'root'
 })
 export class LocalAdminNotificationsService extends LocalRouteDelayService {
-  private readonly feedbackEvaluation=inject(LocalFeedbackService);
+  private readonly feedbackEvaluation = inject(LocalFeedbackService);
   private readonly repository = inject(LocalAdminNotificationsRepository);
   private readonly moderation = inject(LocalContentModerationRepository);
   private readonly moderationRunning = new Set<string | null>();
@@ -95,14 +87,10 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
         else await this.stats.refreshGroup(groupId, await this.graph.readGroupSnapshot(groupId));
       } catch (error) { status = 'failed'; detail = error instanceof Error ? error.message : String(error); }
       const finishedAtIso = new Date().toISOString(), durationMillis = Date.now() - start;
-      await this.repository.updateRule(rule.ruleKey, item => ({ ...item,
-        runState: { ...item.runState, currentStatus: status, progressPercent: 100, progressDetail: detail,
-          startedAtIso, finishedAtIso, durationMillis, lastRunAtIso: finishedAtIso, lastRunStatus: status,
-          lastRunDetail: detail, lastRunCount: count, lastRunUser: runnerUser },
-        runHistory: [{ id: crypto.randomUUID(), trigger, runnerUser, startedAtIso, finishedAtIso, durationMillis,
-          processedCount: count, status, detail }, ...(item.runHistory ?? [])].slice(0, 12)
-      }), groupId);
-      return { ruleKey: rule.ruleKey, label: rule.label, affectedCount: count, status, detail, ranAtIso: finishedAtIso };
+      return await this.recordRun(rule, groupId, {
+        id: crypto.randomUUID(), trigger, runnerUser, startedAtIso, finishedAtIso, durationMillis,
+        processedCount: count, status, detail
+      });
     } finally { this.projectionRunning.delete(key); }
   }
 
@@ -125,13 +113,10 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
       try { count = await this.moderation.approveDue(now, groupId); }
       catch { status = 'failed'; detail = 'moderation.failed'; }
       const finishedAtIso = new Date().toISOString(), startedAtIso = new Date(now).toISOString();
-      await this.repository.updateRule(rule.ruleKey, item => ({
-        ...item, runState: { ...item.runState, currentStatus: status, progressPercent: 100, progressDetail: detail,
-          startedAtIso, finishedAtIso, durationMillis: Date.now() - now, lastRunAtIso: finishedAtIso,
-          lastRunStatus: status, lastRunDetail: detail, lastRunCount: count, lastRunUser: 'content-auto-approve' },
-        runHistory: [{ id: crypto.randomUUID(), trigger: 'scheduled', runnerUser: 'content-auto-approve',
-          startedAtIso, finishedAtIso, durationMillis: Date.now() - now, processedCount: count, status, detail }, ...(item.runHistory ?? [])].slice(0, 12)
-      }), groupId);
+      await this.recordRun(rule, groupId, {
+        id: crypto.randomUUID(), trigger: 'scheduled', runnerUser: 'content-auto-approve',
+        startedAtIso, finishedAtIso, durationMillis: Date.now() - now, processedCount: count, status, detail
+      });
     } finally { this.moderationRunning.delete(groupId); }
   }
 
@@ -162,14 +147,10 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
       try { count = await this.events.purgeExpiredCheckoutBaskets(started, groupId); }
       catch (error) { status = 'failed'; detail = error instanceof Error ? error.message : String(error); }
       const finishedAtIso = new Date().toISOString(), durationMillis = Date.now() - started;
-      await this.repository.updateRule(rule.ruleKey, item => ({
-        ...item, runState: { ...item.runState, currentStatus: status, progressPercent: 100, progressDetail: detail,
-          startedAtIso, finishedAtIso, durationMillis, lastRunAtIso: finishedAtIso,
-          lastRunStatus: status, lastRunDetail: detail, lastRunCount: count, lastRunUser: runnerUser },
-        runHistory: [{ id: crypto.randomUUID(), trigger, runnerUser, startedAtIso, finishedAtIso,
-          durationMillis, processedCount: count, status, detail }, ...(item.runHistory ?? [])].slice(0, 12)
-      }), groupId);
-      return { ruleKey: rule.ruleKey, label: rule.label, affectedCount: count, status, detail, ranAtIso: finishedAtIso };
+      return await this.recordRun(rule, groupId, {
+        id: crypto.randomUUID(), trigger, runnerUser, startedAtIso, finishedAtIso, durationMillis,
+        processedCount: count, status, detail
+      });
     } finally { this.checkoutPurgeRunning.delete(groupId); }
   }
 
@@ -191,21 +172,22 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
     const groupId = this.repository.groupForAdmin(adminUserId);
     const existing = await this.readNotificationCenter(groupId);
     const incomingByKey = new Map(rules.map(rule => [rule.ruleKey, rule]));
-    const existingKeys = new Set(existing.rules.map(rule => rule.ruleKey));
     const mergedRules = existing.rules.map(rule => {
       const incoming = incomingByKey.get(rule.ruleKey);
-      return incoming ? { ...incoming } : rule;
+      if (!incoming) return rule;
+      incomingByKey.delete(rule.ruleKey);
+      return this.withDerivedRuntime(incoming);
     });
-    if (rules.some(rule => !existingKeys.has(rule.ruleKey))) throw new Error('Job is not seeded for this group.');
+    if (incomingByKey.size) throw new Error('Job is not seeded for this group.');
     const next: AdminNotificationCenterState = {
-      rules: mergedRules.map(rule => this.withDerivedRuntime(rule)),
+      rules: mergedRules,
       emailTemplates: existing.emailTemplates,
       filterCounts: this.processFilterCounts(mergedRules),
       updatedDate: new Date().toISOString()
     };
     await this.repository.writeStore(next, groupId);
     await this.waitForAdminNotificationDelay(ADMIN_NOTIFICATION_SAVE_ROUTE, options);
-    return this.applyProcessFilter(next, options?.filter);
+    return this.applyProcessFilter(next, options?.filter, next.filterCounts);
   }
 
   async runNotificationRule(
@@ -213,73 +195,46 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
     adminUserId?: string | null
   ): Promise<AdminNotificationRunResult> {
     const normalizedRuleKey = `${ruleKey ?? ''}`.trim();
-    const state = await this.loadNotificationCenter({ skipDemoDelay: true }, adminUserId);
-    const nowIso = new Date().toISOString();
-    const runnerUser = `${adminUserId ?? ''}`.trim() || 'demo-admin';
     const groupId = this.repository.groupForAdmin(adminUserId);
+    const state = await this.readNotificationCenter(groupId);
     const selected = state.rules.find(rule => rule.ruleKey === normalizedRuleKey);
+    const nowIso = new Date().toISOString();
+    const runnerUser = adminUserId?.trim() || 'demo-admin';
     if (!selected || !selected.enabled || !selected.manualRunEnabled) return {
       ruleKey: normalizedRuleKey, label: selected?.label ?? normalizedRuleKey, affectedCount: 0,
       status: 'skipped', detail: 'admin.jobs.demo.action.driven', ranAtIso: nowIso
     };
     if (['affinity-graph-layout', 'admin-telemetry', 'community-scheduled-cases', 'community-voting-close'].includes(normalizedRuleKey)) return this.runProjection(selected, runnerUser, 'manual', groupId);
-    if (normalizedRuleKey === 'event-checkout-basket-purge' && selected?.manualRunEnabled) {
-      const result = await this.runCheckoutPurge(selected, runnerUser, 'manual', groupId);
-      await this.waitForRouteDelay(ADMIN_NOTIFICATION_RUN_ROUTE);
-      return result;
-    }
-    const nextRules = state.rules.map(rule => {
-      if (rule.ruleKey !== normalizedRuleKey) {
-        return rule;
-      }
-      const count = rule.triggerKind === 'scheduled_process'
-        ? this.demoScheduledRunCount(rule.ruleKey)
-        : 0;
-      const status = rule.manualRunEnabled ? 'completed' : 'skipped';
-      const detail = rule.manualRunEnabled ? 'admin.jobs.demo.run.recorded' : 'admin.jobs.demo.action.driven';
-      const startedAtIso = new Date(Date.now() - 1150).toISOString();
-      return {
-        ...rule,
-        runState: {
-          ...rule.runState,
-          currentStatus: status,
-          progressPercent: 100,
-          progressDetail: detail,
-          startedAtIso,
-          finishedAtIso: nowIso,
-          durationMillis: 1150,
-          lastRunAtIso: nowIso,
-          lastRunStatus: status,
-          lastRunDetail: detail,
-          lastRunCount: count,
-          lastRunUser: runnerUser
-        },
-        runHistory: [{
-          id: `run-${Date.now()}`,
-          trigger: 'manual',
-          runnerUser,
-          startedAtIso,
-          finishedAtIso: nowIso,
-          durationMillis: 1150,
-          processedCount: count,
-          status,
-          detail
-        }, ...(rule.runHistory ?? [])].slice(0, 12),
-        updatedDate: nowIso,
-        updatedUser: runnerUser
-      };
-    });
-    const saved = await this.saveNotificationCenter(nextRules, adminUserId, { skipDemoDelay: true });
+    const result = normalizedRuleKey === 'event-checkout-basket-purge'
+      ? await this.runCheckoutPurge(selected, runnerUser, 'manual', groupId)
+      : await this.recordRun(selected, groupId, {
+          id: `run-${Date.now()}`, trigger: 'manual', runnerUser,
+          startedAtIso: new Date(Date.now() - 1150).toISOString(), finishedAtIso: nowIso, durationMillis: 1150,
+          processedCount: selected.triggerKind === 'scheduled_process' ? this.demoScheduledRunCount(normalizedRuleKey) : 0,
+          status: 'completed', detail: 'admin.jobs.demo.run.recorded'
+        }, { updatedDate: nowIso, updatedUser: runnerUser });
     await this.waitForRouteDelay(ADMIN_NOTIFICATION_RUN_ROUTE);
-    const updated = saved.rules.find(rule => rule.ruleKey === normalizedRuleKey);
-    return {
-      ruleKey: normalizedRuleKey,
-      label: updated?.label ?? normalizedRuleKey,
-      affectedCount: updated?.runState.lastRunCount ?? 0,
-      status: updated?.runState.lastRunStatus ?? 'skipped',
-      detail: updated?.runState.lastRunDetail ?? 'Rule was not found.',
-      ranAtIso: updated?.runState.lastRunAtIso ?? nowIso
-    };
+    return result;
+  }
+
+  private async recordRun(
+    rule: AdminNotificationRule,
+    groupId: string | null,
+    entry: AdminNotificationRunHistoryEntry,
+    audit?: Pick<AdminNotificationRule, 'updatedDate' | 'updatedUser'>
+  ): Promise<AdminNotificationRunResult> {
+    const { status, detail, startedAtIso, finishedAtIso, durationMillis, processedCount, runnerUser } = entry;
+    await this.repository.updateRule(rule.ruleKey, item => ({
+      ...item,
+      ...audit,
+      runState: {
+        ...item.runState, currentStatus: status, progressPercent: 100, progressDetail: detail,
+        startedAtIso, finishedAtIso, durationMillis, lastRunAtIso: finishedAtIso,
+        lastRunStatus: status, lastRunDetail: detail, lastRunCount: processedCount, lastRunUser: runnerUser
+      },
+      runHistory: [entry, ...(item.runHistory ?? [])].slice(0, 12)
+    }), groupId);
+    return { ruleKey: rule.ruleKey, label: rule.label, affectedCount: processedCount, status, detail, ranAtIso: finishedAtIso };
   }
 
   async loadNotificationRuleRuntime(ruleKey: string, adminUserId?: string | null): Promise<AdminNotificationRule | null> {
@@ -301,7 +256,7 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
 
   private async readNotificationCenter(groupId: string | null = null): Promise<AdminNotificationCenterState> {
     await this.repository.whenReady();
-    const existing = await this.repository.readStore<AdminNotificationCenterState>(groupId);
+    const existing = await this.repository.readStore(groupId);
     if (!existing?.rules?.length) {
       throw new Error('Demo notification center is not bootstrapped.');
     }
@@ -326,25 +281,25 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
       return '';
     }
     const amount = Math.max(1, Math.trunc(Number(rule.timing.intervalAmount) || 1));
-    const unit = `${rule.timing.intervalUnit ?? ''}`.trim();
-    const unitMillis = INTERVAL_UNIT_MILLIS[unit]
-      ?? Math.max(1, Math.trunc(Number(rule.timing.intervalSeconds) || 60)) * 1000;
+    const unit = rule.timing.intervalUnit;
+    const seconds = (unit && INTERVAL_UNIT_SECONDS[unit]) || Math.max(1, Math.trunc(Number(rule.timing.intervalSeconds) || 60));
     const lastRunAt = Date.parse(rule.runState?.lastRunAtIso || '');
     if (!Number.isFinite(lastRunAt)) return new Date().toISOString();
     let base = lastRunAt;
     if (unit === 'minutes') base -= base % 60_000;
-    return new Date(base + amount * unitMillis).toISOString();
+    return new Date(base + amount * seconds * 1000).toISOString();
   }
 
   private applyProcessFilter(
     state: AdminNotificationCenterState,
-    filter: AdminNotificationProcessFilter | null | undefined
+    filter: AdminNotificationProcessFilter | null | undefined,
+    filterCounts = this.processFilterCounts(state.rules)
   ): AdminNotificationCenterState {
-    const rules = state.rules ?? [];
+    const rules = state.rules;
     const normalizedFilter = this.normalizeProcessFilter(filter);
     return {
       ...state,
-      filterCounts: this.processFilterCounts(rules),
+      filterCounts,
       rules: normalizedFilter === PROCESS_FILTER_ALL
         ? rules
         : rules.filter(rule => this.matchesProcessFilter(rule, normalizedFilter))
@@ -352,45 +307,24 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
   }
 
   private processFilterCounts(rules: readonly AdminNotificationRule[]): Record<string, number> {
-    const processRules = rules.filter(rule => rule.triggerKind === 'scheduled_process');
-    return {
-      [PROCESS_FILTER_ALL]: processRules.length,
-      [PROCESS_FILTER_ACTIVE]: processRules.filter(rule =>
-        rule.enabled && this.processStatusKind(rule) !== PROCESS_FILTER_FAILED
-      ).length,
-      [PROCESS_FILTER_SUSPENDED]: processRules.filter(rule =>
-        this.processStatusKind(rule) === PROCESS_FILTER_SUSPENDED
-      ).length,
-      [PROCESS_FILTER_RUNNING]: processRules.filter(rule =>
-        this.processStatusKind(rule) === PROCESS_FILTER_RUNNING
-      ).length,
-      [PROCESS_FILTER_FAILED]: processRules.filter(rule =>
-        this.processStatusKind(rule) === PROCESS_FILTER_FAILED
-      ).length
-    };
+    const counts = { all: 0, active: 0, suspended: 0, running: 0, failed: 0 };
+    for (const rule of rules) {
+      if (rule.triggerKind !== 'scheduled_process') continue;
+      counts.all++;
+      const status = this.processStatusKind(rule);
+      if (rule.enabled && status !== PROCESS_FILTER_FAILED) counts.active++;
+      if (status !== 'ready') counts[status]++;
+    }
+    return counts;
   }
 
   private matchesProcessFilter(rule: AdminNotificationRule, filter: AdminNotificationProcessFilter): boolean {
-    if (rule.triggerKind !== 'scheduled_process') {
-      return false;
-    }
+    if (rule.triggerKind !== 'scheduled_process') return false;
     const status = this.processStatusKind(rule);
-    if (filter === PROCESS_FILTER_ACTIVE) {
-      return rule.enabled && status !== PROCESS_FILTER_FAILED;
-    }
-    if (filter === PROCESS_FILTER_SUSPENDED) {
-      return status === PROCESS_FILTER_SUSPENDED;
-    }
-    if (filter === PROCESS_FILTER_RUNNING) {
-      return status === PROCESS_FILTER_RUNNING;
-    }
-    if (filter === PROCESS_FILTER_FAILED) {
-      return status === PROCESS_FILTER_FAILED;
-    }
-    return true;
+    return filter === PROCESS_FILTER_ACTIVE ? rule.enabled && status !== PROCESS_FILTER_FAILED : status === filter;
   }
 
-  private processStatusKind(rule: AdminNotificationRule): AdminNotificationProcessFilter | 'ready' {
+  private processStatusKind(rule: AdminNotificationRule): 'suspended' | 'running' | 'failed' | 'ready' {
     const currentStatus = `${rule.runState?.currentStatus ?? ''}`.trim().toLowerCase();
     if (currentStatus === PROCESS_FILTER_RUNNING) {
       return PROCESS_FILTER_RUNNING;
@@ -461,8 +395,6 @@ export class LocalAdminNotificationsService extends LocalRouteDelayService {
         return 12;
       case 'affinity-recompute':
         return 8;
-      case 'affinity-graph-layout':
-        return 1;
       case 'scheduled-messages':
         return 4;
       case 'account-purge':

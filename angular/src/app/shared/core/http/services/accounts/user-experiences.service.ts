@@ -28,11 +28,11 @@ export class HttpUserExperiencesService implements UserExperiencesPersistenceSer
           params: new HttpParams().set('userId', normalizedUserId)
         })
         .toPromise();
-      const entries = this.normalizeEntries(response?.entries ?? []);
+      const entries = ProfileExperiencesMapper.toEntries(response?.entries ?? []);
       this.cachedEntriesByUserId[normalizedUserId] = entries;
-      return this.cloneEntries(entries);
+      return ProfileExperiencesMapper.cloneEntries(entries);
     } catch {
-      return this.cloneEntries(this.cachedEntriesByUserId[normalizedUserId] ?? []);
+      return ProfileExperiencesMapper.cloneEntries(this.cachedEntriesByUserId[normalizedUserId] ?? []);
     }
   }
 
@@ -42,8 +42,8 @@ export class HttpUserExperiencesService implements UserExperiencesPersistenceSer
       return [];
     }
 
-    const normalizedEntries = this.normalizeEntries(entries);
-    this.cachedEntriesByUserId[normalizedUserId] = this.cloneEntries(normalizedEntries);
+    const normalizedEntries = ProfileExperiencesMapper.toEntries(entries);
+    this.cachedEntriesByUserId[normalizedUserId] = ProfileExperiencesMapper.cloneEntries(normalizedEntries);
 
     try {
       const response = await this.http
@@ -52,25 +52,11 @@ export class HttpUserExperiencesService implements UserExperiencesPersistenceSer
           entries: normalizedEntries
         })
         .toPromise();
-      const savedEntries = this.normalizeEntries(response?.entries ?? normalizedEntries);
+      const savedEntries = ProfileExperiencesMapper.toEntries(response?.entries ?? normalizedEntries);
       this.cachedEntriesByUserId[normalizedUserId] = savedEntries;
-      return this.cloneEntries(savedEntries);
+      return ProfileExperiencesMapper.cloneEntries(savedEntries);
     } catch {
-      return this.cloneEntries(normalizedEntries);
+      return ProfileExperiencesMapper.cloneEntries(normalizedEntries);
     }
-  }
-
-  private normalizeEntries(entries: readonly ExperienceEntry[]): ExperienceEntry[] {
-    return entries
-      .map(entry => this.normalizeEntry(entry))
-      .filter((entry): entry is ExperienceEntry => Boolean(entry));
-  }
-
-  private normalizeEntry(entry: ExperienceEntry | null | undefined): ExperienceEntry | null {
-    return ProfileExperiencesMapper.toEntry(entry);
-  }
-
-  private cloneEntries(entries: readonly ExperienceEntry[]): ExperienceEntry[] {
-    return entries.map(entry => ({ ...entry }));
   }
 }

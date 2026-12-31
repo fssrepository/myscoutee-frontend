@@ -1,9 +1,5 @@
 import {
-  type DateRangeDto as SharedDateRangeDto,
-  UiDateUtils,
   AppMenuComponent,
-  DateInputComponent,
-  type DateInputModel,
   LocationInputComponent,
   type LocationInputConfig,
   type AppMenuItem,
@@ -31,8 +27,6 @@ import { PricingEditorInputComponent, type PricingEditorConfig } from '../../../
 export type EventSubeventStageFormModeClass = 'subevent-mode-mandatory' | 'subevent-mode-optional';
 export type EventSubeventStageInsertPlacement = 'before' | 'during' | 'after';
 export type EventSubeventTournamentLeaderboardType = 'Score' | 'Fifa';
-export type EventSubeventStageTimingInputMode = 'range' | 'duration';
-
 export interface EventSubeventStageInsertOption {
   id: string;
   label: string;
@@ -44,7 +38,7 @@ export interface EventSubeventStageInsertOption {
 type EventSubeventStageFormMenuContext =
   | { menu: 'optional'; optional: boolean }
   | { menu: 'insert-placement'; placement: EventSubeventStageInsertPlacement }
-  | { menu: 'insert-target'; targetId: string | null }
+  | { menu: 'insert-target'; option: EventSubeventStageInsertOption }
   | { menu: 'leaderboard-type'; leaderboardType: EventSubeventTournamentLeaderboardType }
   | { menu: 'save' };
 
@@ -53,36 +47,19 @@ export interface EventSubeventStageFormPopupView {
   parentTitle: string;
   title: string;
   readOnly: boolean;
-  canSave: boolean;
-  invalidName: boolean;
-  invalidDescription: boolean;
   showOptionalToggle: boolean;
-  modeClass: EventSubeventStageFormModeClass;
-  modeIcon: string;
-  slotBoundTiming: boolean;
-  timingSummaryTitle: string;
-  timingSummaryText: string;
-  timingSummaryMeta: string;
-  timingInputMode?: EventSubeventStageTimingInputMode;
-  dateInput?: DateInputModel;
   showInsertControls: boolean;
   showDuringInsertPlacement: boolean;
   insertPlacement: EventSubeventStageInsertPlacement;
-  insertTargetId: string | null;
   insertOptions: ReadonlyArray<EventSubeventStageInsertOption>;
   showTournamentFields: boolean;
   tournamentLeaderboardTypeOptions: readonly EventSubeventTournamentLeaderboardType[];
-  tournamentLeaderboardTypeValue: EventSubeventTournamentLeaderboardType;
-  tournamentLeaderboardTypeClass: string;
-  tournamentLeaderboardTypeIcon: string;
-  tournamentEstimatedGroupCountLabel: string;
 }
 
 export interface EventSubeventStageFormModel {
   name: string;
   description: string;
   location: string;
-  dateRange?: SharedDateRangeDto;
   offsetMinutes?: number;
   durationMinutes?: number;
   optional: boolean;
@@ -113,7 +90,6 @@ export interface EventSubeventStageFormSubmit {
     MatInputModule,
     AppMenuComponent,
     PopupComponent,
-    DateInputComponent,
     LocationInputComponent,
     PricingEditorInputComponent,
     I18nPipe
@@ -128,7 +104,6 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
     name: '',
     description: '',
     location: '',
-    dateRange: { startAt: '', endAt: '', precision: 'minute' },
     offsetMinutes: 0,
     durationMinutes: 60,
     optional: false,
@@ -145,7 +120,7 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
 
   protected readonly draftModel = signal<EventSubeventStageFormModel>(this.cloneModel(this.model));
   protected readonly draftInsertPlacement = signal<EventSubeventStageInsertPlacement>('after');
-  protected readonly draftInsertTargetId = signal<string | null>(null);
+  private readonly draftInsertTarget = signal<EventSubeventStageInsertOption | null>(null);
   private lastModelInput: EventSubeventStageFormModel | null = null;
   private lastOpen = false;
 
@@ -244,24 +219,18 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
         sourceEvent: event.itemSelect.sourceEvent,
         model: this.normalizedDraftModel(),
         insertPlacement: this.draftInsertPlacement(),
-        insertTargetId: this.draftInsertTargetId()
+        insertTargetId: this.draftInsertTarget()?.id ?? null
       });
       return;
     }
     this.onStageFormMenuSelect(event.itemSelect);
   }
 
-  protected trackByInsertOption(_: number, option: { id: string }): string {
-    return option.id;
-  }
-
   protected readonly canSaveCurrentModel = computed<boolean>(() => {
     return !this.view().readOnly
       && !this.invalidName()
       && !this.invalidDescription()
-      && (this.usesDurationInput()
-        ? this.positiveInteger(this.draftModel().durationMinutes) > 0
-        : this.hasText(this.draftModel().dateRange?.startAt) && this.hasText(this.draftModel().dateRange?.endAt));
+      && this.positiveInteger(this.draftModel().durationMinutes) > 0;
   });
 
   protected readonly invalidName = computed(() => !this.hasText(this.draftModel().name));
@@ -305,7 +274,7 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
   protected readonly insertPlacementMenuTrigger = computed<AppMenuTrigger>(() => {
     const placement = this.draftInsertPlacement();
     return {
-      label: this.insertPlacementLabel(placement),
+      label: placement,
       icon: this.insertPlacementIcon(placement),
       palette: this.insertPlacementPalette(placement),
       ariaLabel: 'position',
@@ -316,7 +285,7 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
   protected readonly insertPlacementMenuItems = computed<readonly AppMenuItem<string, EventSubeventStageFormMenuContext>[]>(() => {
     return this.insertPlacementOptions().map(placement => ({
       id: `subevent-insert-placement-${placement}`,
-      label: this.insertPlacementLabel(placement),
+      label: placement,
       icon: this.insertPlacementIcon(placement),
       kind: 'radio',
       palette: this.insertPlacementPalette(placement),
@@ -327,9 +296,9 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
   });
 
   protected readonly insertTargetMenuTrigger = computed<AppMenuTrigger>(() => {
-    const selected = this.insertTargetOption();
+    const selected = this.draftInsertTarget();
     return {
-      label: this.insertTargetLabel(),
+      label: selected?.label ?? 'event.editor.subevents.stage.select',
       icon: selected?.icon ?? 'route',
       palette: selected?.palette ?? 'blue',
       ariaLabel: 'event.anchor',
@@ -346,8 +315,8 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
       kind: 'radio',
       palette: option.palette,
       surface: 'tinted',
-      active: option.id === this.draftInsertTargetId(),
-      context: { menu: 'insert-target', targetId: option.id }
+      active: option.id === this.draftInsertTarget()?.id,
+      context: { menu: 'insert-target', option }
     }));
   });
 
@@ -392,7 +361,7 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
         this.draftInsertPlacement.set(context.placement);
         break;
       case 'insert-target':
-        this.draftInsertTargetId.set(context.targetId);
+        this.draftInsertTarget.set(context.option);
         break;
       case 'leaderboard-type':
         this.changeField('tournamentLeaderboardType', context.leaderboardType);
@@ -404,16 +373,6 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
     return this.view().showDuringInsertPlacement
       ? ['before', 'during', 'after']
       : ['before', 'after'];
-  }
-
-  private insertPlacementLabel(placement: EventSubeventStageInsertPlacement): string {
-    if (placement === 'before') {
-      return 'before';
-    }
-    if (placement === 'during') {
-      return 'during';
-    }
-    return 'after';
   }
 
   private insertPlacementIcon(placement: EventSubeventStageInsertPlacement): string {
@@ -436,15 +395,6 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
     return 'green';
   }
 
-  private insertTargetLabel(): string {
-    const selected = this.insertTargetOption();
-    return selected?.label ?? this.view().insertOptions[0]?.label ?? 'event.editor.subevents.stage.select';
-  }
-
-  private insertTargetOption(): EventSubeventStageInsertOption | null {
-    return this.view().insertOptions.find(option => option.id === this.draftInsertTargetId()) ?? null;
-  }
-
   private tournamentLeaderboardIcon(option: EventSubeventTournamentLeaderboardType): string {
     return option === 'Fifa' ? 'sports_soccer' : 'leaderboard';
   }
@@ -452,10 +402,6 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
   private tournamentLeaderboardPalette(option: EventSubeventTournamentLeaderboardType): AppMenuPalette {
     return option === 'Fifa' ? 'orange' : 'blue';
   }
-
-  protected readonly usesDurationInput = computed<boolean>(() => {
-    return this.view().timingInputMode === 'duration';
-  });
 
   protected syncDraftTextInput(field: 'name' | 'description', event: Event): void {
     const target = event.target as HTMLInputElement | HTMLTextAreaElement | null;
@@ -509,60 +455,13 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
     return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   }
 
-  private normalizeDateRange(target: EventSubeventStageFormModel): void {
-    const boundStart = this.parseDateTime(this.view().dateInput?.range?.bounds?.start);
-    const boundEnd = this.parseDateTime(this.view().dateInput?.range?.bounds?.end);
-    const defaultStart = boundStart ?? new Date();
-    const defaultDurationMs = boundStart && boundEnd && boundEnd.getTime() > boundStart.getTime()
-      ? Math.max(15 * 60 * 1000, Math.min(60 * 60 * 1000, boundEnd.getTime() - boundStart.getTime()))
-      : (60 * 60 * 1000);
-
-    const currentRange = target.dateRange ?? { startAt: '', endAt: '', precision: 'minute' as const };
-    let start = this.parseDateTime(currentRange.startAt) ?? new Date(defaultStart.getTime());
-    let safeEnd = this.parseDateTime(currentRange.endAt);
-    if (!safeEnd || safeEnd.getTime() <= start.getTime()) {
-      safeEnd = new Date(start.getTime() + defaultDurationMs);
-    }
-
-    if (this.view().slotBoundTiming && boundStart && boundEnd && boundEnd.getTime() > boundStart.getTime()) {
-      const minMs = boundStart.getTime();
-      const maxMs = boundEnd.getTime();
-      const minSpanMs = Math.max(60 * 1000, Math.min(defaultDurationMs, maxMs - minMs));
-
-      let startMs = Math.max(minMs, start.getTime());
-      let endMs = Math.min(maxMs, safeEnd.getTime());
-
-      if (startMs >= maxMs) {
-        startMs = Math.max(minMs, maxMs - minSpanMs);
-      }
-      if (endMs <= startMs) {
-        endMs = Math.min(maxMs, startMs + minSpanMs);
-      }
-      if (endMs <= startMs) {
-        startMs = minMs;
-        endMs = maxMs;
-      }
-
-      start = new Date(startMs);
-      safeEnd = new Date(endMs);
-    }
-
-    target.dateRange = {
-      startAt: UiDateUtils.toIsoDateTimeLocal(start),
-      endAt: UiDateUtils.toIsoDateTimeLocal(safeEnd),
-      precision: 'minute'
-    };
-  }
-
   private syncDraftFromInputs(): void {
     let draft = { ...this.draftModel() };
     const opening = this.view().open && !this.lastOpen;
     if (opening || this.lastModelInput !== this.model) {
       draft = this.cloneModel(this.model);
-      this.draftInsertPlacement.set(this.view().showTournamentFields && this.view().insertPlacement === 'during'
-        ? 'after'
-        : this.view().insertPlacement);
-      this.draftInsertTargetId.set(this.view().insertTargetId ?? this.view().insertOptions[this.view().insertOptions.length - 1]?.id ?? null);
+      this.draftInsertPlacement.set(this.view().insertPlacement);
+      this.draftInsertTarget.set(this.view().insertOptions.at(-1) ?? null);
       this.lastModelInput = this.model;
     }
     if (this.view().showTournamentFields) {
@@ -571,21 +470,16 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
         this.draftInsertPlacement.set('after');
       }
     }
-    if (this.usesDurationInput()) {
-      this.normalizeDuration(draft);
-    } else {
-      this.normalizeDateRange(draft);
-    }
+    this.normalizeDuration(draft);
     this.draftModel.set(draft);
     this.lastOpen = this.view().open;
   }
 
   private normalizedDraftModel(): EventSubeventStageFormModel {
-    this.syncTextDraftFromElements();
     const next = this.cloneModel(this.draftModel());
-    next.name = `${next.name ?? ''}`.trim();
-    next.description = `${next.description ?? ''}`.trim();
-    next.location = `${next.location ?? ''}`.trim();
+    next.name = next.name.trim();
+    next.description = next.description.trim();
+    next.location = next.location.trim();
     next.optional = this.view().showTournamentFields ? false : next.optional === true;
     next.capacityMin = this.positiveInteger(next.capacityMin);
     next.capacityMax = this.positiveInteger(next.capacityMax);
@@ -596,18 +490,13 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
     );
     next.tournamentLeaderboardType = this.draftTournamentLeaderboardType();
     next.tournamentAdvancePerGroup = this.positiveInteger(next.tournamentAdvancePerGroup ?? 0);
-    if (this.usesDurationInput()) {
-      this.normalizeDuration(next);
-    } else {
-      this.normalizeDateRange(next);
-    }
+    this.normalizeDuration(next);
     return next;
   }
 
   private cloneModel(value: EventSubeventStageFormModel): EventSubeventStageFormModel {
     return {
       ...value,
-      dateRange: value.dateRange ? { ...value.dateRange } : undefined,
       pricing: value.pricing ? PricingBuilder.clonePricingConfig(value.pricing) : null
     };
   }
@@ -623,76 +512,17 @@ export class EventSubeventStageFormPopupComponent implements OnChanges {
       parentTitle: '',
       title: 'event.editor.subevents.stage.create',
       readOnly: false,
-      canSave: false,
-      invalidName: false,
-      invalidDescription: false,
       showOptionalToggle: false,
-      modeClass: 'subevent-mode-mandatory',
-      modeIcon: 'lock',
-      slotBoundTiming: false,
-      timingSummaryTitle: '',
-      timingSummaryText: '',
-      timingSummaryMeta: '',
-      timingInputMode: 'range',
-      dateInput: {
-        mode: 'range',
-        precision: 'minute',
-        range: {
-          start: { label: 'start' },
-          end: { label: 'end' },
-          bounds: null
-        }
-      },
       showInsertControls: false,
       showDuringInsertPlacement: false,
       insertPlacement: 'after',
-      insertTargetId: null,
       insertOptions: [],
       showTournamentFields: false,
-      tournamentLeaderboardTypeOptions: ['Score', 'Fifa'],
-      tournamentLeaderboardTypeValue: 'Score',
-      tournamentLeaderboardTypeClass: 'tournament-leaderboard-score',
-      tournamentLeaderboardTypeIcon: 'leaderboard',
-      tournamentEstimatedGroupCountLabel: '0 - 0'
+      tournamentLeaderboardTypeOptions: ['Score', 'Fifa']
     };
   }
 
-  private parseDateTime(value: unknown): Date | null {
-    const raw = `${value ?? ''}`.trim();
-    if (!raw) {
-      return null;
-    }
-
-    const legacyPattern = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s+(\d{1,2}):(\d{2})$/);
-    if (legacyPattern) {
-      const day = Number.parseInt(legacyPattern[1] ?? '', 10);
-      const month = Number.parseInt(legacyPattern[2] ?? '', 10);
-      const year = Number.parseInt(legacyPattern[3] ?? '', 10);
-      const hours = Number.parseInt(legacyPattern[4] ?? '', 10);
-      const minutes = Number.parseInt(legacyPattern[5] ?? '', 10);
-      if ([day, month, year, hours, minutes].every(Number.isFinite)) {
-        return new Date(year, month - 1, day, hours, minutes, 0, 0);
-      }
-    }
-
-    const isoLikePattern = raw.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2}),?\s+(\d{1,2}):(\d{2})$/);
-    if (isoLikePattern) {
-      const year = Number.parseInt(isoLikePattern[1] ?? '', 10);
-      const month = Number.parseInt(isoLikePattern[2] ?? '', 10);
-      const day = Number.parseInt(isoLikePattern[3] ?? '', 10);
-      const hours = Number.parseInt(isoLikePattern[4] ?? '', 10);
-      const minutes = Number.parseInt(isoLikePattern[5] ?? '', 10);
-      if ([day, month, year, hours, minutes].every(Number.isFinite)) {
-        return new Date(year, month - 1, day, hours, minutes, 0, 0);
-      }
-    }
-
-    const normalized = raw.replace(/\//g, '-');
-    const parsed = new Date(normalized);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-
   private hasText(value: unknown): boolean {
-    return `${value ?? ''}`.trim().length > 0;
+    return typeof value === 'string' && value.trim().length > 0;
   }
 }

@@ -1,3 +1,4 @@
+import { LocalChatThreadMapper } from '@fssrepository/myscoutee-base/app/shared/core/local/source/mappers/chat/chat-thread.mapper';
 import type { UserRateRecord } from '../../entity/affinity/rate.entity';
 import { Injectable, inject } from '@angular/core';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
@@ -13,7 +14,7 @@ export class LocalCampaignsRepository {
   }
   counts(workspaceGroupId: string | undefined, ownerUserId: string) {
     const user = this.db.read().users.byId[ownerUserId];
-    const counts = user?.workspaceGroupId === workspaceGroupId ? user.menuCounters : undefined;
+    const counts = user && user.workspaceGroupId === workspaceGroupId ? user.menuCounters : undefined;
     return { published: counts?.['campaignsPublished'] ?? 0, draft: counts?.['campaignsDrafts'] ?? 0, trash: counts?.['campaignsTrash'] ?? 0 };
   }
   static withCounterWrite(state: import('../../../common/workspace-memory.schema').WorkspaceMemorySchema, record: CampaignRecord) {
@@ -22,7 +23,10 @@ export class LocalCampaignsRepository {
     if (!owner || owner.workspaceGroupId !== record.workspaceGroupId) throw new Error('Campaign owner not found');
     const values = { ...owner.menuCounters };
     const key = (status: CampaignRecord['status']) => ({ published: 'campaignsPublished', draft: 'campaignsDrafts', trash: 'campaignsTrash' })[status];
-    if (previous?.counterApplied) values[key(previous.status)] = (values[key(previous.status)] ?? 0) - 1;
+    if (previous?.counterApplied) {
+      const bucket = key(previous.status);
+      values[bucket] = Math.max(0, (values[bucket] ?? 0) - 1);
+    }
     values[key(record.status)] = (values[key(record.status)] ?? 0) + 1;
     return { ...state,
       users: { ...state.users, byId: { ...state.users.byId, [owner.id]: { ...owner, menuCounters: values } } },
@@ -30,7 +34,10 @@ export class LocalCampaignsRepository {
         ids: previous ? state.campaigns.ids : [...state.campaigns.ids, record.id] }
     };
   }
-  interactionDates(userId: string, targetUserId: string): Map<string, string> {
+  static chatId(campaignId: string, participantId: string): string {
+    return `c-campaign-${campaignId}-${participantId}`;
+  }
+  interactionDates(userId: string, targetUserId: string, campaigns: readonly CampaignRecord[]): Map<string, string> {
     const state = this.db.read();
     const dates = new Map<string, string>();
     const remember = (id: string | null | undefined, date: string | null | undefined) => {
@@ -39,33 +46,32 @@ export class LocalCampaignsRepository {
       const iso = new Date(ms).toISOString();
       if (!dates.has(id) || iso > dates.get(id)!) dates.set(id, iso);
     };
-    for (const id of state.userRates.ids) {
+    for (const id of state.userRates.idsByRelevantUserId[userId] ?? []) {
       const rate = state.userRates.byId[id];
       if (rate?.mode === 'single' && ((rate.fromUserId === userId && rate.toUserId === targetUserId)
         || (rate.fromUserId === targetUserId && rate.toUserId === userId))) {
         remember(rate.campaignId, rate.updatedAtIso || rate.createdAtIso);
       }
     }
-    for (const id of state.chats.ids) {
-      const chat = state.chats.byId[id];
-      if (chat?.ownerUserId === userId && chat.channelType === 'campaign'
-        && chat.memberIds.includes(userId) && chat.memberIds.includes(targetUserId)) remember(chat.ownerId, chat.dateIso);
+    for (const campaign of campaigns) {
+      const participantId = campaign.ownerUserId === userId ? targetUserId : userId;
+      const chatId = LocalCampaignsRepository.chatId(campaign.id, participantId);
+      const chat = state.chats.byId[LocalChatThreadMapper.buildRecordKey(userId, chatId)];
+      if (chat?.channelType === 'campaign' && chat.ownerId === campaign.id
+        && chat.memberIds.includes(userId) && chat.memberIds.includes(targetUserId)) remember(campaign.id, chat.dateIso);
     }
     return dates;
   }
   ratingEvidenceByCampaign(userId: string): Map<string, UserRateRecord> {
     const rates = this.db.read().userRates;
     const result = new Map<string, UserRateRecord>();
-    for (const id of rates.ids) {
+    for (const id of rates.idsByRelevantUserId[userId] ?? []) {
       const rate = rates.byId[id];
       if (rate?.ownerUserId !== userId || !rate.campaignId || rate.mode !== 'single') continue;
       const previous = result.get(rate.campaignId);
       if (!previous || rate.updatedAtIso >= previous.updatedAtIso) result.set(rate.campaignId, rate);
     }
     return result;
-  }
-  ratingsByCampaign(userId: string): Map<string, number> {
-    return new Map([...this.ratingEvidenceByCampaign(userId)].map(([id, rate]) => [id, rate.scoreGiven ?? rate.rate]));
   }
   find(id: string): CampaignRecord | null { return this.db.read()[CAMPAIGNS_TABLE_NAME].byId[id] ?? null; }
   save(record: CampaignRecord, expectedVersion?: number): CampaignRecord {

@@ -298,3 +298,18 @@ export interface AssetRequestsRecordCollection {
 
 export type AssetsMemorySchema = Record<typeof ASSETS_TABLE_NAME, AssetsRecordCollection>;
 export type AssetRequestsMemorySchema = Record<typeof ASSET_REQUESTS_TABLE_NAME, AssetRequestsRecordCollection>;
+
+export function assetRequestOwnerKey(assetId: string): string {
+  return `asset:${assetId.trim()}`;
+}
+
+export function visitAssetRequests(
+  table: AssetRequestsRecordCollection, ownerUserId: string, assetId: string, visit: (request: AssetRequestRecord) => void
+): void {
+  table.idsByOwnerKey[assetRequestOwnerKey(assetId)]?.forEach(id => {
+    const request = table.byId[id];
+    if (request?.assetId === assetId && request.ownerUserId === ownerUserId && request.recordStatus !== 'D') {
+      visit(request);
+    }
+  });
+}

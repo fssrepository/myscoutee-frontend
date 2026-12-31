@@ -1,3 +1,4 @@
+import { ActivityMembersBuilder } from '../../../../base/builders/events/activity-members.builder';
 import { FeedbackPageResultDto } from '../../../../contracts/feedback/feedback.interface';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import type { FeedbackStateRecord } from '../../../source/entity/feedback/feedback.entity';
@@ -22,9 +23,8 @@ interface SeedFeedbackCardRecord {
   id: string;
   eventId: string;
   kind: 'event' | 'attendee';
-  attendeeUserId?: string;
-  targetUserId?: string;
-  targetRole?: ActivityMemberRole;
+  targetUserId: string;
+  targetRole: ActivityMemberRole;
   heading: string;
   primaryOptions: readonly SeedFeedbackOptionRecord[];
   secondaryOptions: readonly SeedFeedbackOptionRecord[];
@@ -43,7 +43,7 @@ interface SeedFeedbackOptionInputs {
 export class SeedFeedbackBuilder {
   static buildSeededSubmittedState(options: {
     eventRecord: ActivityEventRecord;
-    users: readonly WorkspaceUserRecord[];
+    users: ReadonlyMap<string, WorkspaceUserRecord>;
     activeUser: WorkspaceUserRecord;
     seedKey?: string;
   } & SeedFeedbackOptionInputs): FeedbackStateRecord | null {
@@ -52,18 +52,7 @@ export class SeedFeedbackBuilder {
       return null;
     }
 
-    const eventCards = this.buildFeedbackCards({
-      eventRecords: [options.eventRecord],
-      users: options.users,
-      activeUser: options.activeUser,
-      feedbackUnlockDelayMs: options.feedbackUnlockDelayMs,
-      eventOverallOptions: options.eventOverallOptions,
-      hostImproveOptions: options.hostImproveOptions,
-      attendeeCollabOptions: options.attendeeCollabOptions,
-      attendeeRejoinOptions: options.attendeeRejoinOptions,
-      personalityTraitOptions: options.personalityTraitOptions
-    }).filter(card => !(card.kind === 'attendee' && card.attendeeUserId === options.activeUser.id));
-
+    const eventCards = this.buildFeedbackCards({ ...options, eventRecords: [options.eventRecord] });
     if (eventCards.length === 0) {
       return null;
     }
@@ -93,7 +82,7 @@ export class SeedFeedbackBuilder {
 
   static buildSeededPersistedStates(options: {
     eventRecords: readonly ActivityEventRecord[];
-    users: readonly WorkspaceUserRecord[];
+    users: ReadonlyMap<string, WorkspaceUserRecord>;
     activeUser: WorkspaceUserRecord;
   } & SeedFeedbackOptionInputs): FeedbackStateRecord[] {
     const eventRecordsById = new Map(
@@ -104,26 +93,17 @@ export class SeedFeedbackBuilder {
     const cardsByEventId = new Map<string, SeedFeedbackCardRecord[]>();
 
     for (const card of this.buildFeedbackCards(options)) {
-      if (card.kind === 'attendee' && card.attendeeUserId === options.activeUser.id) {
-        continue;
-      }
       const eventCards = cardsByEventId.get(card.eventId) ?? [];
       eventCards.push(card);
       cardsByEventId.set(card.eventId, eventCards);
     }
 
-    const orderedEventIds = [...cardsByEventId.keys()].sort((left, right) => {
-      const leftStartAtMs = this.eventStartAtMs(eventRecordsById.get(left)) ?? 0;
-      const rightStartAtMs = this.eventStartAtMs(eventRecordsById.get(right)) ?? 0;
-      return leftStartAtMs - rightStartAtMs || left.localeCompare(right);
-    });
+    const ordered = [...cardsByEventId].map(([eventId, eventCards]) => {
+      const eventRecord = eventRecordsById.get(eventId)!;
+      return { eventId, eventRecord, eventCards, start: this.eventStartAtMs(eventRecord) ?? 0 };
+    }).sort((left, right) => left.start - right.start || left.eventId.localeCompare(right.eventId));
     const states: FeedbackStateRecord[] = [];
-    for (const [index, eventId] of orderedEventIds.entries()) {
-      const eventRecord = eventRecordsById.get(eventId);
-      const eventCards = cardsByEventId.get(eventId) ?? [];
-      if (!eventRecord || eventCards.length === 0) {
-        continue;
-      }
+    for (const [index, { eventId, eventRecord, eventCards }] of ordered.entries()) {
       const seed = AppUtils.hashText(`feedback-state:${options.activeUser.id}:${eventId}`);
       const recordId = this.feedbackStateRecordId(options.activeUser.id, eventId);
       const variant = index % 3;
@@ -169,22 +149,23 @@ export class SeedFeedbackBuilder {
 
   private static buildFeedbackCards(options: {
     eventRecords: readonly ActivityEventRecord[];
-    users: readonly WorkspaceUserRecord[];
+    users: ReadonlyMap<string, WorkspaceUserRecord>;
     activeUser: WorkspaceUserRecord;
   } & SeedFeedbackOptionInputs): SeedFeedbackCardRecord[] {
     const nowMs = Date.now();
     const eventCards: SeedFeedbackCardRecord[] = [];
+    const users = options.users;
     for (const record of options.eventRecords) {
       const eventId = record.id?.trim() ?? '';
-      if (!eventId || this.isEventAdminRecord(record, options.activeUser.id)) {
+      if (!eventId || ActivityMembersBuilder.isEventAdminRecord(record, options.activeUser.id)) {
         continue;
       }
       const startMs = this.eventStartAtMs(record);
       if (startMs === null || nowMs < startMs + options.feedbackUnlockDelayMs) {
         continue;
       }
-      const host = this.feedbackHostUserForEvent(record, options.users, options.activeUser);
-      const attendees = this.feedbackAttendeesForEvent(record, host.id, options.users, options.activeUser.id);
+      const host = this.feedbackHostUserForEvent(record, users, options.activeUser);
+      const attendees = FeedbackPageResultDto.feedbackAttendeesForEvent(record, host.id, users, options.activeUser.id);
       eventCards.push({
         id: `feedback-event-${eventId}`,
         eventId,
@@ -197,12 +178,11 @@ export class SeedFeedbackBuilder {
         traitOptions: options.personalityTraitOptions
       });
       for (const attendee of attendees) {
-        const attendeeRole = this.feedbackRoleForAttendee(eventId, attendee.id);
+        const attendeeRole = FeedbackPageResultDto.feedbackRoleForAttendee(eventId, attendee.id);
         eventCards.push({
           id: `feedback-attendee-${eventId}-${attendee.id}`,
           eventId,
           kind: 'attendee',
-          attendeeUserId: attendee.id,
           targetUserId: attendee.id,
           targetRole: attendeeRole,
           heading: `${attendee.name} · ${record.title}`,
@@ -233,8 +213,8 @@ export class SeedFeedbackBuilder {
       cardId: card.id,
       eventId: card.eventId,
       kind: card.kind,
-      targetUserId: card.targetUserId ?? null,
-      targetRole: card.targetRole ?? 'Member',
+      targetUserId: card.targetUserId,
+      targetRole: card.targetRole,
       primaryValue: primaryOption?.value ?? '',
       secondaryValue: secondaryOption?.value ?? '',
       eventComment: card.kind === 'event' ? 'A welcoming event with a clear shared purpose.' : '',
@@ -252,7 +232,7 @@ export class SeedFeedbackBuilder {
       return null;
     }
     const index = AppUtils.hashText(seedKey) % options.length;
-    return options[index] ?? options[0] ?? null;
+    return options[index];
   }
 
   private static seededSubmittedAtIso(
@@ -278,7 +258,7 @@ export class SeedFeedbackBuilder {
       `The vibe was good around ${card.heading}. A clearer check-in and role handoff would help next time.`,
       `Good energy on ${card.heading}. I would make the pacing a bit smoother between sections.`
     ] as const;
-    return noteTemplates[seed % noteTemplates.length] ?? noteTemplates[0];
+    return noteTemplates[seed % noteTemplates.length];
   }
 
   private static feedbackStateRecordId(userId: string, eventId: string): string {
@@ -312,38 +292,21 @@ export class SeedFeedbackBuilder {
 
   private static feedbackHostUserForEvent(
     record: ActivityEventRecord,
-    users: readonly WorkspaceUserRecord[],
+    users: ReadonlyMap<string, WorkspaceUserRecord>,
     activeUser: WorkspaceUserRecord
   ): WorkspaceUserRecord {
     const creatorUserId = record.creatorUserId?.trim() ?? '';
     if (creatorUserId) {
-      const creator = users.find(user => user.id === creatorUserId);
+      const creator = users.get(creatorUserId);
       if (creator) {
         return creator;
       }
     }
-    const candidates = users.filter(user => user.id !== activeUser.id);
+    const candidates = [...users.values()].filter(user => user.id !== activeUser.id);
     if (candidates.length === 0) {
       return activeUser;
     }
     const index = AppUtils.hashText(`feedback-host:${record.id}`) % candidates.length;
-    return candidates[index] ?? candidates[0];
-  }
-
-  private static feedbackAttendeesForEvent(record: ActivityEventRecord, hostId: string, users: readonly WorkspaceUserRecord[], activeUserId: string): WorkspaceUserRecord[] {
-    return FeedbackPageResultDto.feedbackAttendeesForEvent(record, hostId, users, activeUserId);
-  }
-
-  private static feedbackRoleForAttendee(eventId: string, attendeeUserId: string): ActivityMemberRole {
-    return FeedbackPageResultDto.feedbackRoleForAttendee(eventId, attendeeUserId);
-  }
-
-  private static isEventAdminRecord(record: ActivityEventRecord, userId: string): boolean {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    if (!normalizedUserId) {
-      return false;
-    }
-    return record.creatorUserId?.trim() === normalizedUserId
-      || (record.adminIds ?? []).some(adminId => adminId.trim() === normalizedUserId);
+    return candidates[index];
   }
 }

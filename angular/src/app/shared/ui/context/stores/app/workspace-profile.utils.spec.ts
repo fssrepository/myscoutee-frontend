@@ -1,7 +1,8 @@
+import { cloneImpressions } from '../../../../core/base/builders/accounts/user-impressions.builder';
 import { UserDto } from '../../../../core/contracts/accounts/workspace-user.interface';
 import {
   adminUserFromProfile, cloneAssetCounters, cloneEventCounters, cloneFeedbackCounters,
-  cloneImpressions, cloneSupportCaseCounters, cloneUserProfile, normalizeCounterValue,
+  cloneProfileExt, cloneSupportCaseCounters, cloneUserProfile, normalizeCounterValue,
   normalizeFilterPreferences, profileMenuBadgeCount
 } from './workspace-profile.utils';
 
@@ -51,6 +52,13 @@ describe('workspace profile attention', () => {
 });
 
 describe('workspace profile filters', () => {
+  it('keeps the selected work category and the explicit all option', () => {
+    for (const campaignCategory of ['technology', 'all'] as const) {
+      const selection = { campaignKind: 'work' as const, campaignCategory };
+      expect(normalizeFilterPreferences(selection)).toEqual(selection);
+    }
+  });
+
   it('retains explicit cleared lists while leaving absent fields untouched', () => {
     expect(normalizeFilterPreferences({})).toEqual({});
     expect(normalizeFilterPreferences({ interests: [' '], genders: ['invalid'], languages: [] }))
@@ -83,6 +91,30 @@ describe('workspace profile filters', () => {
 });
 
 describe('workspace profile snapshots', () => {
+  it('handles incomplete profile records and missing currency and field lists', () => {
+    const profile = { id: 'a', paymentTotals: {}, profileDetails: [{}, { rows: [{}] }] } as UserDto;
+    const copy = cloneProfileExt({ profile } as Parameters<typeof cloneProfileExt>[0]);
+    expect(copy.experienceEntries).toEqual([]);
+    expect(copy.profile.paymentTotals).toEqual({ incoming: {}, outgoing: {}, all: {} });
+    expect(copy.profile.profileDetails).toEqual([
+      { title: '', rows: [] }, { title: '', rows: [{ labelKey: '', value: '', options: [], privacy: undefined }] }
+    ]);
+    expect(adminUserFromProfile(profile)).toMatchObject({
+      name: 'Admin', initials: 'AD', headline: null, about: null, images: []
+    });
+  });
+
+  it('detaches devices and experience entries when a profile is edited', () => {
+    const device = { id: 'phone' };
+    const job = { id: 'job' };
+    const profile = Object.assign(new UserDto(), { notificationDevices: [device] });
+    const copy = cloneProfileExt({ profile, experienceEntries: [job as never] });
+    expect(copy.profile.notificationDevices?.[0]).toEqual(device);
+    expect(copy.profile.notificationDevices?.[0]).not.toBe(device);
+    expect(copy.experienceEntries[0]).toEqual(job);
+    expect(copy.experienceEntries[0]).not.toBe(job);
+  });
+
   it('isolates profile edits from the previously saved images, options and notification preferences', () => {
     const profile = new UserDto();
     profile.images = ['one.webp'];
@@ -101,6 +133,18 @@ describe('workspace profile snapshots', () => {
     expect(profile.languages).toEqual(['hu']);
     expect(profile.profileDetails[0].rows[0]).toMatchObject({ options: ['Cat'], privacy: 'Friends' });
     expect(profile.notificationPreferences.muted).toBe(true);
+  });
+
+  it('isolates a partial profile with no details from edits to shared counters and coordinates', () => {
+    const profile = new UserDto();
+    Object.assign(profile, { profileDetails: undefined, locationCoordinates: { latitude: 12, longitude: 34 }, impressions: { score: 55 } });
+    profile.activities.menuCounters = { feed: 3 };
+    const copy = cloneUserProfile(profile);
+    expect(copy.profileDetails).toBeUndefined();
+    expect(copy.impressions?.score).toBe(55);
+    expect(copy.impressions).not.toBe(profile.impressions);
+    expect(copy.activities.menuCounters).not.toBe(profile.activities.menuCounters);
+    expect(copy.locationCoordinates).not.toBe(profile.locationCoordinates);
   });
 
   it('isolates currency totals, chat channels and support cases between snapshots', () => {

@@ -1,10 +1,33 @@
+@use '../../../shared/ui/people-filter';
+
 .explore-filters {
   display: grid;
-  gap: 1.25rem;
+  gap: 1rem;
   padding: 1rem;
   grid-template-columns: minmax(0, 1fr);
+  --app-menu-row-width: 100%;
+  --app-menu-row-wrap: wrap;
+  --app-menu-row-justify: flex-start;
 }
-.explore-filters__field { display: grid; gap: .5rem; align-content: start; }
 
-.explore-filters__toggle-row { display: flex; align-items: center; gap: 0.5rem; }
+.explore-filters__field {
+  display: grid;
+  gap: .5rem;
+  align-content: start;
+  color: #1c3e69;
+  font-size: .8125rem;
+  font-weight: 700;
+}
 
+.followed__all {
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: .75rem;
+  color: #355a80;
+  min-height: 36px;
+  img { width: 26px; height: 26px; border-radius: 50%; border: 1px solid white; object-fit: cover; }
+  img + img { margin-left: -.3rem; }
+  img + span { margin-left: .5rem; }
+}

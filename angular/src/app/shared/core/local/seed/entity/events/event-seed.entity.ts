@@ -15,11 +15,6 @@ import type {
 import type { ActivityPendingReason, EventVisibility } from '../../../../common/workspace-constants';
 import type { PricingConfig } from '../../../../contracts/payments/pricing.interface';
 
-export interface SeedActivityDateTimeRange {
-  startIso: string;
-  endIso: string;
-}
-
 export interface ActivityInvitationSeedItem {
   id: string;
   status?: ActivityEventStatus;

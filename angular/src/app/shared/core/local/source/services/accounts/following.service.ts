@@ -1,21 +1,29 @@
 import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/platform/route-delay.service';
-import { Injectable, effect, inject, untracked } from '@angular/core';
+import { Injectable, effect, inject } from '@angular/core';
+import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import type { FollowingChangeResult, IFollowingService } from '../../../../contracts/accounts/following.interface';
 import type { ActivityMemberDTO } from '../../../../contracts/common/activity.interface';
 @Injectable({ providedIn: 'root' })
 export class LocalFollowingService extends LocalRouteDelayService implements IFollowingService {
+  private readonly users = inject(WorkspaceUsersRepository);
   private readonly db = inject(WorkspaceLocalMemoryDb);
-  private expiryTimer?: ReturnType<typeof setTimeout>;
   constructor() {
     super();
-    effect(() => {
-      const dates = Object.values(this.db.read()[USERS_TABLE_NAME].byId)
-        .map(user => Date.parse(user.following?.nextExpiryAtIso ?? '')).filter(Number.isFinite);
-      clearTimeout(this.expiryTimer);
-      if (dates.length) this.expiryTimer = setTimeout(() => untracked(() => this.db.write(state => state)),
-        Math.min(2147483647, Math.max(1, Math.min(...dates) - Date.now() + 1)));
+    effect(onCleanup => {
+      const users = this.db.read()[USERS_TABLE_NAME].byId;
+      let earliest = Infinity;
+      for (const id in users) {
+        const deadline = users[id].following?.nextExpiryAtIso;
+        if (!deadline) continue;
+        const expiry = Date.parse(deadline);
+        if (expiry < earliest) earliest = expiry;
+      }
+      if (!Number.isFinite(earliest)) return;
+      const timer = setTimeout(() => this.db.write(state => state),
+        Math.min(2147483647, Math.max(1, earliest - Date.now() + 1)));
+      onCleanup(() => clearTimeout(timer));
     });
   }
   async change(userId: string, organizerId: string, followed: boolean): Promise<FollowingChangeResult> {
@@ -38,19 +46,9 @@ export class LocalFollowingService extends LocalRouteDelayService implements IFo
     });
   }
   async members(userId: string): Promise<ActivityMemberDTO[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay('/activities/events'),
-      (async (): Promise<ActivityMemberDTO[]> => {
-        await this.db.whenReady();
-        const users = this.db.read()[USERS_TABLE_NAME];
-        return (users.byId[userId]?.following?.organizerIds ?? []).flatMap(id => {
-          const user = users.byId[id];
-          return user && !personalBlockBetween(users.byId[userId], user) ? [{ id, userId: id, name: user.name, initials: user.initials, gender: user.gender,
-            city: user.city, avatarUrl: user.images?.[0] ?? '', statusText: user.statusText, pendingSource: 'admin' as const,
-            requestKind: 'invite' as const, invitedByActiveUser: false, metAtIso: '', actionAtIso: '', metWhere: '', role: 'Member' as const, status: 'accepted' as const }] : [];
-        }).sort((a, b) => a.name.localeCompare(b.name));
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay('/activities/events', async () => {
+      await this.db.whenReady();
+      return this.users.followedMembers(userId);
+    });
   }
 }

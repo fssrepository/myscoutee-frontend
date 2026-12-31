@@ -8,7 +8,6 @@
   --interactive-hover-brightness: 1.02;
   --interactive-press-scale: 0.98;
   --interactive-press-brightness: 0.96;
-  --event-visibility-control-width: 11.25rem;
 }
 
 :where(.popup-close,
@@ -118,6 +117,20 @@
   gap: 0.72rem;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+.event-visibility-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  padding: 0.5rem 0.74rem;
+  border: 1px solid rgba(43, 71, 107, 0.2);
+  border-radius: 14px;
+  background: #f8fbff;
+  color: rgba(26, 44, 69, 0.88);
+  font-weight: 600;
 }
 
 .editor-list-card {
@@ -415,8 +428,13 @@
 }
 
 .event-intel-menu {
-  width: 100%;
-  min-width: 0;
+  --app-menu-row-width: 100%;
+  --app-menu-mobile-big-columns: 2;
+}
+
+:host ::ng-deep .event-intel-menu .app-menu__button-row-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .event-scheduling-stack {

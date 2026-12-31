@@ -90,12 +90,6 @@ export interface UserExperienceImportDraft {
   statistics: ExperienceImportStatistics;
 }
 
-export interface UserExperienceImportResult {
-  entries: ExperienceEntry[];
-  importedIds: string[];
-  warnings: string[];
-}
-
 export interface UserExperiencesPersistenceService {
   queryUserExperiences(userId: string): Promise<ExperienceEntry[]>;
   saveUserExperiences(userId: string, entries: readonly ExperienceEntry[]): Promise<ExperienceEntry[]>;

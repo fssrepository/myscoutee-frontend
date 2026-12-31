@@ -51,4 +51,22 @@ describe('EventPromoCodeAddPopupComponent validation localization', () => {
       'Backend-localized fallback'
     );
   });
+
+  it('clears the draft for a new owner and hides the form when detached', () => {
+    const fixture = TestBed.createComponent(EventPromoCodeAddPopupComponent);
+    const view = fixture.componentInstance as any;
+    for (const ownerId of ['first', 'second']) {
+      fixture.componentRef.setInput('popup',{ownerId,title:'Code',subtitle:'',zIndex:12900,appliedPromoCodes:[],
+        busy:false,validationErrorKey:'',validationError:''});
+      fixture.detectChanges();
+      expect(view.draftValue().code).toBe('');
+      view.updateDraft({code:'save'});
+      expect(view.draftValue().code).toBe('SAVE');
+    }
+    fixture.componentRef.setInput('popup',null);
+    fixture.detectChanges();
+    expect(view.popupModel()).toBeNull();
+    expect(view.flowModel()).toBeNull();
+    expect(fixture.nativeElement.querySelector('app-form-flow')).toBeNull();
+  });
 });

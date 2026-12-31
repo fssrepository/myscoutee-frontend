@@ -6,7 +6,7 @@ import { Injectable, inject } from '@angular/core';
 import type { Observable } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
-import { AssetCardBuilder, AssetDefaultsBuilder, PricingBuilder } from '../../../base/builders';
+import { AssetCardBuilder } from '../../../base/builders';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 import { AssetDto } from '../../../contracts';
 import type * as AppDTOs from '../../../contracts';
@@ -27,15 +27,16 @@ export class HttpAssetsService {
   private readonly http = inject(HttpClient);
   private readonly routeDelay = inject(RouteDelayService);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-  private readonly cachedAssetsByUserId: Record<string, AppDTOs.AssetDTO[]> = {};
-  private readonly inflightAssetsByUserId: Partial<Record<string, Promise<AppDTOs.AssetDTO[]>>> = {};
+  private readonly cachedAssetsByUserId = new Map<string, Map<string, AppDTOs.AssetDTO>>();
+  private readonly inflightAssetsByUserId = new Map<string, Promise<AppDTOs.AssetDTO[]>>();
 
   peekOwnedAssetsByUser(userId: string): AppDTOs.AssetDTO[] {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return [];
     }
-    return this.cloneCards(this.cachedAssetsByUserId[normalizedUserId] ?? []);
+    const cards = this.cachedAssetsByUserId.get(normalizedUserId);
+    return cards ? this.cloneCards(Array.from(cards.values()).reverse()) : [];
   }
 
   peekOwnedAssetById(userId: string, assetId: string): AppDTOs.AssetDTO | null {
@@ -43,7 +44,8 @@ export class HttpAssetsService {
     if (!normalizedAssetId) {
       return null;
     }
-    return this.peekOwnedAssetsByUser(userId).find(card => card.id === normalizedAssetId) ?? null;
+    const card = this.cachedAssetsByUserId.get(userId.trim())?.get(normalizedAssetId);
+    return card ? AssetDto.clone(card) : null;
   }
 
   async queryOwnedAssetsByUser(userId: string): Promise<AppDTOs.AssetDTO[]> {
@@ -51,19 +53,14 @@ export class HttpAssetsService {
     if (!normalizedUserId) {
       return [];
     }
-    const inflightRequest = this.inflightAssetsByUserId[normalizedUserId];
-    if (inflightRequest) {
-      return this.cloneCards(await inflightRequest);
+    let request = this.inflightAssetsByUserId.get(normalizedUserId);
+    if (!request) {
+      request = this.fetchOwnedAssetsByUser(normalizedUserId)
+        .catch(() => this.peekOwnedAssetsByUser(normalizedUserId))
+        .finally(() => this.inflightAssetsByUserId.delete(normalizedUserId));
+      this.inflightAssetsByUserId.set(normalizedUserId, request);
     }
-    const request = this.fetchOwnedAssetsByUser(normalizedUserId);
-    this.inflightAssetsByUserId[normalizedUserId] = request;
-    try {
-      return this.cloneCards(await request);
-    } catch {
-      return this.peekOwnedAssetsByUser(normalizedUserId);
-    } finally {
-      delete this.inflightAssetsByUserId[normalizedUserId];
-    }
+    return this.cloneCards(await request);
   }
 
   async loadOwnedAssetDetailById(
@@ -88,21 +85,15 @@ export class HttpAssetsService {
           params
         })
         .toPromise();
+      if (response?.id?.trim() !== normalizedAssetId) return null;
       const detail = this.normalizeDetail(response);
       if (detail) {
-        const summary = this.normalizeCard(detail);
-        if (summary) {
-          this.cachedAssetsByUserId[normalizedUserId] = this.upsertCard(
-            this.peekOwnedAssetsByUser(normalizedUserId),
-            summary
-          );
-        }
-        return detail;
+        this.cacheCard(normalizedUserId, detail);
       }
+      return detail;
     } catch {
-      // Fall back to the list cache while the detail endpoint is being wired.
+      return null;
     }
-    return null;
   }
 
   async queryVisibleAssets(query: AppDTOs.AssetExploreQueryDTO): Promise<AppDTOs.AssetDTO[]> {
@@ -235,7 +226,8 @@ export class HttpAssetsService {
       }), options.signal), 'Asset availability stats request timed out.');
       return this.normalizeOccupancyStatsPage(response);
     }
-    catch {
+    catch (error) {
+      if (this.isAbortError(error)) throw error;
       return {
         items: [],
         total: 0,
@@ -247,8 +239,7 @@ export class HttpAssetsService {
   async saveOwnedAsset(userId: string, asset: AppDTOs.AssetDetailDTO): Promise<AppDTOs.AssetDTO> {
     const normalizedUserId = userId.trim();
     const normalizedDetail = this.normalizeDetail(asset);
-    const normalizedAsset = normalizedDetail ? this.normalizeCard(normalizedDetail) : null;
-    if (!normalizedUserId || !normalizedDetail || !normalizedAsset) {
+    if (!normalizedUserId || !normalizedDetail) {
       throw new Error('A valid asset and owner are required.');
     }
     const response = await this.http
@@ -261,11 +252,8 @@ export class HttpAssetsService {
     if (!savedAsset) {
       throw new Error('The asset request was not accepted by the server.');
     }
-    this.cachedAssetsByUserId[normalizedUserId] = this.upsertCard(
-      this.peekOwnedAssetsByUser(normalizedUserId),
-      savedAsset
-    );
-    return this.cloneCards([savedAsset])[0] ?? savedAsset;
+    this.cacheCard(normalizedUserId, savedAsset);
+    return AssetDto.clone(savedAsset);
   }
 
   async saveOwnedAssetRequests(
@@ -285,15 +273,33 @@ export class HttpAssetsService {
         requests: this.normalizeRequests(requests)
       })
       .toPromise();
+    return this.savedRequestCard(normalizedUserId, normalizedAssetId, response);
+  }
+
+  async saveOwnedAssetRequestBatch(userId: string, cards: readonly AppDTOs.AssetDTO[]): Promise<PromiseSettledResult<AppDTOs.AssetDTO>[]> {
+    const owner = userId.trim();
+    const changes = cards.map(card => ({
+      userId: owner, assetId: card.id.trim(), requests: this.normalizeRequests(card.requests)
+    }));
+    const response = await this.http.post<(AppDTOs.AssetDTO | null)[]>(
+      `${this.apiBaseUrl}/assets/requests`, changes, { params: { batch: true } }
+    ).toPromise();
+    return changes.map(({ assetId }, index) => {
+      try {
+        return { status: 'fulfilled', value: this.savedRequestCard(owner, assetId, response?.[index]) };
+      } catch (reason) {
+        return { status: 'rejected', reason };
+      }
+    });
+  }
+
+  private savedRequestCard(userId: string, assetId: string, response: AppDTOs.AssetDTO | null | undefined): AppDTOs.AssetDTO {
     const savedAsset = this.normalizeCard(response);
-    if (!savedAsset) {
+    if (savedAsset?.id !== assetId) {
       throw new Error('The asset requests were not accepted by the server.');
     }
-    this.cachedAssetsByUserId[normalizedUserId] = this.upsertCard(
-      this.peekOwnedAssetsByUser(normalizedUserId),
-      savedAsset
-    );
-    return this.cloneCards([savedAsset])[0] ?? savedAsset;
+    this.cacheCard(userId, savedAsset);
+    return AssetDto.clone(savedAsset);
   }
 
   async applyMemberStatusChange(
@@ -344,44 +350,17 @@ export class HttpAssetsService {
     };
   }
 
-  async replaceOwnedAssets(userId: string, assets: readonly AppDTOs.AssetDTO[]): Promise<AppDTOs.AssetDTO[]> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const normalizedAssets = this.normalizeCards(assets);
-    this.cachedAssetsByUserId[normalizedUserId] = this.cloneCards(normalizedAssets);
-    try {
-      await this.http
-        .post(`${this.apiBaseUrl}/assets/replace`, {
-          userId: normalizedUserId,
-          assets: normalizedAssets
-        })
-        .toPromise();
-    } catch {
-      // Keep optimistic cache while concrete endpoint wiring lands.
-    }
-    return this.cloneCards(normalizedAssets);
-  }
-
   async deleteOwnedAsset(userId: string, assetId: string): Promise<void> {
     const normalizedUserId = userId.trim();
     const normalizedAssetId = assetId.trim();
     if (!normalizedUserId || !normalizedAssetId) {
       return;
     }
-    this.cachedAssetsByUserId[normalizedUserId] = this.peekOwnedAssetsByUser(normalizedUserId)
-      .filter(card => card.id !== normalizedAssetId);
-    try {
-      await this.http
-        .post(`${this.apiBaseUrl}/assets/delete`, {
-          userId: normalizedUserId,
-          assetId: normalizedAssetId
-        })
-        .toPromise();
-    } catch {
-      // Keep optimistic cache while concrete endpoint wiring lands.
-    }
+    await this.http.post(`${this.apiBaseUrl}/assets/delete`, {
+      userId: normalizedUserId,
+      assetId: normalizedAssetId
+    }).toPromise();
+    this.cachedAssetsByUserId.get(normalizedUserId)?.delete(normalizedAssetId);
   }
 
   async leaveOwnedAsset(userId: string, assetId: string): Promise<AppDTOs.AssetDTO | null> {
@@ -398,12 +377,11 @@ export class HttpAssetsService {
         })
         .toPromise();
       const normalized = this.normalizeCard(response);
-      if (!normalized || normalized.status !== 'UR') {
+      if (normalized?.id !== normalizedAssetId || normalized.status !== 'UR') {
         return null;
       }
-      this.cachedAssetsByUserId[normalizedUserId] = this.peekOwnedAssetsByUser(normalizedUserId)
-        .filter(card => card.id !== normalizedAssetId);
-      return this.cloneCards([normalized])[0] ?? normalized;
+      this.cachedAssetsByUserId.get(normalizedUserId)?.delete(normalizedAssetId);
+      return AssetDto.clone(normalized);
     } catch {
       return null;
     }
@@ -415,14 +393,6 @@ export class HttpAssetsService {
     if (!normalizedUserId || !normalizedAssetId) {
       return null;
     }
-    this.cachedAssetsByUserId[normalizedUserId] = this.peekOwnedAssetsByUser(normalizedUserId).map(card =>
-      card.id === normalizedAssetId
-        ? {
-            ...card,
-            status: this.restoredAssetStatus(card)
-          }
-        : card
-    );
     try {
       const response = await this.http
         .post<AppDTOs.AssetDTO | null>(`${this.apiBaseUrl}/assets/take-over`, {
@@ -431,14 +401,14 @@ export class HttpAssetsService {
         })
         .toPromise();
       const normalized = this.normalizeCard(response);
-      if (normalized) {
-        this.cachedAssetsByUserId[normalizedUserId] = this.upsertCard(this.peekOwnedAssetsByUser(normalizedUserId), normalized);
-        return this.cloneCards([normalized])[0] ?? null;
+      if (normalized?.id !== normalizedAssetId || normalized.status === 'UR' || normalized.ownerReleasedAtIso) {
+        return null;
       }
+      this.cacheCard(normalizedUserId, normalized);
+      return AssetDto.clone(normalized);
     } catch {
-      // Keep optimistic cache while concrete endpoint wiring lands.
+      return null;
     }
-    return this.peekOwnedAssetsByUser(normalizedUserId).find(card => card.id === normalizedAssetId) ?? null;
   }
 
   async makeAssetManager(userId: string, assetId: string, targetUserId: string): Promise<AppDTOs.AssetDTO | null> {
@@ -457,11 +427,11 @@ export class HttpAssetsService {
         })
         .toPromise();
       const normalized = this.normalizeCard(response);
-      if (!normalized) {
+      if (normalized?.id !== normalizedAssetId) {
         return null;
       }
-      this.cachedAssetsByUserId[normalizedUserId] = this.upsertCard(this.peekOwnedAssetsByUser(normalizedUserId), normalized);
-      return this.cloneCards([normalized])[0] ?? null;
+      this.cacheCard(normalizedUserId, normalized);
+      return AssetDto.clone(normalized);
     } catch {
       return null;
     }
@@ -481,11 +451,11 @@ export class HttpAssetsService {
         targetUserId: normalizedTargetUserId
       }).toPromise();
       const normalized = this.normalizeCard(response);
-      if (!normalized) {
+      if (normalized?.id !== normalizedAssetId) {
         return null;
       }
-      this.cachedAssetsByUserId[normalizedUserId] = this.upsertCard(this.peekOwnedAssetsByUser(normalizedUserId), normalized);
-      return this.cloneCards([normalized])[0] ?? null;
+      this.cacheCard(normalizedUserId, normalized);
+      return AssetDto.clone(normalized);
     } catch {
       return null;
     }
@@ -498,24 +468,23 @@ export class HttpAssetsService {
       })
       .toPromise();
     const cards = this.normalizeCards(Array.isArray(response) ? response : []);
-    this.cachedAssetsByUserId[userId] = this.cloneCards(cards);
-    return this.cloneCards(cards);
+    this.cacheCards(userId, cards);
+    return cards;
   }
 
-  private upsertCard(
-    cards: readonly AppDTOs.AssetDTO[],
-    nextCard: AppDTOs.AssetDTO
-  ): AppDTOs.AssetDTO[] {
-    const next = this.cloneCards(cards);
-    const existingIndex = next.findIndex(card => card.id === nextCard.id);
-    if (existingIndex >= 0) {
-      next[existingIndex] = this.cloneCards([nextCard])[0] ?? nextCard;
-      return next;
-    }
-    return [
-      this.cloneCards([nextCard])[0] ?? nextCard,
-      ...next
-    ];
+  // Store oldest first so insertion is constant time and full reads still show new cards first.
+  private cacheCards(userId: string, cards: readonly AppDTOs.AssetDTO[]): void {
+    const cache = new Map<string, AppDTOs.AssetDTO>();
+    cards.reduceRight((index, card) => index.set(card.id, AssetDto.clone(card)), cache);
+    this.cachedAssetsByUserId.set(userId, cache);
+  }
+
+  private cacheCard(userId: string, card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO): void {
+    const cache = this.cachedAssetsByUserId.get(userId) ?? new Map<string, AppDTOs.AssetDTO>();
+    const summary = AssetDto.clone(card);
+    if ('details' in card) summary.priceLabel = AssetCardBuilder.assetPriceLabel(card);
+    cache.set(card.id, summary);
+    this.cachedAssetsByUserId.set(userId, cache);
   }
 
   private cloneCards(cards: readonly AppDTOs.AssetDTO[]): AppDTOs.AssetDTO[] {
@@ -528,20 +497,21 @@ export class HttpAssetsService {
       .filter((card): card is AppDTOs.AssetDTO => Boolean(card));
   }
 
-  private normalizeCard(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO | null | undefined): AppDTOs.AssetDTO | null {
+  private normalizeCard(
+    card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO | null | undefined
+  ): AppDTOs.AssetDTO | null {
+    if (!card) return null;
     const heading = AssetCardBuilder.normalizeHeading(card);
     if (!heading) return null;
-    const { type } = heading;
-    const requests = this.normalizeRequests(card?.requests);
     return {
       ...heading,
-      description: this.assetDescription(card as AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO),
+      description: this.assetDescription(card),
       imageUrl: card?.imageUrl?.trim() ?? '',
       sourceLink: card?.sourceLink?.trim() ?? '',
-      locationLabel: this.assetLocationLabel(card as AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO, type),
+      locationLabel: this.assetLocationLabel(card, heading.type),
       priceLabel: AssetCardBuilder.assetPriceLabel(card),
       policiesEnabled: AssetCardBuilder.assetPoliciesEnabled(card),
-      policyCount: this.assetPolicyCount(card as AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO),
+      policyCount: this.assetPolicyCount(card),
       visibility: card?.visibility === 'Friends only'
         ? 'Friends only'
         : card?.visibility === 'Invitation only'
@@ -550,8 +520,8 @@ export class HttpAssetsService {
       status: this.normalizeAssetStatus(card?.status),
       moderationStatus: card?.moderationStatus ?? null,
       ...AssetCardBuilder.normalizeOwnership(card),
-      requests,
-      metrics: this.assetRequestMetrics(card?.metrics)
+      requests: this.normalizeRequests(card.requests),
+      metrics: this.assetRequestMetrics(card.metrics)
     };
   }
 
@@ -637,9 +607,7 @@ export class HttpAssetsService {
   }
 
   private assetDescription(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO): string {
-    return 'description' in card
-      ? card.description.trim()
-      : card.details.trim();
+    return ('description' in card ? card.description : card.details)?.trim() ?? '';
   }
 
   private assetLocationLabel(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO, type: AppConstants.AssetType): string { return AssetCardBuilder.assetLocationLabel(card, type); }
@@ -754,7 +722,7 @@ export class HttpAssetsService {
       subEventEndAtIso: `${row?.subEventEndAtIso ?? ''}`.trim() || undefined,
       menuActions: Array.isArray(row?.menuActions)
         ? row.menuActions.filter((action): action is AppConstants.AssetRequestAction =>
-          action === 'accept' || action === 'remove' || action === 'makeManager' || action === 'manage')
+          AppConstants.ASSET_REQUEST_ACTIONS.includes(action))
         : []
     };
   }
@@ -763,18 +731,8 @@ export class HttpAssetsService {
     return requestWithAbort(request$, signal, () => null as T);
   }
 
-  private createAbortError(): Error {
-    const error = new Error('Request aborted.');
-    error.name = 'AbortError';
-    return error;
-  }
-
   private isAbortError(error: unknown): boolean {
     return error instanceof Error && error.name === 'AbortError';
-  }
-
-  private restoredAssetStatus(_card: AppDTOs.AssetDTO): string {
-    return AssetCardBuilder.restoredAssetStatus(_card);
   }
 
   private normalizeAssetStatus(status: string | null | undefined): string {

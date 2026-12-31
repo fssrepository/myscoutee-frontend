@@ -1,3 +1,8 @@
+import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
+import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
+import { UserProfileState } from '../../../../common/user-profile-state';
+import { SeedContactsRepository } from '../../../seed/repositories/accounts/contacts-seed.repository';
+import { LocalProfileExperiencesRepository } from './profile-experiences.repository';
 import { LocalContactsService } from '../../services/accounts/contacts.service';
 import { LocalGameService } from '../../services/accounts/game.service';
 import { LocalActivityInviteCandidatesRepository } from '../events/activity-invite-candidates.repository';
@@ -9,6 +14,7 @@ import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/
 import { type WorkspaceUserRecord } from '../../entity/accounts/workspace-user.entity';
 import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
 import { NOTIFICATIONS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/notifications/notification.entity';
+import { LocalRatesRepository } from '../affinity/rates.repository';
 import { WorkspaceContactsRepository } from './workspace-contacts.repository';
 import { WorkspaceChatsRepository } from '../chat/workspace-chats.repository';
 
@@ -43,9 +49,10 @@ describe('Contact chat permission writes', () => {
   it('offers met people in chat regardless of saved contacts and excludes only this room’s members and invitees', async () => {
     const invitations = TestBed.inject(LocalActivityInviteCandidatesRepository);
     const readContacts = vi.spyOn(contacts, 'queryContactRecordsByUser');
-    vi.spyOn(invitations as any, 'queryMetRateItems').mockResolvedValue([
-      { userId: 'b', happenedAt: '2026-01-03T00:00:00Z' },
-      { userId: 'c', happenedAt: '2026-01-02T00:00:00Z' }
+    const meeting = { mode: 'individual', direction: 'met', scoreGiven: 0, scoreReceived: 0, eventName: 'Meet' } as const;
+    vi.spyOn(TestBed.inject(LocalRatesRepository), 'queryMetRateItems').mockReturnValue([
+      { ...meeting, id: 'met:a:b', userId: 'b', happenedAt: '2026-01-03T00:00:00Z' },
+      { ...meeting, id: 'met:a:c', userId: 'c', happenedAt: '2026-01-02T00:00:00Z' }
     ]);
     const query = (ownerType: 'asset' | 'chat', ownerId = 'a') =>
       invitations.queryCandidateRecords({
@@ -243,5 +250,84 @@ describe('Contact chat permission writes', () => {
     expect(db.read()[USERS_TABLE_NAME].byId['a'].activities.contacts).toBe(2);
     expect(pending('a')).toBe(0);
     expect(pending('b')).toBe(0);
+  });
+
+  it('keeps returned contact methods independent and preserves blocked rows when deleting another contact', async () => {
+    const service = TestBed.inject(LocalContactsService);
+    vi.spyOn(TestBed.inject(RouteDelayService), 'waitForRouteDelay').mockResolvedValue(undefined);
+    const savedRows = await service.saveContacts('a', [saved('b'), saved('c')]);
+    savedRows[1].methods[0].value = 'changed';
+    expect(contacts.queryContactRecordsByUser('a')[1].methods[0].value).toBe('private number');
+    chats.setPersonalBlock('a', 'b', true);
+    expect(await service.deleteContact('a', ' c ')).toEqual([]);
+    expect(db.read().users.byId['a'].activities.contacts).toBe(0);
+    chats.setPersonalBlock('a', 'b', false);
+    expect(contacts.queryContactRecordsByUser('a')).toEqual([saved('b')]);
+    const manual = { ...saved('manual'), userId: '' };
+    expect(await service.saveContacts('a', [manual])).toEqual([manual]);
+    expect(await service.deleteContact('a', 'manual')).toEqual([]);
+    expect(db.read()[CONTACTS_TABLE_NAME].ownerUserIds).not.toContain('a');
+    expect(await service.deleteContact('unknown', 'not-here')).toEqual([]);
+    expect(await service.deleteContact('', 'b')).toEqual([]);
+    expect(contacts.queryContactRecordsByUser(' ')).toEqual([]);
+    expect(contacts.replaceContactRecordsForUser('', [])).toEqual([]);
+    contacts.refreshContactCounts('a', 'missing');
+  });
+
+  it('filters profile fields and their corresponding experiences per viewer without changing storage', async () => {
+    const service = TestBed.inject(LocalContactsService);
+    vi.spyOn(TestBed.inject(RouteDelayService), 'waitForRouteDelay').mockResolvedValue(undefined);
+    const viewer = vi.spyOn(TestBed.inject(SessionService), 'activeUserId').mockReturnValue('a');
+    const friend = vi.spyOn(UserProfileState, 'isFriendOfActiveUser').mockReturnValue(false);
+    const rows = [
+      ['profile.experience.workplace', 'Private'], ['profile.experience.school', 'Friends'],
+      ['profile.profession', 'Private'], ['profile.details.interest', 'Public'], ['profile.name', 'Private']
+    ].map(([labelKey, privacy]) => ({ labelKey, privacy, value: 'value', options: [] }));
+    db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+      b: { ...state.users.byId['b'], profileDetails: [{ title: 'Details', rows }] } as WorkspaceUserRecord
+    } } }));
+    const experience = TestBed.inject(LocalProfileExperiencesRepository);
+    const entries = (['Workspace', 'School', 'Online Session'] as const).map(type => ({
+      type, id: type, org: type, title: type, city: '', dateFrom: '', dateTo: '', description: ''
+    }));
+    experience.replaceUserExperienceRecords('b', entries);
+    const guest = await service.loadContactProfile(' b ');
+    expect(guest.hiddenFields).toEqual(['profile.experience.workplace', 'profile.experience.school', 'profile.profession']);
+    expect(guest.experiences).toEqual([entries[2]]);
+    expect(guest.user?.profileDetails?.[0].rows).toEqual(rows.slice(3));
+    friend.mockReturnValue(true);
+    expect((await service.loadContactProfile('b')).experiences).toEqual(entries.slice(1));
+    viewer.mockReturnValue('b');
+    const own = await service.loadContactProfile('b');
+    expect(own.user?.profileDetails?.[0].rows).toEqual(rows);
+    expect(own.experiences).toEqual(entries);
+    own.experiences[0].org = 'edited';
+    expect(experience.queryUserExperienceRecords('b')).toEqual(entries);
+    expect((await service.loadContactProfile('a')).hiddenFields).toEqual([]);
+    expect((await service.loadContactProfile('missing')).user).toBeNull();
+    expect((await service.loadContactProfile(' ')).user).toBeNull();
+    viewer.mockReturnValue('');
+    expect((await service.loadContactProfile('b')).user).toBeNull();
+  });
+
+  it('seeds only configured peers once and keeps persisted methods separate from seed defaults', () => {
+    const owner = 'bf057de7c586eede7e84bdc7';
+    const seed = TestBed.inject(SeedContactsRepository);
+    expect(seed.seedDefaultContacts()).toBe(false);
+    const peers = [
+      { ...db.read().users.byId['a'], id: 'b29df68956f3fe15e04558de', gender: 'woman', images: ['image'] },
+      { id: '9f3b3f085e23af6c89dbc432', statusText: 'Status' },
+      { id: '1b1c70be2349b3359a8f6f94' }
+    ] as WorkspaceUserRecord[];
+    db.write(state => ({ ...state, users: { ids: peers.map(peer => peer.id),
+      byId: Object.fromEntries(peers.map(peer => [peer.id, peer])) } }));
+    expect(seed.seedDefaultContacts()).toBe(true);
+    const list = contacts.queryContactRecordsByUser(owner);
+    expect(list).toMatchObject([{ gender: 'woman', avatarUrl: 'image', createdAtIso: '2026-04-22T08:15:00Z' },
+      { name: 'Contact', headline: 'Status' }, { headline: '' }]);
+    list[0].methods[0].value = 'private';
+    contacts.replaceContactRecordsForUser(owner, list);
+    expect(seed.seedDefaultContacts()).toBe(false);
+    expect(contacts.queryContactRecordsByUser(owner)[0].methods[0].value).toBe('private');
   });
 });

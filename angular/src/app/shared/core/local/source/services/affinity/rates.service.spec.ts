@@ -10,12 +10,22 @@ import { LocalRatesRepository } from '../../repositories/affinity/rates.reposito
 import { LocalRatesService } from './rates.service';
 
 function setup() {
-  const members = [{ id: 'owner' }, { id: 'a' }, { id: 'b' }, { id: 'bridge' }, { id: 'other' }];
-  const users = { queryAllUsers: vi.fn(() => members), queryUserById: vi.fn().mockReturnValue({ activities: { game: 4.7 } }) };
+  const members = new Map<string, { id: string; activities?: { game: number }; affiliateCode?: string; languages?: string[] }>([
+    ['owner', { id: 'owner', activities: { game: 4.7 } }],
+    ['a', { id: 'a', affiliateCode: 'private', languages: ['en'] }],
+    ['b', { id: 'b' }],
+    ['bridge', { id: 'bridge' }]
+  ]);
+  const users = {
+    firstDemoUserId: vi.fn(() => 'owner'),
+    queryUserById: vi.fn((id: string) => members.get(id) ?? null)
+  };
   const page = { items: [{ userId: ' a ', secondaryUserId: 'b', bridgeUserId: 'bridge' },
     { userId: 'b' }, { userId: 'unknown' }, { userId: ' ' }], total: 4, nextCursor: null };
   const repository = {
     queryActivityRateItemsPage: vi.fn().mockResolvedValue(page),
+    peekRateCounters: vi.fn().mockReturnValue({ regular: {}, social: {} }),
+    peekRateItem: vi.fn().mockReturnValue(page.items[0]),
     peekRateItemsByUserId: vi.fn().mockReturnValue(page.items),
     queryRateItemsByUserId: vi.fn().mockReturnValue(page.items)
   };
@@ -30,7 +40,7 @@ function setup() {
   ] });
   const service = TestBed.inject(RatesService);
   service['resolveRouteMode'] = () => 'local';
-  return { service, users, repository, page, wait };
+  return { service, users, repository, page, wait, members };
 }
 
 describe('Local activity ratings', () => {
@@ -38,6 +48,10 @@ describe('Local activity ratings', () => {
 
   it('reads campaign rows synchronously and delays only the actual query', async () => {
     const { service, repository, page, wait } = setup();
+    expect(service.peekRateCounters('owner', 'campaign')).toEqual({ regular: {}, social: {} });
+    expect(repository.peekRateCounters).toHaveBeenCalledWith('owner', 'campaign');
+    expect(service.peekRateItem('owner', 'one', 'campaign', 'b')).toBe(page.items[0]);
+    expect(repository.peekRateItem).toHaveBeenCalledWith('owner', 'one', 'campaign', 'b');
     expect(service.peekRateItemsByUser('owner', 'campaign')).toEqual(page.items);
     expect(repository.peekRateItemsByUserId).toHaveBeenCalledWith('owner', 'campaign');
     expect(wait).not.toHaveBeenCalled();
@@ -47,19 +61,23 @@ describe('Local activity ratings', () => {
   });
 
   it('pages pairs with their unique participants and bridge, preserving the campaign and range', async () => {
-    const { service, repository, users } = setup();
+    const { service, repository, users, members } = setup();
     const result = await service.queryActivitiesRatePage(' owner ', {
       page: 1, pageSize: 5, cursor: 'next', sort: 'distance', rangeStart: '2026-01-01', rangeEnd: '2026-02-01',
-      filters: { rateFilter: 'pair-received', rateSocialBadgeEnabled: true, campaignId: 'campaign', secondaryFilter: 'past' }
+      filters: { rateFilter: 'pair-received', campaignId: 'campaign', secondaryFilter: 'past' }
     });
     expect(repository.queryActivityRateItemsPage).toHaveBeenCalledExactlyOnceWith({
       ownerUserId: 'owner', mode: 'pair', displayDirection: 'received', sort: 'distance', sortDirection: 'asc',
       limit: 5, cursor: 'next', rangeStartIso: '2026-01-01', rangeEndIso: '2026-02-01', secondaryFilter: 'past',
-      socialBadgeEnabled: true, campaignId: 'campaign'
+      socialBadgeEnabled: undefined, campaignId: 'campaign'
     });
     expect(result.users?.map(user => user.id)).toEqual(['a', 'b', 'bridge']);
     expect(result.gameCounter).toBe(4);
-    expect(users.queryAllUsers).toHaveBeenCalledOnce();
+    expect(users.firstDemoUserId).not.toHaveBeenCalled();
+    expect(users.queryUserById.mock.calls.flat()).toEqual(['owner', 'a', 'b', 'bridge', 'unknown']);
+    expect(result.users?.[0]).not.toHaveProperty('affiliateCode');
+    expect(result.users?.[0].languages).toEqual(['en']);
+    expect(result.users?.[0].languages).not.toBe(members.get('a')?.languages);
   });
 
   it.each(['individual-met', 'individual-received', 'individual-mutual', 'pair-given'] as const)(
@@ -73,7 +91,7 @@ describe('Local activity ratings', () => {
 
   it('allows an empty demo table and defaults to newest individual ratings', async () => {
     const { users, repository } = setup();
-    users.queryAllUsers.mockReturnValue([]);
+    users.firstDemoUserId.mockReturnValue('');
     users.queryUserById.mockReturnValue(null);
     repository.queryActivityRateItemsPage.mockResolvedValue({ items: [], total: 0 });
     const result = await TestBed.inject(LocalRatesService).queryActivitiesRatePage('', { page: 0, pageSize: 0 });

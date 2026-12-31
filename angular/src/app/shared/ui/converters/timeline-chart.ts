@@ -1,3 +1,5 @@
+import { signal } from '@angular/core';
+
 export function chartTone(value: { tone?: string | null }): string {
   const tone = value.tone?.trim() ?? '';
   return ['blue', 'green', 'gold', 'red', 'purple', 'slate'].includes(tone) ? 'is-' + tone : 'is-slate';
@@ -31,11 +33,39 @@ export function timelineChart<P extends { dateKey: string }, K extends string>(
   return { timeline, series, byDate: new Map(timeline.map(point => [point.dateKey, point])) };
 }
 
-export function timelinePointer<P>(event: PointerEvent, points: readonly P[]): P | undefined {
+function timelinePointer<P>(event: PointerEvent, points: readonly P[]): P | undefined {
   const target = event.currentTarget as SVGSVGElement | null;
   if (!target || !points.length) return undefined;
   const bounds = target.getBoundingClientRect();
   const x = (event.clientX - bounds.left) * 300 / Math.max(1, bounds.width);
   const fraction = Math.min(1, Math.max(0, (x - 12) / 276));
   return points[Math.round(fraction * (points.length - 1))];
+}
+
+export class TimelineCursor<P> {
+  readonly selected = signal<P | null>(null);
+  readonly dragging = signal(false);
+
+  start(event: PointerEvent, points: readonly P[]): void {
+    if (!points.length) return;
+    this.dragging.set(true);
+    this.move(event, points);
+    const target = event.currentTarget as SVGSVGElement | null;
+    target?.setPointerCapture?.(event.pointerId);
+  }
+
+  move(event: PointerEvent, points: readonly P[]): void {
+    const point = timelinePointer(event, points);
+    if (point) this.selected.set(point);
+    if (this.dragging()) event.preventDefault();
+  }
+
+  end(event?: PointerEvent): void {
+    if (!this.dragging()) return;
+    this.dragging.set(false);
+    const target = event?.currentTarget as SVGSVGElement | null;
+    if (event && target?.hasPointerCapture?.(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
+    }
+  }
 }

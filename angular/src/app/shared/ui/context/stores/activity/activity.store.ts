@@ -9,7 +9,7 @@ import {
   ASSET_TYPE_TRANSPORT,
   type AssetType
 } from '../../../../core/common/workspace-constants';
-import type { ChatMetricBucketDTO } from '../../../../core/contracts/chat/event-chat.interface';
+import { cloneChatMetrics, type ChatMetricBucketDTO, type ChatMetricsDTO } from '../../../../core/contracts/chat/event-chat.interface';
 import type { SupportCaseStatus } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import type {
   UserMenuCounterDeltasDto,
@@ -224,6 +224,10 @@ export class ActivityStore {
   private readonly _activityChatMetricBucketPatch = signal<ActivityChatMetricBucketPatch | null>(null);
 
   readonly counterOverridesByUserId = this._counterOverridesByUserId.asReadonly();
+  private readonly _resourceAssignmentRevision = signal(0);
+  readonly resourceAssignmentRevision = this._resourceAssignmentRevision.asReadonly();
+  private memberUpdate = { id: '', revision: 0, since: 0 };
+
   readonly activityMembersSync = this._activityMembersSync.asReadonly();
   readonly activityMembersSyncByOwnerId = this._activityMembersSyncByOwnerId.asReadonly();
   readonly activityResourceSync = this._activityResourceSync.asReadonly();
@@ -264,7 +268,7 @@ export class ActivityStore {
     this.patchUserCounterOverrides(userId, { [key]: value });
   }
 
-  patchUserCounterOverrides(userId: string, patch: Partial<ActivityCounters>): void {
+  patchUserCounterOverrides(userId: string, patch: UserMenuCountersDto): void {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return;
@@ -283,11 +287,12 @@ export class ActivityStore {
 
   captureUserCounterSyncToken(userId: string): ActivityCounterSyncToken {
     const normalizedUserId = userId.trim();
+    const accountUserId = this.workspace.accountId(normalizedUserId);
     return {
       userId: normalizedUserId,
       revision: this.counterRevisionByUserId[normalizedUserId] ?? 0,
-      accountUserId: this.workspace.accountId(normalizedUserId),
-      accountRevision: this.counterRevisionByUserId[this.workspace.accountId(normalizedUserId)] ?? 0
+      accountUserId,
+      accountRevision: this.counterRevisionByUserId[accountUserId] ?? 0
     };
   }
 
@@ -329,6 +334,9 @@ export class ActivityStore {
       contacts: normalizeCounterValue(counters.contacts),
       feedback: normalizeCounterValue(counters.feedback),
       notifications: normalizeCounterValue(counters.notifications),
+      blockedCount: counters.blockedCount,
+      contactRequestsPending: counters.contactRequestsPending,
+      paymentRefundsPending: counters.paymentRefundsPending,
       menuCounters: { ...counters.menuCounters },
       chat: cloneChatCounters(counters.chat),
       event: cloneEventCounters(counters.event),
@@ -338,7 +346,7 @@ export class ActivityStore {
     });
   }
 
-  private normalizeCounterPatch(patch: Partial<ActivityCounters>): Partial<ActivityCounters> {
+  private normalizeCounterPatch(patch: UserMenuCountersDto): Partial<ActivityCounters> {
     const normalizedPatch: Partial<ActivityCounters> = {};
     for (const key of ACTIVITY_COUNTER_KEYS) {
       if (!Object.prototype.hasOwnProperty.call(patch, key)) {
@@ -681,34 +689,21 @@ export class ActivityStore {
     if (!current) {
       return;
     }
-    const clearedKeys = !keys || keys.length === 0
-      ? Object.keys(current)
-      : keys.filter(key => Object.prototype.hasOwnProperty.call(current, key));
-    if (clearedKeys.length === 0) {
-      return;
+    const next = keys?.length ? { ...current } : {};
+    if (keys?.length) {
+      let changed = false;
+      for (const key of keys) {
+        if (!Object.prototype.hasOwnProperty.call(current, key)) continue;
+        delete next[key];
+        changed = true;
+      }
+      if (!changed) return;
     }
     this.bumpCounterRevision(normalizedUserId);
     this._counterOverridesByUserId.update(state => {
-      const current = state[normalizedUserId];
-      if (!current) {
-        return state;
-      }
-      if (!keys || keys.length === 0) {
-        const { [normalizedUserId]: _removed, ...rest } = state;
-        return rest;
-      }
-      const next = { ...current };
-      for (const key of keys) {
-        delete next[key];
-      }
-      if (Object.keys(next).length === 0) {
-        const { [normalizedUserId]: _removed, ...rest } = state;
-        return rest;
-      }
-      return {
-        ...state,
-        [normalizedUserId]: next
-      };
+      if (Object.keys(next).length) return { ...state, [normalizedUserId]: next };
+      const { [normalizedUserId]: _removed, ...rest } = state;
+      return rest;
     });
   }
 
@@ -735,11 +730,13 @@ export class ActivityStore {
     const pendingMemberDelta = Number.isFinite(Number(payload.pendingMemberDelta))
       ? Math.trunc(Number(payload.pendingMemberDelta))
       : null;
+    const eventId = `${payload.eventId ?? ''}`.trim();
+    const subEventId = `${payload.subEventId ?? ''}`.trim();
     const sync: ActivityMembersSyncState = {
       updatedMs,
       id: normalizedId,
-      ...(`${payload.eventId ?? ''}`.trim() ? { eventId: `${payload.eventId ?? ''}`.trim() } : {}),
-      ...(`${payload.subEventId ?? ''}`.trim() ? { subEventId: `${payload.subEventId ?? ''}`.trim() } : {}),
+      ...(eventId ? { eventId } : {}),
+      ...(subEventId ? { subEventId } : {}),
       acceptedMembers: normalizeCounterValue(payload.acceptedMembers),
       pendingMembers: normalizeCounterValue(payload.pendingMembers),
       capacityTotal: Math.max(
@@ -748,7 +745,7 @@ export class ActivityStore {
       ),
       ...(acceptedMemberDelta !== null ? { acceptedMemberDelta } : {}),
       ...(pendingMemberDelta !== null ? { pendingMemberDelta } : {}),
-      ...(payload.full === true ? { full: true } : {}),
+      ...(payload.full !== undefined ? { full: payload.full } : {}),
       ...(payload.checkoutResultState ? { checkoutResultState: payload.checkoutResultState } : {}),
       ...(payload.viewerMembershipRemoved === true ? { viewerMembershipRemoved: true } : {}),
       ...(payload.resourceAssignmentRemoved === true ? { resourceAssignmentRemoved: true } : {}),
@@ -764,10 +761,24 @@ export class ActivityStore {
         : {})
     };
     this._activityMembersSync.set(sync);
-    this._activityMembersSyncByOwnerId.update(current => ({
-      ...current,
-      [normalizedId]: sync
-    }));
+    this.storeMemberSync(sync);
+  }
+
+  // A cache write followed by its broadcast can update the same asset twice
+  // before the next render. Consumers can patch that key using absolute totals.
+  memberChanges() {
+    return { ...this.memberUpdate, byOwner: this._activityMembersSyncByOwnerId() };
+  }
+
+  private storeMemberSync(sync: ActivityMembersSyncState): void {
+    const { id } = sync;
+    const previous = untracked(this._activityMembersSyncByOwnerId);
+    if (previous[id]?.resourceAssignmentRemoved || sync.resourceAssignmentRemoved) {
+      this._resourceAssignmentRevision.update(revision => revision + 1);
+    }
+    const { id: lastId, revision, since } = this.memberUpdate;
+    this.memberUpdate = { id, revision: revision + 1, since: lastId === id ? since : revision };
+    this._activityMembersSyncByOwnerId.set({ ...previous, [id]: sync });
   }
 
   cacheActivityMemberStatusChange(
@@ -800,20 +811,9 @@ export class ActivityStore {
       return null;
     }
 
-    const acceptedMembers = Math.max(
-      0,
-      (sameScope
-        ? previous?.acceptedMembers ?? normalizeCounterValue(fallback.acceptedMembers)
-        : normalizeCounterValue(fallback.acceptedMembers))
-        + acceptedMemberDelta
-    );
-    const pendingMembers = Math.max(
-      0,
-      (sameScope
-        ? previous?.pendingMembers ?? normalizeCounterValue(fallback.pendingMembers)
-        : normalizeCounterValue(fallback.pendingMembers))
-        + pendingMemberDelta
-    );
+    const counts = sameScope ? previous : fallback;
+    const acceptedMembers = Math.max(0, normalizeCounterValue(counts.acceptedMembers) + acceptedMemberDelta);
+    const pendingMembers = Math.max(0, normalizeCounterValue(counts.pendingMembers) + pendingMemberDelta);
     const sync: ActivityMembersSyncState = {
       updatedMs: Math.max(Date.now(), (previous?.updatedMs ?? 0) + 1),
       id: assetId,
@@ -821,12 +821,7 @@ export class ActivityStore {
       subEventId,
       acceptedMembers,
       pendingMembers,
-      capacityTotal: Math.max(
-        acceptedMembers,
-        sameScope
-          ? previous?.capacityTotal ?? normalizeCounterValue(fallback.capacityTotal)
-          : normalizeCounterValue(fallback.capacityTotal)
-      ),
+      capacityTotal: Math.max(acceptedMembers, normalizeCounterValue(counts.capacityTotal)),
       acceptedMemberDelta,
       pendingMemberDelta,
       ...(change.resourceAssignmentRemoved === true ? { resourceAssignmentRemoved: true } : {}),
@@ -840,10 +835,7 @@ export class ActivityStore {
         pendingMemberDelta
       }
     };
-    this._activityMembersSyncByOwnerId.update(current => ({
-      ...current,
-      [assetId]: sync
-    }));
+    this.storeMemberSync(sync);
     return sync;
   }
 
@@ -933,13 +925,24 @@ export class ActivityStore {
     });
   }
 
+  static chatMetricsWithBucket(
+    metrics: ChatMetricsDTO | null | undefined,
+    patch: ActivityChatMetricBucketPatch
+  ): ChatMetricsDTO {
+    const next = cloneChatMetrics(metrics ?? { pendingTotal: 0 });
+    next[patch.bucketType] = { ...patch.bucket };
+    const pending = (bucket: ChatMetricBucketDTO | null) => Math.max(0, Math.trunc(Number(bucket?.pending) || 0));
+    next.pendingTotal = pending(next.members) + pending(next.transport) + pending(next.accommodation) + pending(next.supplies);
+    return next;
+  }
+
   emitActivityChatMetricBucketPatch(payload: Omit<ActivityChatMetricBucketPatch, 'updatedMs'>): void {
     const identity = payload.identity.trim();
     if (!identity) {
       return;
     }
     this._activityChatMetricBucketPatch.set({
-      updatedMs: Date.now(),
+      updatedMs: Math.max(Date.now(), (untracked(() => this._activityChatMetricBucketPatch())?.updatedMs ?? 0) + 1),
       identity,
       bucketType: payload.bucketType,
       bucket: {

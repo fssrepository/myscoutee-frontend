@@ -1,0 +1,40 @@
+@use '../../../shared/ui/mode-switch';
+@use '../../../shared/ui/people-filter';
+
+:host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .4rem;
+  background: #fff0f0;
+  box-shadow: 0 0 0 1.5rem #fff0f0;
+}
+
+h3 {
+  color: #9c2937;
+  font-size: .84rem;
+  letter-spacing: .01em;
+  margin: 0;
+  padding-bottom: .22rem;
+  border-bottom: 1px solid #efc1c6;
+}
+
+.interface-mode {
+  position: relative;
+}
+
+.followed {
+  --app-menu-row-width: 100%;
+  --app-menu-row-wrap: wrap;
+  --app-menu-row-justify: flex-start;
+  border-color: #81cfdf;
+  background: linear-gradient(180deg, #e1f7fb, #f9feff);
+  padding: .56rem;
+  font-size: .8125rem;
+  color: #355a80;
+}
+
+.followed__heading {
+  margin-top: .15rem;
+  padding-top: .45rem;
+  border-color: #addee8;
+}

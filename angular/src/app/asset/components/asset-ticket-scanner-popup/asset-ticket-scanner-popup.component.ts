@@ -27,10 +27,10 @@ export class AssetTicketScannerPopupComponent implements AfterViewInit, OnDestro
 
   @Output() readonly videoElementChange = new EventEmitter<HTMLVideoElement | null>();
 
-  @ViewChild('ticketScannerVideo') private ticketScannerVideoRef?: ElementRef<HTMLVideoElement>;
+  @ViewChild('ticketScannerVideo') private ticketScannerVideoRef!: ElementRef<HTMLVideoElement>;
 
   ngAfterViewInit(): void {
-    this.videoElementChange.emit(this.ticketScannerVideoRef?.nativeElement ?? null);
+    this.videoElementChange.emit(this.ticketScannerVideoRef.nativeElement);
   }
 
   ngOnDestroy(): void {

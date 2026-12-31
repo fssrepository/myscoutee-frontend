@@ -12,6 +12,7 @@ import { type ActivityCounters } from '../../../../ui/context';
 import type { BootstrapProcessState } from '../platform/workspace-bootstrap.service';
 import type {
   ProfileExtDto,
+  ProfileExtByIdQueryResponse,
   UserSelectorListItemDto,
   UserSelectorRole,
   UserDeleteRequestDto,
@@ -25,7 +26,8 @@ import type {
   UserRealtimeLongPollResponseDto,
   UserSubmitActionResponseDto
 } from '../../../contracts/accounts/workspace-user.interface';
-import type { EventExploreFilterPreferences, UserGameFilterPreferencesDto } from '../../../contracts/common/activity.interface';
+import type { EventExploreFilterDraft, EventExploreFilterPreferences, UserGameFilterPreferencesDto } from '../../../contracts/common/activity.interface';
+import { cloneUserProfile } from '../../../../ui/context/stores/app/workspace-profile.utils';
 import { WorkspaceUserProfileStore } from '../../../../ui/context/stores/profile/workspace-user-profile.store';
 import { DEFAULT_LOAD_STATE } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 import { ActivityStore } from '../../../../ui/context/stores/activity/activity.store';
@@ -67,22 +69,14 @@ export class WorkspaceUsersService extends AccountActions {
     const byId = new Map<string, UserDto>();
     const appProfiles = this.userProfileStore.userProfilesByUserId();
     for (const [userId, user] of Object.entries(appProfiles)) {
-      if (!userId.trim()) {
-        continue;
-      }
-      byId.set(userId, this.cloneUser(user));
+      byId.set(userId, cloneUserProfile(user));
     }
 
-    for (const user of this.userService.peekCachedUsers?.() ?? []) {
+    for (const user of this.userService.peekCachedUsers()) {
       if (!user?.id?.trim() || byId.has(user.id)) {
         continue;
       }
-      byId.set(user.id, this.cloneUser(user));
-    }
-
-    const activeUser = this.userProfileStore.activeUserProfile();
-    if (activeUser?.id?.trim()) {
-      byId.set(activeUser.id, this.cloneUser(activeUser));
+      byId.set(user.id, cloneUserProfile(user));
     }
 
     return [...byId.values()];
@@ -94,30 +88,29 @@ export class WorkspaceUsersService extends AccountActions {
       return null;
     }
     const appProfile = this.userProfileStore.getUserProfile(normalizedUserId);
-    if (appProfile) {
-      return this.cloneUser(appProfile);
-    }
-    const cachedUser = this.userService.peekCachedUserById?.(normalizedUserId) ?? null;
-    return cachedUser ? this.cloneUser(cachedUser) : null;
+    if (appProfile) return appProfile;
+    const cachedUser = this.userService.peekCachedUserById(normalizedUserId);
+    return cachedUser ? cloneUserProfile(cachedUser) : null;
   }
 
   async warmCachedUsers(userIds: readonly string[]): Promise<void> {
-    const pendingUserIds = [...new Set(
-      userIds
-        .map(userId => userId.trim())
-        .filter(userId => userId.length > 0)
-        .filter(userId => !this.peekCachedUserById(userId))
-    )];
-    if (pendingUserIds.length === 0) {
+    const local = this.isLocalRouteEnabled('/auth/me');
+    if (!local && this.session.currentSession()) {
+      // The bearer token or demo header selects the viewer. /auth/me cannot fetch other members.
+      const id = this.userProfileStore.getActiveUserId().trim();
+      if (!id || this.userProfileStore.getUserProfile(id) || !userIds.some(value => value.trim() === id)) return;
+      if (!this.userService.peekCachedUserById?.(id)) await this.loadUserById(id).catch(() => null);
       return;
     }
-    await Promise.all(pendingUserIds.map(async userId => {
-      try {
-        await this.loadUserById(userId);
-      } catch {
-        // Keep enrichment warmup best-effort so screens stay responsive.
-      }
-    }));
+
+    // Only the local repository and sessionless development mode resolve arbitrary IDs.
+    const pending = [...new Set(userIds.map(id => id.trim()))].filter(id => id && !this.peekCachedUserById(id));
+    const warm = (id: string) => this.loadUserById(id).catch(() => null);
+    if (local) {
+      await Promise.all(pending.map(warm));
+    } else {
+      for (const id of pending) await warm(id);
+    }
   }
 
   protected get userService(): AdapterInstance<typeof LOCAL_ADAPTER.USERS> | AdapterInstance<typeof HTTP_ADAPTER.USERS> {
@@ -175,20 +168,7 @@ export class WorkspaceUsersService extends AccountActions {
         this.userProfileStore.setActiveUserId(resolvedUserId);
       }
       if (resolvedUserId) {
-        if (!this.counterOverridesChangedSince(counterOverrideUserId, resolvedUserId, counterOverrideSignature)) {
-          this.activityStore.clearUserCounterOverrides(resolvedUserId);
-          if (response.counterOverrides) {
-            this.activityStore.patchUserCounterOverrides(
-              resolvedUserId,
-              this.normalizeCounterOverrides(response.counterOverrides, response.user.activities)
-            );
-          }
-        }
-        if (response.filterPreferences) {
-          this.userProfileStore.setUserFilterPreferences(resolvedUserId, response.filterPreferences);
-        } else {
-          this.userProfileStore.clearUserFilterPreferences(resolvedUserId);
-        }
+        this.applyLoadedPreferences(resolvedUserId, response.user.activities, response, counterOverrideUserId, counterOverrideSignature);
       }
 
       this.runtimeStore.setStatus(USER_BY_ID_LOAD_CONTEXT_KEY, 'success');
@@ -232,10 +212,9 @@ export class WorkspaceUsersService extends AccountActions {
 
     this.runtimeStore.setStatus(USER_PROFILE_EXT_LOAD_CONTEXT_KEY, 'loading');
     const accountId = this.session.activeUserId();
-    const location = this.session.currentSession()?.kind === 'authenticated'
-      ? await this.location.pendingLoginCoordinates(accountId) : null;
-
     try {
+      const location = this.session.currentSession()?.kind === 'authenticated'
+        ? await this.location.pendingLoginCoordinates(accountId) : null;
       if (!current()) return null;
       const response = await this.userService.loadProfileExtById(normalizedUserId || undefined, requestTimeoutMs, groupId, location ?? undefined);
       if (!current()) return null;
@@ -264,22 +243,7 @@ export class WorkspaceUsersService extends AccountActions {
       this.userProfileStore.setProfileExt(profileExt);
       if (resolvedUserId) {
         this.userProfileStore.setActiveUserId(resolvedUserId);
-      }
-      if (resolvedUserId) {
-        if (!this.counterOverridesChangedSince(counterOverrideUserId, resolvedUserId, counterOverrideSignature)) {
-          this.activityStore.clearUserCounterOverrides(resolvedUserId);
-          if (response.counterOverrides) {
-            this.activityStore.patchUserCounterOverrides(
-              resolvedUserId,
-              this.normalizeCounterOverrides(response.counterOverrides, user.activities)
-            );
-          }
-        }
-        if (response.filterPreferences) {
-          this.userProfileStore.setUserFilterPreferences(resolvedUserId, response.filterPreferences);
-        } else {
-          this.userProfileStore.clearUserFilterPreferences(resolvedUserId);
-        }
+        this.applyLoadedPreferences(resolvedUserId, user.activities, response, counterOverrideUserId, counterOverrideSignature);
       }
 
       this.runtimeStore.setStatus(USER_PROFILE_EXT_LOAD_CONTEXT_KEY, 'success');
@@ -310,7 +274,7 @@ export class WorkspaceUsersService extends AccountActions {
     return httpUsersService.claimPartnerInvite(userId, token);
   }
 
-  async loadPageFilterPreferences(userId: string, pageKey: 'event-explore'): Promise<EventExploreFilterPreferences> {
+  async loadPageFilterPreferences(userId: string, pageKey: 'event-explore'): Promise<EventExploreFilterDraft> {
     return this.userService.loadPageFilterPreferences(userId, pageKey);
   }
 
@@ -361,11 +325,13 @@ export class WorkspaceUsersService extends AccountActions {
       return null;
     }
 
+    const session = this.session.identity();
     const previousUser = this.userProfileStore.getUserProfile(user.id);
     this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'loading');
 
     try {
       const savedUser = await this.userService.saveUserProfile(user);
+      if (session !== this.session.identity()) return null;
       if (savedUser) {
         this.userProfileStore.setUserProfile(savedUser);
         this.userProfileStore.emitProfileSaved(savedUser, previousUser);
@@ -375,6 +341,7 @@ export class WorkspaceUsersService extends AccountActions {
       }
       return savedUser;
     } catch (error) {
+      if (session !== this.session.identity()) return null;
       if (this.isTimeoutError(error, 'Profile save request timeout.')) {
         this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'timeout', 'Profile save request timeout.');
         return null;
@@ -451,6 +418,7 @@ export class WorkspaceUsersService extends AccountActions {
       }
       return savedUser;
     } catch (error) {
+      if (session !== this.session.identity()) return null;
       if (this.isTimeoutError(error, 'Profile save request timeout.')) {
         this.runtimeStore.setStatus(USER_PROFILE_SAVE_CONTEXT_KEY, 'timeout', 'Profile save request timeout.');
         return null;
@@ -557,242 +525,31 @@ export class WorkspaceUsersService extends AccountActions {
     return JSON.stringify(this.activityStore.getUserCounterOverrides(normalizedUserId));
   }
 
-  private normalizeCounterOverrides(
-    counterOverrides: UserMenuCountersDto | null | undefined,
-    fallbackActivities: UserDto['activities']
-  ): Partial<ActivityCounters> {
-    if (!counterOverrides) {
-      return {};
-    }
-
-    const normalizeWithFallback = (value: unknown, fallback: unknown): number | undefined => {
-      if (Number.isFinite(value)) {
-        return Math.max(0, Math.round(Number(value)));
+  private applyLoadedPreferences(
+    id: string,
+    activities: UserDto['activities'],
+    response: Pick<ProfileExtByIdQueryResponse, 'counterOverrides' | 'filterPreferences'>,
+    requestedId: string,
+    previousSignature: string
+  ): void {
+    if (!this.counterOverridesChangedSince(requestedId, id, previousSignature)) {
+      this.activityStore.clearUserCounterOverrides(id);
+      const counters = response.counterOverrides;
+      if (counters) {
+        // Adapters provide complete buckets. Older offline entries can contain partial ones.
+        this.activityStore.patchUserCounterOverrides(id, {
+          ...activities,
+          ...counters,
+          chat: counters.chat ? { ...activities.chat, ...counters.chat } : activities.chat,
+          event: counters.event ? { ...activities.event, ...counters.event } : activities.event,
+          asset: counters.asset ? { ...activities.asset, ...counters.asset } : activities.asset
+        });
       }
-      if (Number.isFinite(Number(fallback))) {
-        return Math.max(0, Math.round(Number(fallback)));
-      }
-      return undefined;
-    };
-
-    const patch: Partial<ActivityCounters> = {};
-    const menuCounters = counterOverrides.menuCounters ?? fallbackActivities.menuCounters;
-    if (menuCounters) patch.menuCounters = { ...menuCounters };
-    const game = normalizeWithFallback(counterOverrides.game, fallbackActivities.game);
-    const chats = normalizeWithFallback(counterOverrides.chats, fallbackActivities.chats);
-    const invitations = normalizeWithFallback(counterOverrides.invitations, fallbackActivities.invitations);
-    const events = normalizeWithFallback(counterOverrides.events, fallbackActivities.events);
-    const hosting = normalizeWithFallback(counterOverrides.hosting, fallbackActivities.hosting);
-    const cars = normalizeWithFallback(counterOverrides.cars, fallbackActivities.cars);
-    const accommodation = normalizeWithFallback(counterOverrides.accommodation, fallbackActivities.accommodation);
-    const supplies = normalizeWithFallback(counterOverrides.supplies, fallbackActivities.supplies);
-    const tickets = normalizeWithFallback(counterOverrides.tickets, fallbackActivities.tickets);
-    const contacts = normalizeWithFallback(counterOverrides.contacts, fallbackActivities.contacts);
-    const feedback = normalizeWithFallback(counterOverrides.feedback, fallbackActivities.feedback);
-    const notifications = normalizeWithFallback(counterOverrides.notifications, fallbackActivities.notifications);
-    const adminJobs = normalizeWithFallback(counterOverrides.adminJobs, fallbackActivities.adminJobs);
-    const adminMetrics = normalizeWithFallback(counterOverrides.adminMetrics, fallbackActivities.adminMetrics);
-
-    if (game !== undefined) patch.game = game;
-    if (chats !== undefined) patch.chats = chats;
-    if (invitations !== undefined) patch.invitations = invitations;
-    if (events !== undefined) patch.events = events;
-    if (hosting !== undefined) patch.hosting = hosting;
-    if (cars !== undefined) patch.cars = cars;
-    if (accommodation !== undefined) patch.accommodation = accommodation;
-    if (supplies !== undefined) patch.supplies = supplies;
-    if (tickets !== undefined) patch.tickets = tickets;
-    if (contacts !== undefined) patch.contacts = contacts;
-    if (feedback !== undefined) patch.feedback = feedback;
-    if (notifications !== undefined) patch.notifications = notifications;
-
-    const chatAll = normalizeWithFallback(counterOverrides.chat?.all, fallbackActivities.chat?.all);
-    const chatEvent = normalizeWithFallback(counterOverrides.chat?.event, fallbackActivities.chat?.event);
-    const chatSubEvent = normalizeWithFallback(counterOverrides.chat?.subEvent, fallbackActivities.chat?.subEvent);
-    const chatGroup = normalizeWithFallback(counterOverrides.chat?.group, fallbackActivities.chat?.group);
-    const chatService = normalizeWithFallback(counterOverrides.chat?.service, fallbackActivities.chat?.service);
-    const chatGroupSupport = normalizeWithFallback(counterOverrides.chat?.groupSupport, fallbackActivities.chat?.groupSupport);
-    const chatAppSupport = normalizeWithFallback(counterOverrides.chat?.appSupport, fallbackActivities.chat?.appSupport);
-    const supportCases = counterOverrides.chat?.supportCases ?? fallbackActivities.chat?.supportCases;
-    if (chatAll !== undefined || chatEvent !== undefined || chatSubEvent !== undefined
-      || chatGroup !== undefined || chatService !== undefined || chatAppSupport !== undefined || chatGroupSupport !== undefined
-    ) {
-      patch.chat = {
-        all: chatAll ?? 0,
-        event: chatEvent ?? 0,
-        subEvent: chatSubEvent ?? 0,
-        group: chatGroup ?? 0,
-        service: chatService ?? 0,
-        appSupport: chatAppSupport ?? 0,
-        contacts: normalizeWithFallback(counterOverrides.chat?.contacts, fallbackActivities.chat?.contacts) ?? 0,
-        groupSupport: chatGroupSupport ?? 0,
-        campaign: normalizeWithFallback(counterOverrides.chat?.campaign, fallbackActivities.chat?.campaign) ?? 0,
-        cases: normalizeWithFallback(counterOverrides.chat?.cases, fallbackActivities.chat?.cases) ?? 0,
-        supportCases: {
-          pending: normalizeWithFallback(supportCases?.pending, 0) ?? 0,
-          warned: normalizeWithFallback(supportCases?.warned, 0) ?? 0,
-          picked: normalizeWithFallback(supportCases?.picked, 0) ?? 0,
-          solved: normalizeWithFallback(supportCases?.solved, 0) ?? 0,
-          blocked: normalizeWithFallback(supportCases?.blocked, 0) ?? 0,
-          all: normalizeWithFallback(supportCases?.all, 0) ?? 0
-        }
-      };
     }
-
-    const eventAll = normalizeWithFallback(counterOverrides.event?.all, fallbackActivities.event?.all);
-    const eventActive = normalizeWithFallback(counterOverrides.event?.active, fallbackActivities.event?.active);
-    const eventPending = normalizeWithFallback(counterOverrides.event?.pending, fallbackActivities.event?.pending);
-    const eventInvitations = normalizeWithFallback(counterOverrides.event?.invitations, fallbackActivities.event?.invitations);
-    const eventHosting = normalizeWithFallback(counterOverrides.event?.hosting, fallbackActivities.event?.hosting);
-    const eventDrafts = normalizeWithFallback(counterOverrides.event?.drafts, fallbackActivities.event?.drafts);
-    const eventWatchlist = normalizeWithFallback(counterOverrides.event?.watchlist, fallbackActivities.event?.watchlist);
-    const eventTrash = normalizeWithFallback(counterOverrides.event?.trash, fallbackActivities.event?.trash);
-    if (eventAll !== undefined || eventActive !== undefined || eventPending !== undefined
-      || eventInvitations !== undefined || eventHosting !== undefined
-      || eventDrafts !== undefined || eventWatchlist !== undefined || eventTrash !== undefined
-    ) {
-      patch.event = {
-        all: eventAll ?? 0,
-        active: eventActive ?? 0,
-        pending: eventPending ?? 0,
-        invitations: eventInvitations ?? 0,
-        hosting: eventHosting ?? 0,
-        drafts: eventDrafts ?? 0,
-        watchlist: eventWatchlist ?? 0,
-        trash: eventTrash ?? 0
-      };
+    if (response.filterPreferences) {
+      this.userProfileStore.setUserFilterPreferences(id, response.filterPreferences);
+    } else {
+      this.userProfileStore.clearUserFilterPreferences(id);
     }
-
-    const assetAll = normalizeWithFallback(counterOverrides.asset?.all, fallbackActivities.asset?.all);
-    const assetCars = normalizeWithFallback(counterOverrides.asset?.cars, fallbackActivities.asset?.cars);
-    const assetAccommodation = normalizeWithFallback(counterOverrides.asset?.accommodation, fallbackActivities.asset?.accommodation);
-    const assetSupplies = normalizeWithFallback(counterOverrides.asset?.supplies, fallbackActivities.asset?.supplies);
-    const assetTickets = normalizeWithFallback(counterOverrides.asset?.tickets, fallbackActivities.asset?.tickets);
-    const assetCarsPending = normalizeWithFallback(counterOverrides.asset?.carsPending, fallbackActivities.asset?.carsPending);
-    const assetAccommodationPending = normalizeWithFallback(counterOverrides.asset?.accommodationPending, fallbackActivities.asset?.accommodationPending);
-    const assetSuppliesPending = normalizeWithFallback(counterOverrides.asset?.suppliesPending, fallbackActivities.asset?.suppliesPending);
-    if (assetAll !== undefined || assetCars !== undefined || assetAccommodation !== undefined || assetSupplies !== undefined || assetTickets !== undefined
-      || assetCarsPending !== undefined || assetAccommodationPending !== undefined || assetSuppliesPending !== undefined) {
-      patch.asset = {
-        all: assetAll ?? 0,
-        cars: assetCars ?? 0,
-        accommodation: assetAccommodation ?? 0,
-        supplies: assetSupplies ?? 0,
-        tickets: assetTickets ?? 0,
-        carsPending: assetCarsPending ?? 0,
-        accommodationPending: assetAccommodationPending ?? 0,
-        suppliesPending: assetSuppliesPending ?? 0
-      };
-    }
-
-    const feedbackOwnEvents = normalizeWithFallback(counterOverrides.feedbackCounts?.ownEvents, fallbackActivities.feedbackCounts?.ownEvents);
-    const feedbackPending = normalizeWithFallback(counterOverrides.feedbackCounts?.pending, fallbackActivities.feedbackCounts?.pending);
-    const feedbackFeedbacked = normalizeWithFallback(counterOverrides.feedbackCounts?.feedbacked, fallbackActivities.feedbackCounts?.feedbacked);
-    const feedbackRemoved = normalizeWithFallback(counterOverrides.feedbackCounts?.removed, fallbackActivities.feedbackCounts?.removed);
-    if (feedbackOwnEvents !== undefined || feedbackPending !== undefined || feedbackFeedbacked !== undefined || feedbackRemoved !== undefined) {
-      patch.feedbackCounts = {
-        ownEvents: feedbackOwnEvents ?? 0,
-        pending: feedbackPending ?? 0,
-        feedbacked: feedbackFeedbacked ?? 0,
-        removed: feedbackRemoved ?? 0
-      };
-    }
-
-    if (adminJobs !== undefined) patch.adminJobs = adminJobs;
-    if (adminMetrics !== undefined) patch.adminMetrics = adminMetrics;
-
-    return patch;
-  }
-
-  private cloneUser(user: UserDto): UserDto {
-    return {
-      ...user,
-      locationCoordinates: user.locationCoordinates
-        ? {
-            latitude: Number(user.locationCoordinates.latitude),
-            longitude: Number(user.locationCoordinates.longitude)
-          }
-        : undefined,
-      languages: [...(user.languages ?? [])],
-      images: [...(user.images ?? [])],
-      profileDetails: this.cloneProfileDetails(user.profileDetails),
-      activities: {
-        game: Math.max(0, Math.trunc(Number(user.activities?.game) || 0)),
-        chats: Math.max(0, Math.trunc(Number(user.activities?.chats) || 0)),
-        invitations: Math.max(0, Math.trunc(Number(user.activities?.invitations) || 0)),
-        events: Math.max(0, Math.trunc(Number(user.activities?.events) || 0)),
-        hosting: Math.max(0, Math.trunc(Number(user.activities?.hosting) || 0)),
-        cars: Math.max(0, Math.trunc(Number(user.activities?.cars) || 0)),
-        accommodation: Math.max(0, Math.trunc(Number(user.activities?.accommodation) || 0)),
-        supplies: Math.max(0, Math.trunc(Number(user.activities?.supplies) || 0)),
-        tickets: Math.max(0, Math.trunc(Number(user.activities?.tickets) || 0)),
-        contacts: Math.max(0, Math.trunc(Number(user.activities?.contacts) || 0)),
-        feedback: Math.max(0, Math.trunc(Number(user.activities?.feedback) || 0)),
-        notifications: Math.max(0, Math.trunc(Number(user.activities?.notifications) || 0)),
-        menuCounters: { ...user.activities?.menuCounters },
-        paymentRefundsPending: Math.max(0, Math.trunc(Number(user.activities?.paymentRefundsPending) || 0)),
-        contactRequestsPending: Math.max(0, Math.trunc(Number(user.activities?.contactRequestsPending) || 0)),
-        chat: {
-          all: Math.max(0, Math.trunc(Number(user.activities?.chat?.all) || 0)),
-          event: Math.max(0, Math.trunc(Number(user.activities?.chat?.event) || 0)),
-          subEvent: Math.max(0, Math.trunc(Number(user.activities?.chat?.subEvent) || 0)),
-          group: Math.max(0, Math.trunc(Number(user.activities?.chat?.group) || 0)),
-          service: Math.max(0, Math.trunc(Number(user.activities?.chat?.service) || 0)),
-          appSupport: Math.max(0, Math.trunc(Number(user.activities?.chat?.appSupport) || 0)),
-          contacts: Math.max(0, Math.trunc(Number(user.activities?.chat?.contacts) || 0)),
-          campaign: Math.max(0, Math.trunc(Number(user.activities?.chat?.campaign) || 0)),
-          cases: Math.max(0, Math.trunc(Number(user.activities?.chat?.cases) || 0)),
-          groupSupport: Math.max(0, Math.trunc(Number(user.activities?.chat?.groupSupport) || 0)),
-          supportCases: {
-            pending: Math.max(0, Math.trunc(Number(user.activities?.chat?.supportCases?.pending) || 0)),
-            warned: Math.max(0, Math.trunc(Number(user.activities?.chat?.supportCases?.warned) || 0)),
-            picked: Math.max(0, Math.trunc(Number(user.activities?.chat?.supportCases?.picked) || 0)),
-            solved: Math.max(0, Math.trunc(Number(user.activities?.chat?.supportCases?.solved) || 0)),
-            blocked: Math.max(0, Math.trunc(Number(user.activities?.chat?.supportCases?.blocked) || 0)),
-            all: Math.max(0, Math.trunc(Number(user.activities?.chat?.supportCases?.all) || 0))
-          }
-        },
-        event: {
-          all: Math.max(0, Math.trunc(Number(user.activities?.event?.all) || 0)),
-          active: Math.max(0, Math.trunc(Number(user.activities?.event?.active) || 0)),
-          pending: Math.max(0, Math.trunc(Number(user.activities?.event?.pending) || 0)),
-          invitations: Math.max(0, Math.trunc(Number(user.activities?.event?.invitations) || 0)),
-          hosting: Math.max(0, Math.trunc(Number(user.activities?.event?.hosting) || 0)),
-          drafts: Math.max(0, Math.trunc(Number(user.activities?.event?.drafts) || 0)),
-          watchlist: Math.max(0, Math.trunc(Number(user.activities?.event?.watchlist) || 0)),
-          trash: Math.max(0, Math.trunc(Number(user.activities?.event?.trash) || 0))
-        },
-        asset: {
-          all: Math.max(0, Math.trunc(Number(user.activities?.asset?.all) || 0)),
-          cars: Math.max(0, Math.trunc(Number(user.activities?.asset?.cars) || 0)),
-          accommodation: Math.max(0, Math.trunc(Number(user.activities?.asset?.accommodation) || 0)),
-          supplies: Math.max(0, Math.trunc(Number(user.activities?.asset?.supplies) || 0)),
-          tickets: Math.max(0, Math.trunc(Number(user.activities?.asset?.tickets) || 0))
-        },
-        feedbackCounts: {
-          ownEvents: Math.max(0, Math.trunc(Number(user.activities?.feedbackCounts?.ownEvents) || 0)),
-          pending: Math.max(0, Math.trunc(Number(user.activities?.feedbackCounts?.pending) || 0)),
-          feedbacked: Math.max(0, Math.trunc(Number(user.activities?.feedbackCounts?.feedbacked) || 0)),
-          removed: Math.max(0, Math.trunc(Number(user.activities?.feedbackCounts?.removed) || 0))
-        },
-        adminJobs: Math.max(0, Math.trunc(Number(user.activities?.adminJobs) || 0)),
-        adminMetrics: Math.max(0, Math.trunc(Number(user.activities?.adminMetrics) || 0))
-      }
-    };
-  }
-
-  private cloneProfileDetails(groups: UserDto['profileDetails']): UserDto['profileDetails'] {
-    if (!groups) {
-      return undefined;
-    }
-    return groups.map(group => ({
-      title: `${group.title ?? ''}`,
-      rows: (group.rows ?? []).map(row => ({
-        labelKey: `${row.labelKey ?? ''}`,
-        value: `${row.value ?? ''}`,
-        privacy: row.privacy,
-        options: [...(row.options ?? [])]
-      }))
-    }));
   }
 }

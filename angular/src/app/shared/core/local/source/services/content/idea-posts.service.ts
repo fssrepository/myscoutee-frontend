@@ -4,7 +4,6 @@ import { WorkspaceUsersRepository } from "../../repositories/accounts/workspace-
 import type { IdeaPostsTable } from '../../entity/content/idea-posts.entity';
 import { Injectable, inject } from '@angular/core';
 
-import { APP_STATIC_DATA } from '../../../../common/app-static-data';
 import type { IdeaPostAdminPageQueryDto, IdeaPostAdminPageResultDto, IdeaPostDto, IdeaPostPublicPageQueryDto, IdeaPostPublicPageResultDto, IdeaPostSaveRequestDto } from '../../../../contracts/content/publishing.interface';
 
 import { LocalIdeaPostsRepository } from '../../repositories/content/idea-posts.repository';
@@ -26,8 +25,9 @@ export class LocalIdeaPostsService {
   async loadPublishedPosts(lang?: string | null, groupId: string | null = null): Promise<IdeaPostDto[]> {
     await this.ideaPostsRepository.whenReady();
     const language = this.requestContentLang(lang);
-    const posts = this.sortedPosts(this.table()).filter(post => (post.workspaceGroupId ?? null) === groupId && post.published && !post.trashed && post.lang === language);
-    return posts.length > 0 ? posts : this.sortedPosts(this.table()).filter(post => (post.workspaceGroupId ?? null) === groupId && post.published && !post.trashed && post.lang === 'en');
+    let posts = this.ideaPostsRepository.articleSnapshot(language, groupId, true);
+    if (!posts.length && language !== 'en') posts = this.ideaPostsRepository.articleSnapshot('en', groupId, true);
+    return LocalIdeaPostsMapper.toDtoList(posts);
   }
 
   async loadPublishedPostsPage(
@@ -67,7 +67,7 @@ export class LocalIdeaPostsService {
       preview = this.ideaPostsRepository.queryPublishedFeaturedPostPreview(
         'en',
         LocalIdeaPostsService.LANDING_FEATURED_PREVIEW_LIMIT,
-      groupId
+        groupId
       );
     }
     return LocalIdeaPostsMapper.toDtoPage(preview);
@@ -79,7 +79,8 @@ export class LocalIdeaPostsService {
       (async (): Promise<IdeaPostDto[]> => {
         await this.ideaPostsRepository.whenReady();
         const language = this.normalizeLang(lang);
-        return this.sortedPosts(this.table()).filter(post => post.lang === language && (post.workspaceGroupId ?? null) === this.groupId(adminUserId));
+        const posts = this.ideaPostsRepository.articleSnapshot(language, this.groupId(adminUserId), false);
+        return LocalIdeaPostsMapper.toDtoList(posts);
       })()
     ]);
     return response;
@@ -209,14 +210,6 @@ export class LocalIdeaPostsService {
     return this.ideaPostsRepository.readTable();
   }
 
-  private sortedPosts(table: IdeaPostsTable): IdeaPostDto[] {
-    return table.ids
-      .map(id => table.byId[id])
-      .filter((post): post is IdeaPostDto => Boolean(post))
-      .map(post => LocalIdeaPostsMapper.toDto(post))
-      .sort((left, right) => this.sortValue(right) - this.sortValue(left));
-  }
-
   private clonePost(post: IdeaPostDto): IdeaPostDto {
     return LocalIdeaPostsMapper.toDto(post);
   }
@@ -226,31 +219,6 @@ export class LocalIdeaPostsService {
   }
 
   private requestContentLang(lang: string | null | undefined): string {
-    return WorkspaceHelpContent.requestContentLanguage(lang, APP_STATIC_DATA.contentLanguages.map(language => ({ lang: this.normalizeLang(language.lang) })));
+    return WorkspaceHelpContent.requestContentLanguage(lang, SUPPORTED_CONTENT_LANGUAGES);
   }
-
-  private browserLanguage(): string {
-    return WorkspaceHelpContent.browserLanguage();
-  }
-
-  private browserLanguages(): string[] {
-    return WorkspaceHelpContent.browserLanguages();
-  }
-
-  private supportedContentLang(lang: string | null | undefined): string | null {
-    const requested = this.normalizeRequestLanguage(lang);
-    return APP_STATIC_DATA.contentLanguages.some(language => this.normalizeLang(language.lang) === requested)
-      ? requested
-      : null;
-  }
-
-  private normalizeRequestLanguage(lang: string | null | undefined): string {
-    return WorkspaceHelpContent.normalizeRequestLanguage(lang);
-  }
-
-  private sortValue(post: Pick<IdeaPostDto, 'submittedAtIso' | 'updatedAtIso' | 'createdAtIso'>): number {
-    const parsed = Date.parse(post.submittedAtIso || post.updatedAtIso || post.createdAtIso || '');
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-
 }

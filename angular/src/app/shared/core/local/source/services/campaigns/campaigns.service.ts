@@ -22,9 +22,9 @@ export class LocalCampaignsService extends LocalRouteDelayService implements ICa
      await this.campaigns.ready(); signal?.throwIfAborted();
     const actor = this.users.queryUserById(userId);
     const group = actor?.workspaceGroupId ? this.groups.find(actor.workspaceGroupId) : null;
-    const member = group ? this.members.peekRecordsByOwner({ ownerType: 'community', ownerId: group.id })
-      .find(m => m.userId === actor?.accountUserId && m.status === 'accepted') : null;
-    if (!actor || !group || group.groupType !== 'work' || group.lifecycleStatus === 'deleted' || !group.policy.workspace || !member) throw new Error('Forbidden');
+    const member = group && actor?.accountUserId ? this.members.communityMembership(group.id, actor.accountUserId) : null;
+    if (!actor || !group || group.groupType !== 'work' || group.lifecycleStatus === 'deleted'
+      || !group.policy.workspace || member?.status !== 'accepted') throw new Error('Forbidden');
     return actor;
   }
   private visible(actor: WorkspaceUserRecord, id: string): CampaignRecord {
@@ -33,38 +33,55 @@ export class LocalCampaignsService extends LocalRouteDelayService implements ICa
       || (record.ownerUserId !== actor.id && record.status !== 'published')) throw new Error('Campaign not found');
     return record;
   }
-  private dto(actor: WorkspaceUserRecord, record: CampaignRecord, rating?: UserRateRecord): Campaign {
+  private visibleOwner(actor: WorkspaceUserRecord, record: CampaignRecord): WorkspaceUserRecord | null {
+    if (record.ownerUserId === actor.id) return actor;
     const owner = this.users.queryUserById(record.ownerUserId);
-    if (!owner || owner.workspaceGroupId !== actor.workspaceGroupId || (owner.id !== actor.id && !UserProfileState.isActivityRateVisibleProfile(owner))) throw new Error('Campaign not found');
+    return owner && owner.workspaceGroupId === actor.workspaceGroupId && UserProfileState.isActivityRateVisibleProfile(owner)
+      ? owner : null;
+  }
+
+  private dto(actor: WorkspaceUserRecord, record: CampaignRecord, rating?: UserRateRecord): Campaign {
+    const owner = this.visibleOwner(actor, record);
+    if (!owner) throw new Error('Campaign not found');
     return LocalCampaignMapper.toDto(record, owner, actor, rating);
   }
-  async page(userId: string, query: ListQuery<CampaignFilters>, signal?: AbortSignal): Promise<PageResult<Campaign>> {
-    signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay('/campaigns', signal),
-      (async (): Promise<PageResult<Campaign>> => {
-        const actor = await this.actor(userId, signal);
-            const f = query.filters ?? {}; const own = (f.scope ?? 'own') === 'own';
-            const status = own ? f.status ?? 'published' : 'published';
-            const needle = f.search?.trim().toLowerCase() ?? '';
-            const ratings = this.campaigns.ratingEvidenceByCampaign(actor.id);
-            const rows = this.campaigns.records(actor.workspaceGroupId!).filter(c => c.status === status
-              && (!own || c.ownerUserId === actor.id) && (f.scope !== 'discover' || c.ownerUserId !== actor.id)
-              && (!f.kind || f.kind === 'both' || c.kind === f.kind || c.kind === 'both')
-              && (!f.category || c.category === f.category)
-              && (!needle || `${c.title}\n${c.description}`.toLowerCase().includes(needle)))
-              .filter(c => { const owner = this.users.queryUserById(c.ownerUserId); return !!owner && owner.workspaceGroupId === actor.workspaceGroupId && (owner.id === actor.id || UserProfileState.isActivityRateVisibleProfile(owner)); }).map(c => this.dto(actor, c, ratings.get(c.id)))
-              .sort((a, b) => (query.sort === 'distance' ? (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity)
-                : b.updatedAtIso.localeCompare(a.updatedAtIso)) || a.id.localeCompare(b.id));
-            const offset = Number(query.cursor ?? 0); const limit = Math.min(50, Math.max(1, query.pageSize));
-            if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid cursor');
-            const items = rows.slice(offset, offset + limit);
-            return { items, total: rows.length, nextCursor: offset + items.length < rows.length ? `${offset + items.length}` : null };
-      })()
-    ]);
-    signal?.throwIfAborted();
-    return response;
+
+  private pageRows<T, U>(rows: T[], query: Pick<ListQuery, 'cursor' | 'pageSize'>, project: (row: T) => U): PageResult<U> {
+    const offset = Number(query.cursor ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid cursor');
+    const limit = Math.min(50, Math.max(1, query.pageSize));
+    const items = rows.slice(offset, offset + limit).map(project);
+    return { items, total: rows.length, nextCursor: offset + items.length < rows.length ? String(offset + items.length) : null };
   }
+
+  async page(userId: string, query: ListQuery<CampaignFilters>, signal?: AbortSignal): Promise<PageResult<Campaign>> {
+    const result = await this.withRouteDelay('/campaigns', async () => {
+      const actor = await this.actor(userId, signal);
+      const f = query.filters ?? {};
+      const own = (f.scope ?? 'own') === 'own';
+      const status = own ? f.status ?? 'published' : 'published';
+      const needle = f.search?.trim().toLowerCase();
+      const distance = query.sort === 'distance';
+      const rows: { record: CampaignRecord; owner: WorkspaceUserRecord; distanceKm?: number | null }[] = [];
+      for (const record of this.campaigns.records(actor.workspaceGroupId!)) {
+        if (record.status !== status || (own && record.ownerUserId !== actor.id)
+          || (f.scope === 'discover' && record.ownerUserId === actor.id)
+          || (f.kind && f.kind !== 'both' && record.kind !== f.kind && record.kind !== 'both')
+          || (f.category && record.category !== f.category)
+          || (needle && !`${record.title}\n${record.description}`.toLowerCase().includes(needle))) continue;
+        const owner = this.visibleOwner(actor, record);
+        if (owner) rows.push({ record, owner, distanceKm: distance ? LocalCampaignMapper.distance(owner, actor) : undefined });
+      }
+      rows.sort((a, b) => (distance ? (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity)
+        : b.record.updatedAtIso.localeCompare(a.record.updatedAtIso)) || a.record.id.localeCompare(b.record.id));
+      const ratings = this.campaigns.ratingEvidenceByCampaign(actor.id);
+      return this.pageRows(rows, query, ({ record, owner, distanceKm }) =>
+        LocalCampaignMapper.toDto(record, owner, actor, ratings.get(record.id), distanceKm));
+    }, signal);
+    signal?.throwIfAborted();
+    return result;
+  }
+
   async detail(userId: string, id: string, signal?: AbortSignal): Promise<Campaign> {
     signal?.throwIfAborted();
     const [, response] = await Promise.all([
@@ -74,34 +91,38 @@ export class LocalCampaignsService extends LocalRouteDelayService implements ICa
     signal?.throwIfAborted();
     return response;
   }
+  async validateEventCampaign(userId: string, id: string): Promise<void> {
+    const actor = await this.actor(userId);
+    const campaign = this.visible(actor, id);
+    if (campaign.ownerUserId !== actor.id || campaign.status !== 'published') throw new Error('Forbidden');
+  }
+
   async readDetail(userId: string, id: string, signal?: AbortSignal): Promise<Campaign> {
     const actor = await this.actor(userId, signal);
     return this.dto(actor, this.visible(actor, id), this.campaigns.ratingEvidenceByCampaign(actor.id).get(id));
   }
   async history(userId: string, targetUserId: string, query: ListQuery, signal?: AbortSignal): Promise<PageResult<CampaignHistoryItem>> {
+    const result = await this.withRouteDelay('/campaigns', async () => {
+      const actor = await this.actor(userId, signal);
+      const target = this.users.queryUserById(targetUserId);
+      if (!target || target.workspaceGroupId !== actor.workspaceGroupId || !UserProfileState.isActivityRateVisibleProfile(target)) {
+        throw new Error('Profile not found');
+      }
+      const candidates = this.campaigns.records(actor.workspaceGroupId!)
+        .filter(c => c.ownerUserId === actor.id || (c.ownerUserId === target.id && c.status === 'published'));
+      const dates = this.campaigns.interactionDates(actor.id, target.id, candidates);
+      const ratings = this.campaigns.ratingEvidenceByCampaign(actor.id);
+      const rows = candidates.filter(c => dates.has(c.id))
+        .sort((a, b) => dates.get(b.id)!.localeCompare(dates.get(a.id)!) || a.id.localeCompare(b.id));
+      return this.pageRows(rows, query, c => ({
+        campaign: LocalCampaignMapper.toDto(c, c.ownerUserId === actor.id ? actor : target, actor, ratings.get(c.id)),
+        lastInteractionAtIso: dates.get(c.id)!
+      }));
+    }, signal);
     signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay('/campaigns', signal),
-      (async (): Promise<PageResult<CampaignHistoryItem>> => {
-        const actor = await this.actor(userId, signal);
-            const target = this.users.queryUserById(targetUserId);
-            if (!target || target.workspaceGroupId !== actor.workspaceGroupId || !UserProfileState.isActivityRateVisibleProfile(target)) throw new Error('Profile not found');
-            const dates = this.campaigns.interactionDates(actor.id, target.id);
-            const ratings = this.campaigns.ratingEvidenceByCampaign(actor.id);
-            const rows = this.campaigns.records(actor.workspaceGroupId!)
-              .filter(c => dates.has(c.id) && (c.ownerUserId === actor.id || c.ownerUserId === target.id)
-                && (c.ownerUserId === actor.id || c.status === 'published'))
-              .map(c => ({ campaign: LocalCampaignMapper.toDto(c, c.ownerUserId === actor.id ? actor : target, actor, ratings.get(c.id)), lastInteractionAtIso: dates.get(c.id)! }))
-              .sort((a, b) => b.lastInteractionAtIso.localeCompare(a.lastInteractionAtIso) || a.campaign.id.localeCompare(b.campaign.id));
-            const offset = Number(query.cursor ?? 0); const limit = Math.min(50, Math.max(1, query.pageSize));
-            if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid cursor');
-            const items = rows.slice(offset, offset + limit);
-            return { items, total: rows.length, nextCursor: offset + items.length < rows.length ? `${offset + items.length}` : null };
-      })()
-    ]);
-    signal?.throwIfAborted();
-    return response;
+    return result;
   }
+
   async save(request: SaveCampaign): Promise<Campaign> {
     const [, response] = await Promise.all([
       this.waitForRouteDelay('/campaigns'),

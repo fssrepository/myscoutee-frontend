@@ -53,11 +53,12 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
   private readonly i18n = inject(I18nService);
   private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
+  private readonly accountId = computed(() => this.workspace.accountId(this.userProfileStore.activeUserId()));
+  private readonly draftAccount = this.accountId();
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly submitLoadState = this.runtimeStore.selectLoadingState(USER_FEEDBACK_SUBMIT_CONTEXT_KEY);
   private readonly submissionState = this.runtimeStore.submissionState(this.submitLoadState, 'Unable to send feedback.');
   private submitAbortController: AbortController | null = null;
-  private submitRequestVersion = 0;
 
   protected readonly feedbackCategories = APP_STATIC_DATA.feedbackCategories;
   protected readonly feedbackDetailsMinLength = 8;
@@ -77,7 +78,6 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.abortActiveSubmit();
-    this.runtimeStore.resetLoadingState(USER_FEEDBACK_SUBMIT_CONTEXT_KEY);
   }
 
   protected closePopup(): void {
@@ -94,7 +94,8 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
   }
 
   protected canSubmitFeedback(): boolean {
-    return !this.isSubmitBusy() && !!this.feedbackForm().subject.trim() && this.feedbackDetailsRemaining === 0;
+    return !!this.draftAccount && this.draftAccount === this.accountId() && !this.isSubmitBusy()
+      && !!this.feedbackForm().subject.trim() && this.feedbackDetailsRemaining === 0;
   }
 
   private readonly category = computed(() => this.feedbackForm().category);
@@ -127,7 +128,7 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
               layout: 'list',
               title: 'category',
               trigger: {
-                label: APP_STATIC_DATA.feedbackCategoryLabelKeys[this.category()] ?? this.category(),
+                label: APP_STATIC_DATA.feedbackCategoryLabelKeys[this.category()],
                 icon: 'category',
                 palette: this.feedbackCategoryPalette(this.category()),
                 layout: 'field',
@@ -136,7 +137,7 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
               },
               items: this.feedbackCategories.map((category, index) => ({
                 id: `feedback-category-${index}`,
-                label: APP_STATIC_DATA.feedbackCategoryLabelKeys[category] ?? category,
+                label: APP_STATIC_DATA.feedbackCategoryLabelKeys[category],
                 icon: this.feedbackCategoryIcon(category),
                 kind: 'radio',
                 value: category,
@@ -206,7 +207,7 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
     this.feedbackForm.set({
       category: this.feedbackCategories.includes(category)
         ? category
-        : this.feedbackCategories[0] ?? 'General',
+        : this.feedbackCategories[0],
       subject: `${record['subject'] ?? ''}`,
       details: `${record['details'] ?? ''}`
     });
@@ -229,15 +230,14 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
   }
 
   protected async submitFeedback(): Promise<void> {
-    const activeUserId = this.workspace.accountId(this.userProfileStore.activeUserId());
+    const activeUserId = this.draftAccount;
     const subject = this.feedbackForm().subject.trim();
     const details = this.feedbackForm().details.trim();
-    if (!activeUserId || !subject || details.length < this.feedbackDetailsMinLength || this.isSubmitting()) {
+    if (!this.canSubmitFeedback()) {
       return;
     }
 
     this.runtimeStore.resetLoadingState(USER_FEEDBACK_SUBMIT_CONTEXT_KEY);
-    const requestVersion = ++this.submitRequestVersion;
     const abortController = new AbortController();
     this.submitAbortController = abortController;
 
@@ -252,10 +252,9 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
       abortController.signal
     );
 
-    if (this.submitAbortController === abortController) {
-      this.submitAbortController = null;
-    }
-    if (requestVersion !== this.submitRequestVersion || abortController.signal.aborted || !response.submitted) {
+    if (this.submitAbortController !== abortController) return;
+    this.submitAbortController = null;
+    if (!response.submitted || activeUserId !== this.accountId()) {
       return;
     }
 
@@ -301,7 +300,7 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
 
   private createInitialForm(): FeedbackFormValue {
     return {
-      category: this.feedbackCategories[0] ?? 'General',
+      category: this.feedbackCategories[0],
       subject: '',
       details: ''
     };
@@ -312,13 +311,8 @@ export class ProfileFeedbackPopupComponent implements OnDestroy {
   }
 
   private abortActiveSubmit(): void {
-    this.submitRequestVersion += 1;
-    if (!this.submitAbortController) {
-      return;
-    }
-    const controller = this.submitAbortController;
+    this.submitAbortController?.abort();
     this.submitAbortController = null;
-    controller.abort();
     this.runtimeStore.resetLoadingState(USER_FEEDBACK_SUBMIT_CONTEXT_KEY);
   }
 }

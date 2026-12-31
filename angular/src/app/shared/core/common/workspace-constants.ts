@@ -33,8 +33,7 @@ export const ASSET_FILTER_TICKET = 'Ticket' as const;
 export const ASSET_TYPES = [ASSET_TYPE_TRANSPORT, ASSET_TYPE_ACCOMMODATION, ASSET_TYPE_SUPPLIES] as const;
 export type AssetType = typeof ASSET_TYPES[number];
 
-export const ASSET_FILTER_TYPES = [...ASSET_TYPES, ASSET_FILTER_TICKET] as const;
-export type AssetFilterType = typeof ASSET_FILTER_TYPES[number];
+export type AssetFilterType = AssetType | typeof ASSET_FILTER_TICKET;
 
 export const SUB_EVENT_RESOURCE_FILTERS = ['Members', ...ASSET_TYPES] as const;
 export type SubEventResourceFilter = typeof SUB_EVENT_RESOURCE_FILTERS[number];
@@ -127,10 +126,6 @@ export function isAssetType(value: unknown): value is AssetType {
   return ASSET_TYPES.includes(value as AssetType);
 }
 
-export function isAssetFilterType(value: unknown): value is AssetFilterType {
-  return ASSET_FILTER_TYPES.includes(value as AssetFilterType);
-}
-
 export const ASSET_LIFECYCLE_STATUSES = [
   'A',
   'UR',
@@ -150,6 +145,11 @@ export type AssetLifecycleStatus = typeof ASSET_LIFECYCLE_STATUSES[number];
 // Event
 export const EVENT_VISIBILITIES = ['Public', 'Friends only', 'Invitation only'] as const;
 export type EventVisibility = typeof EVENT_VISIBILITIES[number];
+export const EVENT_VISIBILITY_MENU = {
+  Public: { label: 'public', icon: 'public' },
+  'Friends only': { label: 'friends.only', icon: 'groups' },
+  'Invitation only': { label: 'invitation.only', icon: 'mail_lock' }
+} as const satisfies Record<EventVisibility, { label: string; icon: string }>;
 
 export const FEEDBACK_LIST_FILTERS = ['own-events', 'pending', 'feedbacked', 'removed'] as const;
 export type FeedbackListFilter = typeof FEEDBACK_LIST_FILTERS[number];

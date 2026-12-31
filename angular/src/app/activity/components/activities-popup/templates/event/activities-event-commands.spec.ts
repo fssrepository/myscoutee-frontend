@@ -224,7 +224,7 @@ describe('event card navigation', () => {
     const { host, dispatch, source } = commands(organizer);
     dispatch(organizer ? 'notifyParticipants' : 'askOrganizer');
     expect(host.chatsService.buildActivityServiceChat).toHaveBeenCalledWith(expect.objectContaining({
-      hosting: organizer, notification: organizer, activeUserId: 'alice', eventId: row.id, ownerId: source.creatorUserId,
+      notification: organizer, activeUserId: 'alice', eventId: row.id, ownerId: source.creatorUserId,
       actionLabel: organizer ? 'notify.participants' : 'ask.organizer'
     }));
     expect(host.openActivityChat).toHaveBeenCalledWith(expect.objectContaining({ id: 'help', members: expect.any(Array) }));

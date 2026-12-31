@@ -1,4 +1,4 @@
-import { UiDateUtils, type SingleRowData, type UiListConverter } from '@fssrepository/myscoutee-components';
+import { UiDateUtils, type SingleRowData } from '@fssrepository/myscoutee-components';
 import type { ChatChannelType, ChatDTO, SupportCaseStatus } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import { chatMemberOwnerType } from '../../../core/contracts/chat/event-chat.interface';
 import {
@@ -22,18 +22,25 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
   }
 
   static override convert(dto: ChatDTO, options: WorkspaceChatRowOptions): ActivityChatSingleRowData {
-    const systemSender = this.isSystemGeneratedRoomSender(dto);
+    const channel = dto.channelType === 'supportCase' ? 'general' : this.normalizeSmartListChannelType(dto.channelType);
+    const systemSender = channel === 'mainEvent' && this.isSystemGeneratedRoomSender(dto);
     const systemAvatarUrl = systemSender ? this.systemAvatarUrl(dto.avatar) : null;
     const lastSender = systemSender ? null : this.resolveLastSender(dto, options);
     const row = this.chatRow(dto, options, lastSender);
     const distanceMetersExact = Number.isFinite(Number(dto.distanceMetersExact))
       ? Math.max(0, Math.trunc(Number(dto.distanceMetersExact)))
       : undefined;
-    const supportStatus = this.supportStatus(dto.supportCase?.status);
+    const status = dto.supportCase?.status;
+    const supportStatus = status && Object.hasOwn(this.supportCases, status) ? status : null;
     const supportAssigneeName = dto.supportCase?.assignee?.name ?? null;
-    const showSupportControls = options.adminServiceMode === true && Boolean(supportStatus);
-    const channelType = supportStatus ? 'supportCase' : this.normalizeChannelType(dto);
+    const showSupportControls = options.adminServiceMode === true && supportStatus !== null;
+    const channelType = supportStatus ? 'supportCase' : channel;
+    const toneClass = this.toneClass(dto, channel);
+    const supportTone = showSupportControls ? this.supportCases[supportStatus].tone : null;
     const eventUnderReview = dto.ownerStatus === 'DR';
+    const badgeLabel = showSupportControls
+      ? this.supportCaseBadgeLabel(supportStatus, supportAssigneeName, options.translate)
+      : eventUnderReview ? options.translate?.('activities.chat.event.status.underReview') ?? 'Under review' : '';
     const ownerId = `${dto.ownerId ?? ''}`.trim();
     const groupChannelLabel = channelType === 'groupSubEvent' ? this.groupChannelLabel(dto) : '';
     const groupParentLabel = channelType === 'groupSubEvent' ? this.groupParentLabel(dto) : '';
@@ -44,7 +51,7 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
       chatRevision: Math.max(1, Math.trunc(Number(dto.revision) || 1)),
       chatOwnerStatus: dto.ownerStatus ?? null,
       ownerId: ownerId || null,
-      smartListKey: this.smartListKeyForIdentity(channelType, ownerId, dto.id),
+      smartListKey: this.rowKey(channelType, ownerId, dto.id),
       status: supportStatus ?? channelType,
       distanceMetersExact,
       title,
@@ -57,22 +64,20 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
       avatarAriaLabel: title,
       icon: systemSender && !systemAvatarUrl ? 'auto_awesome' : null,
       memberCount: showSupportControls ? 0 : row.memberCount,
-      toneClass: this.toneClass(dto),
+      toneClass,
       palette: channelType === 'case' ? 'gold' : row.palette,
-      surfaceTone: showSupportControls
-        ? this.supportCaseSurfaceTone(supportStatus)
-        : this.chatSurfaceTone(dto),
-      badges: showSupportControls
+      surfaceTone: supportTone ?? this.chatSurfaceTone(toneClass),
+      badges: supportTone
         ? [{
-          label: this.supportCaseBadgeLabel(supportStatus, supportAssigneeName, options.translate),
-          title: this.supportCaseBadgeLabel(supportStatus, supportAssigneeName, options.translate),
-          tone: this.supportCaseBadgeTone(supportStatus),
+          label: badgeLabel,
+          title: badgeLabel,
+          tone: supportTone,
           position: 'top-right'
         }]
         : eventUnderReview
           ? [{
-            label: options.translate?.('activities.chat.event.status.underReview') ?? 'Under review',
-            title: options.translate?.('activities.chat.event.status.underReview') ?? 'Under review',
+            label: badgeLabel,
+            title: badgeLabel,
             tone: 'warning',
             position: 'inline',
             className: 'event-chat-owner-status-badge'
@@ -80,7 +85,7 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
           : [],
       menuActions: showSupportControls
         ? this.supportCaseMenuActionIds(supportStatus)
-        : dto.channelType === 'contact' && dto.memberIds.includes(options.activeUser.id)
+        : dto.channelType === 'contact' && row.menuActions.length > 0
           ? ['inviteMembers', ...row.menuActions]
           : ownerId && chatMemberOwnerType(dto.channelType) && dto.memberIds.includes(options.activeUser.id)
             ? ['inviteMembers', ...(row.blockTarget ? ['blockUser'] : []), ...(dto.canLeave ? ['leaveResource'] : [])]
@@ -88,22 +93,22 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
     };
   }
 
+  static usesOwnerIdentity(channel: ChatChannelType | null | undefined): boolean {
+    return chatMemberOwnerType(channel) !== null;
+  }
+
   static smartListKeyForIdentity(
     channelType: ChatChannelType | null | undefined,
     ownerId: string | null | undefined,
     fallbackId: string | null | undefined
   ): string {
-    const normalizedOwnerId = `${ownerId ?? ''}`.trim();
-    const normalizedFallbackId = `${fallbackId ?? ''}`.trim();
-    const normalizedChannelType = this.normalizeSmartListChannelType(channelType);
-    const usesOwnerIdentity = normalizedChannelType === 'mainEvent'
-      || normalizedChannelType === 'optionalSubEvent'
-      || normalizedChannelType === 'groupSubEvent';
-    const identity = usesOwnerIdentity
-      ? normalizedOwnerId || normalizedFallbackId
-      : normalizedFallbackId || normalizedOwnerId;
-    const rowIdentity = identity ? `${normalizedChannelType}:${identity}` : '';
-    return `chats:${rowIdentity || normalizedFallbackId}`;
+    return this.rowKey(this.normalizeSmartListChannelType(channelType), ownerId?.trim() ?? '', fallbackId);
+  }
+
+  private static rowKey(channel: ChatChannelType, owner: string, fallbackId: string | null | undefined): string {
+    const fallback = fallbackId?.trim() ?? '';
+    const id = this.usesOwnerIdentity(channel) ? owner || fallback : fallback || owner;
+    return id ? `chats:${channel}:${id}` : 'chats:';
   }
 
   private static groupChannelLabel(dto: ChatDTO): string {
@@ -132,36 +137,25 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
       `${navigation.subEvent?.name ?? ''}`.trim(),
       timeframe
     ].filter(Boolean);
-    return parts.filter((part, index) => (
-      parts.findIndex(candidate => candidate.toLocaleLowerCase('en-US') === part.toLocaleLowerCase('en-US')) === index
-    )).join(' · ');
+    const seen = new Set<string>();
+    return parts.filter(part => {
+      const key = part.toLocaleLowerCase('en-US');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).join(' · ');
   }
 
-  private static supportStatus(status: string | null | undefined): SupportCaseStatus | null {
-    if (status === 'pending' || status === 'warned' || status === 'picked' || status === 'solved' || status === 'blocked') {
-      return status;
-    }
-    return null;
-  }
-
-  private static supportCaseLabelKey(status: string | null | undefined): string {
-    if (status === 'picked') {
-      return 'activities.support.case.status.picked';
-    }
-    if (status === 'warned') {
-      return 'activities.support.case.status.warned';
-    }
-    if (status === 'solved') {
-      return 'activities.support.case.status.solved';
-    }
-    if (status === 'blocked') {
-      return 'activities.support.case.status.blocked';
-    }
-    return 'activities.support.case.status.pending';
-  }
+  private static readonly supportCases = {
+    pending: { key: 'activities.support.case.status.pending', tone: 'warning' },
+    picked: { key: 'activities.support.case.status.picked', tone: 'info' },
+    warned: { key: 'activities.support.case.status.warned', tone: 'warning' },
+    solved: { key: 'activities.support.case.status.solved', tone: 'success' },
+    blocked: { key: 'activities.support.case.status.blocked', tone: 'danger' }
+  } as const;
 
   private static supportCaseBadgeLabel(
-    status: SupportCaseStatus | null,
+    status: SupportCaseStatus,
     assigneeName: string | null | undefined,
     translate: ((key: string) => string) | undefined
   ): string {
@@ -170,29 +164,10 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
     if (resolvedAssigneeName) {
       return `${t('activities.support.case.assignee.by')} ${resolvedAssigneeName}`.trim();
     }
-    return t(this.supportCaseLabelKey(status));
+    return t(this.supportCases[status].key);
   }
 
-  private static supportCaseBadgeTone(status: SupportCaseStatus | null): NonNullable<SingleRowData['surfaceTone']> {
-    switch (status) {
-      case 'warned':
-        return 'warning';
-      case 'picked':
-        return 'info';
-      case 'solved':
-        return 'success';
-      case 'blocked':
-        return 'danger';
-      default:
-        return 'warning';
-    }
-  }
-
-  private static supportCaseSurfaceTone(status: SupportCaseStatus | null): SingleRowData['surfaceTone'] {
-    return this.supportCaseBadgeTone(status);
-  }
-
-  private static supportCaseMenuActionIds(status: SupportCaseStatus | null): readonly string[] {
+  private static supportCaseMenuActionIds(status: SupportCaseStatus): readonly string[] {
     if (status === 'solved' || status === 'blocked') {
       return ['supportReopen'];
     }
@@ -202,8 +177,7 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
     return ['supportPick', 'supportSolve', 'supportBlock'];
   }
 
-  private static chatSurfaceTone(dto: ChatDTO): SingleRowData['surfaceTone'] {
-    const toneClass = this.toneClass(dto);
+  private static chatSurfaceTone(toneClass: string): SingleRowData['surfaceTone'] {
     if (toneClass.includes('activities-card-chat-group-sub-event')) {
       return 'success';
     }
@@ -225,22 +199,6 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
     return 'default';
   }
 
-  private static normalizeChannelType(dto: Pick<ChatDTO, 'channelType'>): ChatChannelType {
-    if (
-      dto.channelType === 'mainEvent'
-      || dto.channelType === 'optionalSubEvent'
-      || dto.channelType === 'groupSubEvent'
-      || dto.channelType === 'serviceEvent'
-      || dto.channelType === 'campaign' || dto.channelType === 'case'
-      || dto.channelType === 'contact'
-      || dto.channelType === 'groupSupport'
-      || dto.channelType === 'appSupport'
-    ) {
-      return dto.channelType;
-    }
-    return 'general';
-  }
-
   private static normalizeSmartListChannelType(channelType: ChatChannelType | null | undefined): ChatChannelType {
     if (
       channelType === 'mainEvent'
@@ -259,8 +217,7 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
     return 'general';
   }
 
-  private static toneClass(dto: ChatDTO): string {
-    const channelType = this.normalizeChannelType(dto);
+  private static toneClass(dto: ChatDTO, channelType: ChatChannelType): string {
     if (channelType === 'mainEvent') {
       return 'activities-card-chat-main-event';
     }
@@ -296,8 +253,7 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
 
   private static isSystemGeneratedRoomSender(dto: ChatDTO): boolean {
     const eventId = `${dto.eventId ?? dto.ownerId ?? ''}`.trim();
-    return this.normalizeChannelType(dto) === 'mainEvent'
-      && eventId.startsWith('random-room:')
+    return eventId.startsWith('random-room:')
       && !`${dto.lastSenderId ?? ''}`.trim();
   }
 
@@ -306,6 +262,3 @@ export class WorkspaceChatRowConverter extends ActivityChatSingleRowConverter {
     return /^(?:https?:\/\/|\/|data:image\/)/i.test(normalized) ? normalized : null;
   }
 }
-
-export const workspaceChatRowConverter =
-  WorkspaceChatRowConverter satisfies UiListConverter<ChatDTO, ActivityChatSingleRowData, WorkspaceChatRowOptions>;

@@ -8,11 +8,13 @@ import type { WorkspaceUserRecord } from '../../entity/accounts/workspace-user.e
 import { TestBed } from '@angular/core/testing';
 
 import type * as ContractTypes from '../../../../contracts';
+import { COMMUNITY_BASE_GROUP_ID } from '../../../../contracts/groups/group-type';
+import type { CommunityCaseRecord } from '../../entity/community/community-case.entity';
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 
 import { EventChatMessageMapper } from '../../mappers/chat/event-chat-message.mapper';
-import { LocalContactsMapper } from '../../mappers/accounts/contacts.mapper';
+import { ContactsMapper } from '../../../../base/mappers/accounts/contacts.mapper';
 import { WorkspaceContactsRepository } from '../accounts/workspace-contacts.repository';
 import { LocalContactsService } from '../../services/accounts/contacts.service';
 import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
@@ -63,7 +65,7 @@ describe('WorkspaceChatsRepository chat pages', () => {
     for (const id of ['one', 'two', 'third']) seedUser(user(id));
     const pairs = [['one', 'two'], ['two', 'one'], ['third', 'one']];
     for (const [owner, peer] of pairs) {
-      contacts.replaceContactRecordsForUser(owner, LocalContactsMapper.toStoredContacts([{ id: 'entry', userId: peer }]));
+      contacts.replaceContactRecordsForUser(owner, ContactsMapper.toStoredContacts([{ id: 'entry', userId: peer }]));
     }
     const count = (id: string) => memoryDb.read()[USERS_TABLE_NAME].byId[id].activities.contacts;
     repository.setPersonalBlock('one', 'two', true);
@@ -72,7 +74,7 @@ describe('WorkspaceChatsRepository chat pages', () => {
       expect(count(id)).toBe(0);
     }
     expect(contacts.queryContactRecordsByUser('third')[0].userId).toBe('one');
-    contacts.replaceContactRecordsForUser('one', LocalContactsMapper.toStoredContacts([{ id: 'manual' }]));
+    contacts.replaceContactRecordsForUser('one', ContactsMapper.toStoredContacts([{ id: 'manual' }]));
     contacts.deleteContactRecord('two', 'entry');
     expect(repository.isHiddenPeer('one', 'two')).toBe(true);
     repository.setPersonalBlock('one', 'two', false);
@@ -134,8 +136,8 @@ describe('WorkspaceChatsRepository chat pages', () => {
     seedUser(user('contact-a'));
     seedUser(user('contact-b'));
     const access = TestBed.inject(WorkspaceContactsRepository);
-    access.replaceContactRecordsForUser('contact-a', LocalContactsMapper.toStoredContacts([{ id: 'entry-b', userId: 'contact-b' }]));
-    access.replaceContactRecordsForUser('contact-b', LocalContactsMapper.toStoredContacts([{ id: 'entry-a', userId: 'contact-a' }]));
+    access.replaceContactRecordsForUser('contact-a', ContactsMapper.toStoredContacts([{ id: 'entry-b', userId: 'contact-b' }]));
+    access.replaceContactRecordsForUser('contact-b', ContactsMapper.toStoredContacts([{ id: 'entry-a', userId: 'contact-a' }]));
     const pending = access.changeChatAccess('contact-a', 'contact-b', 'request');
     access.changeChatAccess('contact-b', 'contact-a', 'approve', pending.version);
     const room = repository.ensureContactChat('contact-a', 'contact-b');
@@ -793,6 +795,162 @@ describe('WorkspaceChatsRepository chat pages', () => {
       dateIso: '2026-08-30T05:01:00Z'
     });
     expect(repository.queryChatItemById('user-1', 'chat-row-poll')?.revision).toBeGreaterThan(7);
+  });
+
+  it('does not use a different viewer’s messages when a request loses its owner', () => {
+    const peer = chat('room', 'someone', 'serviceEvent', '2026-02-01');
+    seedChats([peer]);
+    const message = { id: 'm', mine: true, sender: 'Someone', senderAvatar: { id: 'someone', initials: 'S', gender: 'man' as const },
+      text: 'Private', time: '10:00', sentAtIso: '2026-02-01T10:00:00Z', readBy: [] };
+    repository.upsertSupportChatMessage(peer, message, false);
+    expect(repository.queryChatMessage(peer, 'm')?.messageId).toBe('m');
+    const withoutOwner = { ...peer, ownerUserId: '' };
+    expect(repository.queryChatMessage(withoutOwner, 'm')).toBeNull();
+    expect(repository.queryChatMessagesPage(withoutOwner, pageRequest({})).items).toEqual([]);
+    expect(repository.queryChatSharedMessages(withoutOwner, 'event')).toEqual([]);
+  });
+
+  it('opens a service room once, refreshes its schedule and keeps the existing history', () => {
+    seedChats([]);
+    const source = chat('trip', 'member', 'serviceEvent', '2026-02-01', { memberIds: ['member', 'host'] });
+    expect(repository.queryChatMessage(source, 'm')).toBeNull();
+    expect(repository.ensureServiceChat(source)).toMatchObject({ id: 'trip', ownerUserId: 'member' });
+    const dates = { contextStartAtIso: 'start', contextEndAtIso: 'end' };
+    const changed = repository.ensureServiceChat({ ...source, ...dates })!;
+    expect(changed).toMatchObject(dates);
+    expect(repository.ensureServiceChat({ ...source, ...dates })?.revision).toBe(changed.revision);
+    expect(repository.ensureServiceChat({ ...source, contextEndAtIso: 'later', contextStartAtIso: 'start' })?.contextEndAtIso).toBe('later');
+    expect(memoryDb.read().chats.ids).toEqual(['member:trip']);
+    expect(repository.ensureServiceChat({ ...source, id: 'missing', channelType: 'contact' })).toBeNull();
+    expect(repository.ensureServiceChat({ ...source, id: ' ' })).toBeNull();
+    expect(repository.queryChatItemById('', 'trip')).toBeNull();
+    expect(repository.queryChatItemById('member', ' ')).toBeNull();
+    expect(() => repository.addContactChatMembers('member', 'trip', ['new'])).toThrow('Chat unavailable');
+    expect(repository.queryChatSharedMessages(source, 'asset')).toEqual([]);
+  });
+
+  it('updates support cases within their own base group, counting one case across participant copies', () => {
+    const at = '2026-02-01T10:00:00Z';
+    const admin = { ...user('manager'), admin: true, workspaceGroupId: 'work' };
+    const other = { ...user('other'), admin: true, workspaceGroupId: 'social' };
+    seedUser(admin);
+    seedUser(other);
+    seedUser(user('member'));
+    const support = chat('help', 'manager', 'appSupport', at, {
+      supportBaseGroupId: 'work', supportCase: { status: 'pending', updatedAtIso: at }
+    });
+    const copy = { ...support, ownerUserId: 'member', ownerId: 'service' };
+    const unrelated = { ...support, ownerUserId: 'other', supportBaseGroupId: 'social' };
+    seedChats([copy, unrelated, support, chat('plain', 'manager', 'contact', at)]);
+    expect(repository.updateSupportCase(copy, 'pick')).toBeNull();
+    expect(repository.updateSupportCase({ ...support, id: 'plain' }, 'pick')).toBeNull();
+    expect(repository.updateSupportCase({ ...support, id: '' }, 'solve')).toBeNull();
+    expect(repository.updateSupportCase({ ...support, ownerUserId: '' }, 'solve')).toBeNull();
+    expect(repository.updateSupportCase(support, 'unknown' as never)).toBeNull();
+    const counts = (id: string) => memoryDb.read().users.byId[id].activities.chat?.supportCases;
+    for (const [action, status] of [['pick', 'picked'], ['unpick', 'pending'], ['solve', 'solved'],
+      ['reopen', 'pending'], ['block', 'blocked']] as const) {
+      const updated = repository.updateSupportCase(support, action);
+      expect(updated).toMatchObject({ ownerUserId: 'manager', supportCase: {
+        status, assignee: status === 'pending' ? null : { userId: 'manager', name: admin.name, initials: admin.initials }
+      } });
+      expect(memoryDb.read().chats.byId['member:help'].supportCase?.status).toBe(status);
+      expect(counts('manager')).toMatchObject({ all: 1, [status]: 1 });
+      expect(counts('other')).toMatchObject({ all: 1, pending: 1 });
+    }
+  });
+
+  it('keeps demo assignees and archived moderation histories separate from live messages', () => {
+    const at = '2026-02-01T10:00:00Z';
+    const thread = chat('c-support-admin-user', 'user', 'appSupport', at);
+    seedUser(user('user'));
+    seedUser({ ...user('admin'), admin: true });
+    seedChats([{ ...thread, archivedAtIso: at }]);
+    const message = { id: 'msg', mine: false, sender: 'Admin', senderAvatar: { id: 'admin', initials: 'A', gender: 'woman' as const },
+      text: 'Review', time: '10:00', sentAtIso: at, readBy: [] };
+    repository.upsertSupportChatMessage(thread, message, true);
+    expect(repository.queryChatMessage(thread, 'msg')).toBeNull();
+    seedChats([]);
+    repository.upsertSupportChatMessage({ ...thread, id: '' }, message, true);
+    repository.upsertSupportChatMessage({ ...thread, ownerUserId: '' }, message, true);
+    expect(memoryDb.read().chats.ids).toEqual([]);
+    repository.upsertSupportChatMessage(thread, message, true);
+    repository.upsertSupportChatMessage(thread, { ...message, id: 'again' }, true);
+    expect(memoryDb.read().chats.ids).toEqual(['user:c-support-admin-user']);
+    expect(memoryDb.read().users.byId['user'].activities.chat?.appSupport).toBe(2);
+    for (const [id, name] of [['admin-demo-ava', 'Ava'], ['admin-demo-noel', 'Noel']]) {
+      const updated = repository.updateSupportCase({ ...thread, ownerUserId: id }, 'pick');
+      expect(updated?.supportCase?.assignee).toMatchObject({ userId: id, name });
+    }
+    expect(memoryDb.read().users.byId['admin'].activities.chat?.supportCases).toMatchObject({ picked: 1, all: 1 });
+    const direct = chat('direct', 'admin', 'contact', at, { memberIds: ['admin', 'user'] });
+    repository.upsertSupportChatMessage(direct, { ...message, id: 'direct' }, true);
+    expect(repository.markChatRead(direct, 'admin', [], true)?.unread).toBe(0);
+    expect(memoryDb.read().users.byId['admin'].activities.chat?.supportCases).toMatchObject({ picked: 1, all: 1 });
+  });
+
+  it('updates only live copies of the event, retaining the members and ignoring duplicate status changes', () => {
+    const at = '2026-03-05T13:00:00Z';
+    const event = chat('room', 'me', 'mainEvent', at, { ownerId: 'trip', eventId: 'trip', ownerStatus: 'A' });
+    seedChats([event, { ...event, ownerUserId: 'left', archivedAtIso: at }, chat('else', 'peer', 'contact', at)]);
+    expect(repository.updateEventChatOwnerStatus(' ', 'T')).toBe(0);
+    expect(repository.updateEventChatOwnerStatus('trip', 'T')).toBe(1);
+    expect(repository.updateEventChatOwnerStatus('trip', 'T')).toBe(0);
+    expect(repository.queryChatItemById('me', 'room')).toMatchObject({ ownerStatus: 'T', memberIds: ['me'] });
+    expect(repository.queryChatItemById('left', 'room', true)?.ownerStatus).toBe('A');
+    expect(repository.appendEventSystemMessage('trip', 'me', ' ', 'notice', at)).toBe(0);
+    expect(repository.appendEventSystemMessage('trip', 'me', 'Notice', 'notice', 'invalid')).toBe(1);
+    expect(() => repository.syncPublishedMainEventChat({} as ActivityEventRecord)).toThrow('requires an event id');
+    repository.leaveActivityRoom({ ownerType: 'event', ownerId: 'trip' }, 'me', at);
+    expect(repository.queryChatItemById('me', 'room')).not.toBeNull();
+  });
+
+  it('uses the latest active preview on join, and restores an archived room even with no peers left', () => {
+    const at = '2026-03-05T13:00:00Z';
+    const room = chat('child', 'first', 'groupSubEvent', at, { ownerId: 'slot', lastMessage: 'Latest' });
+    seedChats([room, { ...room, ownerUserId: 'peer', lastMessage: 'Old', dateIso: undefined },
+      { ...room, id: 'alone', ownerUserId: 'me', archivedAtIso: at }]);
+    repository.joinActivityRooms([], 'me');
+    expect(repository.queryChatItemById('me', 'child')).toBeNull();
+    repository.joinActivityRooms([{ ownerType: 'group', ownerId: 'slot' }], 'me');
+    expect(repository.queryChatItemById('me', 'child')?.lastMessage).toBe('Latest');
+    expect(repository.queryChatItemById('me', 'alone')?.memberIds).toEqual(['me']);
+  });
+
+  it('pages distinct members with and without stored profile fields', () => {
+    seedUser({ ...user('z'), statusText: 'Busy', blockedUserIds: ['private'] });
+    const room = chat('team', 'z', 'contact', '2026-02-01', { memberIds: ['z', 'a', 'z'] });
+    expect(repository.queryChatMembersPage(room, { page: 0, pageSize: 1 }))
+      .toMatchObject({ total: 2, nextCursor: '1', items: [{ userId: 'a', name: 'a', profile: null }] });
+    const second = repository.queryChatMembersPage(room, { page: 0, pageSize: 0, cursor: '1' });
+    expect(second.items[0].profile).not.toHaveProperty('blockedUserIds');
+    expect(second).toMatchObject({ total: 2, nextCursor: null, items: [{ userId: 'z', statusText: 'Busy' }] });
+  });
+
+  it('resolves case access for a community profile without a separate account ID and removes former members', () => {
+    seedUser({ ...user('tenant'), workspaceGroupId: COMMUNITY_BASE_GROUP_ID });
+    const data = { id: 'repairs', participantAccountIds: ['tenant'], support: [] } as unknown as CommunityCaseRecord;
+    memoryDb.write(state => ({ ...state, serviceCases: { ids: [data.id], byId: { [data.id]: data } } }));
+    const at = '2026-03-05T13:00:00Z';
+    const old = chat('room', 'former', 'general', at);
+    seedChats([old]);
+    const entry = chat('room', 'tenant', 'case', at, { ownerId: data.id });
+    expect(repository.ensureServiceChat({ ...entry, ownerUserId: undefined })).toMatchObject({ ownerUserId: 'tenant' });
+    expect(repository.queryChatItemById('former', 'room')).toBeNull();
+    expect(repository.queryChatItemById('tenant', 'room')).toMatchObject({ title: entry.title });
+  });
+
+  it('keeps undated room previews behind current ones and never joins a departed peer alone', () => {
+    const at = '2026-03-05T13:00:00Z';
+    const parent = chat('parent', 'one', 'mainEvent', at, { ownerId: 'event', dateIso: undefined });
+    const child = chat('child', 'one', 'optionalSubEvent', at, { ownerId: 'child', dateIso: undefined });
+    seedChats([parent, { ...parent, ownerUserId: 'two' }, child, { ...child, ownerUserId: 'past', archivedAtIso: at }]);
+    repository.syncExistingEventChat({ id: 'event', acceptedMemberUserIds: ['one', 'two', null!] } as ActivityEventRecord);
+    repository.joinActivityRooms([{ ownerType: 'subEvent', ownerId: 'child' }], 'three');
+    expect(repository.queryChatItemById('three', 'child')?.memberIds).toEqual(['one', 'three']);
+    expect(repository.queryChatItemById('past', 'child')).toBeNull();
+    const direct = chat('service', 'three', 'serviceEvent', at, { dateIso: undefined });
+    expect(repository.ensureServiceChat(direct)?.dateIso).toBeTruthy();
   });
 
   function seedChats(records: ChatThreadRecord[]): void {

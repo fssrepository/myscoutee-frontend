@@ -1,4 +1,4 @@
-import { isBaseGroupId } from '../../../../contracts/groups/group-type';
+import { BASE_GROUP_IDS, isBaseGroupId } from '../../../../contracts/groups/group-type';
 import { WorkspaceUsersRepository } from "../../repositories/accounts/workspace-users.repository";
 import { Injectable, inject } from '@angular/core';
 
@@ -20,11 +20,13 @@ import { LocalAdminSupportSessionService } from '../accounts/admin-support-sessi
 import { LocalRouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/local/source/services/platform/route-delay.service';
 
 const ADMIN_WORKSPACE_LOAD_ROUTE = '/admin';
-const ADMIN_REPORTS_LOAD_ROUTE = '/admin/reports';
 const ADMIN_BLOCKED_USERS_LOAD_ROUTE = '/admin/reports/blocked-users';
-const ADMIN_FEEDBACK_LOAD_ROUTE = '/admin/feedback';
 const ADMIN_REPORTS_RESOLVE_ROUTE = '/admin/reports/resolve';
 const ADMIN_FEEDBACK_RESOLVE_ROUTE = '/admin/feedback/resolve';
+
+function latestReportFirst(first: AdminReportedUserDto, second: AdminReportedUserDto): number {
+  return Date.parse(second.lastReportedAtIso ?? '') - Date.parse(first.lastReportedAtIso ?? '');
+}
 
 @Injectable({
   providedIn: 'root'
@@ -46,80 +48,42 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
     }));
   }
 
-  async loadReportedUsers(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminReportedUserDto[]> {
-    return await this.loadDashboardSlice(
-      adminUserId,
-      ADMIN_REPORTS_LOAD_ROUTE,
-      dashboard => this.filterReportedUsers(dashboard.reportedUsers, status)
-    );
-  }
-
   async loadBlockedUsers(adminUserId?: string): Promise<AdminReportedUserDto[]> {
     return await this.loadDashboardSlice(adminUserId, ADMIN_BLOCKED_USERS_LOAD_ROUTE, dashboard => dashboard.blockedUsers);
   }
 
-  async loadFeedback(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminFeedbackDto[]> {
-    return await this.loadDashboardSlice(
-      adminUserId,
-      ADMIN_FEEDBACK_LOAD_ROUTE,
-      dashboard => this.filterFeedback(dashboard.feedback, status)
-    );
-  }
-
   async setReportResolved(reportId: string, resolved: boolean, adminUserId?: string): Promise<AdminDashboardDto> {
-    return this.withRouteDelay(ADMIN_REPORTS_RESOLVE_ROUTE, async (): Promise<AdminDashboardDto> => {
-      await this.moderationRepository.whenReady();
-      const admin = this.mergeStoredAdminProfile(this.resolveDemoAdmin(adminUserId));
-      const normalizedReportId = `${reportId ?? ''}`.trim();
-      const storeBefore = await this.moderationRepository.readStore();
-      const reportBefore = storeBefore?.reports?.find(report => report.id === normalizedReportId) ?? null;
-      if (!reportBefore) throw new Error('Report not found');
-      this.moderationService.requireScope(admin.id, reportBefore.reporterUserId || reportBefore.targetUserId);
-      const wasResolved = this.isReviewResolved(reportBefore);
-      const store = await this.moderationRepository.setReportResolved(
-        normalizedReportId,
-        admin.id,
-        resolved ? new Date().toISOString() : null
-      );
-      const report = store?.reports?.find(item => item.id === normalizedReportId) ?? null;
-      if (resolved && !wasResolved && report?.reporterUserId) {
-        await this.moderationService.sendSupportMessage(
-          report.reporterUserId,
-          admin,
-          this.reportResolvedMessage(report),
-          'solved'
-        );
-      }
-      return store ? this.buildDemoDashboard(admin, store) : await this.readDashboard(admin.id);
-    });
+    return this.resolveReview('reports', reportId, resolved, adminUserId);
   }
 
   async setFeedbackResolved(feedbackId: string, resolved: boolean, adminUserId?: string): Promise<AdminDashboardDto> {
-    return this.withRouteDelay(ADMIN_FEEDBACK_RESOLVE_ROUTE, async (): Promise<AdminDashboardDto> => {
+    return this.resolveReview('feedback', feedbackId, resolved, adminUserId);
+  }
+
+  private resolveReview(
+    queue: 'reports' | 'feedback', id: string, resolved: boolean, adminUserId?: string
+  ): Promise<AdminDashboardDto> {
+    const route = queue === 'reports' ? ADMIN_REPORTS_RESOLVE_ROUTE : ADMIN_FEEDBACK_RESOLVE_ROUTE;
+    return this.withRouteDelay(route, async () => {
       await this.moderationRepository.whenReady();
       const admin = this.mergeStoredAdminProfile(this.resolveDemoAdmin(adminUserId));
-      const normalizedFeedbackId = `${feedbackId ?? ''}`.trim();
-      const storeBefore = await this.moderationRepository.readStore();
-      const feedbackBefore = storeBefore?.feedback?.find(item => item.id === normalizedFeedbackId) ?? null;
-      if (!feedbackBefore) throw new Error('Feedback not found');
-      this.moderationService.requireScope(admin.id, feedbackBefore.userId);
-      const wasResolved = this.isReviewResolved(feedbackBefore);
-      const store = await this.moderationRepository.setFeedbackResolved(
-        normalizedFeedbackId,
-        admin.id,
-        resolved ? new Date().toISOString() : null
+      const { store, review, wasResolved } = await this.moderationRepository.setReviewResolved(
+        queue, (id ?? '').trim(), admin.id, resolved, userId => this.moderationService.requireScope(admin.id, userId)
       );
-      const feedback = store?.feedback?.find(item => item.id === normalizedFeedbackId) ?? null;
-      if (resolved && !wasResolved && feedback?.userId) {
-        await this.moderationService.sendFeedbackResolvedNotification(
-          feedback.id,
-          feedback.userId,
-          admin,
-          this.feedbackResolvedMessage(feedback),
-          feedback.subject
-        );
+      if (resolved && !wasResolved) {
+        if ('reporterUserId' in review) {
+          if (review.reporterUserId) {
+            await this.moderationService.sendSupportMessage(
+              review.reporterUserId, admin, this.reportResolvedMessage(review), 'solved'
+            );
+          }
+        } else if (review.userId) {
+          await this.moderationService.sendFeedbackResolvedNotification(
+            review.id, review.userId, admin, this.feedbackResolvedMessage(review), review.subject
+          );
+        }
       }
-      return store ? this.buildDemoDashboard(admin, store) : await this.readDashboard(admin.id);
+      return this.buildDemoDashboard(admin, store);
     });
   }
 
@@ -139,7 +103,7 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
     }
   }
 
-  resolveDemoAdmin(adminUserId?: string): AdminUserDto {
+  private resolveDemoAdmin(adminUserId?: string): AdminUserDto {
     const id = `${adminUserId ?? ''}`.trim();
     const profile = this.users.queryUserById(id);
     if (profile?.admin && isBaseGroupId(profile.workspaceGroupId) && profile.accountUserId) {
@@ -174,29 +138,34 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
   }
 
   private buildDemoDashboard(admin: AdminUserDto, store: AdminModerationStore): AdminDashboardDto {
-    const activeAdmin = this.mergeStoredAdminProfile(admin);
+    const activeAdminProfile = this.supportSession.findUser(admin.id);
+    const activeAdmin = this.mergeStoredAdminProfile(admin, activeAdminProfile);
     const groupId = this.users.queryUserById(admin.id)?.workspaceGroupId ?? null;
-    const reviewCountsByScope = Object.fromEntries(['main', 'myscoutee-work', 'myscoutee-community'].map(scope => {
-      const baseId = scope === 'main' ? null : scope;
-      return [scope, this.demoReviewCounts({ ...store,
-        reports: store.reports.filter(report => this.moderationService.baseGroupId(report.reporterUserId || report.targetUserId) === baseId),
-        feedback: store.feedback.filter(item => this.moderationService.baseGroupId(item.userId) === baseId)
-      })];
-    }));
-    const inScope = (userId: string) => this.moderationService.baseGroupId(userId) === groupId;
-    store = { ...store, reports: store.reports.filter(report => inScope(report.reporterUserId || report.targetUserId)),
-      feedback: store.feedback.filter(item => inScope(item.userId)) };
+    const reviewCountsByScope: Record<string, AdminReviewCountsDto> = Object.fromEntries(
+      ['main', ...BASE_GROUP_IDS].map(scope => [scope, {
+        reportsUnresolved: 0, reportsResolved: 0, feedbackUnresolved: 0, feedbackResolved: 0
+      }])
+    );
     const reportsByUser = new Map<string, AdminReportDto[]>();
     for (const report of store.reports) {
+      const scope = this.moderationService.baseGroupId(report.reporterUserId || report.targetUserId);
+      reviewCountsByScope[scope ?? 'main'][this.isReviewResolved(report) ? 'reportsResolved' : 'reportsUnresolved']++;
+      if (scope !== groupId) continue;
       const key = report.targetUserId.trim();
-      if (!key) {
-        continue;
-      }
-      reportsByUser.set(key, [...(reportsByUser.get(key) ?? []), this.enrichDemoReport(report)]);
+      if (!key) continue;
+      const reports = reportsByUser.get(key) ?? [];
+      if (!reports.length) reportsByUser.set(key, reports);
+      reports.push(this.enrichDemoReport(report));
+    }
+    const feedback: AdminFeedbackDto[] = [];
+    for (const item of store.feedback) {
+      const scope = this.moderationService.baseGroupId(item.userId);
+      reviewCountsByScope[scope ?? 'main'][this.isReviewResolved(item) ? 'feedbackResolved' : 'feedbackUnresolved']++;
+      if (scope === groupId) feedback.push(this.enrichDemoFeedback(item));
     }
     const reportedUsers = [...reportsByUser.entries()].map(([userId, reports]) => {
       const user = this.supportSession.findUser(userId);
-      const sortedReports = [...reports].sort((first, second) =>
+      const sortedReports = reports.sort((first, second) =>
         Date.parse(second.createdDate) - Date.parse(first.createdDate)
       );
       return {
@@ -208,25 +177,21 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
         imageUrl: this.firstUserImage(user),
         profileStatus: user?.profileStatus ?? 'public',
         reportCount: sortedReports.length,
-        lastReportedAtIso: sortedReports[0]?.createdDate ?? null,
-        blockedAtIso: user?.profileStatus === 'blocked' ? sortedReports[0]?.createdDate ?? store.seededAtIso : null,
-        hasSupportChat: this.demoSupportChatExists(activeAdmin.id, userId),
-        supportChatUnread: this.demoSupportChatUnread(activeAdmin.id, userId),
-        supportChatId: this.demoSupportChatId(activeAdmin.id, userId),
+        lastReportedAtIso: sortedReports[0].createdDate ?? null,
+        blockedAtIso: user?.profileStatus === 'blocked' ? sortedReports[0].createdDate ?? store.seededAtIso : null,
+        ...this.supportSession.supportChatSummary(activeAdmin.id, userId),
         reports: sortedReports
       };
-    }).sort((first, second) =>
-      Date.parse(`${second.lastReportedAtIso ?? ''}`) - Date.parse(`${first.lastReportedAtIso ?? ''}`)
-    );
+    }).sort(latestReportFirst);
     return {
       activeAdmin,
-      activeAdminProfile: this.supportSession.findUser(activeAdmin.id),
+      activeAdminProfile,
       reportedUsers,
       blockedUsers: this.demoBlockedUsers(store, reportsByUser, activeAdmin.id),
-      feedback: [...store.feedback].sort((first, second) =>
+      feedback: feedback.sort((first, second) =>
         Date.parse(second.createdDate) - Date.parse(first.createdDate)
-      ).map(item => this.enrichDemoFeedback(item)),
-      reviewCounts: this.demoReviewCounts(store),
+      ),
+      reviewCounts: reviewCountsByScope[groupId ?? 'main'],
       reviewCountsByScope
     };
   }
@@ -237,12 +202,10 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
     adminId: string
   ): AdminReportedUserDto[] {
     const groupId = this.moderationService.baseGroupId(adminId);
-    const reportedBlocked = this.users.queryAllUsers()
-      .filter(user => user.profileStatus === 'blocked' && this.moderationService.baseGroupId(user.id) === groupId);
+    const reportedBlocked = this.users.queryBlockedUsers()
+      .filter(user => this.moderationService.baseGroupId(user.id) === groupId);
     return reportedBlocked.map(user => {
-      const reports = [...(reportsByUser.get(user.id) ?? [])].sort((first, second) =>
-        Date.parse(second.createdDate) - Date.parse(first.createdDate)
-      );
+      const reports = reportsByUser.get(user.id)?.slice() ?? [];
       return {
         userId: user.id,
         name: user.name,
@@ -254,14 +217,10 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
         reportCount: reports.length,
         lastReportedAtIso: reports[0]?.createdDate ?? store.seededAtIso,
         blockedAtIso: reports[0]?.createdDate ?? store.seededAtIso,
-        hasSupportChat: this.demoSupportChatExists(adminId, user.id),
-        supportChatUnread: this.demoSupportChatUnread(adminId, user.id),
-        supportChatId: this.demoSupportChatId(adminId, user.id),
+        ...this.supportSession.supportChatSummary(adminId, user.id),
         reports
       };
-    }).sort((first, second) =>
-      Date.parse(`${second.lastReportedAtIso ?? ''}`) - Date.parse(`${first.lastReportedAtIso ?? ''}`)
-    );
+    }).sort(latestReportFirst);
   }
 
   private enrichDemoFeedback(feedback: AdminFeedbackDto): AdminFeedbackDto {
@@ -278,13 +237,14 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
     return {
       ...report,
       reporterImageUrl: this.firstUserImage(reporter) ?? report.reporterImageUrl ?? null,
-      chatMessages: report.chatId ? this.demoChatMessages(report) : [...(report.chatMessages ?? [])]
+      chatMessages: this.demoChatMessages(report)
     };
   }
 
   private demoChatMessages(report: AdminReportDto): AdminChatMessageDto[] {
     const { reporterUserId, targetUserId, chatId, messageId } = report;
-    const evidence = this.supportSession.reportEvidence(reporterUserId, targetUserId, chatId ?? '', messageId ?? '');
+    if (!chatId) return [...(report.chatMessages ?? [])];
+    const evidence = this.supportSession.reportEvidence(reporterUserId, targetUserId, chatId, messageId ?? '');
     if (!evidence) return [];
     const { message } = evidence;
     return [{
@@ -299,49 +259,12 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
     }];
   }
 
-  private demoSupportChatExists(adminId: string, userId: string): boolean {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    const normalizedAdminId = `${adminId ?? ''}`.trim();
-    if (!normalizedUserId || !normalizedAdminId) {
-      return false;
-    }
-    return Boolean(this.supportSession.findChatById(normalizedAdminId, `c-support-admin-${normalizedUserId}`));
-  }
-
-  private demoSupportChatUnread(adminId: string, userId: string): number {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    const normalizedAdminId = `${adminId ?? ''}`.trim();
-    if (!normalizedUserId || !normalizedAdminId) {
-      return 0;
-    }
-    const chat = this.supportSession.findChatById(normalizedAdminId, `c-support-admin-${normalizedUserId}`);
-    return Math.max(0, Math.trunc(Number(chat?.unread) || 0));
-  }
-
-  private demoSupportChatId(adminId: string, userId: string): string | null {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    const normalizedAdminId = `${adminId ?? ''}`.trim();
-    if (!normalizedUserId || !normalizedAdminId) {
-      return null;
-    }
-    return this.supportSession.findChatById(normalizedAdminId, `c-support-admin-${normalizedUserId}`)?.id ?? null;
-  }
-
-  private demoReviewCounts(store: AdminModerationStore): AdminReviewCountsDto {
-    return {
-      reportsUnresolved: (store.reports ?? []).filter(report => !this.isReviewResolved(report)).length,
-      reportsResolved: (store.reports ?? []).filter(report => this.isReviewResolved(report)).length,
-      feedbackUnresolved: (store.feedback ?? []).filter(item => !this.isReviewResolved(item)).length,
-      feedbackResolved: (store.feedback ?? []).filter(item => this.isReviewResolved(item)).length
-    };
-  }
-
   private filterReportedUsers(
-    users: readonly AdminReportedUserDto[],
+    users: AdminReportedUserDto[],
     status: AdminReviewStatusFilter | null | undefined
   ): AdminReportedUserDto[] {
     if (!status) {
-      return [...users];
+      return users;
     }
     return users.map(user => {
       const reports = user.reports.filter(report => this.matchesReviewStatus(report, status));
@@ -355,12 +278,12 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
   }
 
   private filterFeedback(
-    feedback: readonly AdminFeedbackDto[],
+    feedback: AdminFeedbackDto[],
     status: AdminReviewStatusFilter | null | undefined
   ): AdminFeedbackDto[] {
     return status
       ? feedback.filter(item => this.matchesReviewStatus(item, status))
-      : [...feedback];
+      : feedback;
   }
 
   private matchesReviewStatus(
@@ -393,8 +316,7 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
     return user?.images?.find(image => image.trim().length > 0) ?? null;
   }
 
-  private mergeStoredAdminProfile(admin: AdminUserDto): AdminUserDto {
-    const stored = this.supportSession.findUser(admin.id);
+  private mergeStoredAdminProfile(admin: AdminUserDto, stored = this.supportSession.findUser(admin.id)): AdminUserDto {
     if (!stored) {
       return admin;
     }
@@ -402,7 +324,7 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
     return {
       ...admin,
       name,
-      initials: `${stored.initials ?? ''}`.trim() || this.initialsFromName(name, admin.initials),
+      initials: `${stored.initials ?? ''}`.trim() || this.initialsFromName(name),
       headline: `${stored.headline ?? ''}`.trim() || admin.headline || null,
       about: `${stored.about ?? ''}`.trim() || admin.about || null,
       images: [...(stored.images ?? admin.images ?? [])]
@@ -415,16 +337,15 @@ export class LocalAdminWorkspaceService extends LocalRouteDelayService {
       : ['https://randomuser.me/api/portraits/women/65.jpg'];
   }
 
-  private adminDisplayName(name: string): string {
+  private adminDisplayName(name: string | undefined): string {
     return `${name ?? ''}`.trim().replace(/(?<=\s)Moderation$/i, '').trimEnd() || 'Admin';
   }
 
-  private initialsFromName(name: string, fallback: string): string {
-    const initials = name.trim().split(/\s+/)
+  private initialsFromName(name: string): string {
+    return name.split(/\s+/)
       .filter(Boolean)
       .slice(0, 2)
       .map(part => part.charAt(0).toUpperCase())
       .join('');
-    return initials || fallback;
   }
 }

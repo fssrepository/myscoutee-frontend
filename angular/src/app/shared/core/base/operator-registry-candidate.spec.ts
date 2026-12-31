@@ -42,4 +42,13 @@ describe('operator registry candidate validation', () => {
     expect(validateOperatorRegistryScope(`a${'b'.repeat(128)}`))
       .toBe('operator.registration.error.scope.invalid');
   });
+
+  it('handles absent fields, invalid ports and normalized backslash paths', () => {
+    expect(() => normalizeOperatorRegistryBaseUrl(undefined, true)).toThrow('url.required');
+    expect(validateOperatorRegistryBaseUrl(null, true)).toContain('url.required');
+    expect(validateOperatorRegistryBaseUrl('https://host:99999', true)).toContain('url.invalid');
+    expect(validateOperatorRegistryBaseUrl('https://host\\path', true)).toContain('url.origin');
+    expect(validateOperatorRegistryBaseUrl('ftp://host', false)).toContain('url.origin');
+    expect(validateOperatorRegistryScope(undefined)).toBe('');
+  });
 });

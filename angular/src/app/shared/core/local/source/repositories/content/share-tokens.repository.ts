@@ -1,5 +1,5 @@
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
-import { SHARE_TOKENS_TABLE_NAME, type ShareTokenRecord } from '../../entity/content/sharing.entity';
+import { SHARE_TOKENS_TABLE_NAME, type ShareTokenRecord, type ShareTokensRecordCollection } from '../../entity/content/sharing.entity';
 import { Injectable, inject } from '@angular/core';
 
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
@@ -98,28 +98,19 @@ export class LocalShareTokensRepository {
     };
     this.memoryDb.write(state => {
       const table = state[SHARE_TOKENS_TABLE_NAME];
-      const activeTokens = table.tokens.filter(existingToken => !this.isExpired(table.byToken[existingToken]));
-      return {
-        ...state,
-        [SHARE_TOKENS_TABLE_NAME]: {
-          byToken: {
-            ...Object.fromEntries(activeTokens.map(existingToken => [existingToken, table.byToken[existingToken]])),
-            [token]: record
-          },
-          tokens: [...activeTokens, token]
+      const active: ShareTokensRecordCollection = { tokens: [], byToken: {} };
+      table.tokens.forEach(key => {
+        const previous = table.byToken[key];
+        if (!LocalShareTokensRepository.isExpired(previous)) {
+          active.tokens.push(key);
+          active.byToken[key] = previous;
         }
-      };
+      });
+      active.tokens.push(token);
+      active.byToken[token] = record;
+      return { ...state, [SHARE_TOKENS_TABLE_NAME]: active };
     });
     return token;
-  }
-
-  ensureAdminHelpToken(request: {
-    adminId: string;
-    userId: string;
-    targetKey: string;
-    targetUrl: string;
-  }): string {
-    return LocalShareTokensRepository.ensureAdminHelpTokenIn(this.memoryDb, request);
   }
 
   resolveToken(token: string, userId: string): ShareTokenResolvedItem | null {
@@ -128,7 +119,7 @@ export class LocalShareTokensRepository {
       return null;
     }
     const record = this.memoryDb.read()[SHARE_TOKENS_TABLE_NAME].byToken[normalizedToken];
-    if (!record || this.isExpired(record)) {
+    if (!record || LocalShareTokensRepository.isExpired(record)) {
       return null;
     }
     if (record.kind === 'event') {
@@ -177,13 +168,5 @@ export class LocalShareTokensRepository {
       imageUrl: asset.imageUrl,
       url: ''
     };
-  }
-
-  private isExpired(record: ShareTokenRecord | null | undefined): boolean {
-    if (!record) {
-      return true;
-    }
-    const expiresAtMs = Date.parse(record.expiresAtIso);
-    return !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now();
   }
 }

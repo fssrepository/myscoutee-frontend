@@ -1,3 +1,4 @@
+import { type KeyedSmartList, patchVisibleRow } from '../../../shared/ui/smart-list-row';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -6,7 +7,6 @@ import {
   UiLinkUtils,
   UiDateUtils,
   AppMenuComponent,
-  appMenuPaletteFromToneClass,
   type AppMenuItem,
   type AppMenuItemSelectEvent,
   type AppMenuModel,
@@ -62,7 +62,7 @@ import {
   from
 } from 'rxjs';
 
-import type { EventExploreFilterPreferences, EventExploreFeedFilters } from '../../../shared/core/contracts';
+import type { EventExploreFilterDraft, EventExploreFeedFilters } from '../../../shared/core/contracts';
 import type { ActivityPendingReason } from '../../../shared/core/common/workspace-constants';
 import {
   APP_STATIC_DATA
@@ -75,7 +75,7 @@ import {
   ActivityUtils
 } from '../../../shared/core/base/activity-utils';
 
-import { ActivityMembersBuilder, ActivityMembersService, ActivitiesService, EventsService, GameService, WorkspaceUsersService, type UserDto } from '../../../shared/core';
+import { ActivityMembersService, ActivitiesService, EventsService, WorkspaceUsersService } from '../../../shared/core';
 import {
   ActivitiesPopupStore,
   eventChatHeaderStateFromChat,
@@ -97,7 +97,6 @@ import {
 import type { ActivityEventDTO, ActivityEventRecord } from '../../../shared/core/contracts/common/activity.interface';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import type { UserMenuCounterDeltasDto } from '../../../shared/core/contracts/accounts/workspace-user.interface';
-import type { ActivityMemberOwnerRef } from '../../../shared/core/contracts/common/activity.interface';
 import type * as ActivityContracts from '../../../shared/core/contracts/common/activity.interface';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
@@ -147,14 +146,17 @@ type EventExploreMenuContext =
 })
 export class EventExplorePopupComponent implements OnDestroy {
 
-  private async restoreCheckoutDraft(entry: CheckoutDraftEntry): Promise<void> {
+  private async restoreCheckoutDraft(entry: CheckoutDraftEntry, continueOnly = false): Promise<void> {
     const { draft } = entry;
+    const { userId, sourceId } = draft;
+    if (userId !== this.activeUserId() || this.isCheckoutDraftClearing(sourceId)) return;
     const record = entry.record
-      ?? this.visibleEventExploreRecordById(draft.sourceId)
-      ?? this.eventsService.peekKnownRecordById(this.activeUserId(), draft.sourceId)
-      ?? await this.eventsService.queryKnownRecordById(this.activeUserId(), draft.sourceId);
+      ?? this.visibleEventExploreRecordById(sourceId)
+      ?? this.eventsService.peekKnownRecordById(userId, sourceId)
+      ?? await this.eventsService.queryKnownRecordById(userId, sourceId);
+    if (userId !== this.activeUserId()) return;
     if (!record) {
-      this.eventCheckoutDraftStore.clear(this.activeUserId(), draft.sourceId);
+      this.eventCheckoutDraftStore.clear(userId, sourceId);
       this.dialogStore.openInfo('This checkout draft can no longer be restored.', {
         title: 'checkout.basket.unavailable.title',
         confirmTone: 'neutral'
@@ -162,16 +164,25 @@ export class EventExplorePopupComponent implements OnDestroy {
       this.cdr.markForCheck();
       return;
     }
-    const pendingReason = this.checkoutDraftPendingReason(draft, record);
+    const accepted = this.resolveCheckoutDraftMembershipStatus(sourceId, record) === 'accepted';
+    const canContinue = this.canContinueCheckoutDraft({ draft, record }, accepted);
+    if (continueOnly && !canContinue) return;
+    const pendingReason = accepted || draft.checkoutState === 'approved' ? null
+      : draft.pendingReason === 'waitlist' || draft.checkoutState === 'waiting' ? 'waitlist'
+      : draft.pendingReason === 'approval' || draft.checkoutState === 'approval-pending' ? 'approval' : null;
     this.openEventExploreCheckout(record, {
-      approvalGranted: pendingReason ? false : this.canContinueCheckoutDraft({ draft, record }),
+      approvalGranted: !pendingReason && canContinue,
       pendingReason
     });
   }
 
   private readonly i18n = inject(I18nService);
 
-  protected readonly followingStore = inject(FollowingStore);
+  private readonly followingStore = inject(FollowingStore);
+  private readonly selectedOrganizers = computed(() => {
+    const members = this.eventExploreFilters().followedOrganizers;
+    return members?.length ? new Set(members.map(member => member.userId)) : null;
+  });
   private requestedFollowedOnly = false;
 
   protected openFollowedMembers(): void {
@@ -189,7 +200,6 @@ export class EventExplorePopupComponent implements OnDestroy {
   private readonly activityMembersService = inject(ActivityMembersService);
   private readonly activitiesService = inject(ActivitiesService);
   private readonly eventsService = inject(EventsService);
-  private readonly gameService = inject(GameService);
   private readonly externalInvites = inject(ActivityInvitePopupStore);
   private readonly usersService = inject(WorkspaceUsersService);
   private readonly profileStore = inject(WorkspaceProfileStore);
@@ -208,10 +218,7 @@ export class EventExplorePopupComponent implements OnDestroy {
     (option): option is { key: ContractTypes.EventExploreView; label: string; icon: string } =>
       option.key === 'day' || option.key === 'distance'
   );
-  protected readonly topicFilterGroups = APP_STATIC_DATA.interestOptionGroups;
-
-  private users: UserDto[] = [];
-  private userByIdMap = new Map<string, UserDto>();
+  private readonly topicTones = EventExploreInfoCardConverter.topicTones(APP_STATIC_DATA.interestOptionGroups);
 
   protected isOpen = false;
   private readonly explanationGuide = inject(ExplanationGuideService);
@@ -219,12 +226,12 @@ export class EventExplorePopupComponent implements OnDestroy {
   private registeredExplanationContextKey: string | null = null;
   protected readonly eventExploreOrder = signal<ContractTypes.EventExploreOrder>('upcoming');
   protected readonly eventExploreView = signal<ContractTypes.EventExploreView>('day');
-  protected readonly eventExploreFilters = signal<EventExploreFilterPreferences>({
+  protected readonly eventExploreFilters = signal<EventExploreFilterDraft>({
     friendsOnly: false, openSpotsOnly: false, topic: '', mode: ''
   });
   protected readonly preferencesReady = signal(false);
   private preferencesRequest: Promise<boolean> | null = null;
-  protected filterPopup: EventExploreFilterPreferences | null = null;
+  protected filterPopup: EventExploreFilterDraft | null = null;
   protected filterSaving = false;
   protected filterSaveFailed = false;
   private exploreOpenRevision = 0;
@@ -241,28 +248,32 @@ export class EventExplorePopupComponent implements OnDestroy {
     this.filterPopup = { ...this.eventExploreFilters() };
   }
 
-  protected async closeFilters(filters: EventExploreFilterPreferences | null): Promise<void> {
+  protected async closeFilters(filters: EventExploreFilterDraft | null): Promise<void> {
     if (this.filterSaving) return;
     if (!filters) { this.filterPopup = null; return; }
     const userId = this.activeUserId();
+    const revision = this.exploreOpenRevision;
+    const current = () => revision === this.exploreOpenRevision && userId === this.activeUserId();
     this.filterSaving = true;
     this.filterSaveFailed = false;
     this.cdr.markForCheck();
     try {
-      await this.usersService.savePageFilterPreferences(userId, 'event-explore', filters);
-      if (userId !== this.activeUserId()) return;
+      await this.usersService.savePageFilterPreferences(userId, 'event-explore', this.filterValues(filters));
+      if (!current()) return;
       this.applyFilters(filters);
       this.filterPopup = null;
       this.syncEventExploreQuery();
     } catch {
-      if (userId === this.activeUserId()) this.filterSaveFailed = true;
+      if (current()) this.filterSaveFailed = true;
     } finally {
-      this.filterSaving = false;
-      this.cdr.markForCheck();
+      if (current()) {
+        this.filterSaving = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
-  private applyFilters(filters: EventExploreFilterPreferences): void {
+  private applyFilters(filters: EventExploreFilterDraft): void {
     this.eventExploreFilters.set({ ...filters });
     this.syncExplanationContext();
   }
@@ -290,27 +301,17 @@ export class EventExplorePopupComponent implements OnDestroy {
   protected eventExploreHeaderLoadingProgress = 0;
   protected eventExploreHeaderLoadingOverdue = false;
   protected eventExploreStickyLabel = 'No items';
-
-  protected selectedMembers: ActivityContracts.ActivityMemberDTO[] = [];
-  protected selectedMembersTitle = '';
-  protected selectedMembersPendingOnly = false;
-  protected selectedMembersRecord: ActivityEventRecord | null = null;
-
-  private readonly activeUserId = signal(this.userProfileStore.activeUserId().trim());
+  protected readonly activeUserId = signal(this.userProfileStore.activeUserId().trim());
   private eventEditorPrewarmStarted = false;
-  private readonly leavingEventExploreRecordIds = signal<ReadonlySet<string>>(new Set());
-  private readonly eventExploreExitAnimationMs = 180;
   private lastAppliedActivityMembersUpdatedMs = 0;
   private lastAppliedActivityRuntimeUpdatedMs = 0;
-  private lastPendingCheckoutDraftSourceIds = new Set<string>();
   private readonly locallyTrackedMembershipSourceIds = new Set<string>();
-  private readonly checkoutDraftClearSaveSourceIds = new Set<string>();
   private readonly checkoutDraftReleaseSourceIds = signal<ReadonlySet<string>>(new Set());
 
   protected eventExploreSmartListQuery: Partial<ListQuery<EventExploreFeedFilters>> = {};
 
   @ViewChild('eventExploreSmartList')
-  private eventExploreSmartList?: SmartListComponent<ActivityEventRecord, EventExploreFeedFilters>;
+  private eventExploreSmartList?: KeyedSmartList<ActivityEventRecord, EventExploreFeedFilters>;
 
   protected eventExploreItemTemplateRef?: TemplateRef<SmartListItemTemplateContext<ActivityEventRecord, EventExploreFeedFilters>>;
 
@@ -369,13 +370,10 @@ export class EventExplorePopupComponent implements OnDestroy {
       }
     });
     effect(() => {
-      const followedIds = this.followingStore.state().organizerIds;
+      const followed = this.followingStore.followedIds();
       if (!this.isOpen || !this.eventExploreFilters().followedOnly || !this.eventExploreSmartList) return;
-      const removed = this.eventExploreSmartList.itemsSnapshot().filter(item => !followedIds.includes(item.creatorUserId));
-      if (removed.length) this.eventExploreSmartList.removeVisibleItems(
-        item => !followedIds.includes(item.creatorUserId), { totalDelta: -removed.length });
+      this.eventExploreSmartList.removeVisibleItems(item => !followed.has(item.creatorUserId));
     });
-    this.refreshUsersDirectory();
 
     effect(() => {
       const request = this.memberMenuStore.activitiesNavigationRequest();
@@ -405,14 +403,14 @@ export class EventExplorePopupComponent implements OnDestroy {
       this.isOpen = false;
       this.syncExplanationContext();
       this.filterPopup = null;
+      this.filterSaving = false;
+      this.filterSaveFailed = false;
       this.preferencesRequest = null;
       this.preferencesReady.set(false);
       this.applyFilters({ friendsOnly: false, openSpotsOnly: false, topic: '', mode: '' });
       this.locallyTrackedMembershipSourceIds.clear();
+      this.checkoutDraftReleaseSourceIds.set(new Set());
       this.syncEventExploreQuery();
-      if (this.isOpen) {
-        this.reloadEventExploreSmartList();
-      }
       this.cdr.markForCheck();
     });
 
@@ -432,16 +430,12 @@ export class EventExplorePopupComponent implements OnDestroy {
       }
       this.lastAppliedActivityRuntimeUpdatedMs = sync.updatedMs;
       if (this.isOpen) {
-        this.eventExploreSmartList?.patchVisibleItem(
-          record => record.id === sync.eventId,
-          record => ({
-            ...record,
-            activity: Math.max(
-              0,
-              Math.trunc(Number(record.activity) || 0) + Math.trunc(Number(sync.activityDelta) || 0)
-            )
-          })
-        );
+        const record = this.visibleEventExploreRecordById(sync.eventId);
+        if (!record) return;
+        this.patchEventExploreRecord(record, {
+          ...record,
+          activity: Math.max(0, Math.trunc(Number(record.activity) || 0) + Math.trunc(Number(sync.activityDelta) || 0))
+        });
         this.cdr.markForCheck();
       }
     });
@@ -474,10 +468,6 @@ export class EventExplorePopupComponent implements OnDestroy {
     this.chatShare.close('event');
     keyboardEvent.preventDefault();
     keyboardEvent.stopPropagation();
-    if (this.selectedMembersRecord) {
-      this.closeMembersPopup();
-      return;
-    }
     this.closeEventExplore();
   }
 
@@ -547,7 +537,6 @@ export class EventExplorePopupComponent implements OnDestroy {
     this.isOpen = false;
     this.syncExplanationContext();
     this.closeEventExploreSubeventsPopup();
-    this.closeMembersPopup();
     this.resetHeaderState();
     this.cdr.markForCheck();
   }
@@ -653,7 +642,7 @@ export class EventExplorePopupComponent implements OnDestroy {
     }
     if (context.menu === 'checkout-draft') {
       if (event.action === 'remove') {
-        this.requestClearCheckoutDraft(context.entry.draft, event.sourceEvent);
+        this.requestClearCheckoutDraft(context.entry, event.sourceEvent);
         return;
       }
       void this.openCheckoutDraftForm(context.entry, event.sourceEvent);
@@ -661,10 +650,12 @@ export class EventExplorePopupComponent implements OnDestroy {
     }
   }
 
+  private readonly followActionId = 'follow-organizer';
+
   protected readonly exploreRow = (record: ActivityEventRecord, groupLabel: string | null) => {
     this.i18n.revision();
     const card = this.eventExploreInfoCard(record, groupLabel);
-    const menuIds = this.infoCardMenuItems(record, card, card.menuActions ?? []).map(item => item.id).join('\n');
+    const menuIds = [this.followActionId, ...card.menuActions].join('\n');
     return { card, menuIds };
   };
 
@@ -673,9 +664,9 @@ export class EventExplorePopupComponent implements OnDestroy {
     card: InfoCardData,
     actionIds: readonly string[]
   ): readonly AppMenuItem<string, EventExploreMenuContext>[] {
-    const followed = this.followingStore.state().organizerIds.includes(record.creatorUserId);
+    const followed = this.followingStore.followedIds().has(record.creatorUserId);
     const followingAction: AppMenuItem<string, EventExploreMenuContext> = {
-      id: 'follow-organizer', label: followed ? 'event.following.unfollow' : 'event.following.follow',
+      id: this.followActionId, label: followed ? 'event.following.unfollow' : 'event.following.follow',
       icon: followed ? 'remove_circle_outline' : 'rss_feed', palette: 'cyan', surface: 'tinted',
       context: { menu: 'following', record, followed: !followed }
     };
@@ -739,17 +730,6 @@ export class EventExplorePopupComponent implements OnDestroy {
     return view === 'distance' ? 'teal' : 'blue';
   }
 
-  private eventExploreTopicPalette(topic: string): AppMenuPalette {
-    const normalizedTopic = this.normalizeTopic(topic);
-    if (!normalizedTopic) {
-      return 'neutral';
-    }
-    const group = this.topicFilterGroups.find(item =>
-      item.options.some(option => this.normalizeTopic(option) === normalizedTopic)
-    );
-    return appMenuPaletteFromToneClass(group?.toneClass);
-  }
-
   protected eventExploreHeaderTitle(): string {
     return this.i18n.translate('event.explore');
   }
@@ -771,38 +751,6 @@ export class EventExplorePopupComponent implements OnDestroy {
       viewOnly: true
     });
     this.cdr.markForCheck();
-  }
-
-  protected closeMembersPopup(): void {
-    this.selectedMembersRecord = null;
-    this.selectedMembers = [];
-    this.selectedMembersTitle = '';
-    this.selectedMembersPendingOnly = false;
-  }
-
-  protected activityMembersPendingCount(): number {
-    return this.selectedMembers.filter(member => member.status === 'pending').length;
-  }
-
-  protected activityMembersHeaderSummary(): string {
-    const pendingCount = this.activityMembersPendingCount();
-    const acceptedCount = this.selectedMembers.length - pendingCount;
-    if (pendingCount <= 0) {
-      return `${acceptedCount} members`;
-    }
-    return `${acceptedCount} members · ${pendingCount} pending`;
-  }
-
-  protected get activityMembersOrdered(): ActivityContracts.ActivityMemberDTO[] {
-    if (!this.selectedMembersPendingOnly) {
-      return [...this.selectedMembers];
-    }
-    return this.selectedMembers
-      .filter(member => member.status === 'pending');
-  }
-
-  protected handleMembersTogglePendingOnly(): void {
-    this.selectedMembersPendingOnly = !this.selectedMembersPendingOnly;
   }
 
   protected runEventExploreViewAction(
@@ -856,8 +804,8 @@ export class EventExplorePopupComponent implements OnDestroy {
       void this.openCheckoutDraftForm({ draft: existingDraft, record }, event);
       return;
     }
-    if (this.hasTrackedMembership(record, activeUserId)) {
-      const membershipStatus = this.eventExploreMembershipStatus(record, activeUserId);
+    const membershipStatus = this.eventExploreMembershipStatus(record, activeUserId);
+    if (membershipStatus !== 'none' || this.locallyTrackedMembershipSourceIds.has(record.id)) {
       this.openEventExploreCheckout(record, {
         approvalGranted: membershipStatus === 'accepted',
         pendingReason: membershipStatus === 'accepted'
@@ -871,14 +819,14 @@ export class EventExplorePopupComponent implements OnDestroy {
       return;
     }
     this.dialogStore.open({
-      title: this.eventExploreJoinDialogTitle(record),
+      title: this.i18n.translate(record.ticketing ? 'confirmation.continue.booking' : 'confirmation.request.to.join'),
       message: record.title,
       cancelLabel: 'cancel',
-      confirmLabel: this.eventExploreJoinConfirmLabel(record),
+      confirmLabel: record.ticketing ? this.i18n.translate('continue') : 'Send request',
       busyConfirmLabel: this.eventExploreJoinBusyLabel(record),
       confirmTone: 'accent',
       failureMessage: this.eventExploreJoinFailureMessage(record),
-      onConfirm: () => this.submitEventExploreJoinRequest(record)
+      onConfirm: () => this.submitEventExploreJoinRequest(record, activeUserId)
     });
   }
 
@@ -905,7 +853,8 @@ export class EventExplorePopupComponent implements OnDestroy {
     }
     if (action.actionId === 'continueBooking' || action.actionId === 'continueBookingPending') {
       const activeUserId = this.activeUserId().trim();
-      const draft = activeUserId ? this.trackableCheckoutDraft(record.id, activeUserId) : null;
+      if (!activeUserId) return;
+      const draft = this.trackableCheckoutDraft(record.id, activeUserId);
       if (draft) {
         void this.openCheckoutDraftForm({ draft, record });
         return;
@@ -924,11 +873,7 @@ export class EventExplorePopupComponent implements OnDestroy {
       this.runEventExploreJoinAction(record);
       return;
     }
-    if (action.actionId === 'askOrganizer') {
-      this.runEventExploreServiceChatAction(record);
-      return;
-    }
-    if (action.actionId === 'notifyParticipants') {
+    if (action.actionId === 'askOrganizer' || action.actionId === 'notifyParticipants') {
       this.runEventExploreServiceChatAction(record);
       return;
     }
@@ -946,43 +891,38 @@ export class EventExplorePopupComponent implements OnDestroy {
     if (!activeUserId || !record.id.trim()) {
       return;
     }
-    const result = watched
-      ? await this.eventsService.watchEvent(activeUserId, record.id)
-      : await this.eventsService.unwatchEvent(activeUserId, record.id);
-    if (!result) {
+    const result = await (watched
+      ? this.eventsService.watchEvent(activeUserId, record.id)
+      : this.eventsService.unwatchEvent(activeUserId, record.id));
+    if (!result || this.activeUserId() !== activeUserId) {
       return;
     }
-    const nextRecord = { ...record, watched: result.watched };
-    this.restoreVisibleEventExploreRecord(nextRecord);
-    this.activitiesStore.emitActivityEventSaveResult({
-      ...this.buildActivityEventDetailDTO(nextRecord, this.buildMemberEntries(nextRecord)),
-      userId: activeUserId,
-      adminIds: [...(nextRecord.adminIds ?? [])],
-      currentUserMembershipStatus: nextRecord.currentUserMembershipStatus,
-      watched: result.watched
-    });
+    const current = this.visibleEventExploreRecordById(record.id);
+    const nextRecord = { ...(current ?? record), watched: result.watched };
+    if (current) this.patchEventExploreRecord(current, nextRecord);
+    this.activitiesStore.emitActivityEventSaveResult(this.buildActivityEventDetailDTO(nextRecord));
     this.activityStore.signalUserEventCounterSnapshot(activeUserId, result.eventCounters);
     this.cdr.markForCheck();
   }
 
   private readonly visibleRecords = signal<readonly ActivityEventRecord[]>([]);
+  private readonly legacyVisibleRecords = computed(() => new Map(this.visibleRecords().map(row => [row.id, row])));
   protected readonly checkoutDraftEntries = computed<CheckoutDraftEntry[]>(() => {
     const activeUserId = this.activeUserId().trim();
     const drafts = this.eventCheckoutDraftStore.listByUser(activeUserId);
     if (!drafts.length) return [];
-    const visible = new Map(this.visibleRecords().map(record => [record.id, record]));
-    return drafts.sort((left, right) => right.updatedAtMs - left.updatedAtMs)
-      .map(draft => ({
-        draft,
-        record: visible.get(draft.sourceId) ?? this.eventsService.peekKnownRecordById(activeUserId, draft.sourceId)
-      }));
+    this.visibleRecords(); // Invalidate draft projections when SmartList publishes a new page or patch.
+    return drafts.map(draft => ({
+      draft,
+      record: this.visibleEventExploreRecordById(draft.sourceId) ?? this.eventsService.peekKnownRecordById(activeUserId, draft.sourceId)
+    }));
   });
 
-  protected canContinueCheckoutDraft(entry: CheckoutDraftEntry): boolean {
+  private canContinueCheckoutDraft(entry: CheckoutDraftEntry, accepted?: boolean): boolean {
     if (this.isCheckoutDraftClearing(entry.draft.sourceId)) {
       return false;
     }
-    if (this.resolveCheckoutDraftMembershipStatus(entry.draft.sourceId, entry.record) === 'accepted') {
+    if (accepted ?? this.resolveCheckoutDraftMembershipStatus(entry.draft.sourceId, entry.record) === 'accepted') {
       return true;
     }
     if (entry.draft.checkoutState === 'approved') {
@@ -994,17 +934,14 @@ export class EventExplorePopupComponent implements OnDestroy {
     if (Boolean(entry.draft.checkoutSessionId?.trim())) {
       return true;
     }
-    if (!this.requiresApprovalBeforePayment(entry.record, entry.draft)) {
-      return true;
-    }
-    return this.resolveCheckoutDraftMembershipStatus(entry.draft.sourceId, entry.record) === 'accepted';
+    return !this.requiresApprovalBeforePayment(entry.record, entry.draft);
   }
 
   protected readonly checkoutDraftMenuTrigger = computed<AppMenuTrigger>(() => {
     this.i18n.revision();
     const entries = this.checkoutDraftEntries();
     const count = entries.length;
-    const changedCount = entries.filter(entry => entry.draft.basketChanged === true).length;
+    const changedCount = entries.reduce((count, entry) => count + Number(entry.draft.basketChanged === true), 0);
     return {
       icon: 'shopping_basket',
       closeIcon: 'close',
@@ -1023,6 +960,7 @@ export class EventExplorePopupComponent implements OnDestroy {
     return this.checkoutDraftEntries().map(entry => {
       const clearing = this.isCheckoutDraftClearing(entry.draft.sourceId);
       const itemCount = this.checkoutDraftBasketItemCount(entry.draft);
+      const visual = this.checkoutDraftMenuVisual(entry);
       return {
         id: `checkout-draft-${entry.draft.sourceId}`,
         label: entry.draft.eventTitle,
@@ -1030,10 +968,10 @@ export class EventExplorePopupComponent implements OnDestroy {
           this.checkoutDraftTimeframeLabel(entry),
           `${itemCount} elem · ${entry.draft.currency} ${entry.draft.totalAmount.toFixed(2)}`
         ].join('\n'),
-        detail: clearing ? 'Releasing...' : this.checkoutDraftMenuStatusLabel(entry),
-        icon: this.checkoutDraftMenuIcon(entry),
+        detail: clearing ? 'Releasing...' : visual.label,
+        icon: visual.icon,
         kind: 'action',
-        palette: this.checkoutDraftMenuPalette(entry),
+        palette: visual.palette,
         headerBadge: entry.draft.basketChanged === true ? 'Update' : null,
         surface: 'tinted',
         layout: 'pill',
@@ -1054,14 +992,14 @@ export class EventExplorePopupComponent implements OnDestroy {
   }
 
   private checkoutDraftBasketItemCount(draft: EventCheckoutDraft): number {
-    const activeItems = (draft.basketItems ?? [])
-      .filter(item => item.resultState !== 'deleted' && item.resultState !== 'succeeded');
-    const primaryItems = activeItems.filter(item => item.kind !== 'sub_event');
-    if (primaryItems.length === 0) {
-      return activeItems.length > 0 ? 1 : Math.max(0, draft.lineItems.length);
+    const groups = new Set<string>();
+    let hasSubEvent = false;
+    for (const item of draft.basketItems ?? []) {
+      if (item.resultState === 'deleted' || item.resultState === 'succeeded') continue;
+      if (item.kind === 'sub_event') hasSubEvent = true;
+      else groups.add(this.checkoutDraftBasketItemGroupKey(item));
     }
-    const groupKeys = new Set(primaryItems.map(item => this.checkoutDraftBasketItemGroupKey(item)));
-    return Math.max(1, groupKeys.size);
+    return groups.size || (hasSubEvent ? 1 : draft.lineItems.length);
   }
 
   private checkoutDraftBasketItemGroupKey(item: ActivityContracts.EventCheckoutBasketItem): string {
@@ -1074,18 +1012,6 @@ export class EventExplorePopupComponent implements OnDestroy {
 
   protected isCheckoutDraftClearing(sourceId: string): boolean {
     return this.checkoutDraftReleaseSourceIds().has(sourceId.trim());
-  }
-
-  private checkoutDraftMenuStatusLabel(entry: CheckoutDraftEntry): string {
-    return this.checkoutDraftMenuVisual(entry).label;
-  }
-
-  private checkoutDraftMenuIcon(entry: CheckoutDraftEntry): string {
-    return this.checkoutDraftMenuVisual(entry).icon;
-  }
-
-  private checkoutDraftMenuPalette(entry: CheckoutDraftEntry): AppMenuPalette {
-    return this.checkoutDraftMenuVisual(entry).palette;
   }
 
   private checkoutDraftMenuVisual(entry: CheckoutDraftEntry): CheckoutDraftMenuVisual {
@@ -1205,28 +1131,7 @@ export class EventExplorePopupComponent implements OnDestroy {
   }
 
   private checkoutDraftResultState(draft: EventCheckoutDraft): ActivityContracts.EventCheckoutResultState {
-    const resultStates = (draft.basketItems ?? []).map(item => item.resultState ?? 'pending');
-    if (resultStates.some(resultState => resultState === 'failed')) {
-      return 'failed';
-    }
-    if (resultStates.length > 0 && resultStates.every(resultState => resultState === 'deleted')) {
-      return 'deleted';
-    }
-    if (resultStates.length > 0 && resultStates.every(resultState => resultState === 'deleted' || resultState === 'succeeded')) {
-      return 'succeeded';
-    }
-    return 'pending';
-  }
-
-  protected async continueCheckoutDraft(entry: CheckoutDraftEntry, event?: {
-    stopPropagation?: () => void;
-    preventDefault?: () => void;
-  }): Promise<void> {
-    this.stopDomEvent(event);
-    if (!this.canContinueCheckoutDraft(entry)) {
-      return;
-    }
-    return this.restoreCheckoutDraft(entry);
+    return ActivityEventDetailDTO.checkoutBasketResultState({ items: draft.basketItems }) ?? 'pending';
   }
 
   protected async openCheckoutDraftForm(entry: CheckoutDraftEntry, event?: {
@@ -1234,9 +1139,6 @@ export class EventExplorePopupComponent implements OnDestroy {
     preventDefault?: () => void;
   }): Promise<void> {
     this.stopDomEvent(event);
-    if (this.isCheckoutDraftClearing(entry.draft.sourceId)) {
-      return;
-    }
     return this.restoreCheckoutDraft(entry);
   }
 
@@ -1254,60 +1156,16 @@ export class EventExplorePopupComponent implements OnDestroy {
     if (!draft) {
       return;
     }
-    const entry: CheckoutDraftEntry = {
-      draft,
-      record: this.visibleEventExploreRecordById(normalizedSourceId)
-        ?? this.eventsService.peekKnownRecordById(activeUserId, normalizedSourceId)
-        ?? await this.eventsService.queryKnownRecordById(activeUserId, normalizedSourceId)
-    };
-    await this.continueCheckoutDraft(entry);
+    await this.restoreCheckoutDraft({ draft, record: null }, true);
   }
 
-  protected async viewCheckoutDraftEvent(
-    entry: CheckoutDraftEntry,
-    event?: { stopPropagation?: () => void; preventDefault?: () => void }
-  ): Promise<void> {
-    this.stopDomEvent(event);
-    if (this.isCheckoutDraftClearing(entry.draft.sourceId)) {
-      return;
-    }
-    const sourceId = entry.draft.sourceId.trim();
-    const record = entry.record
-      ?? this.eventsService.peekKnownRecordById(this.activeUserId(), sourceId)
-      ?? await this.eventsService.queryKnownRecordById(this.activeUserId(), sourceId);
-    if (!record) {
-      this.dialogStore.openInfo('This event can no longer be opened.', {
-        title: 'event.unavailable.title',
-        confirmTone: 'neutral'
-      });
-      this.cdr.markForCheck();
-      return;
-    }
-    this.runEventExploreViewAction(record);
-  }
-
-  protected async clearCheckoutDraft(
-    draft: EventCheckoutDraft,
-    event?: { stopPropagation?: () => void; preventDefault?: () => void }
-  ): Promise<void> {
-    this.stopDomEvent(event);
-    const activeUserId = this.activeUserId().trim();
-    const sourceId = draft.sourceId.trim();
-    if (!activeUserId || !sourceId) {
-      this.eventCheckoutDraftStore.clear(activeUserId, sourceId);
-      this.cdr.markForCheck();
-      return;
-    }
-    if (this.checkoutDraftReleaseSourceIds().has(sourceId)) {
-      return;
-    }
-
+  private async clearCheckoutDraft(draft: EventCheckoutDraft): Promise<void> {
+    const { userId: activeUserId, sourceId } = draft;
+    if (activeUserId !== this.activeUserId() || this.isCheckoutDraftClearing(sourceId)) return;
     this.checkoutDraftReleaseSourceIds.update(ids => new Set(ids).add(sourceId));
     this.cdr.markForCheck();
     try {
-      const slotSourceId = draft.basketItems
-        .map(item => item.slotSourceId?.trim() ?? '')
-        .find(Boolean) ?? null;
+      const slotSourceId = draft.basketItems.find(item => item.slotSourceId?.trim())?.slotSourceId?.trim() ?? null;
       const leaveResult = await this.eventsService.leaveEvent(activeUserId, sourceId, {
         slotSourceId,
         removeMembershipOnly: true,
@@ -1315,7 +1173,8 @@ export class EventExplorePopupComponent implements OnDestroy {
         checkoutResultState: 'deleted',
         checkoutSessionId: draft.checkoutSessionId ?? null
       });
-      if (!leaveResult
+      if (activeUserId !== this.activeUserId()) return;
+      if (leaveResult?.sourceId !== sourceId
           || (leaveResult.changed === false && leaveResult.reason !== 'already-applied')
           || leaveResult.membershipStatus === 'unchanged') {
         throw new Error('Unable to leave event.');
@@ -1323,106 +1182,39 @@ export class EventExplorePopupComponent implements OnDestroy {
       if (leaveResult.changed !== false) {
         this.signalEventExploreCounterDelta(activeUserId, leaveResult.counterDelta ?? null);
       }
-      const memberDelta = this.checkoutDraftCancelMemberDelta(draft);
-      this.emitCheckoutDraftMembersSync(sourceId, leaveResult, memberDelta, true);
+      // Both leave endpoints return the parent totals, including for an already-applied cancellation.
+      this.activityStore.emitActivityMembersSync({
+        id: sourceId,
+        acceptedMembers: leaveResult.acceptedMembers,
+        pendingMembers: leaveResult.pendingMembers,
+        capacityTotal: leaveResult.capacityTotal,
+        full: leaveResult.full,
+        currentUserMembershipStatus: 'trashed',
+        viewerMembershipRemoved: true
+      });
       this.activitiesStore.emitActivityEventRemoval(sourceId);
       this.eventCheckoutDraftStore.clear(activeUserId, sourceId);
       this.locallyTrackedMembershipSourceIds.delete(sourceId);
     } finally {
-      this.checkoutDraftReleaseSourceIds.update(ids => {
-        const remaining = new Set(ids);
-        remaining.delete(sourceId);
-        return remaining;
-      });
-      this.cdr.markForCheck();
+      if (this.activeUserId() === activeUserId) {
+        this.checkoutDraftReleaseSourceIds.update(ids => {
+          const remaining = new Set(ids);
+          remaining.delete(sourceId);
+          return remaining;
+        });
+        this.cdr.markForCheck();
+      }
     }
-  }
-
-  private checkoutDraftCancelMemberDelta(
-    draft: EventCheckoutDraft
-  ): { acceptedMemberDelta: number; pendingMemberDelta: number } {
-    const pendingReason = this.checkoutDraftPendingReason(draft);
-    return pendingReason === 'waitlist' || pendingReason === 'approval'
-      ? { acceptedMemberDelta: 0, pendingMemberDelta: -1 }
-      : { acceptedMemberDelta: -1, pendingMemberDelta: 0 };
-  }
-
-  private emitCheckoutDraftMembersSync(
-    sourceId: string | null | undefined,
-    result: ActivityContracts.EventParticipationActionResultDTO | null,
-    memberDelta: { acceptedMemberDelta?: number; pendingMemberDelta?: number } | null = null,
-    viewerMembershipRemoved = false
-  ): void {
-    const normalizedSourceId = sourceId?.trim() ?? '';
-    if (!normalizedSourceId) {
-      return;
-    }
-    const record = this.eventsService.peekKnownRecordById(this.activeUserId(), normalizedSourceId);
-    const matchingResult = result?.sourceId === normalizedSourceId ? result : null;
-    const acceptedMembers = matchingResult?.acceptedMembers ?? record?.acceptedMembers;
-    const pendingMembers = matchingResult?.pendingMembers ?? record?.pendingMembers;
-    const capacityTotal = matchingResult?.capacityTotal ?? record?.capacityTotal;
-    if (acceptedMembers == null || pendingMembers == null || capacityTotal == null) {
-      return;
-    }
-    this.activityStore.emitActivityMembersSync({
-      id: normalizedSourceId,
-      acceptedMembers,
-      pendingMembers,
-      capacityTotal,
-      ...(viewerMembershipRemoved ? { viewerMembershipRemoved: true } : {}),
-      ...(matchingResult?.membershipStatus
-        ? { currentUserMembershipStatus: this.normalizeCurrentUserMembershipStatus(matchingResult.membershipStatus) }
-        : {}),
-      ...(memberDelta ?? {})
-    });
-  }
-
-  private normalizeCurrentUserMembershipStatus(
-    value: string | null | undefined
-  ): ContractTypes.ActivityCurrentUserMembershipStatus {
-    return value === 'accepted'
-      || value === 'pending'
-      || value === 'invited'
-      || value === 'trashed'
-      || value === 'suppressed'
-      || value === 'deleted'
-      || value === 'unchanged'
-      ? value
-      : 'none';
-  }
-
-  private withEventExploreResultSummary(
-    record: ActivityEventRecord,
-    result: ActivityContracts.EventParticipationActionResultDTO | null
-  ): ActivityEventRecord {
-    if (!result || result.sourceId !== record.id) {
-      return record;
-    }
-    return {
-      ...record,
-      acceptedMembers: Math.max(0, Math.trunc(Number(result.acceptedMembers) || 0)),
-      pendingMembers: Math.max(0, Math.trunc(Number(result.pendingMembers) || 0)),
-      capacityTotal: record.capacityTotal
-    };
   }
 
   private requestClearCheckoutDraft(
-    draft: EventCheckoutDraft,
+    entry: CheckoutDraftEntry,
     event?: { stopPropagation?: () => void; preventDefault?: () => void }
   ): void {
     this.stopDomEvent(event);
-    if (this.isCheckoutDraftClearing(draft.sourceId)) {
-      return;
-    }
-    const visual = this.checkoutDraftMenuVisual({ draft, record: null });
-    const title = visual.label === 'waiting.list'
-      ? 'Leave waitlist?'
-      : visual.label === 'event.editor.checkout.waiting.approval'
-        ? 'Cancel request?'
-        : visual.label === 'event.checkout.ready.for.payment' || visual.label === 'event.checkout.payment.in.progress'
-          ? 'Cancel payment?'
-          : 'Clear basket?';
+    const { draft } = entry;
+    if (this.isCheckoutDraftClearing(draft.sourceId)) return;
+    const visual = this.checkoutDraftMenuVisual(entry);
     const confirmLabel = visual.label === 'waiting.list'
       ? 'Leave waitlist'
       : visual.label === 'event.editor.checkout.waiting.approval'
@@ -1431,7 +1223,7 @@ export class EventExplorePopupComponent implements OnDestroy {
           ? 'Cancel payment'
           : 'Clear basket';
     this.dialogStore.open({
-      title,
+      title: `${confirmLabel}?`,
       message: draft.eventTitle,
       warningMessage: 'The basket item will be cancelled and removed from the visible checkout basket.',
       cancelLabel: 'back',
@@ -1456,87 +1248,66 @@ export class EventExplorePopupComponent implements OnDestroy {
     const ready = await this.preferencesRequest;
     if (!current()) throw new DOMException('Explore closed', 'AbortError');
     if (!ready) throw new Error('Explore preferences unavailable');
-    const filters = this.eventExploreFilters();
     const page = await this.activitiesService.loadExplore({
-      ...query,
-      filters: {
-        userId,
-        order: query.filters?.order ?? this.eventExploreOrder(),
-        view: query.filters?.view ?? this.eventExploreView(),
-        followedOnly: filters.followedOnly === true,
-        friendsOnly: filters.friendsOnly,
-        openSpotsOnly: filters.openSpotsOnly,
-        topic: this.normalizeTopic(filters.topic),
-        mode: filters.mode
-      }
+      ...query, filters: this.exploreFilters(query.filters)
     });
     if (!current()) throw new DOMException('Explore closed', 'AbortError');
     this.eventCheckoutDraftStore.reconcileExpiredEventDrafts(userId, page.items);
+    const viewer = userId.trim();
     for (const record of page.items) {
+      if (viewer) this.restoreServerCheckoutDraft(viewer, record);
       if (record.exploreSortKey) this.eventExploreSortKeys.set(record.id, record.exploreSortKey);
     }
-    await this.restoreServerCheckoutDrafts(page.items);
     return page;
   }
 
-  private async restoreServerCheckoutDrafts(records: readonly ActivityEventRecord[]): Promise<void> {
-    const activeUserId = this.activeUserId().trim();
-    if (!activeUserId) {
+  private restoreServerCheckoutDraft(activeUserId: string, record: ActivityEventRecord): void {
+    if (record.checkoutResultState === 'deleted') {
+      this.eventCheckoutDraftStore.clear(activeUserId, record.id);
       return;
     }
-    for (const record of records) {
-      if (record.checkoutResultState === 'deleted') this.eventCheckoutDraftStore.clear(activeUserId, record.id);
-    }
-    const recordsToRestore = records.filter(record =>
-      (record.checkoutResultState === 'pending' || record.checkoutResultState === 'failed')
-      && (() => {
-        const draft = this.eventCheckoutDraftStore.read(activeUserId, record.id);
-        return !draft || (draft.checkoutState === 'approval-pending' && !draft.basketChanged);
-      })()
-    );
-    await Promise.all(recordsToRestore.map(async record => {
-      const basket = await this.eventsService.loadCheckoutBasketByEvent(activeUserId, record.id);
-      if (!basket || basket.items.length === 0) {
-        return;
-      }
-      this.eventCheckoutDraftStore.save({
-        userId: activeUserId,
-        sourceId: basket.sourceId || record.id,
-        eventTitle: record.title,
-        eventTimeframe: record.timeframe,
-        slotSourceId: basket.slotSourceId?.trim() || null,
-        selectedDateKey: basket.selectedDateKey?.trim() || null,
-        optionalSubEventIds: basket.items
-          .filter(item => item.kind === 'sub_event')
-          .map(item => item.subEventId?.trim() ?? '')
-          .filter(Boolean),
-        acceptedPolicyIds: this.eventCheckoutDraftStore.read(activeUserId, record.id)?.acceptedPolicyIds ?? [],
-        appliedPromoCodes: [...(basket.appliedPromoCodes ?? [])],
-        basketItems: basket.items.map(item => ({ ...item })),
-        pricingSummaryRows: basket.pricingSummaryRows.map(row => ({ ...row })),
-        checkoutState: basket.status,
-        lineItems: basket.lineItems.map(item => ({ ...item })),
-        totalAmount: basket.totalAmount,
-        currency: basket.currency,
-        checkoutSessionId: basket.checkoutSessionId?.trim() || null,
-        expiresAtIso: basket.expiresAtIso?.trim() || null,
-        pendingReason: basket.status === 'waiting'
-          ? 'waitlist'
-          : basket.status === 'approval-pending'
-            ? 'approval'
-            : null,
-        basketChanged: false,
-        updatedAtMs: Date.now()
-      });
-    }));
+    const basket = record.checkoutBasket;
+    if (!basket?.items.length || basket.userId !== activeUserId || basket.sourceId !== record.id) return;
+    if (record.checkoutResultState !== 'pending' && record.checkoutResultState !== 'failed') return;
+    const draft = this.eventCheckoutDraftStore.read(activeUserId, record.id);
+    if (draft && (draft.checkoutState !== 'approval-pending' || draft.basketChanged)) return;
+    this.eventCheckoutDraftStore.save({
+      userId: activeUserId,
+      sourceId: record.id,
+      eventTitle: record.title,
+      eventTimeframe: record.timeframe,
+      slotSourceId: basket.slotSourceId?.trim() || null,
+      selectedDateKey: basket.selectedDateKey?.trim() || null,
+      optionalSubEventIds: basket.items
+        .filter(item => item.kind === 'sub_event')
+        .map(item => item.subEventId?.trim() ?? '')
+        .filter(Boolean),
+      acceptedPolicyIds: draft?.acceptedPolicyIds ?? [],
+      appliedPromoCodes: [...(basket.appliedPromoCodes ?? [])],
+      basketItems: basket.items.map(item => ({ ...item })),
+      pricingSummaryRows: basket.pricingSummaryRows.map(row => ({ ...row })),
+      checkoutState: basket.status,
+      lineItems: basket.lineItems.map(item => ({ ...item })),
+      totalAmount: basket.totalAmount,
+      currency: basket.currency,
+      checkoutSessionId: basket.checkoutSessionId?.trim() || null,
+      expiresAtIso: basket.expiresAtIso?.trim() || null,
+      pendingReason: basket.status === 'waiting'
+        ? 'waitlist'
+        : basket.status === 'approval-pending'
+          ? 'approval'
+          : null,
+      basketChanged: false,
+      updatedAtMs: Date.now()
+    });
   }
 
-  private eventExploreInfoCard(record: ActivityEventRecord, groupLabel: string | null): InfoCardData {
+  private eventExploreInfoCard(record: ActivityEventRecord, groupLabel: string | null) {
     const card = EventExploreInfoCardConverter.convert(record, {
       groupLabel,
-      topicToneGroups: this.topicFilterGroups,
+      topicTones: this.topicTones,
       activeUserId: this.activeUserId(),
-      state: this.isEventExploreRecordLeaving(record) ? 'leaving' : 'default'
+      state: 'default'
     });
     return { ...this.withEventExploreCheckoutMenuActions(card, record),
       selection: this.chatShare.selection(this.shareItem(record)) };
@@ -1546,14 +1317,17 @@ export class EventExplorePopupComponent implements OnDestroy {
     return { kind: 'event' as const, entityId: record.id, title: record.title, ownerUserId: this.activeUserId() };
   }
 
-  private withEventExploreCheckoutMenuActions(card: InfoCardData, record: ActivityEventRecord): InfoCardData {
+  private withEventExploreCheckoutMenuActions(
+    card: ReturnType<typeof EventExploreInfoCardConverter.convert>,
+    record: ActivityEventRecord
+  ): typeof card {
     const activeUserId = this.activeUserId().trim();
     if (!activeUserId || !this.trackableCheckoutDraft(record.id, activeUserId)) {
       return card;
     }
     return {
       ...card,
-      menuActions: (card.menuActions ?? []).map(actionId =>
+      menuActions: card.menuActions.map(actionId =>
         this.isEventExploreJoinMenuAction(actionId) ? 'continueBookingPending' : actionId
       )
     };
@@ -1568,8 +1342,17 @@ export class EventExplorePopupComponent implements OnDestroy {
     if (!normalizedSourceId) {
       return null;
     }
-    return this.eventExploreSmartList?.itemsSnapshot()
-      .find(record => record.id === normalizedSourceId) ?? null;
+    const list = this.eventExploreSmartList;
+    if (!list) return null;
+    if (!list.visibleItemByKey) return untracked(this.legacyVisibleRecords).get(normalizedSourceId) ?? null;
+    return list.visibleItemByKey(`events:${normalizedSourceId}`)
+      ?? list.visibleItemByKey(`hosting:${normalizedSourceId}`)
+      ?? list.visibleItemByKey(`invitations:${normalizedSourceId}`)
+      ?? null;
+  }
+
+  private patchEventExploreRecord(previous: ActivityEventRecord, next: ActivityEventRecord): void {
+    patchVisibleRow(this.eventExploreSmartList, `${previous.type}:${previous.id}`, previous, next);
   }
 
   private buildEventExploreGroupLabel(
@@ -1598,7 +1381,9 @@ export class EventExplorePopupComponent implements OnDestroy {
   }
 
   private async openStackedEventExploreServiceChat(chat: ChatDTO & { ownerUserId?: string }): Promise<void> {
+    const revision = this.exploreOpenRevision;
     await this.activitiesStore.ensureEventChatPopupLoaded();
+    if (!this.isOpen || revision !== this.exploreOpenRevision || chat.ownerUserId !== this.activeUserId()) return;
     this.activitiesStore.openStackedEventChat(
       {
         ...eventChatPopupRequestFromChat(chat),
@@ -1660,8 +1445,6 @@ export class EventExplorePopupComponent implements OnDestroy {
     this.isOpen = true;
     this.syncExplanationContext();
     this.prewarmEventEditorPopup();
-    this.refreshUsersDirectory();
-    this.closeMembersPopup();
     this.syncEventExploreQuery();
     this.cdr.markForCheck();
   }
@@ -1685,38 +1468,30 @@ export class EventExplorePopupComponent implements OnDestroy {
     }
   }
 
-  private syncEventExploreQuery(): void {
-    this.eventExploreSmartListQuery = {
-      filters: {
-        userId: this.activeUserId(),
-        order: this.eventExploreOrder(),
-        view: this.eventExploreView(),
-        followedOnly: this.eventExploreFilters().followedOnly === true,
-        friendsOnly: this.eventExploreFilters().friendsOnly,
-        openSpotsOnly: this.eventExploreFilters().openSpotsOnly,
-        topic: this.normalizeTopic(this.eventExploreFilters().topic),
-        mode: this.eventExploreFilters().mode
-      }
+  private filterValues({ followedOrganizers, ...filters }: EventExploreFilterDraft) {
+    return followedOrganizers?.length
+      ? { ...filters, followedOrganizerIds: followedOrganizers.map(member => member.userId) }
+      : filters;
+  }
+
+  private exploreFilters(query?: Partial<EventExploreFeedFilters>): EventExploreFeedFilters {
+    const filters = this.filterValues(this.eventExploreFilters());
+    return {
+      userId: this.activeUserId(),
+      order: query?.order ?? this.eventExploreOrder(),
+      view: query?.view ?? this.eventExploreView(),
+      ...filters,
+      followedOnly: filters.followedOnly === true,
+      topic: EventExploreInfoCardConverter.normalizeTopic(filters.topic)
     };
   }
 
+  private syncEventExploreQuery(): void {
+    this.eventExploreSmartListQuery = { filters: this.exploreFilters() };
+  }
+
   private applyActivityMembersSyncState(sync: ActivityMembersSyncState): void {
-    let changed = false;
-    if (this.selectedMembersRecord?.id === sync.id) {
-      this.selectedMembersRecord = {
-        ...this.selectedMembersRecord,
-        acceptedMembers: Math.max(0, Math.trunc(Number(sync.acceptedMembers) || 0)),
-        pendingMembers: Math.max(0, Math.trunc(Number(sync.pendingMembers) || 0)),
-        capacityTotal: Math.max(
-          Math.max(0, Math.trunc(Number(sync.acceptedMembers) || 0)),
-          Math.trunc(Number(sync.capacityTotal) || 0)
-        )
-      };
-      changed = true;
-    }
-    if (this.isOpen && this.applyVisibleEventExploreMembersSync(sync)) {
-      changed = true;
-    }
+    const changed = this.isOpen && this.applyVisibleEventExploreMembersSync(sync);
     if (this.isOpen && sync.checkoutResultState === 'succeeded') {
       void this.restorePaidCheckoutEventExploreRecord(sync.id);
     }
@@ -1725,175 +1500,58 @@ export class EventExplorePopupComponent implements OnDestroy {
     }
   }
 
-  private emitActivityEventSave(payload: ActivityEventDetailDTO): Promise<void> {
-    return this.eventsService.saveActivityEvent(payload)
-      .then(displaySync => {
-        if (displaySync) {
-          this.activitiesStore.emitActivityEventSaveResult(displaySync);
-        }
-      })
-      .catch(() => {
-        // Demo persistence is best-effort; UI state stays optimistic.
-      });
-  }
-
   private applyActivityEventSave(sync: ActivityEventDTO): void {
     const dto = sync;
     const userJoinedEvent = this.locallyTrackedMembershipSourceIds.has(sync.id);
-    if (userJoinedEvent) {
-      this.locallyTrackedMembershipSourceIds.add(sync.id);
-    } else {
-      this.locallyTrackedMembershipSourceIds.delete(sync.id);
-    }
-    if (!this.eventExploreSmartList) {
-      return;
-    }
-    const currentItems = [...this.eventExploreSmartList.itemsSnapshot()];
-    const currentIndex = currentItems.findIndex(record => record.id === sync.id);
-
-    if (currentIndex >= 0) {
-      this.checkoutDraftClearSaveSourceIds.delete(sync.id);
-      const existing = currentItems[currentIndex];
-      if (existing) {
-        if (dto.full === true && this.eventExploreFilters().openSpotsOnly) {
-          this.removeVisibleEventExploreRecord(existing);
-          this.cdr.markForCheck();
-          return;
-        }
-        const nextEndIso = dto.endAtIso ?? dto.startAtIso;
-        const acceptedMembers = Number.isFinite(Number(dto.acceptedMembers))
-          ? Math.max(0, Math.trunc(Number(dto.acceptedMembers)))
-          : Math.max(0, existing.acceptedMembers);
-
-        currentItems[currentIndex] = {
-          ...existing,
-          title: dto.title,
-          subtitle: dto.subtitle,
-          startAtIso: dto.startAtIso,
-          endAtIso: nextEndIso,
-          distanceKm: dto.distanceKm,
-          visibility: dto.visibility ?? existing.visibility,
-          imageUrl: dto.imageUrl.trim(),
-          location: dto.location?.trim() || existing.location,
-          acceptedMembers,
-          pendingMembers: Number.isFinite(Number(dto.pendingMembers))
-            ? Math.max(0, Math.trunc(Number(dto.pendingMembers)))
-            : existing.pendingMembers,
-          capacityMin: dto.capacityMin ?? existing.capacityMin,
-          capacityMax: dto.capacityMax ?? existing.capacityMax,
-          capacityTotal: Math.max(
-            acceptedMembers,
-            dto.capacityTotal ?? existing.capacityTotal
-          ),
-          full: dto.full ?? existing.full,
-          watched: dto.watched ?? existing.watched,
-          eventType: dto.eventType ?? existing.eventType,
-          status: dto.status ?? existing.status
-        };
-        this.eventExploreSmartList.replaceVisibleItems(currentItems);
+    if (!this.eventExploreSmartList) return;
+    const existing = this.visibleEventExploreRecordById(sync.id);
+    if (existing) {
+      if (dto.full === true && this.eventExploreFilters().openSpotsOnly) {
+        this.removeVisibleEventExploreRecord(existing);
         this.cdr.markForCheck();
+        return;
       }
+      const nextEndIso = dto.endAtIso ?? dto.startAtIso;
+      const acceptedMembers = Number.isFinite(Number(dto.acceptedMembers))
+        ? Math.max(0, Math.trunc(Number(dto.acceptedMembers)))
+        : Math.max(0, existing.acceptedMembers);
+
+      this.patchEventExploreRecord(existing, {
+        ...existing,
+        title: dto.title,
+        subtitle: dto.subtitle,
+        startAtIso: dto.startAtIso,
+        endAtIso: nextEndIso,
+        distanceKm: dto.distanceKm,
+        visibility: dto.visibility ?? existing.visibility,
+        imageUrl: dto.imageUrl.trim(),
+        location: dto.location?.trim() || existing.location,
+        acceptedMembers,
+        pendingMembers: Number.isFinite(Number(dto.pendingMembers))
+          ? Math.max(0, Math.trunc(Number(dto.pendingMembers)))
+          : existing.pendingMembers,
+        capacityMin: dto.capacityMin ?? existing.capacityMin,
+        capacityMax: dto.capacityMax ?? existing.capacityMax,
+        capacityTotal: Math.max(
+          acceptedMembers,
+          dto.capacityTotal ?? existing.capacityTotal
+        ),
+        full: dto.full ?? existing.full,
+        watched: dto.watched ?? existing.watched,
+        eventType: dto.eventType ?? existing.eventType,
+        status: dto.status ?? existing.status
+      });
+      this.cdr.markForCheck();
       return;
     }
 
     if (!this.isOpen || userJoinedEvent) {
       return;
     }
-    if (this.checkoutDraftClearSaveSourceIds.delete(sync.id.trim())) {
-      return;
-    }
     if (this.checkoutDraftReleaseSourceIds().has(sync.id.trim())) {
       return;
     }
     this.reloadEventExploreSmartList();
-  }
-
-  private eventMembersOwner(record: ActivityEventRecord): ActivityMemberOwnerRef {
-    return {
-      ownerType: 'event',
-      ownerId: record.id
-    };
-  }
-
-  private activityMemberSource(record: ActivityEventRecord) {
-    return {
-      id: record.id,
-      type: record.type,
-      isAdmin: true
-    };
-  }
-
-  private buildMemberEntries(record: ActivityEventRecord): ActivityContracts.ActivityMemberDTO[] {
-    const source = this.activityMemberSource(record);
-    const rowKey = `${source.type}:${source.id}`;
-    const summary = this.activityMembersService.peekSummaryByOwner(this.eventMembersOwner(record));
-    const acceptedUserIds = this.ensureMemberUserIds(
-      summary?.acceptedMemberUserIds ?? [],
-      record.acceptedMembers,
-      record,
-      new Set<string>(),
-      true
-    );
-    const pendingUserIds = this.ensureMemberUserIds(
-      summary?.pendingMemberUserIds ?? [],
-      record.pendingMembers,
-      record,
-      new Set(acceptedUserIds),
-      false
-    );
-
-    const entries: ActivityContracts.ActivityMemberDTO[] = [];
-    for (const userId of acceptedUserIds) {
-      const user = this.resolveUser(userId, record);
-      const base = ActivityMembersBuilder.toActivityMemberDTO(
-        user,
-        source,
-        rowKey,
-        record.creatorUserId,
-        { status: 'accepted', pendingSource: null, invitedByActiveUser: false },
-        APP_STATIC_DATA.activityMemberMetPlaces
-      );
-      entries.push({
-        ...base,
-        role: user.id === record.creatorUserId ? 'Admin' : 'Member'
-      });
-    }
-    for (const userId of pendingUserIds) {
-      const user = this.resolveUser(userId, record);
-      const base = ActivityMembersBuilder.toActivityMemberDTO(
-        user,
-        source,
-        rowKey,
-        record.creatorUserId,
-        { status: 'pending', pendingSource: 'admin', invitedByActiveUser: false },
-        APP_STATIC_DATA.activityMemberMetPlaces
-      );
-      entries.push({
-        ...base,
-        requestKind: 'invite',
-        statusText: 'Invitation pending.'
-      });
-    }
-    return entries;
-  }
-
-  private hasTrackedMembership(record: ActivityEventRecord, userId: string): boolean {
-    if (userId === this.activeUserId().trim() && this.locallyTrackedMembershipSourceIds.has(record.id)) {
-      return true;
-    }
-    if (this.hasPendingCheckoutDraft(record.id, userId)) {
-      return true;
-    }
-    if (record.currentUserMembershipStatus === 'accepted'
-        || record.currentUserMembershipStatus === 'pending'
-        || record.currentUserMembershipStatus === 'invited') {
-      return true;
-    }
-    if (record.currentUserMembershipStatus) {
-      return false;
-    }
-    return this.activityMembersService.peekMembersByOwner(this.eventMembersOwner(record))
-      .some(member => member.userId === userId);
   }
 
   private eventExploreMembershipStatus(
@@ -1913,7 +1571,7 @@ export class EventExplorePopupComponent implements OnDestroy {
     if (record.currentUserMembershipStatus) {
       return 'none';
     }
-    const existingMember = this.activityMembersService.peekMembersByOwner(this.eventMembersOwner(record))
+    const existingMember = this.activityMembersService.peekMembersByOwner({ ownerType: 'event', ownerId: record.id })
       .find(member => member.userId === normalizedUserId);
     if (existingMember?.status === 'accepted' || (record.acceptedMemberUserIds ?? []).includes(normalizedUserId)) {
       return 'accepted';
@@ -1928,26 +1586,9 @@ export class EventExplorePopupComponent implements OnDestroy {
     return 'none';
   }
 
-  private hasPendingCheckoutDraft(sourceId: string, userId: string): boolean {
-    return this.trackableCheckoutDraft(sourceId, userId) !== null;
-  }
-
   private trackableCheckoutDraft(sourceId: string, userId: string): EventCheckoutDraft | null {
     const draft = this.eventCheckoutDraftStore.read(userId, sourceId);
     return this.isTrackableCheckoutDraft(draft) ? draft : null;
-  }
-
-  private pendingCheckoutDraftSourceIds(): Set<string> {
-    const activeUserId = this.activeUserId().trim();
-    if (!activeUserId) {
-      return new Set<string>();
-    }
-    return new Set(
-      this.eventCheckoutDraftStore.listByUser(activeUserId)
-        .filter(draft => this.isTrackableCheckoutDraft(draft))
-        .map(draft => draft.sourceId.trim())
-        .filter(sourceId => sourceId.length > 0)
-    );
   }
 
   private requiresApprovalBeforePayment(
@@ -1958,27 +1599,6 @@ export class EventExplorePopupComponent implements OnDestroy {
       return true;
     }
     return draft?.pendingReason === 'approval';
-  }
-
-  private checkoutDraftPendingReason(
-    draft: EventCheckoutDraft | null | undefined,
-    record?: ActivityEventRecord | null
-  ): ActivityPendingReason {
-    if (draft && this.resolveCheckoutDraftMembershipStatus(draft.sourceId,
-      record ?? this.visibleEventExploreRecordById(draft.sourceId)
-        ?? this.eventsService.peekKnownRecordById(this.activeUserId(), draft.sourceId)) === 'accepted') {
-      return null;
-    }
-    if (draft?.checkoutState === 'approved') {
-      return null;
-    }
-    if (draft?.pendingReason === 'waitlist' || draft?.checkoutState === 'waiting') {
-      return 'waitlist';
-    }
-    if (draft?.pendingReason === 'approval' || draft?.checkoutState === 'approval-pending') {
-      return 'approval';
-    }
-    return null;
   }
 
   private resolveCheckoutDraftMembershipStatus(
@@ -2023,32 +1643,6 @@ export class EventExplorePopupComponent implements OnDestroy {
       || draft?.pendingReason === 'approval'
       || draft?.checkoutState === 'waiting'
       || draft?.checkoutState === 'approval-pending';
-  }
-
-  private eventExploreJoinDialogTitle(
-    record: ActivityEventRecord,
-    options: { approvalGranted?: boolean } = {}
-  ): string {
-    if (this.isEventExploreRecordFull(record) && options.approvalGranted !== true) {
-      return this.i18n.translate('confirmation.join.waiting.list');
-    }
-    if (this.requiresApprovalBeforePayment(record) && options.approvalGranted !== true) {
-      return this.i18n.translate('confirmation.request.to.join');
-    }
-    return record.ticketing ? this.i18n.translate('confirmation.continue.booking') : this.i18n.translate('confirmation.request.to.join');
-  }
-
-  private eventExploreJoinConfirmLabel(
-    record: ActivityEventRecord,
-    options: { approvalGranted?: boolean } = {}
-  ): string {
-    if (this.isEventExploreRecordFull(record) && options.approvalGranted !== true) {
-      return this.i18n.translate('event.waitlist.join.action');
-    }
-    if (this.requiresApprovalBeforePayment(record) && options.approvalGranted !== true) {
-      return 'Send request';
-    }
-    return record.ticketing ? this.i18n.translate('continue') : 'Send request';
   }
 
   private eventExploreJoinBusyLabel(
@@ -2106,19 +1700,17 @@ export class EventExplorePopupComponent implements OnDestroy {
     const pendingReason = options.pendingReason !== undefined
       ? options.pendingReason
       : this.eventExploreCheckoutPendingReason(record);
+    const userId = this.activeUserId();
     this.eventCheckoutDialogStore.open({
       mode: 'join',
-      userId: this.activeUserId(),
+      userId,
       record,
       requiresApprovalBeforePayment: this.requiresApprovalBeforePayment(record),
       approvalGranted: dialogOptions.approvalGranted,
       pendingReason,
-      title: this.eventExploreJoinDialogTitle(record, dialogOptions),
-      subtitle: record.timeframe,
-      confirmLabel: this.eventExploreJoinConfirmLabel(record, dialogOptions),
       busyConfirmLabel: this.eventExploreJoinBusyLabel(record, dialogOptions),
       failureMessage: this.eventExploreJoinFailureMessage(record, dialogOptions),
-      onSubmit: (selection) => this.submitEventExploreJoinRequest(record, selection)
+      onSubmit: selection => this.submitEventExploreJoinRequest(record, userId, selection)
     });
   }
 
@@ -2134,17 +1726,10 @@ export class EventExplorePopupComponent implements OnDestroy {
 
   private async submitEventExploreJoinRequest(
     record: ActivityEventRecord,
+    activeUserId: string,
     selection?: ActivityContracts.EventCheckoutSelection | null
   ): Promise<void> {
-    const activeUserId = this.activeUserId().trim();
-    if (!activeUserId) {
-      return;
-    }
-    const owner = this.eventMembersOwner(record);
-    const peekedMembers = this.activityMembersService.peekMembersByOwner(owner);
-    const existingMembers = peekedMembers.length > 0 ? peekedMembers : this.buildMemberEntries(record);
-    const existingEntry = existingMembers.find(member => member.userId === activeUserId);
-
+    if (!activeUserId || activeUserId !== this.activeUserId()) return;
     const checkoutUpdateRequested = Boolean(
       selection?.basketItems?.length
       && (selection.checkoutState === 'waiting'
@@ -2155,75 +1740,73 @@ export class EventExplorePopupComponent implements OnDestroy {
         || selection.pendingReason === 'waitlist'
         || selection.pendingReason === 'approval')
     );
-    if (existingEntry && existingEntry.status !== 'deleted' && !checkoutUpdateRequested) {
-      if (this.selectedMembersRecord?.id === record.id) {
-        this.selectedMembers = [...existingMembers];
-      }
-      this.cdr.markForCheck();
-      return;
-    }
+    const current = this.visibleEventExploreRecordById(record.id) ?? record;
+    if (!checkoutUpdateRequested && this.eventExploreMembershipStatus(current, activeUserId) !== 'none') return;
 
-    const pendingReason = selection?.pendingReason ?? (this.isEventExploreSelectionFull(record, selection) ? 'waitlist' : null);
-    const isAcceptedBooking = this.isConfirmedEventExploreBooking(record, selection);
-    const updatesExistingMember = Boolean(existingEntry && existingEntry.status !== 'deleted');
-    const optimisticExistingMembers = existingEntry?.status === 'deleted'
-      ? existingMembers.filter(member => !(member.userId === activeUserId && member.status === 'deleted'))
-      : existingMembers;
-    const joinRequestEntry = this.buildJoinRequestEntry(record, isAcceptedBooking, pendingReason);
-    const nextMembers = updatesExistingMember
-      ? [
-          ...optimisticExistingMembers.filter(member => member.userId !== activeUserId),
-          joinRequestEntry
-        ]
-      : [
-          ...optimisticExistingMembers,
-          joinRequestEntry
-        ];
-
-    try {
-      const joinResult = await this.eventsService.requestJoin(activeUserId, record.id, {
-        slotSourceId: selection?.slotSourceId ?? null,
-        optionalSubEventIds: selection?.optionalSubEventIds ?? [],
-        assetSelections: selection?.assetSelections ?? [],
-        acceptedPolicyIds: selection?.acceptedPolicyIds ?? [],
-        appliedPromoCodes: selection?.appliedPromoCodes ?? [],
-        paymentSessionId: selection?.paymentSessionId ?? null,
-        bookingConfirmed: isAcceptedBooking,
-        pendingReason,
-        checkoutState: selection?.checkoutState,
-        basketItems: selection?.basketItems?.length ? selection.basketItems : undefined,
-        pricingSummaryRows: selection?.basketItems?.length ? (selection.pricingSummaryRows ?? []) : undefined,
-        lineItems: selection?.basketItems?.length ? selection.lineItems : undefined,
-        totalAmount: selection?.basketItems?.length ? selection.totalAmount : undefined,
-        currency: selection?.basketItems?.length ? selection.currency : undefined
-      });
-      if (joinResult?.reason === 'tournament-registration-closed') {
-        throw new Error('event.tournament.registration.closed.message');
-      }
-      if (!joinResult || (joinResult.membershipStatus === 'unchanged' && !checkoutUpdateRequested)) {
-        throw new Error(this.eventExploreJoinFailureMessage(record));
-      }
-      const displayMembers = [...nextMembers];
-      const nextRecord = this.withEventExploreMemberDelta(record, {
-        acceptedMemberDelta: updatesExistingMember ? 0 : (isAcceptedBooking ? 1 : 0),
-        pendingMemberDelta: updatesExistingMember ? 0 : (isAcceptedBooking ? 0 : 1)
-      }, displayMembers, pendingReason, this.normalizeCurrentUserMembershipStatus(joinResult.membershipStatus));
-      this.locallyTrackedMembershipSourceIds.add(record.id);
-      this.restoreVisibleEventExploreRecord(nextRecord);
-      this.activitiesStore.emitActivityEventSaveResult(
-        this.buildActivityEventDetailDTO(nextRecord, displayMembers, joinResult.paymentSessionId ?? selection?.paymentSessionId ?? null)
-      );
-      this.signalEventExploreCounterDelta(activeUserId, joinResult.counterDelta ?? null);
-      if (this.selectedMembersRecord?.id === record.id) {
-        this.selectedMembersRecord = nextRecord;
-        this.selectedMembers = displayMembers;
-      }
-      this.cdr.markForCheck();
-    } catch (error) {
-      this.locallyTrackedMembershipSourceIds.delete(record.id);
-      this.restoreVisibleEventExploreRecord(record);
-      throw error;
+    const full = this.isEventExploreSelectionFull(current, selection);
+    const pendingReason = selection?.pendingReason ?? (full ? 'waitlist' : null);
+    const isAcceptedBooking = !full && (selection?.bookingConfirmed === true
+      || (!selection && current.ticketing === true && !this.shouldUseCheckoutFlow(current)));
+    const joinResult = await this.eventsService.requestJoin(activeUserId, record.id, {
+      slotSourceId: selection?.slotSourceId ?? null,
+      optionalSubEventIds: selection?.optionalSubEventIds ?? [],
+      assetSelections: selection?.assetSelections ?? [],
+      acceptedPolicyIds: selection?.acceptedPolicyIds ?? [],
+      appliedPromoCodes: selection?.appliedPromoCodes ?? [],
+      paymentSessionId: selection?.paymentSessionId ?? null,
+      bookingConfirmed: isAcceptedBooking,
+      pendingReason,
+      checkoutState: selection?.checkoutState,
+      basketItems: selection?.basketItems?.length ? selection.basketItems : undefined,
+      pricingSummaryRows: selection?.basketItems?.length ? (selection.pricingSummaryRows ?? []) : undefined,
+      lineItems: selection?.basketItems?.length ? selection.lineItems : undefined,
+      totalAmount: selection?.basketItems?.length ? selection.totalAmount : undefined,
+      currency: selection?.basketItems?.length ? selection.currency : undefined
+    });
+    if (this.activeUserId() !== activeUserId) return;
+    if (joinResult?.reason === 'tournament-registration-closed') {
+      throw new Error('event.tournament.registration.closed.message');
     }
+    if (!joinResult || (joinResult.membershipStatus === 'unchanged' && !checkoutUpdateRequested)) {
+      throw new Error(this.eventExploreJoinFailureMessage(record));
+    }
+    const visible = this.visibleEventExploreRecordById(record.id);
+    const latest = visible ?? current;
+    const next = { ...latest, full: joinResult.full };
+    const status = joinResult.membershipStatus;
+    if (status === 'accepted' || status === 'pending') {
+      const accepted = status === 'accepted';
+      // Slot counts belong to the selected occurrence. Only the viewer's change applies to the parent.
+      if (joinResult.slotSourceId && joinResult.slotSourceId !== record.id) {
+        const previous = this.eventExploreMembershipStatus(latest, activeUserId);
+        next.acceptedMembers = Math.max(0, latest.acceptedMembers + Number(accepted) - Number(previous === 'accepted'));
+        next.pendingMembers = Math.max(0, latest.pendingMembers + Number(!accepted) - Number(previous === 'pending'));
+      } else {
+        next.acceptedMembers = joinResult.acceptedMembers;
+        next.pendingMembers = joinResult.pendingMembers;
+        next.capacityTotal = joinResult.capacityTotal;
+      }
+      next.currentUserMembershipStatus = status;
+      next.pendingReason = accepted ? null : joinResult.pendingReason ?? pendingReason;
+      const withViewer = (ids: string[] = [], include: boolean) => {
+        if (ids.includes(activeUserId) === include) return ids;
+        return include ? [...ids, activeUserId] : ids.filter(id => id !== activeUserId);
+      };
+      next.acceptedMemberUserIds = withViewer(latest.acceptedMemberUserIds, accepted);
+      next.pendingMemberUserIds = withViewer(latest.pendingMemberUserIds, !accepted);
+      next.pendingRequestMemberUserIds = withViewer(latest.pendingRequestMemberUserIds, !accepted);
+      next.invitedMemberUserIds = withViewer(latest.invitedMemberUserIds, false);
+    }
+    this.locallyTrackedMembershipSourceIds.add(record.id);
+    if (visible) {
+      if (next.full && this.eventExploreFilters().openSpotsOnly) this.removeVisibleEventExploreRecord(visible);
+      else this.patchEventExploreRecord(visible, next);
+    }
+    this.activitiesStore.emitActivityEventSaveResult(
+      this.buildActivityEventDetailDTO(next, joinResult.paymentSessionId ?? selection?.paymentSessionId ?? null)
+    );
+    this.signalEventExploreCounterDelta(activeUserId, joinResult.counterDelta ?? null);
+    this.cdr.markForCheck();
   }
 
   private signalEventExploreCounterDelta(activeUserId: string, delta: UserMenuCounterDeltasDto | null): void {
@@ -2238,15 +1821,7 @@ export class EventExplorePopupComponent implements OnDestroy {
   }
 
   private applyVisibleEventExploreMembersSync(sync: ActivityMembersSyncState): boolean {
-    if (!this.eventExploreSmartList) {
-      return false;
-    }
-    const currentItems = [...this.eventExploreSmartList.itemsSnapshot()];
-    const currentIndex = currentItems.findIndex(record => record.id === sync.id);
-    if (currentIndex < 0) {
-      return false;
-    }
-    const currentRecord = currentItems[currentIndex];
+    const currentRecord = this.visibleEventExploreRecordById(sync.id);
     if (!currentRecord) {
       return false;
     }
@@ -2262,54 +1837,38 @@ export class EventExplorePopupComponent implements OnDestroy {
       ? Math.trunc(Number(sync.pendingMemberDelta))
       : Math.max(0, Math.trunc(Number(sync.pendingMembers) || 0))
         - Math.max(0, Math.trunc(Number(currentRecord.pendingMembers) || 0));
-    currentItems[currentIndex] = {
+    this.patchEventExploreRecord(currentRecord, {
       ...currentRecord,
       acceptedMembers: Math.max(0, Math.trunc(Number(currentRecord.acceptedMembers) || 0) + acceptedMemberDelta),
       pendingMembers: Math.max(0, Math.trunc(Number(currentRecord.pendingMembers) || 0) + pendingMemberDelta),
       capacityTotal: currentRecord.capacityTotal,
-      full: sync.full === true ? true : currentRecord.full,
+      full: sync.full ?? currentRecord.full,
       ...(sync.currentUserMembershipStatus ? { currentUserMembershipStatus: sync.currentUserMembershipStatus } : {}),
       ...(sync.viewerMembershipRemoved ? {
         checkoutBasket: null,
         checkoutResultState: 'deleted' as const,
         pendingReason: null
       } : {})
-    };
-    this.eventExploreSmartList.replaceVisibleItems(currentItems, {
-      total: this.eventExploreSmartList.cursorState().total
     });
     return true;
   }
 
   private removeVisibleEventExploreRecord(record: ActivityEventRecord): void {
-    if (!this.eventExploreSmartList) {
-      return;
-    }
-    this.eventExploreSmartList.removeVisibleItems(
-      item => item.id === record.id,
-      { totalDelta: -1 }
-    );
+    this.eventExploreSmartList?.removeVisibleItemByIdentity(`${record.type}:${record.id}`, { totalDelta: -1 });
   }
 
-  private restoreVisibleEventExploreRecord(
-    record: ActivityEventRecord,
-    options: { loadedRange?: 'any' | 'before-or-within' } = {}
-  ): void {
+  private restoreVisibleEventExploreRecord(record: ActivityEventRecord): void {
     if (!this.isOpen || !this.eventExploreSmartList || !this.shouldShowRestoredEventExploreRecord(record)) {
       return;
     }
-    const currentItems = [...this.eventExploreSmartList.itemsSnapshot()];
-    const currentIndex = currentItems.findIndex(item => item.id === record.id);
-    if (currentIndex >= 0) {
-      this.eventExploreSmartList.replaceVisibleItems(
-        currentItems.map(item => item.id === record.id ? record : item),
-        { total: this.eventExploreSmartList.cursorState().total }
-      );
+    const existing = this.visibleEventExploreRecordById(record.id);
+    if (existing) {
+      this.patchEventExploreRecord(existing, record);
       return;
     }
     this.eventExploreSmartList.reinsertVisibleItem(record, {
       totalDelta: 1,
-      loadedRange: options.loadedRange ?? 'any'
+      loadedRange: 'before-or-within'
     });
   }
 
@@ -2319,29 +1878,21 @@ export class EventExplorePopupComponent implements OnDestroy {
     if (!this.isOpen || !activeUserId || !normalizedSourceId) {
       return;
     }
+    const revision = this.exploreOpenRevision;
+    const visible = this.visibleEventExploreRecordById(normalizedSourceId);
     const record = this.eventsService.peekKnownRecordById(activeUserId, normalizedSourceId)
       ?? await this.eventsService.queryKnownRecordById(activeUserId, normalizedSourceId);
-    if (!record || !this.isOpen) {
+    if (!record || !this.isOpen || revision !== this.exploreOpenRevision || activeUserId !== this.activeUserId().trim()
+      || visible !== this.visibleEventExploreRecordById(normalizedSourceId)) {
       return;
     }
-    this.restoreVisibleEventExploreRecord(record, { loadedRange: 'before-or-within' });
+    this.restoreVisibleEventExploreRecord(record);
     this.cdr.markForCheck();
   }
 
-  private restoreVisibleEventExploreRecordsById(sourceIds: readonly string[]): void {
-    const activeUserId = this.activeUserId().trim();
-    if (!activeUserId) {
-      return;
-    }
-    sourceIds.forEach(sourceId => {
-      const record = this.eventsService.peekKnownRecordById(activeUserId, sourceId.trim());
-      if (record) {
-        this.restoreVisibleEventExploreRecord(record);
-      }
-    });
-  }
-
   private shouldShowRestoredEventExploreRecord(record: ActivityEventRecord): boolean {
+    if (this.eventExploreFilters().followedOnly && (!this.followingStore.followedIds().has(record.creatorUserId)
+      || this.selectedOrganizers()?.has(record.creatorUserId) === false)) return false;
     if (this.eventExploreFilters().mode && record.mode !== this.eventExploreFilters().mode) return false;
     if (this.eventExploreFilters().friendsOnly) {
       return false;
@@ -2349,21 +1900,11 @@ export class EventExplorePopupComponent implements OnDestroy {
     if (this.eventExploreFilters().openSpotsOnly && this.isEventExploreRecordFull(record)) {
       return false;
     }
-    const selectedTopic = this.normalizeTopic(this.eventExploreFilters().topic);
-    if (selectedTopic && !record.topics.some(topic => this.normalizeTopic(topic) === selectedTopic)) {
+    const selectedTopic = EventExploreInfoCardConverter.normalizeTopic(this.eventExploreFilters().topic);
+    if (selectedTopic && !record.topics.some(topic => EventExploreInfoCardConverter.normalizeTopic(topic) === selectedTopic)) {
       return false;
     }
     return true;
-  }
-
-  private sortVisibleEventExploreRecords(records: readonly ActivityEventRecord[]): ActivityEventRecord[] {
-    return [...records].sort((left, right) => {
-      const byOrder = this.compareEventExploreRecords(left, right);
-      if (byOrder !== 0) {
-        return byOrder;
-      }
-      return left.title.localeCompare(right.title);
-    });
   }
 
   private eventExploreRecordLocalSortKey(record: ActivityEventRecord): SmartListLocalSortKey {
@@ -2371,166 +1912,6 @@ export class EventExplorePopupComponent implements OnDestroy {
     // The retained key also positions a checkout record reinserted into this list.
     const key = this.eventExploreSortKeys.get(record.id) ?? record.exploreSortKey;
     return [...(key ?? [Number.MAX_SAFE_INTEGER]), record.id];
-  }
-
-  private compareEventExploreRecords(left: ActivityEventRecord, right: ActivityEventRecord): number {
-    switch (this.eventExploreOrder()) {
-      case 'nearby':
-        return (Number(left.distanceKm) || 0) - (Number(right.distanceKm) || 0);
-      case 'top-rated':
-        return (Number(right.rating) || 0) - (Number(left.rating) || 0);
-      case 'most-relevant':
-        return (Number(right.affinity) || 0) - (Number(left.affinity) || 0);
-      case 'past-events':
-        return UiDateUtils.toSortableDate(right.startAtIso) - UiDateUtils.toSortableDate(left.startAtIso);
-      case 'upcoming':
-      default:
-        return UiDateUtils.toSortableDate(left.startAtIso) - UiDateUtils.toSortableDate(right.startAtIso);
-    }
-  }
-
-  private pruneVisibleTrackedEventExploreRecords(): void {
-    // Event Explore keeps visible cards in place during checkout/member transitions.
-  }
-
-  private isEventExploreRecordLeaving(record: ActivityEventRecord): boolean {
-    return this.leavingEventExploreRecordIds().has(record.id);
-  }
-
-  private async runEventExploreExitTransition(record: ActivityEventRecord, onExited: () => void): Promise<void> {
-    const isVisible = this.eventExploreSmartList?.itemsSnapshot().some(item => item.id === record.id) ?? false;
-    if (!isVisible) {
-      onExited();
-      return;
-    }
-    this.leavingEventExploreRecordIds.update(ids => new Set(ids).add(record.id));
-    this.cdr.markForCheck();
-    await this.waitForEventExploreDelay(this.eventExploreExitAnimationMs);
-    onExited();
-    this.leavingEventExploreRecordIds.update(ids => {
-      const remaining = new Set(ids);
-      remaining.delete(record.id);
-      return remaining;
-    });
-    this.cdr.markForCheck();
-  }
-
-  private waitForEventExploreDelay(durationMs: number): Promise<void> {
-    return new Promise(resolve => {
-      setTimeout(resolve, Math.max(0, durationMs));
-    });
-  }
-
-  private ensureMemberUserIds(
-    sourceUserIds: readonly string[],
-    count: number,
-    record: ActivityEventRecord,
-    excluded: Set<string>,
-    includeCreatorFirst: boolean
-  ): string[] {
-    const normalizedCount = Math.max(0, Math.trunc(Number(count) || 0));
-    if (normalizedCount <= 0) {
-      return [];
-    }
-    const result: string[] = [];
-    const seen = new Set<string>(excluded);
-    const tryAdd = (userId: string): void => {
-      const normalized = `${userId ?? ''}`.trim();
-      if (!normalized || seen.has(normalized)) {
-        return;
-      }
-      seen.add(normalized);
-      result.push(normalized);
-    };
-
-    if (includeCreatorFirst) {
-      tryAdd(record.creatorUserId);
-    }
-    for (const userId of sourceUserIds) {
-      tryAdd(userId);
-      if (result.length >= normalizedCount) {
-        return result.slice(0, normalizedCount);
-      }
-    }
-
-    const pool = [record.creatorUserId, ...this.users.map(user => user.id)];
-    const seed = ActivityUtils.hashText(`event-explore-members:${record.id}:${record.type}:${includeCreatorFirst ? 'accepted' : 'pending'}`);
-    for (let index = 0; result.length < normalizedCount && index < pool.length * 3; index += 1) {
-      tryAdd(pool[(seed + index) % pool.length]);
-    }
-    return result.slice(0, normalizedCount);
-  }
-
-  private resolveUser(userId: string, record: ActivityEventRecord): UserDto {
-    return this.userByIdMap.get(userId)
-      ?? {
-        id: userId,
-        name: record.creatorName,
-        age: 30,
-        birthday: '1996-01-01',
-        city: record.creatorCity || 'Austin',
-        height: '175 cm',
-        physique: 'Athletic',
-        languages: ['English'],
-        horoscope: 'Aries',
-        initials: ActivityUtils.initialsFromText(record.creatorName),
-        gender: record.creatorGender,
-        statusText: 'Recently Active',
-        hostTier: 'Host',
-        traitLabel: 'Reliable',
-        completion: 60,
-        headline: '',
-        about: '',
-        profileStatus: 'public',
-        activities: { game: 0, chats: 0, invitations: 0, events: 0, hosting: 0 }
-      };
-  }
-
-  private buildJoinRequestEntry(
-    record: ActivityEventRecord,
-    accepted = false,
-    pendingReason: ActivityPendingReason = null
-  ): ActivityContracts.ActivityMemberDTO {
-    const user = this.resolveUser(this.activeUserId(), record);
-    const source = this.activityMemberSource(record);
-    const entry = ActivityMembersBuilder.toActivityMemberDTO(
-      user,
-      source,
-      `${source.type}:${source.id}`,
-      record.creatorUserId,
-      {
-        status: accepted ? 'accepted' : 'pending',
-        pendingSource: accepted ? null : 'member',
-        invitedByActiveUser: false
-      },
-      APP_STATIC_DATA.activityMemberMetPlaces
-    );
-    return {
-      ...entry,
-      role: 'Member',
-      requestKind: accepted ? null : (pendingReason === 'waitlist' ? 'waitlist' : pendingReason === 'approval' ? 'approval' : 'join'),
-      statusText: accepted
-        ? 'Joined event.'
-        : pendingReason === 'waitlist'
-          ? 'Waiting list.'
-          : 'Waiting for admin approval.'
-    };
-  }
-
-  private isConfirmedEventExploreBooking(
-    record: ActivityEventRecord,
-    selection?: ActivityContracts.EventCheckoutSelection | null
-  ): boolean {
-    if (this.isEventExploreSelectionFull(record, selection)) {
-      return false;
-    }
-    if (selection?.bookingConfirmed === true) {
-      return true;
-    }
-    if (record.ticketing !== true) {
-      return false;
-    }
-    return !selection && !this.shouldUseCheckoutFlow(record);
   }
 
   private isEventExploreSelectionFull(
@@ -2562,15 +1943,12 @@ export class EventExplorePopupComponent implements OnDestroy {
 
   private buildActivityEventDetailDTO(
     record: ActivityEventRecord,
-    members: readonly ActivityContracts.ActivityMemberDTO[],
     paymentSessionId: string | null = null
-  ): ActivityEventDetailDTO {
-    const summary = ActivityMembersBuilder.buildActivityMembersSummary(
-      this.eventMembersOwner(record),
-      members,
-      record.capacityTotal
-    );
-    return new ActivityEventDetailDTO().apply({
+  ): ActivityEventDTO {
+    const detail = new ActivityEventDetailDTO().apply({
+      userId: this.activeUserId(),
+      adminIds: record.adminIds,
+      full: record.full,
       id: record.id,
       type: 'events',
       title: record.title,
@@ -2581,12 +1959,13 @@ export class EventExplorePopupComponent implements OnDestroy {
       endAtIso: record.endAtIso,
       distanceKm: record.distanceKm,
       imageUrl: record.imageUrl,
-      acceptedMembers: summary.acceptedMembers,
-      pendingMembers: summary.pendingMembers,
-      capacityTotal: summary.capacityTotal,
-      acceptedMemberUserIds: [...summary.acceptedMemberUserIds],
-      pendingMemberUserIds: [...summary.pendingMemberUserIds],
-      pendingRequestMemberUserIds: this.pendingRequestMemberUserIdsFromMembers(members),
+      acceptedMembers: record.acceptedMembers,
+      pendingMembers: record.pendingMembers,
+      capacityTotal: record.capacityTotal,
+      acceptedMemberUserIds: record.acceptedMemberUserIds,
+      pendingMemberUserIds: record.pendingMemberUserIds,
+      pendingRequestMemberUserIds: record.pendingRequestMemberUserIds,
+      invitedMemberUserIds: record.invitedMemberUserIds,
       capacityMin: record.capacityMin,
       capacityMax: record.capacityMax,
       autoInviter: record.autoInviter,
@@ -2604,124 +1983,18 @@ export class EventExplorePopupComponent implements OnDestroy {
       location: record.location,
       locationCoordinates: record.locationCoordinates ?? null,
       sourceLink: record.sourceLink,
-      pendingReason: this.eventExplorePendingReasonFromMembers(members),
-      topics: [...record.topics],
-      subEvents: Array.isArray(record.subEvents)
-        ? record.subEvents.map(item => ({ ...item }))
-        : undefined,
+      pendingReason: record.pendingReason,
+      topics: record.topics,
+      subEvents: record.subEvents,
       mode: record.mode,
       paymentSessionId
     });
-  }
-
-  private withEventExploreMemberSummary(
-    record: ActivityEventRecord,
-    members: readonly ActivityContracts.ActivityMemberDTO[]
-  ): ActivityEventRecord {
-    const summary = ActivityMembersBuilder.buildActivityMembersSummary(
-      this.eventMembersOwner(record),
-      members,
-      record.capacityTotal
-    );
-    return {
-      ...record,
-      acceptedMembers: summary.acceptedMembers,
-      pendingMembers: summary.pendingMembers,
-      capacityTotal: record.capacityTotal,
-      acceptedMemberUserIds: [...summary.acceptedMemberUserIds],
-      pendingMemberUserIds: [...summary.pendingMemberUserIds],
-      pendingRequestMemberUserIds: this.pendingRequestMemberUserIdsFromMembers(members),
-      pendingReason: this.eventExplorePendingReasonFromMembers(members),
-      currentUserMembershipStatus: this.eventExploreCurrentUserMembershipStatusFromMembers(members)
-    };
-  }
-
-  private withEventExploreMemberDelta(
-    record: ActivityEventRecord,
-    memberDelta: { acceptedMemberDelta?: number; pendingMemberDelta?: number },
-    members: readonly ActivityContracts.ActivityMemberDTO[] = [],
-    pendingReason: ActivityPendingReason = null,
-    currentUserMembershipStatus: ContractTypes.ActivityCurrentUserMembershipStatus = 'none'
-  ): ActivityEventRecord {
-    const acceptedMemberDelta = Math.trunc(Number(memberDelta.acceptedMemberDelta) || 0);
-    const pendingMemberDelta = Math.trunc(Number(memberDelta.pendingMemberDelta) || 0);
-    const hasMembers = members.length > 0;
-    return {
-      ...record,
-      acceptedMembers: Math.max(0, Math.trunc(Number(record.acceptedMembers) || 0) + acceptedMemberDelta),
-      pendingMembers: Math.max(0, Math.trunc(Number(record.pendingMembers) || 0) + pendingMemberDelta),
-      capacityTotal: record.capacityTotal,
-      ...(hasMembers ? {
-        acceptedMemberUserIds: members
-          .filter(member => member.status === 'accepted')
-          .map(member => member.userId.trim())
-          .filter(userId => userId.length > 0),
-        pendingMemberUserIds: members
-          .filter(member => member.status === 'pending')
-          .map(member => member.userId.trim())
-          .filter(userId => userId.length > 0),
-        pendingRequestMemberUserIds: this.pendingRequestMemberUserIdsFromMembers(members)
-      } : {}),
-      pendingReason: pendingReason ?? (hasMembers ? this.eventExplorePendingReasonFromMembers(members) : null),
-      currentUserMembershipStatus
-    };
-  }
-
-  private eventExploreCurrentUserMembershipStatusFromMembers(
-    members: readonly ActivityContracts.ActivityMemberDTO[]
-  ): ContractTypes.ActivityCurrentUserMembershipStatus {
-    const activeUserId = this.activeUserId().trim();
-    const member = members.find(item => item.userId.trim() === activeUserId);
-    if (member?.status === 'accepted') {
-      return 'accepted';
-    }
-    if (member?.status === 'pending') {
-      return member.requestKind === 'invite' ? 'invited' : 'pending';
-    }
-    if (member?.status === 'deleted') {
-      return 'deleted';
-    }
-    return 'none';
-  }
-
-  private eventExplorePendingReasonFromMembers(
-    members: readonly ActivityContracts.ActivityMemberDTO[]
-  ): ActivityPendingReason {
-    if (members.some(member => member.status === 'pending' && member.requestKind === 'waitlist')) {
-      return 'waitlist';
-    }
-    if (members.some(member => member.status === 'pending' && member.requestKind === 'approval')) {
-      return 'approval';
-    }
-    return null;
-  }
-
-  private pendingRequestMemberUserIdsFromMembers(
-    members: readonly ActivityContracts.ActivityMemberDTO[]
-  ): string[] {
-    return Array.from(new Set(members
-      .filter(member => member.status === 'pending')
-      .filter(member => member.requestKind !== 'invite' && member.requestKind !== 'waitlist-invite')
-      .map(member => member.userId.trim())
-      .filter(userId => userId.length > 0)));
+    return { ...detail, currentUserMembershipStatus: record.currentUserMembershipStatus, watched: record.watched };
   }
 
   private stopDomEvent(event?: { stopPropagation?: () => void; preventDefault?: () => void } | null): void {
     event?.preventDefault?.();
     event?.stopPropagation?.();
-  }
-
-  private refreshUsersDirectory(): void {
-    const users = this.gameService.getGameCardsUsersSnapshot();
-    const activeProfile = this.userProfileStore.activeUserProfile();
-    const nextUsers = [...users];
-
-    if (activeProfile && !nextUsers.some(user => user.id === activeProfile.id)) {
-      nextUsers.push(activeProfile);
-    }
-
-    this.users = nextUsers;
-    this.userByIdMap = new Map(nextUsers.map(user => [user.id, user]));
   }
 
   private prewarmEventEditorPopup(): void {
@@ -2746,10 +2019,6 @@ export class EventExplorePopupComponent implements OnDestroy {
     this.eventExploreHeaderLoadingProgress = 0;
     this.eventExploreHeaderLoadingOverdue = false;
     this.eventExploreStickyLabel = 'No items';
-  }
-
-  protected normalizeTopic(topic: string | null | undefined): string {
-    return ActivityUtils.normalizeText(`${topic ?? ''}`.replace(/^#+\s*/, '').trim());
   }
 
 }

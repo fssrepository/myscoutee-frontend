@@ -1,3 +1,4 @@
+import { clipboardImageHtml, formatHtmlFragment } from '../editor-html';
 import { WorkspaceHelpCenterService } from '../../../shared/core/base/services/help/workspace-help-center.service';
 import type { HelpCenterHeaderColor } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import type { HelpCenterPresentation } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
@@ -8,7 +9,7 @@ import { type HelpCenterRevisionDto } from '@fssrepository/myscoutee-base/app/sh
 import { type HelpCenterSectionDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
-import SUPPORTED_CONTENT_LANGUAGES from '../../../shared/core/common/content-languages.json';
+import { WorkspaceHelpContent } from '../../../shared/core/base/builders/help/workspace-help-center-content.builder';
 import {
   CommonModule
 } from '@angular/common';
@@ -18,6 +19,7 @@ import {
   type PipeTransform,
   untracked,
   ChangeDetectorRef,
+  DestroyRef,
   Component,
   effect,
   inject,
@@ -35,7 +37,7 @@ import {
   AppUtils
 } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import {
-  APP_STATIC_DATA, escapeHtmlAttribute, withSeededExplanationImageHtml
+  APP_STATIC_DATA, withSeededExplanationImageHtml
 } from '../../../shared/core/common/app-static-data';
 import {
   I18nService
@@ -186,7 +188,7 @@ export class HelpPreviewHtmlPipe implements PipeTransform {
   styleUrl: './admin-help-editor-popup.component.scss'
 })
 export class AdminHelpEditorPopupComponent {
-  private static readonly IMAGE_LIMIT = 8;
+  private static readonly GUIDE_SCREEN = 'activities.rates';
   private static readonly FALLBACK_SPAN_2_SECTION_IDS = new Set([
     'affinity-network',
     'activity-chat-message-window',
@@ -194,22 +196,6 @@ export class AdminHelpEditorPopupComponent {
     'assets-requests',
     'event-editor-main',
     'event-editor-subevents'
-  ]);
-  private static readonly VOID_HTML_TAGS = new Set([
-    'area',
-    'base',
-    'br',
-    'col',
-    'embed',
-    'hr',
-    'img',
-    'input',
-    'link',
-    'meta',
-    'param',
-    'source',
-    'track',
-    'wbr'
   ]);
   protected readonly admin = inject(AdminMenuStore);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
@@ -290,7 +276,7 @@ export class AdminHelpEditorPopupComponent {
               id: 'document-menu',
               kind: 'select-trigger',
               label: this.uiDocumentLabel(),
-              icon: this.documentIcon(this.documentKind()),
+              icon: WorkspaceHelpContent.defaultSectionIcon(this.documentKind()),
               palette: this.documentPalette(this.documentKind()),
               disabled,
               ariaLabel: this.uiText('Select content type'),
@@ -339,12 +325,12 @@ export class AdminHelpEditorPopupComponent {
               disabled,
               ariaLabel: 'admin.help.language.title',
               items: this.contentLanguages().map(language => ({
-                id: `language:${this.normalizeContentLang(language.lang)}`,
+                id: `language:${WorkspaceHelpContent.normalizeLang(language.lang)}`,
                 kind: 'radio',
                 label: this.languageMenuItemLabel(language.lang),
                 palette: this.languagePalette(language.lang),
                 surface: 'tinted',
-                checked: this.normalizeContentLang(language.lang) === this.selectedContentLang(),
+                checked: WorkspaceHelpContent.normalizeLang(language.lang) === this.selectedContentLang(),
                 disabled,
                 context: {
                   action: 'select-language',
@@ -357,7 +343,9 @@ export class AdminHelpEditorPopupComponent {
       ]
     };
   }
-  private stateLoadedForPopup = false;
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly editorSession = computed(() => this.admin.activePopup() === 'help-editor'
+    ? { actorId: this.actorUserId() } : null);
   protected readonly panelSpanOptions: readonly HelpPanelSpanOption[] = [
     { value: 'span-1', icon: 'looks_one', label: 'span-1', title: 'admin.help.panel.width.single' },
     { value: 'span-2', icon: 'looks_two', label: 'span-2', title: 'admin.help.panel.width.double' },
@@ -444,47 +432,38 @@ export class AdminHelpEditorPopupComponent {
   ];
   constructor() {
     effect(() => {
-      if (this.admin.activePopup() !== 'help-editor') {
-        this.stateLoadedForPopup = false;
-        this.draft.set(null);
-        this.loading.set(false);
-        return;
-      }
-      if (!this.stateLoadedForPopup) {
-        this.stateLoadedForPopup = true;
-        untracked(() => void this.load());
-      }
+      const session = this.editorSession();
+      this.draft.set(null);
+      this.loading.set(false);
+      this.saving.set(false);
+      this.activatingRevisionId.set('');
+      if (session) untracked(() => void this.load());
     });
   }
 
+  private isCurrent(session: { actorId: string }): boolean {
+    return !this.destroyRef.destroyed && this.editorSession() === session;
+  }
+
   protected async load(): Promise<void> {
-    if (this.loading()) {
-      return;
-    }
+    const session = this.editorSession();
+    if (!session || this.loading()) return;
     this.loading.set(true);
     this.error = '';
     try {
-      const adminUserId = this.actorUserId();
-      const stateLoads: Array<Promise<HelpCenterStateDto>> = [
-        this.helpCenter.loadAdminState(
-          adminUserId,
-          this.documentKind(),
-          this.selectedContentLang(),
-          this.documentKind() === 'explanation' ? this.selectedExplanationContextKey() : null
-        )
-      ];
-      if (this.documentKind() !== 'explanation') {
-        stateLoads.push(this.helpCenter.loadAdminState(adminUserId, 'explanation', this.selectedContentLang(), null));
-      }
+      const adminUserId = session.actorId;
+      const kind = this.documentKind();
+      const lang = this.selectedContentLang();
       await Promise.all([
-        ...stateLoads,
-        this.i18n.ensureLanguageLoaded(this.selectedContentLang())
+        this.helpCenter.loadAdminState(adminUserId, kind, lang,
+          kind === 'explanation' ? this.selectedExplanationContextKey() : null, kind !== 'explanation'),
+        this.i18n.ensureLanguageLoaded(lang)
       ]);
-      this.selectInitialRevision(this.revisions(), this.activeRevision());
+      if (this.isCurrent(session)) this.selectRevision(this.activeRevision() ?? this.revisions()[0]);
     } catch {
-      this.error = this.loadErrorLabel();
+      if (this.isCurrent(session)) this.error = this.loadErrorLabel();
     } finally {
-      this.loading.set(false);
+      if (this.isCurrent(session)) this.loading.set(false);
     }
   }
 
@@ -524,7 +503,7 @@ export class AdminHelpEditorPopupComponent {
       id: kind,
       kind: 'radio',
       label: this.uiText(this.documentMenuKindLabel(kind)),
-      icon: this.documentIcon(kind),
+      icon: WorkspaceHelpContent.defaultSectionIcon(kind),
       palette: this.documentPalette(kind),
       surface: 'tinted',
       checked: this.documentKind() === kind,
@@ -579,14 +558,15 @@ export class AdminHelpEditorPopupComponent {
       : APP_STATIC_DATA.contentLanguages;
   }
 
-  protected explainableSurfaces(): ExplainableSurface[] {
-    return [...APP_STATIC_DATA.explainableSurfaces]
-      .filter(surface => surface.enabled && !surface.isSystem)
-      .sort((left, right) => left.order - right.order);
-  }
+  protected readonly explainableSurfaces = computed(() => APP_STATIC_DATA.explainableSurfaces
+    .filter(surface => surface.enabled && !surface.isSystem)
+    .sort((left, right) => left.order - right.order));
+  private readonly surfaceByKey = computed(() => new Map(
+    this.explainableSurfaces().map(surface => [surface.key, surface])
+  ));
 
   protected selectedExplanationSurface(): ExplainableSurface | null {
-    return this.explainableSurfaces().find(surface => surface.key === this.selectedExplanationContextKey()) ?? null;
+    return this.surfaceByKey().get(this.selectedExplanationContextKey()) ?? null;
   }
 
   protected explanationSurfaceLabel(contextKey: string | null | undefined): string {
@@ -594,11 +574,7 @@ export class AdminHelpEditorPopupComponent {
   }
 
   protected explanationSurface(contextKey: string | null | undefined): ExplainableSurface | null {
-    const normalized = `${contextKey ?? ''}`.trim();
-    if (!normalized) {
-      return null;
-    }
-    return this.explainableSurfaces().find(surface => surface.key === normalized) ?? null;
+    return this.surfaceByKey().get(contextKey?.trim() ?? '') ?? null;
   }
 
   protected explanationMenuItemLabel(surface: ExplainableSurface): string {
@@ -648,25 +624,35 @@ export class AdminHelpEditorPopupComponent {
     this.i18n.revision();
     const draft = this.draft();
     if (!draft) return [];
-    const guide = this.documentKind() === 'explanation' && draft.presentation === 'tour' && draft.contextKey === 'activities.rates';
+    const guide = this.documentKind() === 'explanation' && draft.presentation === 'tour' && draft.contextKey === AdminHelpEditorPopupComponent.GUIDE_SCREEN;
     const menus = new Map<string, AppMenuModel<HelpEditorSectionIconMenuItemId, HelpEditorSectionIconMenuContext>>();
+    const guideMenus = new Map<string | null, AppMenuModel<string, { stepId: string | null }>>();
     return draft.sections.map(section => {
       let icons = menus.get(section.icon);
       if (!icons) {
         icons = this.sectionIconMenuModel(section);
         menus.set(section.icon, icons);
       }
+      let guideModel = guideMenus.get(section.guideStepId);
+      if (guide && !guideModel) {
+        guideModel = this.guideFieldModel(section);
+        guideMenus.set(section.guideStepId, guideModel);
+      }
       return {
         section, icons, iconTrigger: this.sectionIconMenuTrigger(section),
         guideTrigger: guide ? this.guideFieldTrigger(section) : null,
-        guideModel: guide ? this.guideFieldModel(section) : null
+        guideModel: guideModel ?? null
       };
     });
   });
 
+  private readonly previewSections = computed(() => {
+    const revision = this.revisionIndex().byId.get(this.openRevisionId());
+    return new Map(revision?.sections.map(section => [section.id, section]));
+  });
+
   protected readonly previewSpan = computed(() => {
-    const revision = this.revisions().find(item => item.id === this.openRevisionId());
-    const section = revision?.sections.find(item => item.id === this.openPreviewSectionId());
+    const section = this.previewSections().get(this.openPreviewSectionId());
     return section && this.sectionPanelSpan(section) || 'span-1';
   });
 
@@ -715,23 +701,19 @@ export class AdminHelpEditorPopupComponent {
     return this.contentLanguages().find(language => language.lang === this.selectedContentLang())?.label ?? 'English';
   }
 
-  protected contentLanguageFlag(lang: string): string {
-    const flags: Record<string, string> = { en: '🇬🇧', hu: '🇭🇺', de: '🇩🇪', es: '🇪🇸' };
-    return flags[this.normalizeContentLang(lang)] ?? '🌐';
-  }
-
   protected languageMenuItemLabel(lang: string): string {
-    const normalized = this.normalizeContentLang(lang);
-    const label = this.contentLanguages().find(language => this.normalizeContentLang(language.lang) === normalized)?.label ?? normalized.toUpperCase();
-    return `${this.contentLanguageFlag(normalized)} ${label}`;
+    const normalized = WorkspaceHelpContent.normalizeLang(lang);
+    const label = this.contentLanguages().find(language => WorkspaceHelpContent.normalizeLang(language.lang) === normalized)?.label ?? normalized.toUpperCase();
+    return `${WorkspaceHelpContent.languageFlag(normalized)} ${label}`;
   }
 
   protected async selectContentLanguage(lang: string, event?: Event): Promise<void> {
     event?.stopPropagation();
-    const normalized = this.normalizeContentLang(lang);
+    const normalized = WorkspaceHelpContent.normalizeLang(lang);
     if (normalized === this.selectedContentLang() || this.loading() || this.isAnyActionPending()) {
       return;
     }
+    const session = this.editorSession();
     const reopenEditor = !!this.draft();
     this.selectedContentLang.set(normalized);
     this.draft.set(null);
@@ -742,7 +724,7 @@ export class AdminHelpEditorPopupComponent {
     this.openDraftSectionId = '';
     this.error = '';
     await this.load();
-    if (reopenEditor && !this.error) {
+    if (session && this.isCurrent(session) && reopenEditor && !this.error) {
       const revision = this.selectedRevision();
       this.beginEditingDraft(revision ? this.draftFromRevision(revision) : this.emptyDraft());
     }
@@ -772,6 +754,7 @@ export class AdminHelpEditorPopupComponent {
     if (this.loading() || this.isAnyActionPending()) {
       return;
     }
+    const session = this.editorSession();
     this.selectedExplanationContextKey.set('');
     this.selectedRevisionId.set('');
     this.openRevisionId.set('');
@@ -781,7 +764,7 @@ export class AdminHelpEditorPopupComponent {
     } else {
       await this.load();
     }
-    this.beginEditingDraft(this.emptyDraft(null));
+    if (session && this.isCurrent(session)) this.beginEditingDraft(this.emptyDraft(null));
   }
 
   protected currentState(): HelpCenterStateDto | null {
@@ -802,29 +785,32 @@ export class AdminHelpEditorPopupComponent {
     if (this.documentKind() !== 'explanation') {
       return revisions;
     }
-    return revisions.filter(revision => this.normalizeExplanationContextKey(revision.contextKey) === this.selectedExplanationContextKey());
+    return this.explanationIndex().get(this.selectedExplanationContextKey())?.revisions ?? [];
   });
+
+  private readonly revisionIndex = computed(() => {
+    const byId = new Map<string, HelpCenterRevisionDto>();
+    const revisions = this.revisions();
+    let maxVersion = 0;
+    revisions.forEach(revision => {
+      if (!byId.has(revision.id)) byId.set(revision.id, revision);
+      maxVersion = Math.max(maxVersion, Math.trunc(Number(revision.version) || 0));
+    });
+    const ordered = [...revisions].sort((left, right) => right.version - left.version);
+    return { byId, ordered, nextVersion: maxVersion + 1 };
+  });
+
+  private readonly hasDraft = computed(() => !!this.draft());
 
   protected readonly revisionRows = computed<HelpEditorRevisionRow[]>(() => {
     this.i18n.revision();
-    const revisions = this.revisions();
     const active = this.activeRevision();
-    const activeId = active?.id ?? '';
-    const draft = this.draft();
     const rows: HelpEditorRevisionRow[] = [];
-    const inactiveRevisions = revisions
-      .filter(revision => revision.id !== activeId)
-      .sort((left, right) => right.version - left.version);
-
-    if (active) {
-      rows.push(this.revisionRow(active));
-    }
-    if (draft) {
-      rows.push(this.draftRow());
-    }
-    for (const revision of inactiveRevisions) {
-      rows.push(this.revisionRow(revision));
-    }
+    if (active) rows.push(this.revisionRow(active));
+    if (this.hasDraft()) rows.push(this.draftRow());
+    this.revisionIndex().ordered.forEach(revision => {
+      if (revision.id !== active?.id) rows.push(this.revisionRow(revision));
+    });
     return rows;
   });
 
@@ -836,14 +822,13 @@ export class AdminHelpEditorPopupComponent {
     if (active && this.normalizeExplanationContextKey(active.contextKey) === this.selectedExplanationContextKey()) {
       return active;
     }
-    return this.revisions().find(revision => revision.active) ?? null;
+    return this.explanationIndex().get(this.selectedExplanationContextKey())?.active ?? null;
   });
 
   protected selectedRevision(): HelpCenterRevisionDto | null {
-    const revisions = this.revisions();
-    return revisions.find(revision => revision.id === this.selectedRevisionId())
+    return this.revisionIndex().byId.get(this.selectedRevisionId())
       ?? this.activeRevision()
-      ?? revisions[0]
+      ?? this.revisions()[0]
       ?? null;
   }
 
@@ -962,7 +947,7 @@ export class AdminHelpEditorPopupComponent {
     const start = textarea?.selectionStart ?? current.length;
     const end = textarea?.selectionEnd ?? start;
     const merged = `${current.slice(0, start)}${pasted}${current.slice(end)}`;
-    section.contentHtml = this.formatHtmlFragment(merged);
+    section.contentHtml = formatHtmlFragment(merged);
     queueMicrotask(() => {
       if (textarea) {
         textarea.selectionStart = textarea.selectionEnd = section.contentHtml.length;
@@ -1081,7 +1066,7 @@ export class AdminHelpEditorPopupComponent {
   }
 
   protected guideFieldTrigger(section: HelpEditorSectionDraft): AppMenuTrigger {
-    const field = this.guideFieldsForDraft().find(value => value.id === section.guideStepId);
+    const field = section.guideStepId && this.guideFields().byId.get(section.guideStepId);
     return {
       id: `guide-field:${section.localId}`,
       icon: 'ads_click',
@@ -1093,7 +1078,7 @@ export class AdminHelpEditorPopupComponent {
   }
 
   protected guideFieldModel(section: HelpEditorSectionDraft): AppMenuModel<string, { stepId: string | null }> {
-    const pageFields = this.guideFieldsForDraft();
+    const { byGroup } = this.guideFields();
     const groups: Array<{ id: RatingGuideField['group']; label: string; icon: string }> = [
       { id: 'menus', label: this.uiText('Menus'), icon: 'menu' },
       { id: 'ratings', label: this.uiText('Ratings'), icon: 'star' },
@@ -1106,7 +1091,7 @@ export class AdminHelpEditorPopupComponent {
       layout: 'tabs', density: 'compact', maxSelected: 1,
       groups: groups.map(group => ({
         ...group,
-        items: pageFields.filter(field => field.group === group.id).map(field => ({
+        items: (byGroup.get(group.id) ?? []).map(field => ({
           id: field.id,
           kind: 'radio' as const,
           label: this.guideFieldLabel(field),
@@ -1132,10 +1117,17 @@ export class AdminHelpEditorPopupComponent {
     return this.i18n.translateForLanguage(`${field.i18nKey}.description`, this.selectedContentLang());
   }
 
-  private readonly guideFieldsForDraft = computed<readonly RatingGuideField[]>(() => {
-    const state = this.helpCenter.explanationState();
-    const key = this.draft()?.contextKey ?? this.selectedExplanationContextKey();
-    return (state?.guideFields ?? []).filter(field => field.screenKey === key);
+  private readonly guideFields = computed(() => {
+    const byId = new Map<string, RatingGuideField>();
+    const byGroup = new Map<string, RatingGuideField[]>();
+    this.helpCenter.explanationState()?.guideFields?.forEach(field => {
+      if (field.screenKey !== AdminHelpEditorPopupComponent.GUIDE_SCREEN) return;
+      byId.set(field.id, field);
+      const group = byGroup.get(field.group);
+      if (group) group.push(field);
+      else byGroup.set(field.group, [field]);
+    });
+    return { byId, byGroup };
   });
 
   protected async saveDraft(event?: Event): Promise<void> {
@@ -1161,44 +1153,23 @@ export class AdminHelpEditorPopupComponent {
       presentation: this.documentKind() === 'explanation' ? draft.presentation : 'document',
       sections: this.toSections(draft.sections)
     };
-    this.saving.set(true);
-    this.error = '';
-    try {
-      await this.helpCenter.saveRevision(request, this.documentKind());
-      this.draft.set(null);
-      this.draftAccordionOpen = true;
-      this.selectNewestRevision(this.revisions(), this.activeRevision());
-    } catch {
-      this.error = this.saveErrorLabel();
-    } finally {
-      this.saving.set(false);
-      this.changeDetectorRef.detectChanges();
-    }
+    await this.changeRevision('save', () => this.helpCenter.saveRevision(request, this.documentKind()));
   }
 
   protected async activateRevision(revision: HelpCenterRevisionDto, event?: Event): Promise<void> {
     event?.stopPropagation();
-    if (revision.active || this.saving() || this.activatingRevisionId()) {
-      return;
-    }
-    this.activatingRevisionId.set(revision.id);
-    this.error = '';
-    try {
-      await this.helpCenter.activateRevision(revision.id, this.actorUserId(), this.documentKind());
-      this.selectInitialRevision(this.revisions(), this.activeRevision());
-    } catch {
-      this.error = this.activateErrorLabel();
-    } finally {
-      this.activatingRevisionId.set('');
-      this.changeDetectorRef.detectChanges();
-    }
+    if (revision.active) return;
+    await this.changeRevision('activate',
+      () => this.helpCenter.activateRevision(revision.id, this.actorUserId(), this.documentKind()), revision.id);
   }
 
   protected deleteRevision(revision: HelpCenterRevisionDto, event?: Event): void {
     event?.stopPropagation();
-    if (this.saving() || this.activatingRevisionId()) {
-      return;
-    }
+    const session = this.editorSession();
+    if (!session || this.isAnyActionPending()) return;
+    const kind = this.documentKind();
+    const language = this.selectedContentLang();
+    const context = this.selectedExplanationContextKey();
     this.dialogStore.open({
       title: this.i18n.translate('confirmation.delete.help.revision').replace('{version}', String(revision.version)),
       message: revision.title,
@@ -1206,19 +1177,45 @@ export class AdminHelpEditorPopupComponent {
       busyConfirmLabel: 'payment.cards.delete.busy',
       confirmTone: 'danger',
       onConfirm: async () => {
-        this.saving.set(true);
-        this.error = '';
-        try {
-          await this.helpCenter.deleteRevision(revision.id, this.actorUserId(), this.documentKind());
-          this.selectInitialRevision(this.revisions(), this.activeRevision());
-        } catch {
-          this.error = this.deleteErrorLabel();
-        } finally {
-          this.saving.set(false);
-          this.changeDetectorRef.detectChanges();
-        }
+        if (!this.isCurrent(session) || kind !== this.documentKind() || language !== this.selectedContentLang()
+          || context !== this.selectedExplanationContextKey()) return;
+        await this.changeRevision('delete', () => this.helpCenter.deleteRevision(revision.id, session.actorId, kind));
       }
     });
+  }
+
+  private async changeRevision(
+    action: 'save' | 'activate' | 'delete',
+    change: () => Promise<HelpCenterStateDto>,
+    activatingId = ''
+  ): Promise<void> {
+    const session = this.editorSession();
+    if (!session || this.isAnyActionPending()) return;
+    if (action === 'activate') this.activatingRevisionId.set(activatingId);
+    else this.saving.set(true);
+    this.error = '';
+    try {
+      await change();
+      if (!this.isCurrent(session)) return;
+      if (action === 'save') {
+        this.draft.set(null);
+        this.draftAccordionOpen = true;
+        this.selectRevision(this.revisionIndex().ordered[0] ?? this.activeRevision());
+      } else {
+        this.selectRevision(this.activeRevision() ?? this.revisions()[0]);
+      }
+    } catch {
+      if (this.isCurrent(session)) {
+        this.error = action === 'save' ? this.saveErrorLabel()
+          : action === 'activate' ? this.activateErrorLabel() : this.deleteErrorLabel();
+      }
+    } finally {
+      if (this.isCurrent(session)) {
+        this.saving.set(false);
+        this.activatingRevisionId.set('');
+        this.changeDetectorRef.detectChanges();
+      }
+    }
   }
 
   protected revisionSubtitle(revision: HelpCenterRevisionDto): string {
@@ -1230,17 +1227,12 @@ export class AdminHelpEditorPopupComponent {
     return revision.description?.trim() || this.defaultDescription();
   }
 
-  protected readonly nextRevisionVersion = computed<number>(() => {
-    return this.revisions()
-      .map(revision => Math.trunc(Number(revision.version) || 0))
-      .reduce((max, version) => Math.max(max, version), 0) + 1;
-  });
+  protected readonly nextRevisionVersion = computed(() => this.revisionIndex().nextVersion);
 
   protected readonly draftVersionLabel = computed<string>(() => {
     const nextVersion = this.nextRevisionVersion();
-    const baseRevision = this.draft()?.baseRevisionId
-      ? this.revisions().find(revision => revision.id === this.draft()?.baseRevisionId)
-      : null;
+    const baseId = this.draft()?.baseRevisionId;
+    const baseRevision = baseId ? this.revisionIndex().byId.get(baseId) : null;
     return baseRevision ? `v${baseRevision.version} -> v${nextVersion}` : `v${nextVersion}`;
   });
 
@@ -1248,12 +1240,14 @@ export class AdminHelpEditorPopupComponent {
     return this.saving() || Boolean(this.activatingRevisionId());
   }
 
+  private dateFormatter?: Intl.DateTimeFormat;
+
   protected fullDate(value: string): string {
     const parsed = Date.parse(value);
     if (!Number.isFinite(parsed)) {
       return 'Just now';
     }
-    return new Intl.DateTimeFormat(undefined, {
+    this.dateFormatter ??= new Intl.DateTimeFormat(undefined, {
       weekday: 'short',
       year: 'numeric',
       month: 'long',
@@ -1262,7 +1256,8 @@ export class AdminHelpEditorPopupComponent {
       minute: '2-digit',
       second: '2-digit',
       timeZoneName: 'short'
-    }).format(new Date(parsed));
+    });
+    return this.dateFormatter.format(parsed);
   }
 
   protected readonly actorUserId = computed<string>(() => this.userProfileStore.activeUserId().trim());
@@ -1288,19 +1283,6 @@ export class AdminHelpEditorPopupComponent {
         return this.i18n.translate('terms');
       default:
         return this.i18n.translate('help');
-    }
-  }
-
-  protected documentIcon(kind: HelpCenterDocumentKind): string {
-    switch (kind) {
-      case 'privacy':
-        return 'policy';
-      case 'terms':
-        return 'rule';
-      case 'explanation':
-        return 'tips_and_updates';
-      default:
-        return 'help_outline';
     }
   }
 
@@ -1390,7 +1372,7 @@ export class AdminHelpEditorPopupComponent {
   }
 
   private languagePalette(lang: string): AppMenuPalette {
-    return this.normalizeContentLang(lang) === 'hu' ? 'green' : 'blue';
+    return WorkspaceHelpContent.normalizeLang(lang) === 'hu' ? 'green' : 'blue';
   }
 
   private explanationSurfacePalette(surface: ExplainableSurface): AppMenuPalette {
@@ -1432,16 +1414,7 @@ export class AdminHelpEditorPopupComponent {
   }
 
   protected defaultSectionIcon(): string {
-    switch (this.documentKind()) {
-      case 'privacy':
-        return 'policy';
-      case 'terms':
-        return 'rule';
-      case 'explanation':
-        return 'tips_and_updates';
-      default:
-        return 'help_outline';
-    }
+    return WorkspaceHelpContent.defaultSectionIcon(this.documentKind());
   }
 
   protected headerColorClass(color: string | null | undefined): string {
@@ -1499,18 +1472,10 @@ export class AdminHelpEditorPopupComponent {
     this.draft.update(draft => draft && ({ ...draft, headerColor: color }));
   }
 
-  private selectInitialRevision(revisions: HelpCenterRevisionDto[], activeRevision: HelpCenterRevisionDto | null): void {
-    const selected = activeRevision ?? revisions[0] ?? null;
+  private selectRevision(selected: HelpCenterRevisionDto | null | undefined): void {
     this.selectedRevisionId.set(selected?.id ?? '');
     this.openRevisionId.set(selected?.id ?? '');
     this.openPreviewSectionId.set(selected?.sections[0]?.id ?? '');
-  }
-
-  private selectNewestRevision(revisions: HelpCenterRevisionDto[], activeRevision: HelpCenterRevisionDto | null): void {
-    const newest = [...revisions].sort((left, right) => right.version - left.version)[0] ?? activeRevision ?? null;
-    this.selectedRevisionId.set(newest?.id ?? '');
-    this.openRevisionId.set(newest?.id ?? '');
-    this.openPreviewSectionId.set(newest?.sections[0]?.id ?? '');
   }
 
   private revisionRow(revision: HelpCenterRevisionDto): HelpEditorRevisionRow {
@@ -1557,8 +1522,8 @@ export class AdminHelpEditorPopupComponent {
         icon: section.icon || this.defaultSectionIcon(),
         title: section.title?.trim() || this.defaultUntitledContentSectionTitle(),
         blurb: section.blurb,
-        contentHtml: this.formatHtmlFragment(this.withoutSectionLayoutMarkers(this.sectionContentHtml(section))),
-        imageUrls: this.normalizeSectionImageUrls(section.imageUrls),
+        contentHtml: formatHtmlFragment(this.withoutSectionLayoutMarkers(this.sectionContentHtml(section))),
+        imageUrls: WorkspaceHelpContent.normalizeImageUrls(section.imageUrls),
         panelSpan: this.sectionPanelSpan(section) ?? 'span-1',
         optional: section.optional === true,
         guideStepId: section.guideStepId ?? null,
@@ -1598,25 +1563,26 @@ export class AdminHelpEditorPopupComponent {
   }
 
   private toSections(drafts: HelpEditorSectionDraft[]): HelpCenterSectionDto[] {
-    const seenIds = new Set<string>();
+    const nextSuffix = new Map<string, number>();
     return drafts
       .map((draft, index) => {
         const title = draft.title.trim() || this.defaultNumberedContentSectionTitle(index + 1);
         const baseId = this.slugify(draft.id) || this.slugify(title) || `section-${index + 1}`;
         let id = baseId;
-        let duplicateIndex = 2;
-        while (seenIds.has(id)) {
-          id = `${baseId}-${duplicateIndex++}`;
+        let suffix = nextSuffix.get(baseId) ?? 2;
+        while (nextSuffix.has(id)) {
+          id = `${baseId}-${suffix++}`;
         }
-        seenIds.add(id);
+        nextSuffix.set(id, 2);
+        nextSuffix.set(baseId, suffix);
         return {
           id,
           icon: draft.icon.trim() || this.defaultSectionIcon(),
           title,
           blurb: draft.blurb.trim(),
           contentHtml: this.withoutSectionLayoutMarkers(draft.contentHtml).trim(),
-          imageUrls: this.normalizeSectionImageUrls(draft.imageUrls),
-          panelSpan: this.normalizeSectionPanelSpan(draft.panelSpan) ?? 'span-1',
+          imageUrls: WorkspaceHelpContent.normalizeImageUrls(draft.imageUrls),
+          panelSpan: WorkspaceHelpContent.normalizePanelSpan(draft.panelSpan) ?? 'span-1',
           optional: this.documentKind() === 'privacy' && draft.optional === true,
           guideStepId: this.documentKind() === 'explanation' ? draft.guideStepId : null
         };
@@ -1709,41 +1675,54 @@ export class AdminHelpEditorPopupComponent {
   }
 
   private selectedContentLanguageIsHungarian(): boolean {
-    return this.normalizeContentLang(this.selectedContentLang()) === 'hu';
+    return WorkspaceHelpContent.normalizeLang(this.selectedContentLang()) === 'hu';
   }
 
-  private nextGeneratedExplanationTitle(): string {
-    const existingNumbers = this.currentState()?.revisions
-      ?.map(revision => revision.title?.trim() ?? '')
-      ?.map(title => /^New item (\d+)$/i.exec(title)?.[1] ?? null)
-      ?.filter((value): value is string => Boolean(value))
-      ?.map(value => Number(value))
-      ?.filter(value => Number.isFinite(value) && value > 0) ?? [];
-    const nextIndex = existingNumbers.reduce((max, value) => Math.max(max, value), 0) + 1;
-    return `New item ${nextIndex}`;
-  }
+  private readonly nextGeneratedExplanationTitle = computed(() => {
+    const revisions = this.helpCenter.explanationState()?.revisions ?? [];
+    const highest = revisions.reduce((max, revision) => {
+      const match = /^New item (\d+)$/i.exec(revision.title?.trim() ?? '');
+      const number = Number(match?.[1]);
+      return Number.isFinite(number) && number > max ? number : max;
+    }, 0);
+    return `New item ${highest + 1}`;
+  });
+
+  private readonly explanationIndex = computed(() => {
+    const byKey = new Map<string, {
+      revisions: HelpCenterRevisionDto[];
+      active?: HelpCenterRevisionDto;
+      featured: HelpCenterRevisionDto;
+    }>();
+    this.helpCenter.explanationState()?.revisions?.forEach(revision => {
+      const key = this.normalizeExplanationContextKey(revision.contextKey);
+      let group = byKey.get(key);
+      if (!group) {
+        group = { revisions: [], featured: revision };
+        byKey.set(key, group);
+      }
+      group.revisions.push(revision);
+      // The editor keeps the first active row. The menu shows the newest active version.
+      if (revision.active) group.active ??= revision;
+      const previous = group.featured;
+      if (revision.active === previous.active ? revision.version > previous.version : revision.active) {
+        group.featured = revision;
+      }
+    });
+    return byKey;
+  });
 
   private explanationRevisionForSurface(surface: ExplainableSurface): HelpCenterRevisionDto | null {
-    return this.helpCenter.explanationState()?.revisions
-      ?.filter(revision => this.normalizeExplanationContextKey(revision.contextKey) === surface.key)
-      ?.sort((left, right) => {
-        if (left.active !== right.active) {
-          return left.active ? -1 : 1;
-        }
-        return right.version - left.version;
-      })[0] ?? null;
+    return this.explanationIndex().get(surface.key)?.featured ?? null;
   }
 
   private normalizeExplanationContextKey(contextKey: string | null | undefined): string {
-    const normalized = `${contextKey ?? ''}`.trim();
-    return this.explainableSurfaces().find(surface => surface.key === normalized)?.key
-      ?? this.explainableSurfaces()[0]?.key
-      ?? 'home.game';
+    return this.explanationSurface(contextKey)?.key ?? this.explainableSurfaces()[0]?.key ?? 'home.game';
   }
 
   private sectionPanelSpan(section: { id?: string | null; contentHtml?: string | null; panelSpan?: string | null; panelLayout?: string | null }): HelpCenterSectionPanelSpan | null {
-    return this.normalizeSectionPanelSpan(section.panelSpan)
-      ?? this.normalizeSectionPanelSpan(section.panelLayout)
+    return WorkspaceHelpContent.normalizePanelSpan(section.panelSpan)
+      ?? WorkspaceHelpContent.normalizePanelSpan(section.panelLayout)
       ?? this.sectionLayoutMarker(section.contentHtml ?? '')
       ?? (AdminHelpEditorPopupComponent.FALLBACK_SPAN_2_SECTION_IDS.has(`${section.id ?? ''}`) ? 'span-2' : null);
   }
@@ -1752,21 +1731,7 @@ export class AdminHelpEditorPopupComponent {
     const marker = /<!--\s*(?:panel|layout|section|width)\s*:\s*([a-z0-9_-]+)\s*-->/i.exec(contentHtml)?.[1]
       ?? /\b(?:data-panel|data-layout|data-section|data-width|data-panel-width)\s*=\s*["']\s*([a-z0-9_-]+)\s*["']/i.exec(contentHtml)?.[1]
       ?? /\b(?:help|explanation|section|panel)-(?:panel|section|layout)--([a-z0-9_-]+)\b/i.exec(contentHtml)?.[1];
-    return this.normalizeSectionPanelSpan(marker);
-  }
-
-  private normalizeSectionPanelSpan(value: string | null | undefined): HelpCenterSectionPanelSpan | null {
-    const normalized = `${value ?? ''}`.trim().toLowerCase();
-    if (normalized === 'span-1' || normalized === 'compact' || normalized === 'single' || normalized === 'one' || normalized === '1') {
-      return 'span-1';
-    }
-    if (normalized === 'span-2' || normalized === 'wide' || normalized === 'double' || normalized === 'two' || normalized === '2') {
-      return 'span-2';
-    }
-    if (normalized === 'span-3' || normalized === 'full' || normalized === 'row' || normalized === 'all' || normalized === '3') {
-      return 'span-3';
-    }
-    return null;
+    return WorkspaceHelpContent.normalizePanelSpan(marker) ?? null;
   }
 
   private withoutSectionLayoutMarkers(contentHtml: string): string {
@@ -1789,47 +1754,12 @@ export class AdminHelpEditorPopupComponent {
     ].join('\n');
   }
 
-  private normalizeSectionImageUrls(imageUrls: readonly string[] | null | undefined): string[] {
-    const result: string[] = [];
-    const seen = new Set<string>();
-    for (const imageUrl of imageUrls ?? []) {
-      const normalized = `${imageUrl ?? ''}`.trim();
-      if (!normalized || seen.has(normalized)) {
-        continue;
-      }
-      seen.add(normalized);
-      result.push(normalized);
-      if (result.length >= AdminHelpEditorPopupComponent.IMAGE_LIMIT) {
-        break;
-      }
-    }
-    return result;
-  }
-
   private htmlFromClipboardPayload(html: string, text: string): string {
-    const normalizedText = `${text ?? ''}`.trim();
-    if (this.isEmbeddableImageUrl(normalizedText)) {
-      return `<img src="${escapeHtmlAttribute(normalizedText)}" alt="">`;
-    }
+    const normalizedText = text.trim();
     if (normalizedText) {
-      return text;
+      return clipboardImageHtml(normalizedText, true) ?? text;
     }
-    const normalizedHtml = `${html ?? ''}`.trim();
-    if (normalizedHtml) {
-      return normalizedHtml;
-    }
-    return text;
-  }
-
-  private isEmbeddableImageUrl(value: string): boolean {
-    const normalized = `${value ?? ''}`.trim();
-    return /^data:image\//i.test(normalized)
-      || /^blob:https?:\/\//i.test(normalized)
-      || /^blob:/i.test(normalized)
-      || /^indexeddb:/i.test(normalized)
-      || /^\/(?:api\/)?media\/public\?[^\s<>"']+$/i.test(normalized)
-      || /^https?:\/\/[^\s<>"']+\/(?:api\/)?media\/public\?[^\s<>"']+$/i.test(normalized)
-      || /^https?:\/\/[^\s<>"']+\.(?:png|jpe?g|gif|webp|avif|svg)(?:\?[^\s<>"']*)?$/i.test(normalized);
+    return html.trim() || text;
   }
 
   private normalizeHeaderColor(value: string | null | undefined): HelpCenterHeaderColor {
@@ -1841,11 +1771,6 @@ export class AdminHelpEditorPopupComponent {
     return this.headerColorOptions.find(option => option.id === color) ?? this.headerColorOptions[0]!;
   }
 
-  private normalizeContentLang(lang: string | null | undefined): string {
-    const normalized = `${lang ?? ''}`.trim().toLowerCase().split('-')[0];
-    return SUPPORTED_CONTENT_LANGUAGES.some(item => item.lang === normalized) ? normalized : 'en';
-  }
-
   private escapeHtml(value: string): string {
     return `${value ?? ''}`
       .replace(/&/g, '&amp;')
@@ -1854,70 +1779,4 @@ export class AdminHelpEditorPopupComponent {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#039;');
   }
-
-  private formatHtmlFragment(value: string): string {
-    const html = `${value ?? ''}`.trim();
-    if (!html || typeof document === 'undefined') {
-      return html;
-    }
-    const template = document.createElement('template');
-    template.innerHTML = html;
-    return this.formatHtmlNodes(Array.from(template.content.childNodes), 0).join('\n').trim();
-  }
-
-  private formatHtmlNodes(nodes: ChildNode[], depth: number): string[] {
-    return nodes.flatMap(node => this.formatHtmlNode(node, depth)).filter(line => line.trim().length > 0);
-  }
-
-  private formatHtmlNode(node: ChildNode, depth: number): string[] {
-    const indent = '  '.repeat(depth);
-    if (node.nodeType === 3) {
-      const text = this.normalizedHtmlText(node.textContent ?? '');
-      return text ? [`${indent}${this.escapeHtml(text)}`] : [];
-    }
-    if (node.nodeType === 8) {
-      const text = `${node.textContent ?? ''}`.trim();
-      return text ? [`${indent}<!-- ${text} -->`] : [];
-    }
-    if (!(node instanceof HTMLElement)) {
-      return [];
-    }
-
-    const tagName = node.tagName.toLowerCase();
-    const attributes = this.htmlAttributes(node);
-    if (AdminHelpEditorPopupComponent.VOID_HTML_TAGS.has(tagName)) {
-      return [`${indent}<${tagName}${attributes}>`];
-    }
-
-    const children = this.meaningfulHtmlChildren(node);
-    if (children.length === 0) {
-      return [`${indent}<${tagName}${attributes}></${tagName}>`];
-    }
-
-    if (children.length === 1 && children[0].nodeType === 3) {
-      const text = this.normalizedHtmlText(children[0].textContent ?? '');
-      return [`${indent}<${tagName}${attributes}>${this.escapeHtml(text)}</${tagName}>`];
-    }
-
-    return [
-      `${indent}<${tagName}${attributes}>`,
-      ...this.formatHtmlNodes(children, depth + 1),
-      `${indent}</${tagName}>`
-    ];
-  }
-
-  private meaningfulHtmlChildren(element: HTMLElement): ChildNode[] {
-    return Array.from(element.childNodes).filter(node => node.nodeType !== 3 || `${node.textContent ?? ''}`.trim().length > 0);
-  }
-
-  private htmlAttributes(element: HTMLElement): string {
-    return Array.from(element.attributes)
-      .map(attribute => ` ${attribute.name}="${escapeHtmlAttribute(attribute.value)}"`)
-      .join('');
-  }
-
-  private normalizedHtmlText(value: string): string {
-    return `${value ?? ''}`.replace(/\s+/g, ' ').trim();
-  }
-
 }

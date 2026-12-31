@@ -7,10 +7,7 @@ import {
 import {
   BaseRouteModeService
 } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/base-route-mode.service';
-import {
-  RouteDelayService
-} from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
-
+import { ActivityResourceBuilder } from '../../builders/events/activity-resource.builder';
 import type * as AppDTOs from '../../../contracts';
 import type { AssetType } from '../../../common/workspace-constants';
 import { WorkspaceUserProfileStore } from '../../../../ui/context/stores/profile/workspace-user-profile.store';
@@ -26,7 +23,6 @@ export class ActivityResourcesService extends BaseRouteModeService {
   private readonly httpActivityResourcesService = this.transportAdapters.reference(HTTP_ADAPTER.ACTIVITY_RESOURCES);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly activityStore = inject(ActivityStore);
-  private readonly routeDelay = inject(RouteDelayService);
 
   private get activityResourcesService(): AdapterInstance<typeof LOCAL_ADAPTER.ACTIVITY_RESOURCES> | AdapterInstance<typeof HTTP_ADAPTER.ACTIVITY_RESOURCES> {
     return this.resolveRouteService(
@@ -40,37 +36,16 @@ export class ActivityResourcesService extends BaseRouteModeService {
     return this.normalizeId(this.userProfileStore.activeUserId());
   }
 
-  waitForResourceRouteDelay(signal?: AbortSignal): Promise<void> {
-    return this.routeDelay.waitForRouteDelay(
-      ACTIVITY_SUB_EVENT_RESOURCES_ROUTE,
-      signal,
-      'Activity resources request aborted.'
-    );
-  }
-
   peekSubEventResourceState(
     ownerId: string | null | undefined,
     subEventId: string | null | undefined,
     assetOwnerUserId: string | null | undefined = this.activeAssetOwnerUserId()
   ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    const ref = this.normalizeRef(ownerId, subEventId, assetOwnerUserId);
+    const ref = ActivityResourceBuilder.normalizeRef({ ownerId, subEventId, assetOwnerUserId });
     if (!ref) {
       return null;
     }
     return this.activityResourcesService.peekSubEventResourceState(ref);
-  }
-
-  async querySubEventResourceState(
-    ownerId: string | null | undefined,
-    subEventId: string | null | undefined,
-    assetOwnerUserId: string | null | undefined = this.activeAssetOwnerUserId()
-  ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
-    const ref = this.normalizeRef(ownerId, subEventId, assetOwnerUserId);
-    if (!ref) {
-      return null;
-    }
-    const state = await this.activityResourcesService.querySubEventResourceState(ref);
-    return state;
   }
 
   async querySubEventResourceScope(
@@ -78,20 +53,11 @@ export class ActivityResourcesService extends BaseRouteModeService {
     subEventId: string | null | undefined,
     viewerUserId: string | null | undefined = this.activeAssetOwnerUserId()
   ): Promise<AppDTOs.ActivitySubEventResourceScopeDTO | null> {
-    const ref = this.normalizeRef(ownerId, subEventId, viewerUserId);
+    const ref = ActivityResourceBuilder.normalizeRef({ ownerId, subEventId, assetOwnerUserId: viewerUserId });
     if (!ref) {
       return null;
     }
     return this.activityResourcesService.querySubEventResourceScope(ref);
-  }
-
-  peekSubEventResourceScope(
-    ownerId: string | null | undefined,
-    subEventId: string | null | undefined,
-    viewerUserId: string | null | undefined = this.activeAssetOwnerUserId()
-  ): AppDTOs.ActivitySubEventResourceScopeDTO | null {
-    const ref = this.normalizeRef(ownerId, subEventId, viewerUserId);
-    return ref ? this.activityResourcesService.peekSubEventResourceScope(ref) : null;
   }
 
   async markResourceTypeRead(
@@ -100,17 +66,13 @@ export class ActivityResourcesService extends BaseRouteModeService {
     resourceType: AssetType,
     userId: string | null | undefined = this.activeAssetOwnerUserId()
   ): Promise<AppDTOs.ActivitySubEventResourceReadReceiptDTO | null> {
-    const normalizedOwnerId = this.normalizeId(ownerId);
-    const normalizedSubEventId = this.normalizeId(subEventId);
-    const normalizedUserId = this.normalizeId(userId);
-    if (!normalizedOwnerId || !normalizedSubEventId || !normalizedUserId) {
-      return null;
-    }
+    const ref = ActivityResourceBuilder.normalizeRef({ ownerId, subEventId, assetOwnerUserId: userId });
+    if (!ref) return null;
     const receipt = await this.activityResourcesService.markResourceTypeRead({
-      ownerId: normalizedOwnerId,
-      subEventId: normalizedSubEventId,
+      ownerId: ref.ownerId,
+      subEventId: ref.subEventId,
       resourceType,
-      userId: normalizedUserId
+      userId: ref.assetOwnerUserId
     });
     if (receipt) {
       this.activityStore.emitActivityResourceSync({
@@ -132,7 +94,7 @@ export class ActivityResourcesService extends BaseRouteModeService {
     pageSize: number,
     assetOwnerUserId: string | null | undefined = this.activeAssetOwnerUserId()
   ): Promise<AppDTOs.SubEventSupplyContributionPageDTO> {
-    const ref = this.normalizeRef(ownerId, subEventId, assetOwnerUserId);
+    const ref = ActivityResourceBuilder.normalizeRef({ ownerId, subEventId, assetOwnerUserId });
     const normalizedAssetId = this.normalizeId(assetId);
     if (!ref || !normalizedAssetId) {
       return { items: [], total: 0, page: 0, pageSize: Math.max(1, Math.trunc(pageSize) || 1) };
@@ -153,7 +115,7 @@ export class ActivityResourcesService extends BaseRouteModeService {
     if (!state) {
       return null;
     }
-    const normalizedState = this.normalizeRef(state.ownerId, state.subEventId, state.assetOwnerUserId);
+    const normalizedState = ActivityResourceBuilder.normalizeRef(state);
     if (!normalizedState) {
       return null;
     }
@@ -177,7 +139,7 @@ export class ActivityResourcesService extends BaseRouteModeService {
     request: AppDTOs.ActivitySubEventAssetRemovalRequestDTO,
     signal?: AbortSignal
   ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
-    const ref = this.normalizeRef(request.ownerId, request.subEventId, request.assetOwnerUserId);
+    const ref = ActivityResourceBuilder.normalizeRef(request);
     const assetId = this.normalizeId(request.assetId);
     const userId = this.activeAssetOwnerUserId();
     if (!ref || !assetId || !userId) {
@@ -196,24 +158,6 @@ export class ActivityResourcesService extends BaseRouteModeService {
       });
     }
     return savedState;
-  }
-
-  private normalizeRef(
-    ownerId: string | null | undefined,
-    subEventId: string | null | undefined,
-    assetOwnerUserId: string | null | undefined
-  ): AppDTOs.ActivitySubEventResourceStateRefDTO | null {
-    const normalizedOwnerId = this.normalizeId(ownerId);
-    const normalizedSubEventId = this.normalizeId(subEventId);
-    const normalizedAssetOwnerUserId = this.normalizeId(assetOwnerUserId);
-    if (!normalizedOwnerId || !normalizedSubEventId || !normalizedAssetOwnerUserId) {
-      return null;
-    }
-    return {
-      ownerId: normalizedOwnerId,
-      subEventId: normalizedSubEventId,
-      assetOwnerUserId: normalizedAssetOwnerUserId
-    };
   }
 
   private normalizeId(value: string | null | undefined): string {

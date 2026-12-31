@@ -2,7 +2,6 @@ import { HelpDocuments } from '@fssrepository/myscoutee-base/app/shared/core/loc
 import type { HelpCenterDocumentKind } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import type { HelpCenterRevisionDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
-import SUPPORTED_CONTENT_LANGUAGES from '../../../../common/content-languages.json';
 import type { HelpCenterRevisionRecord, HelpCenterTable } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/content/content.entity';
 import { Injectable, inject } from '@angular/core';
 
@@ -53,7 +52,8 @@ export class WorkspaceLocalHelpCenterService extends HelpDocuments {
     this.ensureEditable(table, documentKind, contextKey, request.baseRevisionId);
     const nowIso = new Date().toISOString();
     const actorUserId = this.normalizeActor(request.actorUserId);
-    const version = this.nextVersion(table, documentKind, language, contextKey);
+    const latest = this.latestRevision(table, documentKind, language, contextKey);
+    const version = Math.max(0, Math.trunc(Number(latest?.version) || 0)) + 1;
     const revisionId = this.newId(`${documentKind}-rev`);
     const revision: HelpCenterRevisionDto = {
       id: revisionId,
@@ -93,7 +93,7 @@ export class WorkspaceLocalHelpCenterService extends HelpDocuments {
           ...this.normalizedRevisionsById(current),
           [revisionId]: WorkspaceHelpMapper.toRecord(revision)
         },
-        revisionIds: [...current.revisionIds.filter(id => id !== revisionId), revisionId],
+        revisionIds: [...current.revisionIds, revisionId],
         auditById: {
           ...current.auditById,
           [audit.id]: WorkspaceHelpMapper.toRecord(audit)
@@ -108,145 +108,69 @@ export class WorkspaceLocalHelpCenterService extends HelpDocuments {
     return this.stateFromTable(this.table(groupId), documentKind, language, contextKey, true);
   }
 
-  async activateRevision(revisionId: string, actorUserId: string, kind: HelpCenterDocumentKind = 'help'): Promise<HelpCenterStateDto> {
-    await this.helpCenterRepository.whenReady();
-    const groupId = kind === 'privacy' ? null : this.helpCenterRepository.groupForUser(actorUserId);
-    const documentKind = this.normalizeKind(kind);
-    const language = this.normalizeLang(this.table(groupId).revisionsById[revisionId.trim()]?.lang);
-    const normalizedRevisionId = revisionId.trim();
-    const table = this.table(groupId);
-    const revision = table.revisionsById[normalizedRevisionId];
-    const revisionDto = revision ? WorkspaceHelpMapper.toDto(revision) : null;
-    if (!revisionDto || this.revisionKind(revisionDto) !== documentKind) {
-      throw new Error(`${this.documentLabel(documentKind)} revision not found.`);
-    }
-    const contextKey = this.revisionContextKey(revisionDto);
-    this.ensureEditable(table, documentKind, contextKey, normalizedRevisionId);
-    const audit = this.auditEntry({
-      action: 'activate',
-      actorUserId: this.normalizeActor(actorUserId),
-      revision: revisionDto,
-      message: `Activated v${revisionDto.version}.`
-    });
-    this.helpCenterRepository.updateTable(current => {
-      const revisionsById = Object.fromEntries(
-        current.revisionIds
-          .filter(id => Boolean(current.revisionsById[id]))
-          .map(id => {
-            const item = WorkspaceHelpMapper.toDto(current.revisionsById[id]);
-            const itemKind = this.revisionKind(item);
-            const itemLang = this.revisionLang(item);
-            const itemContext = this.revisionContextKey(item);
-            return [id, WorkspaceHelpMapper.toRecord({
-              ...item,
-              documentKind: itemKind,
-              contextKey: itemContext,
-              lang: itemLang,
-              languageLabel: this.languageLabel(itemLang),
-              active: itemKind === documentKind && itemLang === language && itemContext === contextKey
-                ? id === normalizedRevisionId
-                : item.active
-            })];
-          })
-      ) as Record<string, HelpCenterRevisionRecord>;
-      return {
-        ...current,
-        activeRevisionId: documentKind === 'help' && language === 'en' ? normalizedRevisionId : current.activeRevisionId,
-        activeRevisionIdsByKind: {
-          ...(current.activeRevisionIdsByKind ?? {}),
-          [this.activeRevisionKey(documentKind, language, contextKey)]: normalizedRevisionId
-        },
-        revisionsById,
-        auditById: {
-          ...current.auditById,
-          [audit.id]: WorkspaceHelpMapper.toRecord(audit)
-        },
-        auditIds: [...current.auditIds, audit.id]
-      };
-    }, groupId);
-    await Promise.all([
-      this.helpCenterRepository.flushToIndexedDb(),
-      this.routeDelay.waitForRouteDelay(`/admin/${documentKind}/revisions/activate`)
-    ]);
-    return this.stateFromTable(this.table(groupId), documentKind, language, contextKey, true);
+  activateRevision(revisionId: string, actorUserId: string, kind: HelpCenterDocumentKind = 'help') {
+    return this.changeRevision('activate', revisionId.trim(), actorUserId, kind);
   }
 
-  async deleteRevision(revisionId: string, actorUserId: string, kind: HelpCenterDocumentKind = 'help'): Promise<HelpCenterStateDto> {
+  deleteRevision(revisionId: string, actorUserId: string, kind: HelpCenterDocumentKind = 'help') {
+    return this.changeRevision('delete', revisionId.trim(), actorUserId, kind);
+  }
+
+  private async changeRevision(
+    action: 'activate' | 'delete', id: string, actorUserId: string, kind: HelpCenterDocumentKind
+  ): Promise<HelpCenterStateDto> {
     await this.helpCenterRepository.whenReady();
     const groupId = kind === 'privacy' ? null : this.helpCenterRepository.groupForUser(actorUserId);
-    const documentKind = this.normalizeKind(kind);
-    const normalizedRevisionId = revisionId.trim();
     const table = this.table(groupId);
-    const revision = table.revisionsById[normalizedRevisionId];
-    const revisionDto = revision ? WorkspaceHelpMapper.toDto(revision) : null;
-    const language = this.normalizeLang(revisionDto?.lang);
-    const contextKey = this.revisionContextKey(revisionDto);
-    if (!revisionDto || this.revisionKind(revisionDto) !== documentKind) {
-      throw new Error(`${this.documentLabel(documentKind)} revision not found.`);
+    const row = table.revisionsById[id];
+    if (!row || this.content.storedDocumentKind(row.documentKind) !== kind) {
+      throw new Error(`${this.documentLabel(kind)} revision not found.`);
     }
-    const remainingIds = table.revisionIds.filter(id => id !== normalizedRevisionId);
-    const remainingRevisions = remainingIds
-      .map(id => table.revisionsById[id])
-      .filter((item): item is HelpCenterRevisionRecord => Boolean(item))
-      .map(item => WorkspaceHelpMapper.toDto(item))
-      .filter(item => this.revisionKind(item) === documentKind && this.revisionLang(item) === language && this.revisionContextKey(item) === contextKey)
-      .sort((left, right) => right.version - left.version);
-    const currentActiveRevisionId = this.activeRevisionId(table, documentKind, language, contextKey);
-    const nextActiveRevisionId = currentActiveRevisionId === normalizedRevisionId
-      ? (remainingRevisions[0]?.id ?? null)
-      : currentActiveRevisionId;
-    this.ensureEditable(table, documentKind, contextKey, normalizedRevisionId);
+    const language = this.revisionLang(row);
+    const context = this.revisionContextKey(row);
+    this.ensureEditable(table, kind, context, id);
+    const previous = this.activeRevisionId(table, kind, language, context);
     const audit = this.auditEntry({
-      action: 'delete',
-      actorUserId: this.normalizeActor(actorUserId),
-      revision: revisionDto,
-      message: `Deleted v${revisionDto.version}.`
+      action, actorUserId, revision: WorkspaceHelpMapper.toDto(row),
+      message: `${action === 'activate' ? 'Activated' : 'Deleted'} v${row.version}.`
     });
 
     this.helpCenterRepository.updateTable(current => {
-      const { [normalizedRevisionId]: _removed, ...revisionsById } = current.revisionsById;
-      const normalizedRevisionsById = Object.fromEntries(
-        remainingIds
-          .filter(id => Boolean(revisionsById[id]))
-          .map(id => {
-            const item = WorkspaceHelpMapper.toDto(revisionsById[id]);
-            const itemKind = this.revisionKind(item);
-            const itemLang = this.revisionLang(item);
-            const itemContext = this.revisionContextKey(item);
-            return [id, WorkspaceHelpMapper.toRecord({
-              ...item,
-              documentKind: itemKind,
-              contextKey: itemContext,
-              lang: itemLang,
-              languageLabel: this.languageLabel(itemLang),
-              active: itemKind === documentKind && itemLang === language && itemContext === contextKey
-                ? id === nextActiveRevisionId
-                : item.active
-            })];
-          })
-      ) as Record<string, HelpCenterRevisionRecord>;
+      const revisionsById = { ...current.revisionsById };
+      let revisionIds = current.revisionIds;
+      let active: string | null = id;
+      if (action === 'delete') {
+        delete revisionsById[id];
+        revisionIds = revisionIds.filter(key => key !== id);
+        active = previous === id
+          ? this.latestRevision({ revisionIds, revisionsById }, kind, language, context)?.id ?? null
+          : previous;
+      }
+      if (previous && previous !== active && revisionsById[previous]) {
+        revisionsById[previous] = { ...revisionsById[previous], active: false };
+      }
+      if (active && active !== previous) {
+        revisionsById[active] = { ...revisionsById[active], active: true };
+      }
       return {
         ...current,
-        seeded: true,
-        activeRevisionId: documentKind === 'help' && language === 'en' ? nextActiveRevisionId : current.activeRevisionId,
+        seeded: action === 'delete' || current.seeded,
+        activeRevisionId: kind === 'help' && language === 'en' ? active : current.activeRevisionId,
         activeRevisionIdsByKind: {
-          ...(current.activeRevisionIdsByKind ?? {}),
-          [this.activeRevisionKey(documentKind, language, contextKey)]: nextActiveRevisionId
+          ...current.activeRevisionIdsByKind,
+          [this.activeRevisionKey(kind, language, context)]: active
         },
-        revisionsById: normalizedRevisionsById,
-        revisionIds: remainingIds,
-        auditById: {
-          ...current.auditById,
-          [audit.id]: WorkspaceHelpMapper.toRecord(audit)
-        },
+        revisionsById,
+        revisionIds,
+        auditById: { ...current.auditById, [audit.id]: WorkspaceHelpMapper.toRecord(audit) },
         auditIds: [...current.auditIds, audit.id]
       };
     }, groupId);
     await Promise.all([
       this.helpCenterRepository.flushToIndexedDb(),
-      this.routeDelay.waitForRouteDelay(`/admin/${documentKind}/revisions/delete`)
+      this.routeDelay.waitForRouteDelay(`/admin/${kind}/revisions/${action}`)
     ]);
-    return this.stateFromTable(this.table(groupId), documentKind, language, contextKey, true);
+    return this.stateFromTable(this.table(groupId), kind, language, context, true);
   }
 
   private ensureEditable(table: HelpCenterTable, kind: HelpCenterDocumentKind, context?: string | null, revisionId?: string | null): void {
@@ -259,11 +183,16 @@ export class WorkspaceLocalHelpCenterService extends HelpDocuments {
     }
   }
 
-  private nextVersion(table: HelpCenterTable, kind: HelpCenterDocumentKind, lang = 'en', contextKey?: string | null): number {
-    const currentMax = this.revisionsForKind(table, kind, this.normalizeLang(lang), this.normalizeContextKey(kind, contextKey, false))
-      .map(revision => revision.version ?? 0)
-      .reduce((max, version) => Math.max(max, Math.trunc(Number(version) || 0)), 0);
-    return currentMax + 1;
+  private latestRevision(
+    table: Pick<HelpCenterTable, 'revisionIds' | 'revisionsById'>,
+    kind: HelpCenterDocumentKind, language: string, context: string | null
+  ): HelpCenterRevisionRecord | null {
+    return table.revisionIds.reduce<HelpCenterRevisionRecord | null>((latest, id) => {
+      const row = table.revisionsById[id];
+      if (!row || this.content.storedDocumentKind(row.documentKind) !== kind
+        || this.revisionLang(row) !== language || this.revisionContextKey(row) !== context) return latest;
+      return !latest || (Number(row.version) || 0) > (Number(latest.version) || 0) ? row : latest;
+    }, null);
   }
 
   private auditEntry(options: {

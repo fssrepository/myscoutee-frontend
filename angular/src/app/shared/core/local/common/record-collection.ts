@@ -28,13 +28,21 @@ export function appendOwnerIds<T>(
   byId: Record<string, T>, ids: readonly string[], index: Record<string, string[]>,
   ownerKey: (record: T | undefined) => string
 ): Record<string, string[]> {
-  for (const id of ids) {
+  const known = new Map<string, Set<string>>();
+  ids.forEach(id => {
     const key = ownerKey(byId[id]);
-    if (!key) continue;
-    const bucket = index[key] ?? [];
-    if (!bucket.includes(id)) bucket.push(id);
-    index[key] = bucket;
-  }
+    if (!key) return;
+    const bucket = index[key] ??= [];
+    let seen = known.get(key);
+    if (!seen) {
+      seen = new Set(bucket);
+      known.set(key, seen);
+    }
+    if (!seen.has(id)) {
+      bucket.push(id);
+      seen.add(id);
+    }
+  });
   return index;
 }
 
@@ -61,9 +69,9 @@ export function upsertOwnerCollection<T extends { id: string; ownerKey: string }
   const ownerKey = copyRecord ? record.ownerKey.trim() : record.ownerKey;
   if (!copyRecord || ownerKey) {
     const bucket = idsByOwnerKey[ownerKey] ?? [];
-    if (copyRecord || !bucket.includes(record.id)) {
-      idsByOwnerKey[ownerKey] = bucket.includes(record.id) ? [...bucket] : [...bucket, record.id];
-    }
+    const included = bucket.includes(record.id);
+    if (!included) idsByOwnerKey[ownerKey] = [...bucket, record.id];
+    else if (copyRecord) idsByOwnerKey[ownerKey] = [...bucket];
   }
   return { byId, ids, idsByOwnerKey };
 }
@@ -83,4 +91,35 @@ export function updateCollectionRecords<T>(table: {byId: Record<string, T>;ids: 
  const byId = {...table.byId};let changedCount = 0;
  for (const id of table.ids) {const record = byId[id];if (!record || !matches(record)) continue;byId[id] = update(record);changedCount += 1;}
  return {byId, changedCount};
+}
+
+// The predicate must hold for a prefix of the sorted rows.
+export function partitionPoint<T>(rows: readonly T[], inPrefix: (row: T) => boolean): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (inPrefix(rows[mid])) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+// The input is sorted by ascending time. An equal timestamp is outside the open upper bound.
+export function lastBeforeTime<T extends {time: number}>(points: readonly T[], time: number): T | undefined {
+  return points[partitionPoint(points, point => point.time < time) - 1];
+}
+
+export function pageBounds(
+  total: number,
+  query: { page?: number | null; pageSize: number; cursor?: string | null },
+  defaultSize: number
+) {
+  const size = Math.max(1, Math.trunc(Number(query.pageSize) || defaultSize));
+  const cursor = query.cursor?.trim() ?? '';
+  const offset = /^\+?\d+$/.test(cursor) ? Number(cursor) : Number.NaN;
+  const page = Math.max(0, Math.trunc(Number(query.page) || 0));
+  const start = Math.min(total, offset <= 2_147_483_647 ? offset : page * size);
+  const end = Math.min(total, start + size);
+  return { start, end, nextCursor: end < total ? String(end) : null };
 }

@@ -134,7 +134,7 @@ describe('WorkspaceHttpUsersService demo authority boundary', () => {
     expect(get.mock.calls.at(-1)?.[1]).toEqual({ params: { userId: 'demo-user', ...coordinates } });
   });
 
-  it('fails closed instead of authorizing a demo user from browser cache when Java is unavailable', async () => {
+  it('fails closed instead of authorizing a demo user from browser cache when the server is unavailable', async () => {
     get.mockReturnValue(throwError(() => new Error('network unavailable')));
     readUser.mockReturnValue(cachedUserResponse());
 
@@ -204,6 +204,7 @@ describe('WorkspaceHttpUsersService demo authority boundary', () => {
 
     await expect(TestBed.inject(WorkspaceHttpUsersService).queryUserById())
       .rejects.toHaveProperty('status', status);
+    await expect(TestBed.inject(WorkspaceHttpUsersService).loadProfileExtById()).rejects.toHaveProperty('status', status);
     expect(readUser).not.toHaveBeenCalled();
   });
 
@@ -275,6 +276,187 @@ describe('WorkspaceHttpUsersService demo authority boundary', () => {
       expect((await TestBed.inject(WorkspaceHttpUsersService).queryUserById()).user).toBe(user);
       expect(setSessionAvatarPreviewData).not.toHaveBeenCalled();
     });
+  it('prepares the session and normalizes selector entries for supported products', async () => {
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    const progress = vi.fn();
+    await service.prepareUserSession('a', progress);
+    await service.prepareUserSession('b');
+    expect(progress).toHaveBeenCalledOnce();
+    expect(service.peekCachedUsers()).toEqual([]);
+    get.mockReturnValue(of([
+      { id: '' }, { id: 'a', baseGroupTypes: ['dating', 'work', 'community', 'bad'], statusText: ' Ready ', completion: 90.5 },
+      { id: 'b' }, { id: 'c', completion: null }, { id: 'd', completion: 'bad' }
+    ]));
+    expect(await service.queryAvailableDemoUsers()).toMatchObject([
+      { id: 'a', baseGroupTypes: ['dating', 'work', 'community'], statusText: 'Ready', completion: 90 },
+      { id: 'b', baseGroupTypes: [], statusText: '' }, { id: 'c' }, { id: 'd', completion: 0 }
+    ]);
+  });
+
+  it.each([0, 503])('does not replace the online demo identity with a cached user after status %s', async status => {
+    get.mockReturnValue(throwError(() => ({ status })));
+    readUser.mockReturnValue(cachedUserResponse());
+    await expect(TestBed.inject(WorkspaceHttpUsersService).queryUserById()).rejects.toEqual({ status });
+    expect(readUser).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes missing online demo records, unspecified IDs and explicit selections', async () => {
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    get.mockReturnValue(of(null));
+    expect(await service.queryUserById()).toEqual({ user: null });
+    expect(await service.loadProfileExtById()).toEqual({ profileExt: null });
+    await expect(service.loadProfileExtById('a', undefined, null)).rejects.toThrow('User profile not found.');
+    expect(readUser).not.toHaveBeenCalled();
+    currentSession = null;
+    expect(service.peekCachedUserById('a')).toBeNull();
+    expect(await service.queryUserById('a')).toEqual({ user: null });
+    expect(await service.loadProfileExtById('a')).toEqual({ profileExt: null });
+    expect(await service.queryUserById()).toEqual({ user: null });
+    const active = cachedUserResponse('active').user;
+    Object.assign(TestBed.inject(WorkspaceUserProfileStore), { activeUserProfile: () => active });
+    expect((await service.loadProfileExtById()).profileExt).toEqual({ profile: active, experienceEntries: [] });
+  });
+
+  it.each(['', ' /avatar.webp '])('builds an onboarding profile only for the current Firebase account (%s)', async imageUrl => {
+    previewSession('');
+    Object.assign((currentSession as Extract<AppSession, { kind: 'authenticated' }>).profile, { imageUrl });
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    get.mockReturnValue(of(null));
+    expect((await service.queryUserById()).user).toMatchObject({
+      id: 'firebase-uid', profileStatus: 'onboarding', images: imageUrl ? ['/avatar.webp'] : []
+    });
+    get.mockReturnValue(of({ ...cachedUserResponse().user, id: ' ' }));
+    await service.queryUserById('a');
+    expect(writeUser).not.toHaveBeenCalled();
+  });
+
+  it('reads the cached snapshot once for a transient failure and keeps its preferences', async () => {
+    previewSession('');
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    const cached = { ...cachedUserResponse('server-id'), filterPreferences: { ageMin: 25 }, counterOverrides: { game: 4 } };
+    readUser.mockReturnValue(cached);
+    get.mockReturnValue(throwError(() => ({ status: 504 })));
+    expect(await service.loadProfileExtById()).toMatchObject({
+      profileExt: { profile: cached.user, experienceEntries: [] }, filterPreferences: cached.filterPreferences,
+      counterOverrides: cached.counterOverrides
+    });
+    expect(readUser).toHaveBeenCalledExactlyOnceWith('firebase-uid');
+    expect(await service.queryUserById()).toBe(cached);
+    expect(readUser).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates timeouts without a cached profile and handles unavailable sessionless users', async () => {
+    currentSession = null;
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    get.mockReturnValueOnce(throwError(() => new Error('User details request timeout.')))
+      .mockReturnValueOnce(throwError(() => new Error('User profile request timeout.')))
+      .mockReturnValue(throwError(() => null));
+    await expect(service.queryUserById('a')).rejects.toThrow('User details request timeout.');
+    await expect(service.loadProfileExtById('a')).rejects.toThrow('User profile request timeout.');
+    expect(await service.queryUserById()).toEqual({ user: null });
+    expect(await service.loadProfileExtById()).toEqual({ profileExt: null });
+    readUser.mockReturnValue(cachedUserResponse());
+    expect((await service.loadProfileExtById('a')).profileExt?.profile.id).toBe('demo-user');
+  });
+
+  it('requires both poll sections and detaches ticket rows and currency maps', async () => {
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    expect(await service.queryUserRealtimeLongPoll(' ')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    const row = { id: 'ticket' };
+    const data = { counters: {}, impressions: {}, notificationDevices: [{ deviceId: 'phone', notificationsEnabled: true }],
+      offlineTicketSnapshot: { items: [row], total: 1.8 }, paymentTotals: { incoming: { EUR: 5 } } };
+    post.mockReturnValueOnce(of(null)).mockReturnValueOnce(of({})).mockReturnValueOnce(of({ counters: {} }))
+      .mockReturnValueOnce(of(data)).mockReturnValueOnce(of({ ...data, offlineTicketSnapshot: { items: [] }, paymentTotals: { outgoing: {}, all: {} } }))
+      .mockReturnValueOnce(throwError(() => new Error('User realtime request timeout.')))
+      .mockReturnValueOnce(throwError(() => new Error('offline')));
+    for (let i = 0; i < 3; i++) expect(await service.queryUserRealtimeLongPoll('a')).toBeNull();
+    const value = await service.queryUserRealtimeLongPoll(' a ');
+    expect(value).toMatchObject({ userId: 'a', notificationDevices: data.notificationDevices,
+      offlineTicketSnapshot: { items: [row], total: 1 }, paymentTotals: { incoming: { EUR: 5 }, outgoing: {}, all: {} } });
+    expect(value?.offlineTicketSnapshot?.items[0]).not.toBe(row);
+    expect(value?.paymentTotals?.incoming).not.toBe(data.paymentTotals.incoming);
+    expect((await service.queryUserRealtimeLongPoll('a'))?.offlineTicketSnapshot?.total).toBe(0);
+    await expect(service.queryUserRealtimeLongPoll('a')).rejects.toThrow('User realtime request timeout.');
+    expect(await service.queryUserRealtimeLongPoll('a')).toBeNull();
+  });
+
+  it('requires an event or group to claim an invitation', async () => {
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    post.mockReturnValueOnce(of(null)).mockReturnValueOnce(of({ eventId: 'e' })).mockReturnValueOnce(of({ groupId: 'g' }));
+    await expect(service.claimPartnerInvite('a', 'token')).rejects.toThrow('Invitation could not be claimed.');
+    expect(await service.claimPartnerInvite('a', 'token')).toEqual({ eventId: 'e' });
+    expect(await service.claimPartnerInvite('a', 'token')).toEqual({ groupId: 'g' });
+  });
+
+  it('keeps event filters and game preferences on their own routes', async () => {
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    get.mockReturnValueOnce(of(null)).mockReturnValueOnce(of({ onlyFollowed: true }));
+    await expect(service.loadPageFilterPreferences('a', 'event-explore')).rejects.toThrow('Missing filter preferences.');
+    const filters = await service.loadPageFilterPreferences('a', 'event-explore');
+    post.mockReturnValueOnce(of(null)).mockReturnValueOnce(throwError(() => new Error('offline')));
+    await service.savePageFilterPreferences('a', 'event-explore', filters as never);
+    await service.saveUserFilterPreferences(' ', {});
+    await service.saveUserFilterPreferences(' a ', { ageMin: 25 });
+    expect(post.mock.calls).toEqual([
+      [expect.stringMatching(/page-filter-preferences$/), { userId: 'a', pageKey: 'event-explore', filters }],
+      [expect.stringMatching(/me\/filter-preferences$/), { userId: 'a', filterPreferences: { ageMin: 25 } }]
+    ]);
+  });
+
+  it('skips unidentified saves and handles profile, feedback and report responses', async () => {
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    const profile = cachedUserResponse().user!;
+    expect(await service.saveUserProfileExt({ profile: new UserDto(), experienceEntries: [] })).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    post.mockReturnValueOnce(of(null)).mockReturnValueOnce(of({ ...profile, name: 'Updated' })).mockReturnValue(of({ submitted: true }));
+    const request = { profile, experienceEntries: [] };
+    expect(await service.saveUserProfileExt(request)).toBe(profile);
+    expect((await service.saveUserProfileExt(request))?.name).toBe('Updated');
+    expect((await service.submitUserFeedback({ category: 'ui', subject: 'Layout', details: 'Mobile' })).submitted).toBe(true);
+    expect((await service.submitReportUser({ handle: 'user', reason: 'spam', details: 'Repeated' })).submitted).toBe(true);
+  });
+
+  it('stores a requested demo profile under its returned identifier', async () => {
+    get.mockReturnValue(of(cachedUserResponse().user));
+    const result = await TestBed.inject(WorkspaceHttpUsersService).queryUserById(' demo-user ');
+    expect(writeUser).toHaveBeenCalledExactlyOnceWith('demo-user', result);
+  });
+
+  it('shares in-flight preview reads and retains the new key when the old read finishes', async () => {
+    const service = TestBed.inject(WorkspaceHttpUsersService);
+    const readers: FileReader[] = [];
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function(this: FileReader) {
+      readers.push(this);
+    });
+    try {
+      const first = previewSession('/api/media/private?key=private/images/owner/profile/a/large.webp');
+      const blob = new Blob(['RIFF'], { type: 'image/webp' });
+      get.mockReturnValueOnce(of(first)).mockReturnValueOnce(of(blob)).mockReturnValueOnce(of(first));
+      await service.queryUserById();
+      await service.queryUserById();
+      expect(readers).toHaveLength(1);
+      const next = previewSession('/api/media/private?key=private/images/owner/profile/b/large.webp');
+      get.mockReturnValueOnce(of(next)).mockReturnValueOnce(of(blob)).mockReturnValueOnce(of(next));
+      await service.queryUserById();
+      readers[0].dispatchEvent(new ProgressEvent('error'));
+      await service.queryUserById();
+      expect(readers).toHaveLength(2);
+      readers[1].dispatchEvent(new ProgressEvent('load'));
+      await Promise.resolve();
+      expect(setSessionAvatarPreviewData).not.toHaveBeenCalled();
+      get.mockReturnValueOnce(of(next)).mockReturnValueOnce(of(blob));
+      await service.queryUserById();
+      expect(readers).toHaveLength(3);
+      Object.defineProperty(readers[2], 'error', { value: new DOMException('unavailable') });
+      readers[2].dispatchEvent(new ProgressEvent('error'));
+      await Promise.resolve();
+      expect(setSessionAvatarPreviewData).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
 });
 
 function cachedUserResponse(userId = 'demo-user'): UserByIdQueryResponse {

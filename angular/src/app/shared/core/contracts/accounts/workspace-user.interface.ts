@@ -4,7 +4,8 @@ import type * as ActivityContracts from '../common/activity.interface';
 import type * as AssetContracts from '../assets/asset.interface';
 import type * as ProfileContracts from './profile.interface';
 
-export * from '@fssrepository/myscoutee-base/app/shared/core/contracts/accounts/user.interface';
+export { AccountProfile };
+export type * from '@fssrepository/myscoutee-base/app/shared/core/contracts/accounts/user.interface';
 
 export interface UserPersonalityTraitDto {
   id: string;
@@ -239,7 +240,6 @@ export class UserDto extends AccountProfile {
 }
 
 export interface UserByIdQueryResponse extends Shared.UserByIdQueryResponse<UserDto, UserMenuCountersDto> {
-  filterCount?: number;
   gameSettings?: UserGameSettings;
   filterPreferences?: ActivityContracts.UserGameFilterPreferencesDto | null;
 }
@@ -254,7 +254,6 @@ export interface ProfileExtByIdQueryResponse {
   workspace?: import('../groups/community-group.interface').GroupWorkspace | null;
   accountProfile?: UserDto | null;
   profileExt: ProfileExtDto | null;
-  filterCount?: number;
   gameSettings?: UserGameSettings;
   filterPreferences?: ActivityContracts.UserGameFilterPreferencesDto | null;
   counterOverrides?: UserMenuCountersDto | null;

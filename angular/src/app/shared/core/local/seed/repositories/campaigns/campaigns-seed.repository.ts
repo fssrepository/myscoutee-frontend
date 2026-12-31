@@ -9,7 +9,7 @@ export class SeedCampaignsRepository {
   private readonly db = inject(WorkspaceLocalMemoryDb);
   seedDefaults(): boolean {
     const state = this.db.read();
-    const missing = SeedCampaignsBuilder.build(state.users.ids.map(id => state.users.byId[id]))
+    const missing = SeedCampaignsBuilder.build(state.users.byId)
       .filter(c => !state[CAMPAIGNS_TABLE_NAME].byId[c.id]);
     const retained = state.campaigns.ids.map(id => state.campaigns.byId[id]).filter(c => !c.counterApplied);
     if (!missing.length && !retained.length) return false;

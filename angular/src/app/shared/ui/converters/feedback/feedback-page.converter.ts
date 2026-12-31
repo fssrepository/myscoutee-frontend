@@ -1,14 +1,14 @@
+import { FeedbackPageResultDto } from '../../../core/contracts/feedback/feedback.interface';
 import {
   UiDateUtils,
   type AppMenuItem,
   type AppMenuTrigger,
-  type UiConverter,
-  type UiListConverter
+  type UiConverter
 } from '@fssrepository/myscoutee-components';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { APP_STATIC_DATA } from '../../../core/common/app-static-data';
 import type { FeedbackListFilter } from '../../../core/common/workspace-constants';
-import type { FeedbackFilterCountDelta, FeedbackDto, FeedbackPageCountsDto, FeedbackPageResultDto, FeedbackReceivedEntryDto, FeedbackStatDto, FeedbackStatSectionDto, SubmittedFeedbackAnswer } from '../../../core/contracts/feedback/feedback.interface';
+import type { FeedbackFilterCountDelta, FeedbackPageCountsDto, FeedbackStatDto, FeedbackStatSectionDto } from '../../../core/contracts/feedback/feedback.interface';
 
 export interface FeedbackFilterOption {
   key: FeedbackListFilter;
@@ -37,63 +37,35 @@ export class FeedbackFilterMenuConverter {
   private static readonly filterOptions: readonly FeedbackFilterOption[] = APP_STATIC_DATA.feedbackListFilters;
 
   static convert(input: FeedbackFilterMenuInput): FeedbackFilterMenuModel {
-    const result = input.result ?? null;
-    const activeFilter = input.activeFilter;
-    const delta = input.delta ?? {};
-    return {
-      trigger: this.trigger(result, activeFilter, delta, input.counts),
-      items: this.items(result, activeFilter, delta, input.counts)
-    };
-  }
-
-  private static trigger(
-    result: FeedbackPageResultDto | null,
-    filter: FeedbackListFilter,
-    delta: FeedbackFilterCountDelta,
-    counts?: FeedbackPageCountsDto
-  ): AppMenuTrigger {
-    const count = counts ? counts[filter === 'own-events' ? 'ownEvents' : filter]
-      : result?.filterCountWithDelta(filter, delta) ?? 0;
-    return {
-      label: this.filterLabel(filter),
-      icon: this.filterIcon(filter),
-      ariaLabel: 'feedback.filter',
-      palette: this.filterPalette(filter),
-      counter: count > 0 ? { value: count, max: 99 } : null,
-      layout: 'pill'
-    };
-  }
-
-  private static items(
-    result: FeedbackPageResultDto | null,
-    activeFilter: FeedbackListFilter,
-    delta: FeedbackFilterCountDelta,
-    counts?: FeedbackPageCountsDto
-  ): readonly AppMenuItem<string, FeedbackFilterMenuContext>[] {
-    return this.filterOptions.map(option => {
-      const count = counts ? counts[option.key === 'own-events' ? 'ownEvents' : option.key]
-        : result?.filterCountWithDelta(option.key, delta) ?? 0;
+    const items = this.filterOptions.map((option): AppMenuItem<string, FeedbackFilterMenuContext> => {
+      const active = option.key === input.activeFilter;
+      const count = input.counts ? input.counts[option.key === 'own-events' ? 'ownEvents' : option.key]
+        : input.result?.filterCountWithDelta(option.key, input.delta) ?? 0;
       return {
         id: `feedback-filter-${option.key}`,
         label: option.label,
         icon: option.icon,
         kind: 'radio',
-        active: option.key === activeFilter,
-        checked: option.key === activeFilter,
+        active,
+        checked: active,
         palette: this.filterPalette(option.key),
         surface: 'tinted',
         counter: count > 0 ? { value: count, max: 99 } : null,
         context: { menu: 'filter', filter: option.key }
       };
     });
-  }
-
-  private static filterLabel(filter: FeedbackListFilter): string {
-    return this.filterOptions.find(item => item.key === filter)?.label ?? 'Pending';
-  }
-
-  private static filterIcon(filter: FeedbackListFilter): string {
-    return this.filterOptions.find(item => item.key === filter)?.icon ?? 'schedule';
+    const selected = items.find(item => item.active);
+    return {
+      trigger: {
+        label: selected?.label ?? 'Pending',
+        icon: selected?.icon ?? 'schedule',
+        ariaLabel: 'feedback.filter',
+        palette: this.filterPalette(input.activeFilter),
+        counter: selected?.counter ?? null,
+        layout: 'pill'
+      },
+      items
+    };
   }
 
   static filterPalette(filter: FeedbackListFilter): 'green' | 'slate' | 'violet' | 'amber' {
@@ -155,7 +127,7 @@ export class FeedbackListPresentationConverter {
     filter: FeedbackListFilter
   ): string {
     const item = result?.itemById(itemId) ?? null;
-    const timestampMs = item ? result?.groupTimestampMs(item, filter) ?? null : null;
+    const timestampMs = result && item ? result.groupTimestampMs(item, filter) : null;
     const timestampDate = UiDateUtils.parseDate(timestampMs);
     if (!timestampDate) {
       return 'No date';
@@ -183,47 +155,33 @@ export interface FeedbackOrganizerItemData {
 }
 
 export interface FeedbackOrganizerItemConverterOptions {
-  result: FeedbackPageResultDto;
+  result: FeedbackPageResultDto | null;
 }
 
 export class FeedbackOrganizerItemConverter {
-  static convert(
-    item: FeedbackDto,
-    options: FeedbackOrganizerItemConverterOptions
-  ): FeedbackOrganizerItemData {
-    const eventId = item.eventId?.trim() ?? '';
-    const entries = options.result.receivedEntries(eventId);
+  static convert(eventId: string, { result }: FeedbackOrganizerItemConverterOptions): FeedbackOrganizerItemData | null {
+    if (!result) return null;
+    const item = result.organizerItemById(eventId);
+    if (!item) return null;
+    const entries = result.receivedEntries(item.eventId);
     return {
-      eventId,
+      eventId: item.eventId,
       title: item.title,
       subtitle: item.subtitle,
       timeframe: item.timeframe,
       imageUrl: item.imageUrl,
-      startAtMs: this.numberOrNull(item.startAtMs),
+      startAtMs: Number.isFinite(item.startAtMs) && item.startAtMs > 0 ? item.startAtMs : null,
       responseCount: entries.length || item.totalCards,
-      noteCount: entries.filter(entry => entry.organizerNote.trim().length > 0).length,
-      latestActivityAtMs: options.result.entriesLatestAtMs(entries) ?? item.feedbackedAtMs
+      noteCount: entries.filter(entry => entry.organizerNote).length,
+      latestActivityAtMs: FeedbackPageResultDto.entriesLatestAtMs(entries) ?? item.feedbackedAtMs
     };
-  }
-
-  static convertList(
-    items: readonly FeedbackDto[],
-    options: FeedbackOrganizerItemConverterOptions
-  ): FeedbackOrganizerItemData[] {
-    return items
-      .map(item => this.convert(item, options))
-      .filter(item => item.eventId.length > 0);
-  }
-
-  private static numberOrNull(value: number | null | undefined): number | null {
-    return Number.isFinite(value) && (value ?? 0) > 0 ? Number(value) : null;
   }
 }
 
 export const feedbackOrganizerItemConverter =
-  FeedbackOrganizerItemConverter satisfies UiListConverter<
-    FeedbackDto,
-    FeedbackOrganizerItemData,
+  FeedbackOrganizerItemConverter satisfies UiConverter<
+    string,
+    FeedbackOrganizerItemData | null,
     FeedbackOrganizerItemConverterOptions
   >;
 
@@ -306,13 +264,13 @@ export class FeedbackOrganizerCarouselSectionConverter {
     icon: string,
     subtitle: string,
     toneClass: string,
-    items: readonly FeedbackOrganizerStatItemData[]
+    items: FeedbackOrganizerStatItemData[]
   ): FeedbackOrganizerCarouselSectionData | null {
     if (items.length === 0) {
       return null;
     }
     const topItem = items[0];
-    const topCount = Math.max(0, topItem?.count ?? 0);
+    const topCount = topItem.count;
     const progressPercent = totalEntries > 0
       ? Math.max(8, Math.min(100, Math.round((topCount / totalEntries) * 100)))
       : 0;
@@ -322,27 +280,28 @@ export class FeedbackOrganizerCarouselSectionConverter {
       icon,
       subtitle,
       toneClass,
-      topLabel: topItem?.label ?? label,
+      topLabel: topItem.label,
       topCount,
       optionCount: items.length,
       responseCount: totalEntries,
       progressPercent,
-      items: items.map(item => ({ ...item }))
+      items
     };
   }
 
   private static traitStats(section: FeedbackStatSectionDto | undefined): FeedbackOrganizerStatItemData[] {
     const countsByTraitId = this.optionCountByKey(section);
-    return APP_STATIC_DATA.feedbackPersonalityTraitOptions
+    return APP_STATIC_DATA.personalityTraitCatalog
       .map(option => ({
         key: option.id,
         label: option.label,
+        labelKey: option.labelKey,
         icon: option.icon,
         count: countsByTraitId.get(option.id) ?? 0
       }))
       .filter(item => item.count > 0)
       .sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
-      .map(item => ({ ...item, label: APP_STATIC_DATA.personalityTraitCatalog.find(trait => trait.id === item.key)?.labelKey ?? item.label }));
+      .map(({ key, labelKey, icon, count }) => ({ key, label: labelKey, icon, count }));
   }
 
   private static optionStats(
@@ -406,17 +365,18 @@ export interface FeedbackOrganizerMessageGroupData {
   items: FeedbackOrganizerMessageItemData[];
 }
 
+export const feedbackTraitLabels: ReadonlyMap<string, string> = new Map(APP_STATIC_DATA.personalityTraitCatalog.map(trait => [trait.id, trait.labelKey]));
+
 export class FeedbackOrganizerMessageGroupConverter {
   static convert(input: FeedbackOrganizerEventInput): FeedbackOrganizerMessageGroupData[] {
     const groups = new Map<string, FeedbackOrganizerMessageGroupData>();
-    for (const entry of input.result?.organizerEntries(input.eventId) ?? []) {
-      const timestampIso = this.entryTimestampIso(entry);
+    for (const entry of input.result?.receivedEntries(input.eventId) ?? []) {
+      const timestampIso = entry.updatedAtIso || entry.submittedAtIso;
       const timestampDate = UiDateUtils.parseDate(timestampIso);
-      const answer = this.entryEventAnswer(entry);
-      const viewerName = entry.viewerName?.trim() || entry.viewerUserId.trim() || 'Member';
-      const viewerInitials = entry.viewerInitials?.trim() || AppUtils.initialsFromText(viewerName);
-      const viewerGender = entry.viewerGender === 'woman' ? 'woman' : 'man';
-      const viewerImageUrl = entry.viewerImageUrl?.trim() || '';
+      const answer = entry.answers.find(item => item.kind === 'event');
+      const viewerName = entry.viewerName || entry.viewerUserId;
+      const viewerInitials = entry.viewerInitials || AppUtils.initialsFromText(viewerName);
+      const { viewerGender, viewerImageUrl } = entry;
       const dayKey = timestampDate ? UiDateUtils.toIsoDate(timestampDate) : 'undated';
       const dayLabel = timestampDate
         ? UiDateUtils.weekdayMonthDayLabel(timestampDate)
@@ -436,37 +396,32 @@ export class FeedbackOrganizerMessageGroupConverter {
         dayKey,
         dayLabel,
         timeLabel,
-        organizerNote: entry.organizerNote.trim(),
-        eventComment: answer?.eventComment?.trim() ?? '',
-        overallLabel: answer ? this.optionLabel(answer.primaryValue ?? '', APP_STATIC_DATA.feedbackEventOverallOptions) : null,
-        improveLabel: answer ? this.optionLabel(answer.secondaryValue ?? '', APP_STATIC_DATA.feedbackHostImproveOptions) : null,
+        organizerNote: entry.organizerNote,
+        eventComment: answer?.eventComment ?? '',
+        overallLabel: answer ? this.optionLabel(answer.primaryValue, APP_STATIC_DATA.feedbackEventOverallOptions) : null,
+        improveLabel: answer ? this.optionLabel(answer.secondaryValue, APP_STATIC_DATA.feedbackHostImproveOptions) : null,
         traitLabels: answer
-          ? (answer.personalityTraitIds ?? [])
-            .map(traitId => APP_STATIC_DATA.personalityTraitCatalog.find(option => option.id === traitId)?.labelKey ?? '')
+          ? answer.personalityTraitIds
+            .map(traitId => feedbackTraitLabels.get(traitId) ?? '')
             .filter(label => label.length > 0)
           : [],
         responseCount: entry.answers.length
       });
       groups.set(dayKey, group);
     }
-    return [...groups.values()]
-      .map(group => ({
-        ...group,
-        items: [...group.items].sort((left, right) => {
-          const leftMs = UiDateUtils.dateTimeMs(left.timestampIso) ?? 0;
-          const rightMs = UiDateUtils.dateTimeMs(right.timestampIso) ?? 0;
-          return rightMs - leftMs || left.viewerName.localeCompare(right.viewerName);
-        })
-      }))
-      .sort((left, right) => {
-        if (left.dayKey === 'undated') {
-          return 1;
-        }
-        if (right.dayKey === 'undated') {
-          return -1;
-        }
-        return right.dayKey.localeCompare(left.dayKey);
+    const ordered = [...groups.values()];
+    for (const group of ordered) {
+      group.items.sort((left, right) => {
+        const leftMs = UiDateUtils.dateTimeMs(left.timestampIso) ?? 0;
+        const rightMs = UiDateUtils.dateTimeMs(right.timestampIso) ?? 0;
+        return rightMs - leftMs || left.viewerName.localeCompare(right.viewerName);
       });
+    }
+    return ordered.sort((left, right) => {
+      if (left.dayKey === 'undated') return 1;
+      if (right.dayKey === 'undated') return -1;
+      return right.dayKey.localeCompare(left.dayKey);
+    });
   }
 
   private static optionLabel(
@@ -480,21 +435,6 @@ export class FeedbackOrganizerMessageGroupConverter {
     return options.find(option => option.value === normalizedValue)?.label ?? null;
   }
 
-  private static entryTimestampIso(entry: FeedbackReceivedEntryDto): string {
-    const updatedAtIso = entry.updatedAtIso?.trim() ?? '';
-    if (updatedAtIso) {
-      return updatedAtIso;
-    }
-    const submittedAtIso = entry.submittedAtIso?.trim() ?? '';
-    if (submittedAtIso) {
-      return submittedAtIso;
-    }
-    return '';
-  }
-
-  private static entryEventAnswer(entry: FeedbackReceivedEntryDto): SubmittedFeedbackAnswer | null {
-    return (entry.answers ?? []).find(answer => answer.kind === 'event') ?? null;
-  }
 }
 
 export const feedbackOrganizerMessageGroupConverter =

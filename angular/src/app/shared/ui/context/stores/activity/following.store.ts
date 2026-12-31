@@ -12,6 +12,7 @@ export class FollowingStore {
   private userId = '';
   private revision = 0;
   readonly state = this.stateRef.asReadonly();
+  readonly followedIds = computed<ReadonlySet<string>>(() => new Set(this.state().organizerIds));
   readonly memberCount = computed(() => this.state().organizerIds.length);
   constructor() {
     effect(() => {
@@ -24,13 +25,15 @@ export class FollowingStore {
   }
   captureRevision(): number { return this.revision; }
   confirmChange(organizerId: string, organizerName: string, followed: boolean, onCommitted?: () => void): void {
+    const viewer = this.profile.activeUserId();
     const label = followed ? 'event.following.follow' : 'event.following.unfollow';
     this.dialogStore.open({
       title: `${label}.question`, message: organizerName, confirmLabel: label,
       cancelLabel: 'cancel', confirmPalette: 'cyan', failureMessage: 'event.following.failed',
       onConfirm: async () => {
+        if (viewer !== this.profile.activeUserId()) return;
         await this.change(organizerId, followed);
-        onCommitted?.();
+        if (viewer === this.profile.activeUserId()) onCommitted?.();
       }
     });
   }

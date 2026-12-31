@@ -117,16 +117,7 @@
             <header class="profile-view-section-header">
               <h3>{{ 'experience' | i18n }}</h3>
             </header>
-            @if (loadingExperiences()) {
-              <div class="profile-view-inline-loading">
-                <app-indicator
-                  kind="load-ring"
-                  size="sm"
-                  state="loading"
-                ></app-indicator>
-                <span>{{ 'profile.experience.loading' | i18n }}</span>
-              </div>
-            } @else if (isExperienceEmpty()) {
+            @if (isExperienceEmpty()) {
               <div class="profile-view-empty-inline">
                 <mat-icon>work_history</mat-icon>
                 <span>{{ 'profile.experience.empty.description' | i18n }}</span>

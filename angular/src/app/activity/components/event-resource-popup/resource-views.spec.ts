@@ -73,7 +73,10 @@ describe('resource outlet rendering', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.subevent-assets-quick-actions')).not.toBeNull();
     const bus = { card: { id: 'bus' }, infoCard: { id: 'bus', title: 'Bus to Dijon' } };
-    fixture.componentRef.setInput('model', { canAssign: false, items: [bus], filter: 'Transport', filterCounts: {} });
+    const current = signal(bus);
+    const rowView = vi.fn(() => current);
+    const model = { canAssign: false, items: [bus.card], rowView, filter: 'Transport', filterCounts: {} };
+    fixture.componentRef.setInput('model', model);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.subevent-assets-quick-actions')).toBeNull();
     expect(fixture.nativeElement.querySelector('.subevent-resource-filter-menu')).not.toBeNull();
@@ -81,6 +84,14 @@ describe('resource outlet rendering', () => {
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector('app-info-card')).not.toBeNull();
     });
+    const first = fixture.nativeElement.querySelector('app-info-card');
+    expect(first.textContent).toContain('Bus to Dijon');
+    current.set({ ...bus, infoCard: { ...bus.infoCard, title: 'Updated bus' } });
+    fixture.componentRef.setInput('model', { ...model, filterCounts: { Transport: 1 } });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('app-info-card')).toBe(first);
+    expect(first.textContent).toContain('Updated bus');
+    expect(rowView).toHaveBeenCalledOnce();
   });
 });
 
@@ -212,14 +223,33 @@ describe('resource list', () => {
   const item = { card: { id: 'car', pending: 2, accepted: 1, capacityTotal: 4, routes: ['A', 'B'] },
     infoCard: { id: 'info', title: 'Van', detailRows: ['4 seats'], menuActions: ['editAsset'] } };
   const model = { filter: 'Transport', filterCounts: { Transport: 2, Accommodation: 0 }, metricIdentity: 'trip',
-    items: [item, { card: { id: 'bus' }, infoCard: { title: 'Bus' } }] };
+    items: [item.card, { id: 'bus' }], rowView: (card: { id: string }) => signal({ card, infoCard: item.infoCard }) };
+
+  it('keeps a stable page without traversing the resources on repeated checks', () => {
+    const { view, set } = component(EventResourceListComponent);
+    const items = Array.from({ length: 300 }, (_, id) => ({ ...item.card, id: String(id) }));
+    const rowView = vi.fn(model.rowView);
+    const scan = vi.spyOn(items, 'map');
+    set('model', { ...model, items, rowView });
+    expect(rowView).not.toHaveBeenCalled();
+    const page = view.loadResourceSmartListPage({ page: 2, pageSize: 18 });
+    expect(page.items[0].view().card.id).toBe('36');
+    expect(rowView).toHaveBeenCalledTimes(18);
+    const first = view.resourceSmartListQuery;
+    set('model', { ...model, items, canAssign: false });
+    expect(view.resourceSmartListQuery).toBe(first);
+    expect(scan).not.toHaveBeenCalled();
+    set('model', { ...model, items, metricIdentity: 'new' });
+    expect(view.resourceSmartListQuery.filters.contextKey).toBe('new:Transport');
+  });
 
   it('updates the query only on relevant changes and pages using stable resource ids', () => {
     const { view, set } = component(EventResourceListComponent);
     const config = view.resourceSmartListConfig;
     expect(config.emptyDescription()).toContain('Assign');
     expect(config.showGroupMarker()).toBe(false);
-    expect(config.trackBy(0, item)).toBe('car');
+    expect(view.loadResourceSmartListPage({})).toEqual({ items: [], total: 0 });
+    expect(config.trackBy(0, item.card)).toBe('car');
     expect(view.resourceFilterMenuTrigger().counter).toBeNull();
     set('model', model);
     const first = view.resourceSmartListQuery;
@@ -228,9 +258,10 @@ describe('resource list', () => {
     expect(view.resourceSmartListQuery).toBe(first);
     const loaded = vi.fn();
     view.resourceSmartListLoadPage({ page: 1, pageSize: 1 }).subscribe(loaded);
-    expect(loaded).toHaveBeenCalledWith({ items: [model.items[1]], total: 2 });
-    expect(view.loadResourceSmartListPage({})).toEqual({ items: [item], total: 2 });
-    set('model', { ...model, items: [{ ...item, card: { ...item.card, accepted: 2 } }, model.items[1]] });
+    expect(loaded.mock.calls[0][0]).toMatchObject({ items: [{ id: 'bus' }], total: 2 });
+    expect(loaded.mock.calls[0][0].items[0].view().card).toBe(model.items[1]);
+    expect(view.loadResourceSmartListPage({}).items[0].view()).toEqual(item);
+    set('model', { ...model, items: [{ ...item.card, accepted: 2 }, model.items[1]] });
     expect(view.resourceSmartListQuery.filters.revision).toBe(first.filters.revision + 1);
     set('model', { ...model, canAssign: false });
     expect(config.emptyDescription()).toContain('organizer');

@@ -1,3 +1,4 @@
+import { eventIndex } from '../../repositories/events/event-record-index';
 import { baseGroupId, groupType } from '../../../../contracts/groups/group-type';
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
 import { moderationHasBeenPublic, type ContentModerationItem, type ModerationCategory } from '../../../../contracts/content/content-moderation.interface';
@@ -10,32 +11,52 @@ import { COMMUNITY_GROUPS_TABLE_NAME } from '../../entity/groups/community-group
 import { MODERATION_STATUSES } from '../../../../contracts/content/content-moderation.interface';
 
 export function changeModerationItem(table: ContentModerationTable, item: ContentModerationItem): ContentModerationTable {
+  return { ...table, decisions: [item] };
+}
+
+function applyItem(table: ContentModerationTable, item: ContentModerationItem, original: ContentModerationTable): ContentModerationTable {
   const previous = table.items[item.id];
   item = { ...item, publiclyVisibleOnce: moderationHasBeenPublic(item) || (!!previous && moderationHasBeenPublic(previous)) };
   const scope = contentModerationSnapshot(table, item.workspaceGroupId);
   const counts = { ...scope.counts, [item.category]: { ...(scope.counts[item.category] ?? {}) } };
-  if (previous && !previous.deleted) counts[item.category][previous.status] = (counts[item.category][previous.status] ?? 0) - 1;
+  if (previous && !previous.deleted) counts[item.category][previous.status] = Math.max(0, (counts[item.category][previous.status] ?? 0) - 1);
   if (!item.deleted) counts[item.category][item.status] = (counts[item.category][item.status] ?? 0) + 1;
   const updated = { ...scope, revision: scope.revision + 1, counts,
     pendingCount: scope.pendingCount + Number(!item.deleted && item.status === 'under-review') - Number(!!previous && !previous.deleted && previous.status === 'under-review') };
+  const items = table.items === original.items ? { ...table.items } : table.items;
+  items[item.id] = item;
   return { ...table, ...(item.workspaceGroupId ? { scopes: { ...table.scopes, [item.workspaceGroupId]: updated } } : updated),
-    items: { ...table.items, [item.id]: item } };
+    items };
 }
 
 /** Canonical write hook: applies deltas for submissions and the saved decision to the underlying item. */
 export function maintainContentModeration(previous: WorkspaceMemorySchema, next: WorkspaceMemorySchema): WorkspaceMemorySchema {
-  let moderation = next[CONTENT_MODERATION_TABLE_NAME];
-  const decisionChanged = previous[CONTENT_MODERATION_TABLE_NAME] !== moderation;
+  const original = next[CONTENT_MODERATION_TABLE_NAME];
+  let moderation = original;
+  const changed = new Map<ModerationCategory, string[]>();
+  if (original.decisions) {
+    const { decisions, ...table } = original;
+    moderation = table;
+    for (const item of decisions) {
+      moderation = applyItem(moderation, item, original);
+      const keys = changed.get(item.category) ?? [];
+      if (item.category === 'event') keys.push(...eventIndex(next[EVENTS_TABLE_NAME]).byEvent.get(item.sourceId) ?? []);
+      else keys.push(item.sourceId);
+      changed.set(item.category, keys);
+    }
+  }
   const mappings = [[ASSETS_TABLE_NAME, 'asset'], [EVENTS_TABLE_NAME, 'event'], [PHOTO_FEED_TABLE_NAME, 'feed'], [COMMUNITY_GROUPS_TABLE_NAME, 'group']] as const;
   let result = next;
   for (const [tableKey, category] of mappings) {
-    if (!decisionChanged && previous[tableKey] === next[tableKey]) continue;
+    const keys = changed.get(category);
+    if (!keys && previous[tableKey] === next[tableKey]) continue;
     const table = next[tableKey];
     const records = table.byId as unknown as Record<string, Record<string, unknown>>;
     const old = previous[tableKey].byId as unknown as Record<string, Record<string, unknown>>;
     let updated = records;
-    for (const [key, value] of Object.entries(records)) {
-      if (!decisionChanged && old[key] === value) continue;
+    for (const key of keys ?? Object.keys(records)) {
+      const value = records[key];
+      if (!value || (!keys && old[key] === value)) continue;
       if (category === 'event' && (value['generated'] || value['parentEventId'] || value['status'] === 'DR')) continue;
       const sourceId = String(value['id'] ?? key);
       const id = `${category}:${sourceId}`;
@@ -50,7 +71,7 @@ export function maintainContentModeration(previous: WorkspaceMemorySchema, next:
         item = { id, category, sourceId, ownerUserId, workspaceGroupId,
           title: String(value['title'] ?? value['name'] ?? value['creatorName'] ?? ''), imageUrl: String(value['imageUrl'] ?? images?.[0] ?? ''),
           submittedAtIso: new Date().toISOString(), status, version: 1, commandId: `submit:${id}`, reviewedBy: '', reviewedAtIso: '' };
-        moderation = changeModerationItem(moderation, item);
+        moderation = applyItem(moderation, item, original);
       }
       if (!item) continue;
       if (category === 'group' && value['moderationStatus'] === item.status) continue;
@@ -73,7 +94,9 @@ export function maintainContentModeration(previous: WorkspaceMemorySchema, next:
     }
     if (updated !== records) result = { ...result, [tableKey]: { ...table, byId: updated } } as WorkspaceMemorySchema;
   }
-  for (const [groupId, scope] of Object.entries(moderation.scopes ?? {})) {
+  const scopes = moderation.scopes;
+  const changedScopes = scopes !== previous[CONTENT_MODERATION_TABLE_NAME].scopes ? scopes : undefined;
+  for (const [groupId, scope] of Object.entries(changedScopes ?? {})) {
     if (scope === previous[CONTENT_MODERATION_TABLE_NAME].scopes?.[groupId]) continue;
     const table = result[COMMUNITY_GROUPS_TABLE_NAME], group = table.byId[groupId];
     if (!group || (group.moderationQueueRevision ?? -1) >= scope.revision) continue;
@@ -85,23 +108,38 @@ export function maintainContentModeration(previous: WorkspaceMemorySchema, next:
   if (previous[PHOTO_FEED_TABLE_NAME] !== result[PHOTO_FEED_TABLE_NAME]) {
     const oldRows = previous[PHOTO_FEED_TABLE_NAME].byId;
     const rows = result[PHOTO_FEED_TABLE_NAME].byId;
-    const owners = new Set<string>();
-    for (const id of new Set([...Object.keys(oldRows), ...Object.keys(rows)])) {
-      if (oldRows[id] === rows[id]) continue;
-      if (oldRows[id]) owners.add(oldRows[id].creatorUserId);
-      if (rows[id]) owners.add(rows[id].creatorUserId);
-    }
     const users = result[USERS_TABLE_NAME];
-    const byId = { ...users.byId };
-    for (const owner of owners) {
-      const user = byId[owner];
-      if (!user) continue;
-      const counts = Object.fromEntries(MODERATION_STATUSES.map(status => [status, 0])) as Record<import('../../../../contracts/content/content-moderation.interface').ModerationStatus, number>;
-      for (const row of Object.values(rows)) if (!row.deleted && row.creatorUserId === owner && row.moderationStatus) counts[row.moderationStatus]++;
-      if (MODERATION_STATUSES.every(status => user.feedCounters?.counts[status] === counts[status])) continue;
+    let byId = users.byId;
+    const countsByOwner = new Map<string, Record<string, number>>();
+    const rebuild = new Set<string>();
+    const adjust = (row: typeof rows[string], delta: number) => {
+      if (!row || row.deleted || !row.moderationStatus) return;
+      const owner = row.creatorUserId;
+      const existing = users.byId[owner]?.feedCounters?.counts;
+      if (delta < 0 && !existing) rebuild.add(owner);
+      const counts = countsByOwner.get(owner) ?? { accepted: 0, rejected: 0, blocked: 0, 'under-review': 0, ...existing };
+      const status = row.moderationStatus;
+      counts[status] += delta;
+      countsByOwner.set(owner, counts);
+    };
+    const ids = changed.get('feed') ?? new Set([...Object.keys(oldRows), ...Object.keys(rows)]);
+    for (const id of ids) {
+      if (oldRows[id] === rows[id]) continue;
+      adjust(oldRows[id], -1);
+      adjust(rows[id], 1);
+    }
+    if (rebuild.size) {
+      // Older local profiles can predate feed counters. Recover all missing owners in one pass.
+      for (const owner of rebuild) countsByOwner.delete(owner);
+      for (const row of Object.values(rows)) if (rebuild.has(row.creatorUserId)) adjust(row, 1);
+    }
+    for (const [owner, counts] of countsByOwner) {
+      const user = users.byId[owner];
+      if (!user || MODERATION_STATUSES.every(status => (user.feedCounters?.counts[status] ?? 0) === counts[status])) continue;
+      if (byId === users.byId) byId = { ...users.byId };
       byId[owner] = { ...user, feedCounters: { revision: (user.feedCounters?.revision ?? 0) + 1, counts } };
     }
-    result = { ...result, [USERS_TABLE_NAME]: { ...users, byId } };
+    if (byId !== users.byId) result = { ...result, [USERS_TABLE_NAME]: { ...users, byId } };
   }
   return moderation === result[CONTENT_MODERATION_TABLE_NAME] ? result : { ...result, [CONTENT_MODERATION_TABLE_NAME]: moderation };
 }

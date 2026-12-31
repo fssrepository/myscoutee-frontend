@@ -23,6 +23,24 @@ describe('WorkspaceDeploymentConfigurationService', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
+  it('uses the configured default, respects allowed links and falls back for older responses', async () => {
+    const service = TestBed.inject(WorkspaceDeploymentConfigurationService);
+    const workspace = TestBed.inject(GroupWorkspaceContextService);
+    loadLocalBranding.mockResolvedValueOnce({ availableWorkspaceTypes: ['work', 'dating'], defaultWorkspaceType: 'work' })
+      .mockResolvedValueOnce({ availableWorkspaceTypes: ['community'], defaultWorkspaceType: 'work' })
+      .mockResolvedValueOnce(DEFAULT_PAYMENT_DEPLOYMENT);
+    await service.initialize();
+    expect(workspace.resolveType(null)).toBe('work');
+    expect(workspace.resolveType('dating')).toBe('dating');
+    expect(workspace.resolveType('community')).toBe('work');
+    await service.reload();
+    expect(workspace.enabledTypes()).toEqual(['community']);
+    expect(workspace.resolveType('work')).toBe('community');
+    await service.reload();
+    expect(workspace.resolveType(null)).toBe('dating');
+    expect(workspace.enabledTypes()).toEqual(['dating', 'work', 'community']);
+  });
+
   it('hydrates the payment provider from the same response as the brand', async () => {
     loadLocalBranding.mockResolvedValue({ ...DEFAULT_PAYMENT_DEPLOYMENT, paymentProviderId: 'stripe' });
     const service = TestBed.inject(WorkspaceDeploymentConfigurationService);
@@ -48,6 +66,23 @@ describe('WorkspaceDeploymentConfigurationService', () => {
     enabled.set(false);
     await service.reload();
     expect(enabled()).toBe(true);
+  });
+
+  it('preserves currencies and provider on incomplete updates', () => {
+    const service = TestBed.inject(WorkspaceDeploymentConfigurationService);
+    service.applyPaymentCurrencies(['HUF']);
+    service.applyPaymentCurrencies([]);
+    service.applyPaymentCurrencies(undefined);
+    expect(service.paymentCurrencies()).toEqual(['HUF']);
+    service.applyPaymentCardsAvailable(true);
+    expect(service.paymentCardsAvailable()).toBe(true);
+    service.applyPaymentCardsAvailable(undefined);
+    expect(service.paymentCardsAvailable()).toBe(false);
+    service.applyPaymentProviderId(' Stripe ');
+    for (const invalid of [null, 'offline', { code: 'OTHER' }, { code: 'PAYMENT_PROVIDER_CHANGED' }]) {
+      expect(service.applyPaymentProviderChangeResponse(invalid)).toBe(false);
+    }
+    expect(service.paymentProviderId()).toBe('stripe');
   });
 
   it('applies a provider-change response directly without reloading configuration', () => {

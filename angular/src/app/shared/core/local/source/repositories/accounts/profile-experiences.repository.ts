@@ -36,10 +36,10 @@ export class LocalProfileExperiencesRepository {
         [PROFILE_EXPERIENCES_TABLE_NAME]: {
           byUserId: {
             ...table.byUserId,
-            [normalizedUserId]: LocalProfileExperiencesMapper.cloneEntries(entryRecords)
+            [normalizedUserId]: entryRecords
           },
           userIds: exists
-            ? [...table.userIds]
+            ? table.userIds
             : [...table.userIds, normalizedUserId]
         }
       };

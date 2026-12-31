@@ -31,7 +31,7 @@
       ></app-smart-list>
 
       <ng-template #contactItemTemplate let-contact>
-        @if (contactRows().get(contact.id); as row) {
+        @if (contact.presentation(); as row) {
           @let open = activeMenuId() === row.menuId;
           <article class="contact-card" data-guide-field="contact-list" [class.is-menu-open]="open">
             <div class="contact-avatar-shell">

@@ -1,12 +1,11 @@
 import { HttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
-import { NEVER, of } from 'rxjs';
+import { EMPTY, NEVER, of } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 import type { AdminAffinityGraphDto } from '../../../contracts/administration/admin.interface';
-import { HttpAdminAffinityGraphService } from '../../../http/services/affinity/admin-affinity-graph.service';
 import { LocalAdminAffinityGraphRepository } from '../../../local/source/repositories/affinity/admin-affinity-graph.repository';
 import { AdminAffinityGraphService } from './admin-affinity-graph.service';
 
@@ -22,17 +21,17 @@ const snapshot: AdminAffinityGraphDto = {
 function graph(local = true) {
   const read = vi.fn().mockResolvedValue(snapshot);
   const delay = vi.fn().mockResolvedValue(undefined);
-  const get = vi.fn(), post = vi.fn();
+  const get = vi.fn();
   TestBed.configureTestingModule({ providers: [
     { provide: SessionService, useValue: {} },
     { provide: I18nService, useValue: { translate: (key: string) => 'translated-' + key } },
     { provide: LocalAdminAffinityGraphRepository, useValue: { readGraphSnapshot: read } },
     { provide: RouteDelayService, useValue: { waitForRouteDelay: delay } },
-    { provide: HttpClient, useValue: { get, post } }
+    { provide: HttpClient, useValue: { get } }
   ] });
   const service = TestBed.inject(AdminAffinityGraphService);
   service['isLocalRouteEnabled'] = () => local;
-  return { service, get, post, read, delay };
+  return { service, get, read, delay };
 }
 
 afterEach(() => TestBed.resetTestingModule());
@@ -58,19 +57,57 @@ describe('Local affinity graph', () => {
   });
 
   it('recomputes components, isolation and representatives inside the selected weight range', async () => {
-    const { service, delay } = graph();
+    const { service } = graph();
     const range = { minWeight: 1.1, maxWeight: 0.4 };
-    expect(await service.loadMeta('admin', range)).toMatchObject({
-      memberCount: 5, linkCount: 2, componentCount: 3, isolatedCount: 2, materialized: false
-    });
-    expect(delay).not.toHaveBeenCalled();
     const page = await service.loadForests('admin', { ...range, limit: 1, offset: -1 });
     expect(page).toMatchObject({ forestCount: 3, offset: 0, forests: [{
       memberCount: 3, edgeCount: 2, representativeUserId: 'b', weightedDegree: 1.2
     }] });
     const rest = await service.loadForests('admin', { ...range, offset: 1 });
+    expect(await service.loadForests()).toMatchObject({ forestCount: 2, forests: [{ edgeCount: 3 }, { memberCount: 1 }] });
     expect(rest.forests.map(row => row.representativeUserId)).toEqual(['d', 'e']);
-    expect(await service.rebuildLayout()).toMatchObject({ componentCount: 2, isolatedCount: 1, linkCount: 3 });
+  });
+
+  it('breaks equal weighted degrees by name then id, including closed cycles', async () => {
+    const { service, read } = graph();
+    read.mockResolvedValue({
+      nodes: [node('c'), { ...node('b'), name: 'A' }, node('a')],
+      edges: [edge('b', 'c', 0.4), edge('a', 'b', 0.4), edge('c', 'a', 0.4)]
+    });
+    expect(await service.loadForests()).toMatchObject({ forestCount: 1, forests: [{
+      representativeUserId: 'a', memberCount: 3, edgeCount: 3, weightedDegree: 1.2
+    }] });
+  });
+
+  it('handles incomplete snapshots and empty forest pages', async () => {
+    const { service, read } = graph();
+    read.mockResolvedValue({});
+    expect(await service.loadTile()).toMatchObject({
+      source: 'demo', layoutVersion: expect.stringMatching(/^demo-/), nodeCount: 0, edgeCount: 0, x: 0, y: 0, z: 0
+    });
+    expect(await service.loadForests()).toMatchObject({ limit: 1, forestCount: 0, maxForestLevel: 0, forests: [] });
+    expect(await service.loadNeighborhood(null!)).toMatchObject({ centerUserId: '', nodes: [], edges: [] });
+  });
+
+  it('preserves unknown age and coordinates and normalizes partial links and forest summaries', async () => {
+    const { service, read } = graph();
+    read.mockResolvedValue({
+      nodes: [null, { id: 'm', age: null, images: [null], x: 'bad', y: null }, {
+        ...node('n'), x: -1, y: 0, z: 1, degree: 2.8, weightedDegree: 1.9, centrality: 0.3,
+        forestMemberCount: 3.1, forestEdgeCount: 2
+      }],
+      edges: [null, { source: 'm', target: 'n' }, { source: 'm', target: 'n', weight: NaN },
+        { source: 'm', target: 'n', affinityScore: 0.6 }],
+      forests: [null, { componentId: 'first' }, { componentId: 'next', representativeUserId: 'n',
+        representativeInitials: 'n', weightedDegree: 1.9, x: 1, y: 2, z: -1, radius: 5 }]
+    });
+    expect(await service.loadInitialGraph()).toMatchObject({
+      nodes: [{ id: 'm', age: null, x: null, y: null, z: null, images: [], name: 'm', initials: 'M' },
+        { x: -1, y: 0, z: 1, degree: 2, weightedDegree: 1.9, centrality: 0.3, forestMemberCount: 3, forestEdgeCount: 2 }],
+      edges: [{ id: 'm:n', weight: 0.6, affinityScore: 0.6 }],
+      forests: [{ representativeName: 'first', memberCount: 0, edgeCount: 0 },
+        { representativeName: 'n', representativeInitials: 'N', weightedDegree: 1.9, x: 1, y: 2, z: -1, radius: 5 }]
+    });
   });
 
   it('pages isolated members by forest level and bounds the last offset', async () => {
@@ -97,64 +134,59 @@ describe('Local affinity graph', () => {
   });
 
   it('distinguishes an absent snapshot, a failed read and cancellation while waiting', async () => {
-    const { service, read } = graph();
+    const { service, read, delay } = graph();
+    delay.mockRejectedValueOnce(new Error('delay failed'));
+    await expect(service.loadInitialGraph()).rejects.toThrow('delay failed');
     read.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('read failed'));
-    await expect(service.loadMeta()).rejects.toThrow('not bootstrapped');
+    await expect(service.loadInitialGraph()).rejects.toThrow('not bootstrapped');
     await expect(service.loadTile()).rejects.toThrow('read failed');
     const controller = new AbortController();
     const pending = service.loadInitialGraph(null, controller.signal);
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(service.loadMeta(null, {}, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
-    expect(read).toHaveBeenCalledTimes(3);
+    await expect(service.loadTile(null, {}, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(read).toHaveBeenCalledTimes(4);
   });
 });
 
 describe('HTTP affinity graph', () => {
-  it('combines the initial metadata, forest and tile without fetching the full graph', async () => {
+  it('loads one bounded graph view instead of fetching three independent versions', async () => {
     const { service, get, read } = graph(false);
-    get.mockReturnValueOnce(of({ generatedAtIso, layoutVersion: 'layout', memberCount: 500, linkCount: 120 }))
-      .mockReturnValueOnce(of({ forestCount: 6, forests: [{ componentId: 'c', representativeName: 'Ada B',
-        memberCount: 4, edgeCount: 3 }, { componentId: '' }] }))
-      .mockReturnValueOnce(of({ nodes: [node('a'), node('b'), { ...node('b'), name: 'Latest' }], edges: [edge('a', 'b', 0.4)] }));
+    get.mockReturnValueOnce(of({ generatedAtIso, layoutVersion: 'layout', source: 'materialized', memberCount: 500, linkCount: 120,
+      forestCount: 6, forests: [{ componentId: 'c', representativeName: 'Ada B', memberCount: 4, edgeCount: 3 }, { componentId: '' }],
+      nodes: [node('a'), node('b'), { ...node('b'), name: 'Latest' }], edges: [edge('a', 'b', 0.4)] }));
     const data = await service.loadInitialGraph(' admin ');
-    expect(get.mock.calls.map(([url, options]) => [url.split('/').pop(), options.params])).toEqual([
-      ['meta', { adminUserId: 'admin' }],
-      ['forests', { adminUserId: 'admin', forestLevel: '0', limit: '20', offset: '0' }],
-      ['tiles', { adminUserId: 'admin', z: '0', x: '0', y: '0', minWeight: '0', maxWeight: '1' }]
-    ]);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(expect.stringMatching(/\/affinity-graph\/meta$/),
+      { params: { adminUserId: 'admin', view: 'initial', limit: '20' } });
     expect(data).toMatchObject({ source: 'http', memberCount: 500, linkCount: 120, forestCount: 6,
       nodes: [{ id: 'a' }, { id: 'b', name: 'Latest' }],
       forests: [{ componentId: 'c', representativeInitials: 'AB', radius: 11 }] });
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('encodes member ids, omits empty filters and posts layout changes separately', async () => {
-    const { service, get, post } = graph(false);
+  it('encodes member ids, omits empty filters', async () => {
+    const { service, get } = graph(false);
     get.mockReturnValue(of(snapshot));
-    post.mockReturnValue(of({ layoutVersion: 'next' }));
+    expect(await service.loadForests()).toEqual(snapshot);
     await service.loadNeighborhood(' a/b ', 2, 'admin', { minWeight: 0, maxWeight: null });
     expect(get).toHaveBeenCalledWith(expect.stringMatching(/members\/a%2Fb\/neighborhood$/),
       { params: { adminUserId: 'admin', depth: '2', minWeight: '0' } });
     await service.loadTile(null, { x: 0, componentId: '  ', layoutVersion: ' v2 ' });
     expect(get).toHaveBeenLastCalledWith(expect.stringMatching(/\/tiles$/), { params: { x: '0', layoutVersion: 'v2' } });
-    await expect(service.rebuildLayout('admin')).resolves.toEqual({ layoutVersion: 'next' });
-    expect(post).toHaveBeenCalledWith(expect.stringMatching(/layout\/rebuild$/), null, { params: { adminUserId: 'admin' } });
-    expect(await TestBed.inject(HttpAdminAffinityGraphService).loadFullGraph()).toEqual(snapshot);
   });
 
   it('rejects missing data and cancels in-flight reads', async () => {
-    const { service, get, post } = graph(false);
+    const { service, get } = graph(false);
     get.mockReturnValue(of(null));
-    post.mockReturnValue(of(null));
-    await expect(service.loadNeighborhood(' ')).rejects.toThrow('member id is required');
+    await expect(service.loadNeighborhood(null!)).rejects.toThrow('member id is required');
     expect(get).not.toHaveBeenCalled();
+    await expect(service.loadInitialGraph()).rejects.toThrow('graph is unavailable');
     await expect(service.loadNeighborhood('a')).rejects.toThrow('neighborhood is unavailable');
-    await expect(service.loadMeta()).rejects.toThrow('metadata is unavailable');
     await expect(service.loadTile()).rejects.toThrow('tile is unavailable');
     await expect(service.loadForests()).rejects.toThrow('forests are unavailable');
-    await expect(service.rebuildLayout()).rejects.toThrow('rebuild failed');
-    await expect(TestBed.inject(HttpAdminAffinityGraphService).loadFullGraph()).rejects.toThrow('graph is unavailable');
+    get.mockReturnValueOnce(EMPTY);
+    await expect(service.loadTile()).rejects.toThrow('tile is unavailable');
     get.mockReturnValue(NEVER);
     const controller = new AbortController();
     const pending = service.loadTile(null, {}, controller.signal);

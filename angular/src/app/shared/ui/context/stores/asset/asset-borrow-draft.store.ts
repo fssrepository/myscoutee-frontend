@@ -23,6 +23,10 @@ export interface AssetBorrowDraft {
   updatedAtMs: number;
 }
 
+function normalizedPolicyIds(ids: readonly string[] = []): string[] {
+  return [...new Set(ids.map(id => `${id ?? ''}`.trim()).filter(Boolean))];
+}
+
 export function assetBorrowSelectionSignature(
   selection: Pick<AssetBorrowDraft, 'quantity' | 'startAtIso' | 'endAtIso' | 'acceptedPolicyIds'>
 ): string {
@@ -30,10 +34,7 @@ export function assetBorrowSelectionSignature(
     Math.max(1, Math.trunc(Number(selection.quantity) || 1)),
     `${selection.startAtIso ?? ''}`.trim(),
     `${selection.endAtIso ?? ''}`.trim(),
-    [...new Set(selection.acceptedPolicyIds ?? [])]
-      .map(item => `${item ?? ''}`.trim())
-      .filter(Boolean)
-      .sort(AppUtils.compareCodeUnits)
+    normalizedPolicyIds(selection.acceptedPolicyIds).sort(AppUtils.compareCodeUnits)
   ]);
 }
 
@@ -70,8 +71,7 @@ export class AssetBorrowDraftStore {
       ...this.draftsRef(),
       [this.buildKey(normalized.userId, normalized.subEventId, normalized.cardId)]: normalized
     };
-    this.draftsRef.set(next);
-    this.persist(next);
+    this.commit(next);
   }
 
   clear(userId: string, subEventId: string, cardId: string): void {
@@ -82,8 +82,7 @@ export class AssetBorrowDraftStore {
     }
     const next = { ...current };
     delete next[key];
-    this.draftsRef.set(next);
-    this.persist(next);
+    this.commit(next);
   }
 
   reconcileServerCheckoutStates(
@@ -95,28 +94,25 @@ export class AssetBorrowDraftStore {
   ): void {
     const normalizedUserId = userId.trim();
     const normalizedSubEventId = subEventId.trim();
-    const visibleCardIds = new Set(cardIds.map(cardId => cardId.trim()).filter(Boolean));
-    if (!normalizedUserId || !normalizedSubEventId || visibleCardIds.size === 0) {
-      return;
-    }
-    for (const draft of this.list(normalizedUserId, normalizedSubEventId)) {
-      if (!visibleCardIds.has(draft.cardId)) {
-        continue;
-      }
-      const resultState = checkoutResultStates[draft.cardId] ?? null;
-      const expiresAtMs = Date.parse(draft.expiresAtIso ?? '');
-      if (
-        resultState === null
-        || resultState === 'succeeded'
-        || (resultState === 'deleted' && Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs)
-      ) {
-        this.clear(normalizedUserId, normalizedSubEventId, draft.cardId);
-      }
-    }
+    if (!normalizedUserId || !normalizedSubEventId || !cardIds.length) return;
+    const current = this.draftsRef();
+    let next: Record<string, AssetBorrowDraft> | undefined;
+    cardIds.forEach(value => {
+      const cardId = value.trim();
+      const key = this.buildKey(normalizedUserId, normalizedSubEventId, cardId);
+      const draft = (next ?? current)[key];
+      if (!draft) return;
+      const result = Object.hasOwn(checkoutResultStates, cardId) ? checkoutResultStates[cardId] : null;
+      const expired = result === 'deleted' && Date.parse(draft.expiresAtIso ?? '') <= nowMs;
+      if (result != null && result !== 'succeeded' && !expired) return;
+      next ??= { ...current };
+      delete next[key];
+    });
+    if (next) this.commit(next);
   }
 
   private buildKey(userId: string, subEventId: string, cardId: string): string {
-    return `${userId.trim()}::${subEventId.trim()}::${cardId.trim()}`;
+    return JSON.stringify([userId.trim(), subEventId.trim(), cardId.trim()]);
   }
 
   private normalizeDraft(draft: AssetBorrowDraft | null | undefined): AssetBorrowDraft | null {
@@ -137,9 +133,7 @@ export class AssetBorrowDraftStore {
       quantity: Math.max(1, Math.trunc(Number(draft?.quantity) || 1)),
       startAtIso: draft?.startAtIso?.trim() || '',
       endAtIso: draft?.endAtIso?.trim() || '',
-      acceptedPolicyIds: [...new Set(draft?.acceptedPolicyIds ?? [])]
-        .map(item => item.trim())
-        .filter(Boolean),
+      acceptedPolicyIds: normalizedPolicyIds(draft?.acceptedPolicyIds),
       checkoutSessionId: draft?.checkoutSessionId?.trim() || null,
       paymentMethod: paymentMethodId && draft?.paymentMethod
         ? { ...draft.paymentMethod, id: paymentMethodId }
@@ -156,9 +150,7 @@ export class AssetBorrowDraftStore {
   }
 
   private readInitialDrafts(): Record<string, AssetBorrowDraft> {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return {};
-    }
+    if (typeof window === 'undefined') return {};
     try {
       const raw = window.localStorage.getItem(AssetBorrowDraftStore.STORAGE_KEY);
       if (!raw) {
@@ -178,10 +170,9 @@ export class AssetBorrowDraftStore {
     }
   }
 
-  private persist(drafts: Record<string, AssetBorrowDraft>): void {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return;
-    }
+  private commit(drafts: Record<string, AssetBorrowDraft>): void {
+    this.draftsRef.set(drafts);
+    if (typeof window === 'undefined') return;
     try {
       window.localStorage.setItem(AssetBorrowDraftStore.STORAGE_KEY, JSON.stringify(drafts));
     } catch {

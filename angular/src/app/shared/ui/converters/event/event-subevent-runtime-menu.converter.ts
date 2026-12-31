@@ -102,7 +102,7 @@ export interface EventSubeventRuntimeMenuConverterOptions {
   sourceId?: string | null;
   subEventIndex?: number | null;
   stageNumber?: number | null;
-  siblingItems?: readonly SubEventDTO[];
+  lastBlockingStageIndex?: number;
   nowMs?: number;
   mingleState?: Pick<MingleStateDTO, 'eventId' | 'status' | 'roundNumber' | 'plannedRounds' | 'canManage'> & Partial<Pick<MingleStateDTO, 'revision'>> | null;
 }
@@ -157,7 +157,7 @@ export class EventSubeventRuntimeMenuConverter {
         subEventId,
         subEventIndex,
         stageNumber,
-        siblings: options.siblingItems ?? [],
+        lastBlockingStageIndex: options.lastBlockingStageIndex ?? -1,
         nowMs: Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now()
       }));
     }
@@ -236,25 +236,26 @@ export class EventSubeventRuntimeMenuConverter {
     if (!current || current.canManage !== true) {
       return [];
     }
+    const revision = current.revision ?? 0;
     const currentRound = Math.max(1, this.toInteger(current.roundNumber));
     if (item.runtimeKind === 'MAIN_EVENT') {
       roundNumber = currentRound + (current.status === 'BREAK' ? 1 : 0);
     }
     if (current.status === 'ROUND' && roundNumber === currentRound) {
       return [
-        this.mingleActionItem(item, parentEventId, current?.revision ?? 0, MINGLE_ACTIONS.pause as MingleActionOptions),
-        this.mingleActionItem(item, parentEventId, current?.revision ?? 0, MINGLE_ACTIONS.end as MingleActionOptions),
-        this.mingleActionItem(item, parentEventId, current?.revision ?? 0, MINGLE_ACTIONS.complete as MingleActionOptions)
+        this.mingleActionItem(item, parentEventId, revision, MINGLE_ACTIONS.pause as MingleActionOptions),
+        this.mingleActionItem(item, parentEventId, revision, MINGLE_ACTIONS.end as MingleActionOptions),
+        this.mingleActionItem(item, parentEventId, revision, MINGLE_ACTIONS.complete as MingleActionOptions)
       ];
     }
     if (current.status === 'PAUSED' && roundNumber === currentRound) {
-      return [this.mingleActionItem(item, parentEventId, current?.revision ?? 0, MINGLE_ACTIONS.resume as MingleActionOptions)];
+      return [this.mingleActionItem(item, parentEventId, revision, MINGLE_ACTIONS.resume as MingleActionOptions)];
     }
     if (current.status === 'BREAK' && roundNumber === currentRound + 1) {
-      return [this.mingleActionItem(item, parentEventId, current?.revision ?? 0, MINGLE_ACTIONS.nextNow as MingleActionOptions)];
+      return [this.mingleActionItem(item, parentEventId, revision, MINGLE_ACTIONS.nextNow as MingleActionOptions)];
     }
     if (current.status === 'COMPLETED' && roundNumber === currentRound + 1) {
-      return [this.mingleActionItem(item, parentEventId, current?.revision ?? 0, MINGLE_ACTIONS.restart as MingleActionOptions)];
+      return [this.mingleActionItem(item, parentEventId, revision, MINGLE_ACTIONS.restart as MingleActionOptions)];
     }
     return [];
   }
@@ -292,7 +293,7 @@ export class EventSubeventRuntimeMenuConverter {
       subEventId: string | null;
       subEventIndex: number;
       stageNumber: number;
-      siblings: readonly SubEventDTO[];
+      lastBlockingStageIndex: number;
       nowMs: number;
     }
   ): AppMenuItem<EventSubeventRuntimeMenuItemId, EventSubeventRuntimeMenuContext>[] {
@@ -360,7 +361,7 @@ export class EventSubeventRuntimeMenuConverter {
         destructive: false
       }));
     }
-    if (this.canReopenScores(item, options.siblings, options.subEventIndex)) {
+    if (status === 'F' && options.subEventIndex >= options.lastBlockingStageIndex) {
       actions.push(this.stageActionItem({
         ...base,
         action: 'reopen-scores',
@@ -534,8 +535,7 @@ export class EventSubeventRuntimeMenuConverter {
       id,
       label,
       description,
-      icon: this.resourceIcon(resourceType),
-      palette: this.resourcePalette(resourceType),
+      ...this.resourceStyles[resourceType],
       surface: 'tinted',
       counter: pending > 0 ? { value: pending, max: 99 } : null,
       counterTone: 'alert',
@@ -549,23 +549,13 @@ export class EventSubeventRuntimeMenuConverter {
     };
   }
 
-  private static canReopenScores(
-    item: SubEventDTO,
-    siblings: readonly SubEventDTO[],
-    subEventIndex: number
-  ): boolean {
-    if (this.stageStatus(item) !== 'F') {
-      return false;
-    }
-    return siblings.slice(Math.max(0, subEventIndex) + 1)
-      .filter(stage => this.isTournamentStage(stage))
-      .every(stage => {
-        const status = this.stageStatus(stage);
-        const pristineActive = status === 'A'
-          && !`${stage.stageStatusUpdatedAt ?? ''}`.trim()
-          && !`${stage.stageFinalizedAt ?? ''}`.trim();
-        return status === 'RS' || pristineActive;
-      });
+  static blocksEarlierScoreChanges(stage: SubEventDTO): boolean {
+    if (!this.isTournamentStage(stage)) return false;
+    const status = this.stageStatus(stage);
+    const pristineActive = status === 'A'
+      && !`${stage.stageStatusUpdatedAt ?? ''}`.trim()
+      && !`${stage.stageFinalizedAt ?? ''}`.trim();
+    return status !== 'RS' && !pristineActive;
   }
 
   private static isStageInScheduleWindow(item: SubEventDTO, nowMs: number): boolean {
@@ -623,35 +613,12 @@ export class EventSubeventRuntimeMenuConverter {
     return `${accepted} / ${min} - ${max}`;
   }
 
-  private static resourceIcon(type: SubEventResourceFilter): string {
-    switch (type) {
-      case 'Members':
-        return 'groups';
-      case AppConstants.ASSET_TYPE_TRANSPORT:
-        return 'directions_car';
-      case AppConstants.ASSET_TYPE_ACCOMMODATION:
-        return 'apartment';
-      case AppConstants.ASSET_TYPE_SUPPLIES:
-        return 'inventory_2';
-      default:
-        return 'category';
-    }
-  }
-
-  private static resourcePalette(type: SubEventResourceFilter): AppMenuPalette {
-    switch (type) {
-      case 'Members':
-        return 'blue';
-      case AppConstants.ASSET_TYPE_TRANSPORT:
-        return 'sky';
-      case AppConstants.ASSET_TYPE_ACCOMMODATION:
-        return 'green';
-      case AppConstants.ASSET_TYPE_SUPPLIES:
-        return 'brown';
-      default:
-        return 'default';
-    }
-  }
+  private static readonly resourceStyles = {
+    Members: { icon: 'groups', palette: 'blue' },
+    Transport: { icon: 'directions_car', palette: 'sky' },
+    Accommodation: { icon: 'apartment', palette: 'green' },
+    Supplies: { icon: 'inventory_2', palette: 'brown' }
+  } satisfies Record<SubEventResourceFilter, { icon: string; palette: AppMenuPalette }>;
 
   private static toInteger(value: unknown): number {
     const parsed = Number(value);

@@ -15,6 +15,21 @@ describe('installSessionActiveUserSync', () => {
     TestBed.resetTestingModule();
   });
 
+  it('switches demo profiles only when the session user changes', () => {
+    const session = signal<AppSession | null>({ kind: 'demo', userId: ' a ' });
+    const active = signal('');
+    TestBed.runInInjectionContext(() => installSessionActiveUserSync(session, active, id => active.set(id)));
+    TestBed.tick();
+    expect(active()).toBe('a');
+    active.set('group');
+    session.set({ kind: 'demo', userId: 'a' });
+    TestBed.tick();
+    expect(active()).toBe('group');
+    session.set({ kind: 'demo', userId: 'b' });
+    TestBed.tick();
+    expect(active()).toBe('b');
+  });
+
   it('does not replace a hydrated backend profile id with the Firebase uid', () => {
     const session = signal<AppSession | null>(firebaseSession('firebase-uid'));
     const activeUserId = signal('');

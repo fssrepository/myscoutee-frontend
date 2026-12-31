@@ -1,27 +1,38 @@
-import { LocalIdeaPostsMapper } from '../../mappers/content/idea-post.mapper';
+import { partitionPoint } from '../../../common/record-collection';
+import SUPPORTED_CONTENT_LANGUAGES from '../../../../common/content-languages.json';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { IDEA_POSTS_TABLE_NAME } from '../../entity/content/idea-posts.entity';
 import type { IdeaPostsTable } from '../../entity/content/idea-posts.entity';
 import { Injectable, inject } from '@angular/core';
 
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
-import type { IdeaPostAdminCountsDto, IdeaPostAdminPageQueryDto, IdeaPostDto, IdeaPostPublicPageQueryDto } from '../../../../contracts/content/publishing.interface';
+import {
+  ideaPostAdminFilter, ideaPostContentKey, type IdeaPostAdminFilter,
+  type IdeaPostAdminPageQueryDto, type IdeaPostDto, type IdeaPostPublicPageQueryDto
+} from '../../../../contracts/content/publishing.interface';
 import type {
   LocalIdeaPostAdminRecordPage,
   LocalIdeaPostRecordPage
 } from '../../mappers';
 
+const ARTICLE_LANGUAGES = new Set(SUPPORTED_CONTENT_LANGUAGES.map(item => item.lang));
+
 interface IdeaPostAdminCursor {
   id: string;
   submittedAtMs: number;
 }
-
+interface ArticleIndex extends Record<IdeaPostAdminFilter, IdeaPostDto[]> {
+  snapshot: IdeaPostDto[];
+  preview: IdeaPostDto[];
+  byContentKey: Map<string, IdeaPostDto>;
+}
 
 @Injectable({
   providedIn: 'root'
 })
 export class LocalIdeaPostsRepository {
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
+  private readonly indexes = new WeakMap<IdeaPostsTable, Map<string, ArticleIndex>>();
 
   async whenReady(): Promise<void> {
     await this.memoryDb.whenReady();
@@ -57,7 +68,7 @@ export class LocalIdeaPostsRepository {
           ...table.byId,
           [saved.id]: saved
         },
-        ids: [...new Set([...table.ids.filter(id => id !== saved.id), saved.id])]
+        ids: existing ? table.ids : [...table.ids, saved.id]
       };
     });
     return saved;
@@ -74,9 +85,10 @@ export class LocalIdeaPostsRepository {
     const requestedLang = this.normalizeLang(lang);
     const cursor = this.pageCursor(query.cursor, requestedLang);
     const effectiveLang = cursor?.lang ?? requestedLang;
-    const records = this.publishedPosts(effectiveLang, query.groupId);
+    const index = this.articleIndex(effectiveLang, query.groupId);
+    const records = index.published;
     if (query.contentKey) {
-      const match = records.find(post => post.contentKey === query.contentKey);
+      const match = index.byContentKey.get(query.contentKey);
       return { records: match ? [match] : [], total: match ? 1 : 0, nextCursor: null };
     }
     const pageSize = Math.max(1, Math.min(50, Math.trunc(Number(query.pageSize) || 10)));
@@ -95,25 +107,28 @@ export class LocalIdeaPostsRepository {
     query: IdeaPostAdminPageQueryDto = {},
     groupId: string | null = null
   ): LocalIdeaPostAdminRecordPage {
-    const normalizedLang = this.normalizeLang(lang);
-    const status = this.normalizeAdminStatus(query.status);
-    const allPosts = this.posts(normalizedLang).filter(post => (post.workspaceGroupId ?? null) === groupId);
-    const filtered = allPosts.filter(post => this.matchesAdminStatus(post, status));
+    const index = this.articleIndex(this.normalizeLang(lang), groupId);
+    const filtered = index[ideaPostAdminFilter(query.status)];
     const cursor = this.parseAdminCursor(query.cursor);
-    const remaining = cursor
-      ? filtered.filter(post => this.compareAdminPostToCursor(post, cursor) > 0)
-      : filtered;
+    const start = cursor ? partitionPoint(filtered, post => this.compareAdminPostToCursor(post, cursor) <= 0) : 0;
     const limit = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
-    const records = remaining.slice(0, limit);
-    const nextCursor = remaining.length > limit && records.length > 0
-      ? this.serializeAdminCursor(this.buildAdminCursor(records[records.length - 1]))
-      : null;
+    const records = filtered.slice(start, start + limit);
     return {
       records,
       total: filtered.length,
-      nextCursor,
-      counts: this.countAdminPosts(allPosts)
+      nextCursor: start + records.length < filtered.length
+        ? this.serializeAdminCursor(this.buildAdminCursor(records[records.length - 1]))
+        : null,
+      counts: {
+        all: index.all.length, published: index.published.length, drafts: index.drafts.length,
+        featured: index.featured.length, trashed: index.trashed.length
+      }
     };
+  }
+
+  articleSnapshot(lang: string, groupId: string | null, publishedOnly: boolean): readonly IdeaPostDto[] {
+    const index = this.articleIndex(this.normalizeLang(lang), groupId);
+    return publishedOnly ? index.published : index.snapshot;
   }
 
   queryPublishedFeaturedPostPreview(
@@ -121,13 +136,11 @@ export class LocalIdeaPostsRepository {
     limit = 8,
     groupId: string | null = null
   ): LocalIdeaPostRecordPage {
-    const published = this.publishedPosts(lang, groupId);
+    const index = this.articleIndex(this.normalizeLang(lang), groupId);
     const normalizedLimit = Math.max(1, Math.trunc(Number(limit) || 8));
     return {
-      records: published
-        .filter(post => post.featured === true)
-        .slice(0, normalizedLimit),
-      total: published.length,
+      records: index.preview.slice(0, normalizedLimit),
+      total: index.published.length,
       nextCursor: null
     };
   }
@@ -148,23 +161,49 @@ export class LocalIdeaPostsRepository {
     await this.memoryDb.flushToIndexedDb();
   }
 
-  private publishedPosts(lang: string, groupId: string | null = null): IdeaPostDto[] {
-    return this.posts(lang, groupId)
-      .filter(post => post.published === true && post.trashed !== true)
-      .sort((left, right) => this.compareAdminPosts(left, right));
-  }
-
-  private posts(lang: string, groupId: string | null = null): IdeaPostDto[] {
-    const normalizedLang = this.normalizeLang(lang);
+  private articleIndex(lang: string, groupId: string | null = null): ArticleIndex {
+    // The local store replaces a table on write. Reuse its ordered lists only within that snapshot.
     const table = this.readTable();
-    return table.ids
-      .map(id => table.byId[id])
-      .filter((post): post is IdeaPostDto => Boolean(post))
-      .filter(post => (post.workspaceGroupId ?? null) === groupId)
-      .filter(post => `${post.lang ?? ''}`.trim().toLowerCase().split('-')[0] === normalizedLang)
-      .sort((left, right) => this.compareAdminPosts(left, right));
+    let scopes = this.indexes.get(table);
+    if (!scopes) {
+      scopes = new Map();
+      this.indexes.set(table, scopes);
+    }
+    const key = groupId === null ? lang : lang + ':' + groupId;
+    const cached = scopes.get(key);
+    if (cached) return cached;
+    const snapshot: IdeaPostDto[] = [];
+    table.ids.forEach(id => {
+      const post = table.byId[id];
+      if (post && (post.workspaceGroupId ?? null) === groupId && this.supportedLang(post.lang) === lang) {
+        snapshot.push(post);
+      }
+    });
+    snapshot.sort((left, right) => this.compareAdminPosts(left, right));
+    const index: ArticleIndex = {
+      snapshot, all: [], featured: [], published: [], drafts: [], trashed: [], preview: [], byContentKey: new Map()
+    };
+    snapshot.forEach(post => {
+      if (post.trashed) {
+        index.trashed.push(post);
+        return;
+      }
+      index.all.push(post);
+      if (post.featured) index.featured.push(post);
+      if (!post.published) {
+        index.drafts.push(post);
+        return;
+      }
+      index.published.push(post);
+      if (post.featured) index.preview.push(post);
+      const contentKey = ideaPostContentKey(post.id, post.contentKey);
+      if (!index.byContentKey.has(contentKey)) index.byContentKey.set(contentKey, post);
+    });
+    scopes.set(key, index);
+    return index;
   }
 
+  // A saved cursor can outlive its row. Seek by the same descending date and ID as the list.
   private compareAdminPosts(left: IdeaPostDto, right: IdeaPostDto): number {
     const dateOrder = this.sortValue(right) - this.sortValue(left);
     return dateOrder || right.id.localeCompare(left.id);
@@ -205,46 +244,6 @@ export class LocalIdeaPostsRepository {
     }
   }
 
-  private matchesAdminStatus(post: IdeaPostDto, status: string): boolean {
-    if (status === 'trashed') {
-      return post.trashed === true;
-    }
-    if (post.trashed) {
-      return false;
-    }
-    if (status === 'featured') {
-      return post.featured === true;
-    }
-    if (status === 'published') {
-      return post.published === true;
-    }
-    if (status === 'drafts') {
-      return post.published === false;
-    }
-    return true;
-  }
-
-  private countAdminPosts(posts: readonly IdeaPostDto[]): IdeaPostAdminCountsDto {
-    return LocalIdeaPostsMapper.countPosts(posts);
-  }
-
-  private normalizeAdminStatus(value: string | null | undefined): string {
-    const normalized = `${value ?? ''}`.trim().toLowerCase();
-    switch (normalized) {
-      case 'featured':
-      case 'published':
-      case 'drafts':
-      case 'trashed':
-        return normalized;
-      case 'draft':
-        return 'drafts';
-      case 'trash':
-        return 'trashed';
-      default:
-        return 'all';
-    }
-  }
-
   private sortValue(post: Pick<IdeaPostDto, 'submittedAtIso' | 'updatedAtIso' | 'createdAtIso'>): number {
     const parsed = Date.parse(post.submittedAtIso || post.updatedAtIso || post.createdAtIso || '');
     return Number.isFinite(parsed) ? parsed : 0;
@@ -281,6 +280,6 @@ export class LocalIdeaPostsRepository {
 
   private supportedLang(lang: string | null | undefined): string | null {
     const normalized = `${lang ?? ''}`.trim().toLowerCase().split('-')[0];
-    return normalized === 'hu' || normalized === 'en' ? normalized : null;
+    return ARTICLE_LANGUAGES.has(normalized) ? normalized : null;
   }
 }

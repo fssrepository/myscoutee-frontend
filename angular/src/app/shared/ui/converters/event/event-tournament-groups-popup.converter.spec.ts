@@ -4,6 +4,101 @@ import type { EventTournamentGroupsStateDTO } from '../../../core/contracts/even
 import { EventTournamentGroupsPopupConverter } from './event-tournament-groups-popup.converter';
 
 describe('EventTournamentGroupsPopupConverter metrics', () => {
+  const converter = EventTournamentGroupsPopupConverter;
+
+  it('gives empty stages and rounds distinct labels before the first snapshot', () => {
+    const input = { state: null, selectedStageId: null, openGroupIds: [] };
+    expect(new EventTournamentGroupsPopupConverter().convert(input)).toMatchObject({
+      title: 'groups.title', subtitle: 'event.tournament.groups.title', selectedStage: null,
+      stageTrigger: { label: 'Stage', palette: 'blue', counter: null }, stageItems: [],
+      accordion: { items: [], emptyTitle: 'No tournament stage', emptyDescription: 'event.tournament.stage.select.description' }
+    });
+    expect(converter.convert({ ...input, mode: 'Mingle' })).toMatchObject({
+      title: 'mingle.tables', subtitle: 'Mingle tables',
+      stageTrigger: { label: 'event.editor.mingle.round', palette: 'pink' },
+      accordion: { emptyTitle: 'No Mingle round', emptyDescription: 'event.mingle.round.select.description' }
+    });
+    const state = { ...tournamentState(), title: '  ', stages: [], subtitle: '  Waiting  ' };
+    expect(converter.convert({ ...input, state }).subtitle).toBe('Waiting');
+    expect(converter.groupPendingTotal(null)).toBe(0);
+  });
+
+  it('falls back to the first stage and separates manager and guest actions', () => {
+    const state = tournamentState();
+    const stage = state.stages[0];
+    stage.leaderboardType = 'Fifa';
+    const group = stage.groups[0];
+    group.name = '';
+    group.membersAccepted = 1;
+    group.capacityMin = 2;
+    group.capacityMax = 0;
+    const input = { state, selectedStageId: 'stale', openGroupIds: [' ' + group.id + ' '] };
+    const model = converter.convert(input);
+    expect(model.selectedStage).toBe(stage);
+    expect(model.stageItems[0].active).toBe(true);
+    const item = model.accordion.items[0];
+    expect(item).toMatchObject({ title: 'Group A', subtitle: '1 member · 4 pending', open: true });
+    expect(item.badges?.[0].title).toBe('Capacity 2 - 2');
+    expect(item.actionMenu?.model?.groups?.[0].items?.[0]).toMatchObject({
+      id: 'add-entry', label: 'event.tournament.match.add.action', icon: 'add_circle'
+    });
+    const guest = converter.convert({ ...input, mode: 'Mingle', state: { ...state, canManage: false } });
+    const table = guest.accordion.items[0];
+    expect(table.title).toBe('Table 1');
+    expect(table.actionMenu?.model?.groups?.map(menu => menu.id)).toEqual(['members']);
+    expect(table.actionMenu?.model?.groups?.[0].items?.[0].icon).toBe('groups');
+    const empty = converter.groupAccordionItem(stage, { ...group, membersAccepted: 0 }, 1, false, false, 'Tournament');
+    expect(empty.subtitle).toContain('0 members');
+  });
+
+  it('keeps the first duplicate identity and updates only the selected stage and group', () => {
+    const state = tournamentState();
+    const stage = state.stages[0];
+    const group = stage.groups[0];
+    group.memberOwnerId = ' team ';
+    stage.groups.push({ ...group, name: 'Repeated' });
+    const other = { ...stage, subEventId: 'stage-2', groups: [] };
+    state.stages.push(other);
+    expect(converter.groupPosition(stage, group.id)).toBe(0);
+    expect(converter.groupPosition(stage, 'removed')).toBe(-1);
+    expect(converter.memberGroup(stage, 'team', 'owner:')).toBe(group);
+    expect(converter.memberGroup(stage, 'owner:removed', 'owner:')).toBeUndefined();
+    expect(converter.memberGroup(stage, 'absent', 'owner:')).toBeUndefined();
+    const patch = () => ({ membersPending: 5 });
+    expect(converter.updateGroupMetrics(null, 'stage-1', group.id, patch)).toBeNull();
+    expect(converter.updateGroupMetrics(state, 'old', group.id, patch)).toBe(state);
+    const next = converter.updateGroupMetrics(state, 'stage-1', group.id, patch)!;
+    expect(next.stages[0].groups[1]).toBe(stage.groups[1]);
+    expect(next.stages[1]).toBe(other);
+    expect(converter.stagePendingTotal(next.stages[0])).toBe(12);
+    expect(converter.stagePendingTotal(stage)).toBe(8);
+    expect(converter.stagePendingTotal(next.stages[0], 'Mingle')).toBe(6);
+  });
+
+  it('ignores incomplete resource changes and applies a capacity-only adjustment', () => {
+    const state = tournamentState();
+    const id = state.stages[0].groups[0].id;
+    const delta = { pending: 1 };
+    expect(converter.withResourceMetricDeltas(null, 'stage-1', id, 'Transport', delta)).toBeNull();
+    expect(converter.withResourceMetricDeltas(state, undefined, id, 'Transport', delta)).toBe(state);
+    expect(converter.withResourceMetricDeltas(state, 'stage-1', null, 'Transport', delta)).toBe(state);
+    expect(converter.withResourceMetricDeltas(state, ' ', id, 'Transport', delta)).toBe(state);
+    expect(converter.withResourceMetricDeltas(state, 'stage-1', '', 'Transport', delta)).toBe(state);
+    expect(converter.withResourceMetricDeltas(state, 'stage-1', id, 'Transport', {})).toBe(state);
+    const next = converter.withResourceMetricDeltas(state, ' stage-1 ', id, 'Transport', { capacityMin: 2 });
+    expect(next?.stages[0].groups[0].resourceMetricsByType['Transport']).toEqual({
+      accepted: 2, pending: 3, capacityMin: 2, capacityMax: 5
+    });
+  });
+
+  it('cycles the palette and falls back safely for invalid numbers', () => {
+    expect(converter.stagePalette(0)).toBe('blue');
+    expect(converter.stagePalette(8)).toBe('green');
+    expect(converter.stagePalette(Infinity)).toBe('blue');
+    expect(converter.groupPalette(6)).toBe('mint');
+    expect(converter.groupPalette(Infinity)).toBe('amber');
+  });
+
   it('aggregates group pending changes into stage, accordion trigger, and menu counters', () => {
     const model = EventTournamentGroupsPopupConverter.convert({
       state: tournamentState(),

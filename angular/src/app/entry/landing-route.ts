@@ -1,5 +1,5 @@
 import type { ParamMap, Router, UrlMatcher, UrlSegment } from '@angular/router';
-import { GROUP_TYPES, groupType, type GroupType } from '../shared/core/contracts/groups/group-type';
+import { GROUP_TYPES, type GroupType } from '../shared/core/contracts/groups/group-type';
 
 function matchesLanding(parts: string[]): boolean {
   return ['en', 'hu', 'de', 'es'].includes(parts[0])
@@ -20,11 +20,12 @@ export const localizedLanding: UrlMatcher = segments => {
   return { consumed: segments, posParams };
 };
 
-export function landingMode(router: Router, mode: string | null, query: ParamMap): GroupType {
+export function landingMode(router: Router, mode: string | null, query: ParamMap): GroupType | null {
   const redirect = query.get('redirect');
   const invite = redirect?.startsWith('/') && !redirect.startsWith('//')
     ? router.parseUrl(redirect).queryParamMap : null;
-  return groupType(invite?.get('partnerInvite') ? invite.get('mode') : mode ?? query.get('mode'));
+  const requested = invite?.get('partnerInvite') ? invite.get('mode') : mode ?? query.get('mode');
+  return GROUP_TYPES.find(type => type === requested) ?? null;
 }
 
 export function articlePath(lang: string, mode: GroupType, contentKey: string): string {

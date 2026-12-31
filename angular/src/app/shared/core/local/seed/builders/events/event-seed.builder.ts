@@ -2,27 +2,11 @@ import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { environment } from '../../../../../../../environments/environment';
 import type * as ContractTypes from '../../../../contracts';
-import type {
-  ActivityEventSeedItem,
-  ActivityHostingSeedItem,
-  SeedActivityDateTimeRange
-} from '../../entity';
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 
-export class SeedEventBuilder {
-  static seededTournamentGroupIdForUser<TGroup extends { id: string }>(
-    eventId: string,
-    subEventId: string,
-    groups: TGroup[],
-    userId: string
-  ): string {
-    if (groups.length === 0) {
-      return '';
-    }
-    const index = AppUtils.hashText(`group-chat-member:${eventId}:${subEventId}:${userId}`) % groups.length;
-    return groups[index]?.id ?? groups[0]?.id ?? '';
-  }
+type SeedEventSource = Pick<ContractTypes.ActivityEventRecord, 'id' | 'title' | 'subtitle'>;
 
+export class SeedEventBuilder {
   static seededEventMemberIds(
     eventId: string,
     targetCount: number,
@@ -33,72 +17,31 @@ export class SeedEventBuilder {
     if (!normalizedActiveUserId) {
       return [];
     }
-    const seedableUsers = [...users];
-    const count = Math.max(4, Math.min(Math.max(4, targetCount), seedableUsers.length));
-    const others = seedableUsers.filter(user => user.id !== normalizedActiveUserId);
-    const seeded: string[] = [normalizedActiveUserId];
-    if (others.length === 0) {
-      return seeded;
-    }
+    const count = Math.max(4, Math.min(targetCount, users.length));
+    const others = users.filter(user => user.id !== normalizedActiveUserId);
+    const seeded = new Set([normalizedActiveUserId]);
     const seed = AppUtils.hashText(`event-members:${eventId}`);
-    for (let index = 0; index < others.length && seeded.length < count; index += 1) {
-      const candidate = others[(seed + (index * 3)) % others.length];
-      if (!seeded.includes(candidate.id)) {
-        seeded.push(candidate.id);
-      }
+    // A stride of three repeats early when the pool size is divisible by three.
+    const cycle = others.length % 3 === 0 ? others.length / 3 : others.length;
+    for (let index = 0; index < others.length && seeded.size < count; index += 1) {
+      const offset = index * 3 + Math.floor(index / cycle);
+      seeded.add(others[(seed + offset) % others.length].id);
     }
-    return seeded;
-  }
-
-  static seededEventCapacityRange(
-    eventId: string,
-    activityCapacityById: Record<string, string>
-  ): ContractTypes.EventCapacityRange {
-    const source = activityCapacityById[eventId];
-    if (source) {
-      const parts = source.split('/').map(part => Number.parseInt(part.trim(), 10));
-      if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
-        const min = Math.max(0, Math.min(parts[0], parts[1]));
-        const max = Math.max(min, parts[1]);
-        return { min, max };
-      }
-    }
-    const seed = AppUtils.hashText(`event-capacity:${eventId}`);
-    const max = 10 + (seed % 24);
-    const min = Math.max(0, Math.floor(max * 0.45));
-    return { min, max };
+    return [...seeded];
   }
 
   static buildSeededSubEventDefinitionsForEvent(
-    source: ActivityEventSeedItem | ActivityHostingSeedItem,
-    options: {
-      isHosting: boolean;
-      activityDateTimeRangeById: Record<string, SeedActivityDateTimeRange>;
-      hostingDatesById: Record<string, string>;
-      eventDatesById: Record<string, string>;
-      eventCapacityById: Record<string, ContractTypes.EventCapacityRange>;
-      activityCapacityById: Record<string, string>;
-      defaultStartIso: string;
-    }
+    source: SeedEventSource,
+    startIso: string,
+    endIso: string,
+    eventMax: number
   ): ContractTypes.SubEventDefinitionDTO[] {
-    const dateSource = options.activityDateTimeRangeById[source.id];
-    const fallbackStartIso = options.isHosting
-      ? (options.hostingDatesById[source.id] ?? options.defaultStartIso)
-      : (options.eventDatesById[source.id] ?? options.defaultStartIso);
-    const start = new Date(dateSource?.startIso ?? fallbackStartIso);
-    const end = new Date(
-      dateSource?.endIso
-      ?? new Date(start.getTime() + (4 * 60 * 60 * 1000)).toISOString().slice(0, 19)
-    );
-    const startMs = Number.isNaN(start.getTime()) ? UiDateUtils.anchorDate(environment.bootstrapOffsetInDays).getTime() : start.getTime();
-    const endMs = Number.isNaN(end.getTime()) || end.getTime() <= startMs
-      ? (startMs + (4 * 60 * 60 * 1000))
-      : end.getTime();
-    const seed = AppUtils.hashText(`event-subevents:${source.id}:${source.title}:${source.shortDescription}`);
+    const start = Date.parse(startIso);
+    const startMs = Number.isFinite(start) ? start : UiDateUtils.anchorDate(environment.bootstrapOffsetInDays).getTime();
+    const end = Date.parse(endIso);
+    const endMs = end > startMs ? end : startMs + 4 * 60 * 60 * 1000;
+    const seed = AppUtils.hashText(`event-subevents:${source.id}:${source.title}:${source.subtitle}`);
     const tournamentMode = (seed % 3) === 0;
-    const eventCapacity = options.eventCapacityById[source.id]
-      ?? this.seededEventCapacityRange(source.id, options.activityCapacityById);
-    const eventMax = this.normalizedEventCapacityValue(eventCapacity.max) ?? 0;
     if (tournamentMode) {
       return this.buildSeededTournamentSubEventDefinitions(source, startMs, endMs, seed, eventMax);
     }
@@ -118,7 +61,7 @@ export class SeedEventBuilder {
   }
 
   private static buildSeededCasualSubEventDefinitions(
-    source: ActivityEventSeedItem | ActivityHostingSeedItem,
+    source: SeedEventSource,
     startMs: number,
     endMs: number,
     seed: number,
@@ -139,8 +82,8 @@ export class SeedEventBuilder {
       const durationMinutes = Math.max(30, Math.round((Math.max(stageStartMs + (30 * 60 * 1000), stageEndMs) - stageStartMs) / 60000));
       items.push({
         id: `seed-${source.id}-casual-${index + 1}`,
-        name: `${names[index] ?? `Session ${index + 1}`}`,
-        description: `${source.shortDescription} (${index + 1}/${count})`,
+        name: names[index],
+        description: `${source.subtitle} (${index + 1}/${count})`,
         timing: index === 0 ? 'During' : 'After',
         offsetMinutes: 0,
         durationMinutes,
@@ -154,7 +97,7 @@ export class SeedEventBuilder {
   }
 
   private static buildSeededTournamentSubEventDefinitions(
-    source: ActivityEventSeedItem | ActivityHostingSeedItem,
+    source: SeedEventSource,
     startMs: number,
     endMs: number,
     seed: number,
@@ -179,7 +122,7 @@ export class SeedEventBuilder {
       items.push({
         id: `seed-${source.id}-tournament-${index + 1}`,
         name: `${stageNames[index]}`,
-        description: `${source.shortDescription} (${stageNames[index]})`,
+        description: `${source.subtitle} (${stageNames[index]})`,
         timing: index === 0 ? 'During' : 'After',
         offsetMinutes: 0,
         durationMinutes,
@@ -195,16 +138,4 @@ export class SeedEventBuilder {
     }
     return items;
   }
-
-  private static normalizedEventCapacityValue(value: number | null | undefined): number | null {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    const parsed = Number(value);
-    if (!Number.isFinite(parsed)) {
-      return null;
-    }
-    return Math.max(0, Math.trunc(parsed));
-  }
-
 }

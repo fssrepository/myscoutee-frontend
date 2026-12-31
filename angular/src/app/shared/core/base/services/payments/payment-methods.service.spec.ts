@@ -81,4 +81,72 @@ describe('payment history visible window', () => {
     await expect(TestBed.inject(PaymentMethodsService).queryAllHistory('payer', { page: 0, pageSize: 60 }, controller.signal)).rejects.toThrow();
     expect(queryAllHistory).toHaveBeenCalledTimes(1);
   });
+
+  it('uses the latest counts when the remaining page disappears during a poll', async () => {
+    const service = TestBed.inject(PaymentMethodsService);
+    queryAllHistory.mockImplementationOnce(async () => {
+      const first = rows.slice(0, 20);
+      rows = first;
+      return { items: first, total: 60, nextCursor: '1', spendingTotals: {}, incomeTotals: {}, pendingRefundCount: 2 };
+    });
+    const page = await service.queryAllHistory('payer', { page: 0, pageSize: 60 });
+    expect(page.items).toHaveLength(20);
+    expect(page).toMatchObject({ total: 20, nextCursor: null, pendingRefundCount: 0 });
+    expect(queryAllHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to the default window and exchange rates', async () => {
+    const service = TestBed.inject(PaymentMethodsService);
+    service.applyDisplayExchangeRates({ EUR: 1, USD: 1.1 }, 'USD');
+    service.applyDisplayExchangeRates(undefined, undefined);
+    expect(service.displayExchange()).toEqual({ currency: 'EUR', eurRates: { EUR: 1 } });
+    expect((await service.queryAllHistory('payer', { page: 0, pageSize: 0 })).items).toHaveLength(20);
+  });
+
+  it('passes payment, registration and refund arguments to the selected adapter', async () => {
+    const service = TestBed.inject(PaymentMethodsService);
+    const adapter = service.localModeEnabled ? TestBed.inject(LocalPaymentMethodsService) : TestBed.inject(HttpPaymentMethodsService);
+    const { signal } = new AbortController();
+    const page = { page: 1, pageSize: 6 };
+    const register = { replacesPaymentMethodId: 'old' };
+    const receipt = { requestId: 'receipt', payerUserId: 'other', currency: 'EUR', amount: 12, note: 'cash' };
+    const methods = {
+      queryPage: vi.fn(), queryHistory: vi.fn(), beginRegistration: vi.fn(), refreshRegistration: vi.fn(),
+      deletePaymentMethod: vi.fn(), recordCashReceipt: vi.fn(), deleteCashReceipt: vi.fn(),
+      requestRefund: vi.fn(), approveRefund: vi.fn()
+    };
+    Object.assign(adapter, methods);
+    await service.queryPage('payer', page, signal);
+    await service.queryHistory('payer', 'card', page, signal);
+    await service.beginRegistration('payer', register, signal);
+    await service.refreshRegistration('payer', 'registration', signal);
+    await service.deletePaymentMethod('payer', 'old', signal);
+    await service.recordCashReceipt('recipient', receipt);
+    await service.deleteCashReceipt('recipient', 'receipt');
+    await service.requestRefund('payer', 'payment', signal);
+    await service.approveRefund('recipient', 'payment', signal);
+    expect(methods.queryPage).toHaveBeenCalledExactlyOnceWith('payer', page, signal);
+    expect(methods.queryHistory).toHaveBeenCalledExactlyOnceWith('payer', 'card', page, signal);
+    expect(methods.beginRegistration).toHaveBeenCalledExactlyOnceWith('payer', register, signal);
+    expect(methods.refreshRegistration).toHaveBeenCalledExactlyOnceWith('payer', 'registration', signal);
+    expect(methods.deletePaymentMethod).toHaveBeenCalledExactlyOnceWith('payer', 'old', signal);
+    expect(methods.recordCashReceipt).toHaveBeenCalledExactlyOnceWith('recipient', receipt);
+    expect(methods.deleteCashReceipt).toHaveBeenCalledExactlyOnceWith('recipient', 'receipt');
+    expect(methods.requestRefund).toHaveBeenCalledExactlyOnceWith('payer', 'payment', signal);
+    expect(methods.approveRefund).toHaveBeenCalledExactlyOnceWith('recipient', 'payment', signal);
+  });
+
+  it('stops at an empty adapter page and trims the old tail after deletions', async () => {
+    const service = TestBed.inject(PaymentMethodsService);
+    queryAllHistory.mockImplementationOnce(async () => {
+      const first = rows.slice(0, 20);
+      rows = first.slice(0, 12);
+      return { items: first, total: 60, nextCursor: '1', spendingTotals: {}, incomeTotals: {}, pendingRefundCount: 2 };
+    });
+    const page = await service.queryAllHistory('payer', { page: 0, pageSize: 60 });
+    expect(page.items).toEqual(rows);
+    expect(page.total).toBe(12);
+    expect(page.nextCursor).toBeNull();
+    expect(queryAllHistory).toHaveBeenCalledTimes(2);
+  });
 });

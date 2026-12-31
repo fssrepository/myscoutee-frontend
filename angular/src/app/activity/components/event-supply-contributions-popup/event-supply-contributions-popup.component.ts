@@ -1,3 +1,4 @@
+import type { KeyedSmartList } from '../../../shared/ui/smart-list-row';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -15,7 +16,6 @@ import {
   type PopupModel,
   type SingleRowData,
   type SmartListConfig,
-  type SmartListItemTemplateContext,
   type SmartListLoadPage,
   FormFlowComponent,
   type FormFlowControlModel,
@@ -31,7 +31,7 @@ import {
   computed,
   Component,
   DoCheck,
-  TemplateRef,
+  OnDestroy,
   ViewChild,
   inject,
   ChangeDetectionStrategy
@@ -52,8 +52,7 @@ import {
 import {
   ActivityResourceBuilder,
   ActivityResourcesService,
-  WorkspaceUsersService,
-  type UserDto
+  WorkspaceUsersService
 } from '../../../shared/core';
 import {
   AssetStore
@@ -63,33 +62,21 @@ import {
 } from '../../../shared/ui/context/stores/event/sub-event-resource-popup.store';
 
 import type {
-  ResourcePopupContext,
-  SupplyBringDialogState
+  ResourceAssetDTO,
+  SupplyBringDialogState,
+  SupplyContributionPopupState
 } from '../../../shared/ui/context/stores/event/sub-event-resource-popup.store';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
-
-type ResourceAssetDTO = (AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO) & {
-  description?: string;
-  details?: string;
-  sourceLink?: string;
-  routes?: string[];
-  topics?: string[];
-  policies?: AppDTOs.EventPolicyItemDTO[];
-  pricing?: AppDTOs.PricingConfig | null;
-  locationLabel?: string;
-  priceLabel?: string;
-  policyCount?: number;
-};
 
 interface SupplyContributionListFilters {
   revision?: number;
   contextKey?: string;
 }
 
-interface SupplyContributionRemovalRequest {
-  assetId: string;
-  entryId: string;
-  label: string;
+interface SupplyContributionScope {
+  supply: SupplyContributionPopupState;
+  ownerId: string;
+  userId: string;
 }
 
 @Component({
@@ -107,7 +94,7 @@ interface SupplyContributionRemovalRequest {
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./event-supply-contributions-popup.component.scss']
 })
-export class EventSupplyContributionsPopupComponent implements DoCheck {
+export class EventSupplyContributionsPopupComponent implements DoCheck, OnDestroy {
   private readonly i18n = inject(I18nService);
 
   protected readonly resourcePopupStore = inject(SubEventResourcePopupStore);
@@ -118,19 +105,10 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
   private readonly usersService = inject(WorkspaceUsersService);
   private readonly dialogStore = inject(DialogStore);
   private pendingSupplyBringAbortController: AbortController | null = null;
-  private pendingSupplyBringRequestVersion = 0;
   private lastContextKey = '';
 
-  private get users(): UserDto[] {
-    return this.usersService.peekCachedUsers();
-  }
-
-  private ownedAssetCards(): ResourceAssetDTO[] {
-    return this.assetStore.assetCards();
-  }
-
-  private get userById(): Map<string, UserDto> {
-    return new Map(this.users.map(user => [user.id, user]));
+  ngOnDestroy(): void {
+    this.abortPendingSupplyBringRequest();
   }
 
   protected supplyContributionSmartListQuery: Partial<ListQuery<SupplyContributionListFilters>> = {
@@ -141,18 +119,7 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
   };
 
   @ViewChild('supplyContributionSmartList')
-  private supplyContributionSmartList?: SmartListComponent<AppDTOs.SubEventSupplyContributionRowDTO, SupplyContributionListFilters>;
-
-  protected supplyContributionItemTemplateRef?: TemplateRef<
-    SmartListItemTemplateContext<AppDTOs.SubEventSupplyContributionRowDTO, SupplyContributionListFilters>
-  >;
-
-  @ViewChild('supplyContributionItemTemplate', { read: TemplateRef })
-  protected set supplyContributionItemTemplate(
-    value: TemplateRef<SmartListItemTemplateContext<AppDTOs.SubEventSupplyContributionRowDTO, SupplyContributionListFilters>> | undefined
-  ) {
-    this.supplyContributionItemTemplateRef = value;
-  }
+  private supplyContributionSmartList?: KeyedSmartList<AppDTOs.SubEventSupplyContributionRowDTO, SupplyContributionListFilters>;
 
   protected readonly supplyContributionSmartListLoadPage: SmartListLoadPage<
     AppDTOs.SubEventSupplyContributionRowDTO,
@@ -196,7 +163,7 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
     const popup = this.resourcePopupStore.popupContextRef();
     const supply = this.resourcePopupStore.supplyPopupRef();
     const contextKey = popup && supply
-      ? `${popup.ownerId}:${supply.subEventId}:${supply.assetId}:${this.activeUser().id}`
+      ? `${popup.ownerId}:${supply.subEventId}:${supply.assetId}:${supply.assetOwnerUserId}:${this.activityResourcesService.activeAssetOwnerUserId()}`
       : '';
     if (contextKey === this.lastContextKey) {
       return;
@@ -231,7 +198,10 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
     if (event.id !== 'delete') return;
     const card = (event.context as { card: SingleRowData } | undefined)?.card;
     if (!card) return;
-    const row = this.supplyContributionSmartList?.findVisibleItem(item => item.id === card.id);
+    const list = this.supplyContributionSmartList;
+    const row = list?.visibleItemByKey
+      ? list.visibleItemByKey(card.id)
+      : list?.findVisibleItem(item => item.id === card.id);
     if (!row || !this.canDeleteSupplyContribution(row)) return;
     this.requestDeleteSupplyContribution(row);
   }
@@ -242,8 +212,7 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
     if (!context || !popup) {
       return APP_STATIC_DATA.assetTypeLabels.Supplies;
     }
-    const stageLabel = this.subEventStageLabel(popup.subEvent);
-    return stageLabel ? `${context.title} - ${stageLabel}` : context.title;
+    return `${context.title} - ${this.subEventDisplayName(popup.subEvent)}`;
   }
 
   protected popupSubtitle(): string {
@@ -252,10 +221,7 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
       return this.i18n.translate('event');
     }
     const subEventName = this.subEventDisplayName(context.subEvent);
-    if (context.parentTitle && subEventName) {
-      return `${context.parentTitle} - ${subEventName}`;
-    }
-    return context.parentTitle || subEventName || this.i18n.translate('event');
+    return context.parentTitle ? `${context.parentTitle} - ${subEventName}` : subEventName;
   }
 
   protected readonly supplyContributionsPopupModel = computed<PopupModel>(() => {
@@ -524,24 +490,20 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
       return;
     }
 
-    const nextState = this.buildPopupResourceState();
-    if (!nextState) {
-      return;
-    }
+    const scope = this.contributionScope();
+    if (!scope || scope.supply.assetId !== dialog.cardId || scope.supply.subEventId !== dialog.subEventId) return;
+    const nextState = this.buildPopupResourceState(scope);
 
     const nextEntry: AppDTOs.SubEventSupplyContributionEntryDTO = {
       id: `subevent-supply-row-${Date.now()}-${secureRandomUuid()}`,
-      userId: this.activeUser().id,
+      userId: scope.userId,
       quantity: dialog.quantity,
       addedAtIso: UiDateUtils.toIsoDateTime(new Date())
     };
-    const currentEntries = nextState.supplyContributionEntriesByAssetId[dialog.cardId] ?? [];
-    nextState.supplyContributionEntriesByAssetId = {
-      ...nextState.supplyContributionEntriesByAssetId,
-      [dialog.cardId]: [nextEntry, ...currentEntries]
-    };
+    const entries = nextState.supplyContributionEntriesByAssetId;
+    (entries[dialog.cardId] ??= []).unshift(nextEntry);
 
-    const requestVersion = ++this.pendingSupplyBringRequestVersion;
+    this.abortPendingSupplyBringRequest();
     const abortController = new AbortController();
     this.pendingSupplyBringAbortController = abortController;
     this.resourcePopupStore.bringDialogRef.set({
@@ -552,39 +514,21 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
 
     void this.activityResourcesService.replaceSubEventResourceState(nextState, abortController.signal)
       .then(savedState => {
-        if (this.pendingSupplyBringAbortController === abortController) {
-          this.pendingSupplyBringAbortController = null;
-        }
-        if (abortController.signal.aborted || requestVersion != this.pendingSupplyBringRequestVersion) {
-          return;
-        }
-        const resolvedState = ActivityResourceBuilder.normalizeState(savedState, nextState) ?? nextState;
-        const persistedEntry = (resolvedState.supplyContributionEntriesByAssetId[dialog.cardId] ?? [])
-          .find(entry => entry.id === nextEntry.id);
-        if (!persistedEntry) {
-          throw new Error('Supply contribution was not persisted.');
-        }
-        this.applyPersistedPopupState(resolvedState);
+        if (abortController.signal.aborted || !this.isCurrentScope(scope)) return;
+        this.applyContribution(scope, savedState, nextEntry.id, 'add');
         this.resourcePopupStore.bringDialogRef.set(null);
-        this.insertVisibleSupplyContribution(persistedEntry);
-        this.syncPopupSubEventMetrics(resolvedState);
       })
-      .catch(error => {
-        if (this.pendingSupplyBringAbortController === abortController) {
-          this.pendingSupplyBringAbortController = null;
-        }
-        if (abortController.signal.aborted || this.isAbortError(error) || requestVersion != this.pendingSupplyBringRequestVersion) {
-          return;
-        }
+      .catch(() => {
         const currentDialog = this.resourcePopupStore.bringDialogRef();
-        if (!currentDialog || currentDialog.cardId !== dialog.cardId || currentDialog.subEventId !== dialog.subEventId) {
-          return;
-        }
+        if (abortController.signal.aborted || !currentDialog || !this.isCurrentScope(scope)) return;
         this.resourcePopupStore.bringDialogRef.set({
           ...currentDialog,
           busy: false,
           error: 'Unable to save quantity row.'
         });
+      })
+      .finally(() => {
+        if (this.pendingSupplyBringAbortController === abortController) this.pendingSupplyBringAbortController = null;
       });
   }
 
@@ -593,58 +537,39 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
   }
 
   protected canDeleteSupplyContribution(row: AppDTOs.SubEventSupplyContributionRowDTO): boolean {
-    return this.resourcePopupStore.popupContextRef()?.viewOnly !== true
-      && row.userId === this.activeUser().id;
+    return this.contributionScope()?.userId === row.userId;
   }
 
   protected requestDeleteSupplyContribution(row: AppDTOs.SubEventSupplyContributionRowDTO, event?: Event): void {
     event?.stopPropagation();
-    const context = this.resourcePopupStore.supplyPopupRef();
-    if (
-      !context
-      || this.resourcePopupStore.popupContextRef()?.viewOnly
-      || row.userId !== this.activeUser().id
-    ) {
-      return;
-    }
-    const pending: SupplyContributionRemovalRequest = {
-      assetId: context.assetId,
-      entryId: row.id,
-      label: `${row.name} · ${row.quantity}`
-    };
+    const scope = this.contributionScope();
+    if (!scope || scope.userId !== row.userId) return;
     this.dialogStore.open({
       title: 'confirmation.delete.supply',
-      message: `Delete "${pending.label}" from supplies?`,
+      message: `Delete "${row.name} · ${row.quantity}" from supplies?`,
       cancelLabel: 'cancel',
       confirmLabel: 'delete',
       busyConfirmLabel: 'payment.cards.delete.busy',
       confirmTone: 'danger',
       failureMessage: 'event.supplies.delete.error',
-      onConfirm: () => this.removeSupplyContribution(pending)
+      onConfirm: () => this.removeSupplyContribution(scope, row.id)
     });
   }
 
-  private async removeSupplyContribution(pending: SupplyContributionRemovalRequest): Promise<void> {
-    const nextState = this.buildPopupResourceState();
-    if (!nextState) {
-      throw new Error('Unable to delete quantity row.');
-    }
-
-    const currentEntries = nextState.supplyContributionEntriesByAssetId[pending.assetId] ?? [];
-    const nextEntries = currentEntries.filter(entry => entry.id !== pending.entryId);
+  private async removeSupplyContribution(scope: SupplyContributionScope, entryId: string): Promise<void> {
+    if (!this.isCurrentScope(scope)) return;
+    const nextState = this.buildPopupResourceState(scope);
+    const assetId = scope.supply.assetId;
+    const currentEntries = nextState.supplyContributionEntriesByAssetId[assetId] ?? [];
+    const nextEntries = currentEntries.filter(entry => entry.id !== entryId || entry.userId !== scope.userId);
     if (nextEntries.length === currentEntries.length) {
       throw new Error('This quantity row is no longer available.');
     }
-    nextState.supplyContributionEntriesByAssetId = {
-      ...nextState.supplyContributionEntriesByAssetId,
-      [pending.assetId]: nextEntries
-    };
+    nextState.supplyContributionEntriesByAssetId[assetId] = nextEntries;
 
     const savedState = await this.activityResourcesService.replaceSubEventResourceState(nextState);
-    const resolvedState = ActivityResourceBuilder.normalizeState(savedState, nextState) ?? nextState;
-    this.applyPersistedPopupState(resolvedState);
-    this.supplyContributionSmartList?.removeVisibleItemByIdentity(pending.entryId, { totalDelta: -1 });
-    this.syncPopupSubEventMetrics(resolvedState);
+    if (!this.isCurrentScope(scope)) return;
+    this.applyContribution(scope, savedState, entryId, 'delete');
   }
 
   protected addedLabel(addedAtIso: string): string {
@@ -658,20 +583,13 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
     return normalized === 1 ? '1 item' : `${normalized} items`;
   }
 
-  private activeUser(): UserDto {
-    const activeUserId = this.userProfileStore.activeUserId().trim();
-    return this.userProfileStore.activeUserProfile()
-      ?? this.usersService.peekCachedUserById(activeUserId)
-      ?? this.users[0]
-      ?? this.createFallbackUser(activeUserId);
-  }
-
   private buildSupplyContributionRows(
     entries: readonly AppDTOs.SubEventSupplyContributionEntryDTO[]
   ): AppDTOs.SubEventSupplyContributionRowDTO[] {
+    const active = this.userProfileStore.activeUserProfile();
     return entries
       .map(entry => {
-        const user = this.userById.get(entry.userId) ?? null;
+        const user = active?.id === entry.userId ? active : this.usersService.peekCachedUserById(entry.userId);
         const name = entry.name?.trim() || user?.name || 'Unknown member';
         const gender = entry.gender && AppConstants.USER_GENDERS.includes(entry.gender)
           ? entry.gender
@@ -703,88 +621,82 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
     });
   }
 
-  private buildPopupResourceState(
-    context: ResourcePopupContext | null = this.resourcePopupStore.popupContextRef()
-  ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    if (!context) {
-      return null;
+  private contributionScope(): SupplyContributionScope | null {
+    const popup = this.resourcePopupStore.popupContextRef();
+    const supply = this.resourcePopupStore.supplyPopupRef();
+    const userId = this.activityResourcesService.activeAssetOwnerUserId();
+    if (!popup || popup.viewOnly || !supply || !userId || !popup.ownerId.trim()
+      || !supply.subEventId || supply.subEventId !== popup.subEvent.id) return null;
+    return { supply, ownerId: popup.ownerId.trim(), userId };
+  }
+
+  private isCurrentScope(scope: SupplyContributionScope): boolean {
+    const current = this.contributionScope();
+    return current?.supply === scope.supply && current.ownerId === scope.ownerId && current.userId === scope.userId;
+  }
+
+  private buildPopupResourceState(scope: SupplyContributionScope): AppDTOs.ActivitySubEventResourceStateDTO {
+    const ref = { ownerId: scope.ownerId, subEventId: scope.supply.subEventId, assetOwnerUserId: scope.userId };
+    return ActivityResourceBuilder.cloneState(this.resourcePopupStore.visibleResourceState(ref))
+      ?? ActivityResourceBuilder.createEmptyState(ref);
+  }
+
+  private applyContribution(
+    scope: SupplyContributionScope,
+    saved: AppDTOs.ActivitySubEventResourceStateDTO | null,
+    entryId: string,
+    operation: 'add' | 'delete'
+  ): void {
+    const state = ActivityResourceBuilder.normalizeState(saved);
+    const { supply, ownerId, userId } = scope;
+    if (!state || state.ownerId !== ownerId || state.subEventId !== supply.subEventId
+      || state.assetOwnerUserId !== userId) {
+      throw new Error('Supply update was not persisted.');
     }
-    const ownerId = context.ownerId.trim();
-    const subEventId = context.subEvent.id.trim();
-    const assetOwnerUserId = this.activeUser().id;
-    if (!ownerId || !subEventId || !assetOwnerUserId) {
-      return null;
+
+    const entries = state.supplyContributionEntriesByAssetId[supply.assetId] ?? [];
+    let persisted: AppDTOs.SubEventSupplyContributionEntryDTO | undefined;
+    entries.forEach(entry => {
+      if (entry.id === entryId) persisted = entry;
+    });
+    if (operation === 'add' ? persisted?.userId !== userId : !!persisted) {
+      throw new Error('Supply update was not persisted.');
     }
-    const currentState = this.resourcePopupStore.visibleResourceStates().find(state =>
-      state.ownerId === ownerId
-      && state.subEventId === subEventId
-      && state.assetOwnerUserId === assetOwnerUserId
+
+    this.resourcePopupStore.upsertVisibleResourceState(state);
+    this.resourcePopupStore.setSupplyContributionEntries(supply.subEventId, supply.assetId, entries);
+    if (persisted) this.insertVisibleSupplyContribution(persisted);
+    else this.supplyContributionSmartList?.removeVisibleItemByIdentity(entryId, { totalDelta: -1 });
+    this.syncPopupSubEventMetrics(state, supply);
+  }
+
+  private syncPopupSubEventMetrics(
+    persistedState: AppDTOs.ActivitySubEventResourceStateDTO,
+    supply: SupplyContributionPopupState
+  ): void {
+    const context = this.resourcePopupStore.popupContextRef()!;
+    const fallbackCardsByType = this.mergePersistedFallbackCards(
+      context.fallbackCardsByType, persistedState.fallbackAssetCardsByType, context.subEvent.id
     );
-    return ActivityResourceBuilder.cloneState(currentState)
-      ?? ActivityResourceBuilder.createEmptyState({ ownerId, subEventId, assetOwnerUserId });
-  }
-
-  private applyPersistedPopupState(state: AppDTOs.ActivitySubEventResourceStateDTO): void {
-    const normalizedState = ActivityResourceBuilder.normalizeState(state, state);
-    if (!normalizedState) {
-      return;
+    // Missing server metrics must use the newly returned fallback cards.
+    if (AppConstants.ASSET_TYPES.some(type => !persistedState.resourceMetricsByType?.[type])) {
+      this.resourcePopupStore.popupContextRef.set({ ...context, fallbackCardsByType });
     }
-    this.resourcePopupStore.upsertVisibleResourceState(normalizedState);
-    const activeContext = this.resourcePopupStore.popupContextRef();
-    if (
-      activeContext
-      && activeContext.ownerId === normalizedState.ownerId
-      && activeContext.subEvent.id === normalizedState.subEventId
-    ) {
-      this.resourcePopupStore.popupContextRef.set({
-        ...activeContext,
-        fallbackCardsByType: this.mergePersistedFallbackCards(
-          activeContext.fallbackCardsByType,
-          normalizedState.fallbackAssetCardsByType,
-          normalizedState.subEventId
-        )
-      });
-    }
-    const activeSupply = this.resourcePopupStore.supplyPopupRef();
-    if (activeSupply && activeSupply.subEventId === normalizedState.subEventId) {
-      const entriesById = new Map<string, AppDTOs.SubEventSupplyContributionEntryDTO>();
-      for (const visibleState of this.resourcePopupStore.visibleResourceStates()) {
-        for (const entry of visibleState.supplyContributionEntriesByAssetId[activeSupply.assetId] ?? []) {
-          entriesById.set(entry.id, { ...entry });
-        }
-      }
-      this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[
-        this.subEventSupplyAssignmentKey(normalizedState.subEventId, activeSupply.assetId)
-      ] = [...entriesById.values()];
-    }
-  }
-
-  private syncPopupSubEventMetrics(persistedState: AppDTOs.ActivitySubEventResourceStateDTO | null = null): void {
-    const context = this.resourcePopupStore.popupContextRef();
-    if (!context) {
-      return;
-    }
-    let nextSubEvent = this.cloneSubEvent(context.subEvent);
-    const cars = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_TRANSPORT);
-    const accommodation = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_ACCOMMODATION);
-    const supplies = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_SUPPLIES);
-    ActivityResourceBuilder.assignCapacityMetrics(nextSubEvent, { cars: cars, accommodation: accommodation, supplies: supplies });
-    nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(nextSubEvent, persistedState);
-    const supplyPopup = this.resourcePopupStore.supplyPopupRef();
-    const persistedSupplies = persistedState?.resourceMetricsByType?.[AppConstants.ASSET_TYPE_SUPPLIES];
-    if (supplyPopup && persistedSupplies) {
-      this.resourcePopupStore.supplyPopupRef.set({
-        ...supplyPopup,
-        accepted: Math.max(0, Math.trunc(Number(persistedSupplies.accepted) || 0)),
-        capacityMin: Math.max(0, Math.trunc(Number(persistedSupplies.capacityMin) || 0)),
-        capacityTotal: Math.max(0, Math.trunc(Number(persistedSupplies.capacityMax) || 0))
-      });
-    }
+    const nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(
+      context.subEvent, persistedState,
+      type => this.subEventAssetCapacityMetrics(context.subEvent, type, context.ownerId)
+    );
+    const persistedSupplies = persistedState.resourceMetricsByType?.[AppConstants.ASSET_TYPE_SUPPLIES];
+    this.resourcePopupStore.supplyPopupRef.set({
+      ...supply,
+      accepted: persistedSupplies?.accepted ?? this.resourcePopupStore.visibleSupplyCount(
+        context.ownerId, supply.subEventId, supply.assetId
+      ),
+      capacityMin: persistedSupplies?.capacityMin ?? supply.capacityMin,
+      capacityTotal: persistedSupplies?.capacityMax ?? supply.capacityTotal
+    });
     const metricsChanged = ActivityResourceBuilder.capacityMetricsChanged(context.subEvent, nextSubEvent);
-    const nextContext = {
-      ...context,
-      subEvent: nextSubEvent
-    };
+    const nextContext = { ...context, subEvent: nextSubEvent, fallbackCardsByType };
     this.resourcePopupStore.popupContextRef.set(nextContext);
     if (metricsChanged) {
       this.resourcePopupStore.publishSubEventResourceMetrics(nextContext);
@@ -793,109 +705,36 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
 
   private subEventAssetCapacityMetrics(
     subEvent: ContractTypes.SubEventDTO,
-    type: AppConstants.AssetType
-  ): { joined: number; capacityMin: number; capacityMax: number; pending: number } {
-    const cards = this.subEventAssignedAssetCards(subEvent.id, type);
-    const settings = this.getSubEventAssignedAssetSettings(subEvent.id, type);
-    const capacityMax = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMax ?? Math.max(0, card.capacityTotal)), 0);
-    const capacityMin = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMin ?? 0), 0);
-    const pending = type === AppConstants.ASSET_TYPE_SUPPLIES
-      ? 0
-      : cards.reduce((sum, card) => (
-        sum + ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'pending')
-      ), 0);
-    if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return {
-        joined: cards.reduce((sum, card) => sum + this.subEventSupplyProvidedCount(card.id, subEvent.id), 0),
-        capacityMin,
-        capacityMax,
-        pending
-      };
-    }
-    return {
-      joined: cards.reduce((sum, card) => (
-        sum + ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'accepted')
-      ), 0),
-      capacityMin,
-      capacityMax,
-      pending
-    };
-  }
-
-  private getSubEventAssignedAssetSettings(
-    subEventId: string,
-    type: AppConstants.AssetType
-  ): Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> {
-    const key = this.subEventAssetAssignmentKey(subEventId, type);
-    const assignedIds = this.resolveSubEventAssignedAssetIds(subEventId, type);
-    const existing = this.resourcePopupStore.assignedAssetSettingsByKey[key] ?? {};
-    const next: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
-    for (const assetId of assignedIds) {
-      const source = this.resolveSubEventAssignedAssetCard(subEventId, type, assetId);
-      const previous = existing[assetId];
-      next[assetId] = {
-        capacityMin: Math.max(0, Math.trunc(Number(previous?.capacityMin) || 0)),
-        capacityMax: Math.max(0, Math.trunc(Number(previous?.capacityMax ?? source?.capacityTotal) || 0)),
-        quantity: Math.max(1, Math.trunc(Number(previous?.quantity) || 1)),
-        addedByUserId: `${previous?.addedByUserId ?? ''}`.trim() || this.activeUser().id,
-        routeEnabled: previous?.routeEnabled ?? false,
-        routes: Array.isArray(previous?.routes) ? [...previous.routes] : []
-      };
-    }
-    this.resourcePopupStore.assignedAssetSettingsByKey[key] = next;
-    return next;
-  }
-
-  private resolveSubEventAssignedAssetIds(subEventId: string, type: AppConstants.AssetType): string[] {
-    const key = this.subEventAssetAssignmentKey(subEventId, type);
-    const eligibleIds = [
-      ...this.ownedAssetCards().filter(card => card.type === type).map(card => card.id),
-      ...this.subEventFallbackAssetCards(subEventId, type).map(card => card.id)
-    ];
-    const eligible = new Set(eligibleIds);
-    const stored = this.resourcePopupStore.assignedAssetIdsByKey[key];
-    if (!stored) {
-      this.resourcePopupStore.assignedAssetIdsByKey[key] = [];
-      return [];
-    }
-    const normalized = stored.filter(id => eligible.has(id));
-    if (normalized.length !== stored.length) {
-      this.resourcePopupStore.assignedAssetIdsByKey[key] = [...normalized];
-    }
-    return normalized;
-  }
-
-  private subEventAssignedAssetCards(subEventId: string, type: AppConstants.AssetType): ResourceAssetDTO[] {
-    return this.resolveSubEventAssignedAssetIds(subEventId, type)
-      .map(assetId => this.resolveSubEventAssignedAssetCard(subEventId, type, assetId))
-      .filter((card): card is ResourceAssetDTO => card !== null);
-  }
-
-  private resolveSubEventAssignedAssetCard(
-    subEventId: string,
     type: AppConstants.AssetType,
-    assetId: string
-  ): ResourceAssetDTO | null {
-    return this.ownedAssetCards().find(card => card.id === assetId && card.type === type)
-      ?? this.subEventFallbackAssetCards(subEventId, type).find(card => card.id === assetId) ?? null;
-  }
-
-  private subEventFallbackAssetCards(subEventId: string, type: AppConstants.AssetType): ResourceAssetDTO[] {
-    const context = this.resourcePopupStore.popupContextRef();
-    if (context?.subEvent.id !== subEventId) {
-      return [];
-    }
-    return (context.fallbackCardsByType[type] ?? []).map(card => this.cloneAsset(card));
-  }
-
-  private persistedAssignedFallbackCards(
-    context: ResourcePopupContext,
-    type: AppConstants.AssetType
-  ): AppDTOs.AssetDetailDTO[] {
-    const assigned = new Set(this.resolveSubEventAssignedAssetIds(context.subEvent.id, type));
-    return (context.fallbackCardsByType[type] ?? [])
-      .filter(card => assigned.has(card.id) && !this.ownedAssetCards().some(item => item.id === card.id && item.type === type))
-      .map(card => this.toAssetDetailDto(card));
+    ownerId: string
+  ): { joined: number; capacityMin: number; capacityMax: number; pending: number } {
+    const key = this.resourcePopupStore.assetAssignmentKey(subEvent.id, type);
+    const previous = this.resourcePopupStore.assignedAssetSettingsByKey[key];
+    const settings: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
+    const totals = { joined: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
+    this.resourcePopupStore.resolveAssignedAssetIds(subEvent.id, type, this.assetStore, {
+      onResolved: (id, card) => {
+        const prior = previous?.[id];
+        const current = settings[id] = {
+          capacityMin: Math.max(0, Math.trunc(Number(prior?.capacityMin) || 0)),
+          capacityMax: Math.max(0, Math.trunc(Number(prior?.capacityMax ?? card.capacityTotal) || 0)),
+          quantity: Math.max(1, Math.trunc(Number(prior?.quantity) || 1)),
+          addedByUserId: `${prior?.addedByUserId ?? ''}`.trim() || this.activityResourcesService.activeAssetOwnerUserId(),
+          routeEnabled: prior?.routeEnabled ?? false,
+          routes: Array.isArray(prior?.routes) ? [...prior.routes] : []
+        };
+        totals.capacityMin += current.capacityMin;
+        totals.capacityMax += current.capacityMax;
+        if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
+          totals.joined += this.resourcePopupStore.visibleSupplyCount(ownerId, subEvent.id, id);
+        } else {
+          totals.joined += ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'accepted');
+          totals.pending += ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'pending');
+        }
+      }
+    });
+    this.resourcePopupStore.assignedAssetSettingsByKey[key] = settings;
+    return totals;
   }
 
   private mergePersistedFallbackCards(
@@ -904,121 +743,31 @@ export class EventSupplyContributionsPopupComponent implements DoCheck {
     subEventId: string
   ): Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>> {
     const next: Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>> = {};
-    for (const type of AppConstants.ASSET_TYPES) {
-      const cardsById = new Map<string, ResourceAssetDTO>();
-      for (const card of current?.[type] ?? []) {
-        cardsById.set(card.id, this.cloneAsset(card));
-      }
-      for (const card of persisted?.[type] ?? []) {
-        cardsById.set(card.id, this.cloneAsset(card));
-      }
-      const assigned = new Set(this.resourcePopupStore.assignedAssetIdsByKey[this.subEventAssetAssignmentKey(subEventId, type)] ?? []);
-      const cards = [...cardsById.values()].filter(card => assigned.has(card.id));
-      if (cards.length > 0) {
-        next[type] = cards;
-      }
-    }
+    AppConstants.ASSET_TYPES.forEach(type => {
+      const ids = this.resourcePopupStore.assignedAssetIdsByKey[this.resourcePopupStore.assetAssignmentKey(subEventId, type)];
+      if (!ids?.length) return;
+      const assigned = new Set(ids);
+      const cards = new Map<string, ResourceAssetDTO>();
+      const include = (card: ResourceAssetDTO) => {
+        if (assigned.has(card.id)) cards.set(card.id, card);
+      };
+      // The persisted response was cloned by normalizeState. Unchanged
+      // cards retain their snapshot identity across contribution updates.
+      current?.[type]?.forEach(include);
+      persisted?.[type]?.forEach(include);
+      if (cards.size) next[type] = [...cards.values()];
+    });
     return next;
   }
 
-  private subEventSupplyContributionEntries(subEventId: string, cardId: string): AppDTOs.SubEventSupplyContributionEntryDTO[] {
-    return this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[this.subEventSupplyAssignmentKey(subEventId, cardId)] ?? [];
-  }
-
-  private subEventSupplyProvidedCount(cardId: string, subEventId: string): number {
-    return this.subEventSupplyContributionEntries(subEventId, cardId)
-      .reduce((sum, entry) => sum + clampNumber(Math.trunc(entry.quantity), 0, Number.MAX_SAFE_INTEGER), 0);
-  }
-
   private abortPendingSupplyBringRequest(): void {
-    this.pendingSupplyBringRequestVersion += 1;
     const controller = this.pendingSupplyBringAbortController;
     this.pendingSupplyBringAbortController = null;
     controller?.abort();
   }
 
-  private isAbortError(error: unknown): boolean {
-    return !!error && typeof error === 'object' && 'name' in error && (error as { name?: string }).name === 'AbortError';
-  }
-
-  private subEventSupplyAssignmentKey(subEventId: string, cardId: string): string {
-    return this.resourcePopupStore.supplyAssignmentKey(subEventId, cardId);
-  }
-
-  private subEventAssetAssignmentKey(subEventId: string, type: AppConstants.AssetType): string {
-    return this.resourcePopupStore.assetAssignmentKey(subEventId, type);
-  }
-
-  private cloneSubEvent(subEvent: ContractTypes.SubEventDTO): ContractTypes.SubEventDTO {
-    return {
-      ...subEvent
-    };
-  }
-
-  private cloneAsset(card: ResourceAssetDTO): ResourceAssetDTO {
-    return {
-      ...card,
-      routes: [...(card.routes ?? [])],
-      policies: (card.policies ?? []).map(policy => ({ ...policy })),
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      }))
-    };
-  }
-
-  private toAssetDetailDto(card: ResourceAssetDTO): AppDTOs.AssetDetailDTO {
-    return {
-      id: card.id,
-      type: card.type,
-      title: card.title,
-      subtitle: card.subtitle,
-      category: card.category,
-      city: card.city,
-      capacityTotal: card.capacityTotal,
-      quantity: Math.max(0, Math.trunc(Number(card.quantity) || 0)),
-      details: `${card.details ?? card.description ?? ''}`.trim(),
-      imageUrl: card.imageUrl,
-      sourceLink: `${card.sourceLink ?? ''}`.trim(),
-      routes: [...(card.routes ?? [])],
-      topics: [...(card.topics ?? [])],
-      policies: (card.policies ?? []).map(policy => ({ ...policy })),
-      pricing: card.pricing ?? undefined,
-      visibility: card.visibility,
-      status: card.status,
-      ownerUserId: card.ownerUserId,
-      ownerName: card.ownerName,
-      ownerAvatarUrl: card.ownerAvatarUrl ?? null,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      })),
-      menuActions: card.menuActions ? [...card.menuActions] : undefined
-    };
-  }
-
-  private createFallbackUser(userId: string): UserDto {
-    return ActivityUtils.createFallbackUser(userId);
-  }
-
-  private subEventDisplayName(subEvent: ContractTypes.SubEventDTO | null | undefined): string {
-    const name = `${subEvent?.name ?? ''}`.trim();
+  private subEventDisplayName(subEvent: ContractTypes.SubEventDTO): string {
+    const name = `${subEvent.name ?? ''}`.trim();
     return name || 'Sub Event';
   }
-
-  private subEventStageLabel(subEvent: ContractTypes.SubEventDTO | null | undefined): string {
-    const name = this.subEventDisplayName(subEvent);
-    return name || 'Sub Event';
-  }
-
 }

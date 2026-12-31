@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../../shared/ui/smart-list-row';
 import { OperatorHomeComponent, deploymentActions } from '@fssrepository/myscoutee-base/app/operator/components/operator-home.component';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../../shared/ui/context/popup-adapter-loaders';
@@ -319,10 +320,7 @@ export class OperatorPageComponent implements OnInit {
         smartList.removeVisibleItemByIdentity(id, { totalDelta: 0 });
       }
       for (const entry of mutation.leaderboardUpserts) {
-        if (smartList.patchVisibleItem(
-          item => item.id === entry.id,
-          () => entry
-        )) {
+        if (patchVisibleRowById(smartList, entry.id, () => entry)) {
           continue;
         }
         smartList.reinsertVisibleItem(entry, {
@@ -378,10 +376,8 @@ export class OperatorPageComponent implements OnInit {
 
   private async loadInitialWorkspace(): Promise<void> {
     try {
-      await Promise.all([
-        this.registry.loadStatus(),
-        this.workspace.loadInitialWorkspace()
-      ]);
+      const status = await this.registry.loadStatus(true);
+      if (status?.claimOverview) this.workspace.applyClaimOverview(status.claimOverview);
     } finally {
       this.initialWorkspaceLoaded.set(true);
     }

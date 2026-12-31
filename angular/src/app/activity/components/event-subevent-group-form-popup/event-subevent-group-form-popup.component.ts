@@ -29,7 +29,6 @@ export class EventSubeventGroupFormPopupComponent {
   readonly title = input('Create Group');
   readonly stageTitle = input('');
   readonly canSave = input(false);
-  @Input() invalidName = false;
   readonly saving = input(false);
   readonly model = model<GroupFormModel>({
     name: '',
@@ -82,7 +81,7 @@ export class EventSubeventGroupFormPopupComponent {
   }
 
   private onSaveMenuSelect(event: PopupMenuSelectEvent<unknown>): void {
-    if (event.itemSelect.id === 'save-group') {
+    if (event.itemSelect.id === 'save-group' && this.canSave() && !this.saving()) {
       this.save.emit(event.itemSelect.sourceEvent);
     }
   }

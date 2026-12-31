@@ -29,7 +29,7 @@ describe('Service offering workspace identity', () => {
       const rate = vi.fn();
       TestBed.configureTestingModule({ providers: [ServiceOfferingsStore,
         { provide: GroupWorkspaceContextService, useValue: context },
-        { provide: GroupWorkspaceStore, useValue: { workspaces: signal([base]) } },
+        { provide: GroupWorkspaceStore, useValue: { workspaceIndex: signal(new Map([[base.groupId, base]])) } },
         { provide: WorkspaceUserProfileStore, useValue: { activeUserId } },
         { provide: ServiceOfferingsService, useValue: { page } },
         { provide: GameService, useValue: { recordUserGameCardRating: rate } },

@@ -15,8 +15,7 @@ import {
 } from '../../../shared/core/base/builders';
 import {
   AssetTicketsService,
-  WorkspaceUsersService,
-  type UserDto
+  WorkspaceUsersService
 } from '../../../shared/core';
 import {
   AssetPopupStore
@@ -34,8 +33,6 @@ import {
 
 import type * as AssetContracts from '../../../shared/core/contracts/assets/asset.interface';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
-
-type TicketPerson = Pick<UserDto, 'id' | 'name' | 'age' | 'city' | 'gender' | 'initials' | 'images'>;
 
 interface BrowserBarcodeDetectorResult {
   rawValue?: string;
@@ -70,23 +67,27 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
 
   private ticketScannerMediaStream: MediaStream | null = null;
   private ticketScannerDetectionFrame: number | null = null;
-  private ticketScannerDetectBusy = false;
   private ticketScannerVideoElement: HTMLVideoElement | null = null;
   private ticketScannerPendingFrameUrl = '';
   private ticketScannerGeneration = 0;
   private ticketQrGeneration = 0;
 
-  protected readonly visible = computed(() => (
-    this.store.ticketScanMode() === 'ticketCode'
-    || this.store.ticketScanMode() === 'ticketScanner'
-  ));
+  protected readonly visible = computed(() => this.store.ticketScanMode() !== null);
+  private readonly qrCode = computed(() => {
+    const row = this.store.selectedTicketRow();
+    return row && !row.usedAtIso ? this.store.selectedTicketCodeValueRef().trim() || row.scanCode : '';
+  });
   protected readonly ticketCodeView = computed(() => {
-    const payload = this.selectedTicketPayload();
-    return AssetTicketScanConverter.convert(payload, this.ticketPayloadUser(payload));
+    const row = this.store.selectedTicketRow();
+    if (!row) return AssetTicketScanConverter.empty();
+    const holder = this.usersService.peekCachedUserById(row.holderUserId);
+    const payload = AssetTicketBuilder.createScanPayload(row, holder ?? {});
+    return AssetTicketScanConverter.convert(payload, holder);
   });
   protected readonly ticketScannerView = computed(() => {
-    const payload = this.store.ticketScannerResultRef();
-    return AssetTicketScanConverter.convert(payload, this.ticketPayloadUser(payload));
+    const payload = this.store.ticketScannerResult();
+    const holder = payload ? this.usersService.peekCachedUserById(payload.holderUserId) : null;
+    return AssetTicketScanConverter.convert(payload, holder);
   });
   protected readonly ticketQrImageUrl = signal('');
   protected readonly ticketScannerLastFrameUrl = signal('');
@@ -94,33 +95,25 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
   constructor() {
     effect(() => {
       const mode = this.store.ticketScanMode();
-      const row = this.store.selectedTicketRowRef();
-      const selectedCode = this.store.selectedTicketCodeValueRef();
+      const code = mode === 'ticketCode' ? this.qrCode() : '';
       untracked(() => {
-        if (mode === 'ticketScanner') {
-          if (this.store.ticketScannerStateRef() === 'reading' && this.ticketScannerVideoElement) {
-            this.startTicketScannerReading();
-          }
-          return;
-        }
-        this.invalidateTicketScannerSession();
-        this.stopTicketScannerCamera();
-        this.clearTicketScannerFrame();
-        if (mode === 'ticketCode' && row && !row.usedAtIso) {
-          void this.renderTicketQrCode(selectedCode || row.scanCode);
-        } else {
-          this.clearTicketQrCode();
-        }
+        if (mode !== 'ticketScanner') this.endCameraSession();
+        if (code) void this.renderTicketQrCode(code);
+        else this.clearTicketQrCode();
       });
     });
   }
 
   ngOnDestroy(): void {
+    this.endCameraSession();
     this.ticketScannerVideoElement = null;
-    this.invalidateTicketScannerSession();
+    this.clearTicketQrCode();
+  }
+
+  private endCameraSession(): void {
+    this.ticketScannerGeneration++;
     this.stopTicketScannerCamera();
     this.clearTicketScannerFrame();
-    this.clearTicketQrCode();
   }
 
   protected readonly ticketScanPopupModel = computed<PopupModel>(() => {
@@ -145,9 +138,7 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
 
   protected closeTicketScanPopup(event?: Event): void {
     event?.stopPropagation();
-    this.invalidateTicketScannerSession();
-    this.stopTicketScannerCamera();
-    this.clearTicketScannerFrame();
+    this.endCameraSession();
     this.store.closeTicketScan();
   }
 
@@ -157,9 +148,7 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
       return;
     }
     if (this.store.ticketScannerStateRef() === 'reading') {
-      this.invalidateTicketScannerSession();
-      this.stopTicketScannerCamera();
-      this.clearTicketScannerFrame();
+      this.endCameraSession();
       this.store.pauseTicketScanner();
       return;
     }
@@ -171,6 +160,7 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
     if (this.ticketScannerVideoElement === element) {
       return;
     }
+    if (this.ticketScannerVideoElement) this.endCameraSession();
     this.ticketScannerVideoElement = element;
     if (
       element
@@ -179,59 +169,6 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
     ) {
       this.startTicketScannerReading();
     }
-  }
-
-  private selectedTicketPayload(): AssetContracts.TicketScanPayloadDTO | null {
-    const row = this.store.selectedTicketRowRef();
-    if (!row) {
-      return null;
-    }
-    return AssetTicketBuilder.createScanPayload(
-      {
-        ...row,
-        scanCode: this.store.selectedTicketCodeValueRef().trim() || row.scanCode
-      },
-      this.resolveTicketHolder(row) ?? {
-        id: row.holderUserId,
-        name: 'Ticket Holder',
-        age: 0,
-        city: ''
-      }
-    );
-  }
-
-  private resolveTicketHolder(row: AssetContracts.AssetTicketDTO): TicketPerson | null {
-    const holderUserId = row.holderUserId.trim();
-    if (!holderUserId) {
-      return null;
-    }
-    return this.userProfileStore.getUserProfile(holderUserId)
-      ?? this.userById.get(holderUserId)
-      ?? null;
-  }
-
-  private currentActiveUserId(): string {
-    return this.userProfileStore.getActiveUserId().trim();
-  }
-
-  private ticketPayloadUser(payload: AssetContracts.TicketScanPayloadDTO | null): TicketPerson | null {
-    const normalizedUserId = payload?.holderUserId?.trim() ?? '';
-    if (!normalizedUserId) {
-      return null;
-    }
-    const cachedProfile = this.userProfileStore.getUserProfile(normalizedUserId);
-    if (cachedProfile) {
-      return cachedProfile;
-    }
-    return this.userById.get(normalizedUserId) ?? null;
-  }
-
-  private get users(): UserDto[] {
-    return this.usersService.peekCachedUsers();
-  }
-
-  private get userById(): Map<string, UserDto> {
-    return new Map(this.users.map(user => [user.id, user]));
   }
 
   private async renderTicketQrCode(scanCode: string): Promise<void> {
@@ -255,14 +192,10 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
   }
 
   private startTicketScannerReading(): void {
-    const generation = ++this.ticketScannerGeneration;
-    this.stopTicketScannerCamera();
-    this.clearTicketScannerFrame();
-    void this.startTicketScannerSession(generation);
-  }
-
-  private invalidateTicketScannerSession(): void {
-    this.ticketScannerGeneration += 1;
+    const video = this.ticketScannerVideoElement;
+    if (!video) return;
+    this.endCameraSession();
+    void this.startTicketScannerSession(this.ticketScannerGeneration, video);
   }
 
   private scannerSessionIsCurrent(
@@ -274,16 +207,8 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
       && this.store.ticketScannerStateRef() === expectedState;
   }
 
-  private async startTicketScannerSession(generation: number): Promise<void> {
-    if (!this.scannerSessionIsCurrent(generation)) {
-      return;
-    }
-    const videoElement = await this.waitForTicketScannerVideo();
-    if (!videoElement || !this.scannerSessionIsCurrent(generation)) {
-      this.applyTicketScannerError(generation);
-      return;
-    }
-    const stream = await this.startTicketScannerMediaStream();
+  private async startTicketScannerSession(generation: number, videoElement: HTMLVideoElement): Promise<void> {
+    const stream = await this.startTicketScannerMediaStream(generation);
     if (!stream || !this.scannerSessionIsCurrent(generation)) {
       stream?.getTracks().forEach(track => track.stop());
       this.applyTicketScannerError(generation);
@@ -299,10 +224,7 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
       this.applyTicketScannerError(generation);
       return;
     }
-    if (!this.scannerSessionIsCurrent(generation)) {
-      this.stopTicketScannerCamera();
-      return;
-    }
+    if (!this.scannerSessionIsCurrent(generation)) return;
     const detector = this.createBrowserBarcodeDetector();
     if (!detector) {
       this.applyTicketScannerError(generation);
@@ -317,27 +239,21 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
     generation: number
   ): void {
     this.cancelTicketScannerDetectionLoop();
-    this.ticketScannerDetectBusy = false;
-    const tick = (): void => {
-      if (!this.scannerSessionIsCurrent(generation)) {
-        this.cancelTicketScannerDetectionLoop();
-        return;
-      }
-      if (!this.ticketScannerDetectBusy && videoElement.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) {
-        this.ticketScannerDetectBusy = true;
-        void detector.detect(videoElement)
-          .then(results => {
-            const code = this.ticketScannerCodeFromResults(results);
-            if (code) {
-              this.beginTicketValidation(code, generation);
-            }
-          })
-          .catch(() => {
-            this.applyTicketScannerError(generation);
-          })
-          .finally(() => {
-            this.ticketScannerDetectBusy = false;
-          });
+    const tick = async (): Promise<void> => {
+      if (!this.scannerSessionIsCurrent(generation)) return;
+      this.ticketScannerDetectionFrame = null;
+      if (videoElement.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) {
+        try {
+          const code = this.ticketScannerCodeFromResults(await detector.detect(videoElement));
+          if (!this.scannerSessionIsCurrent(generation)) return;
+          if (code) {
+            this.beginTicketValidation(code, generation);
+            return;
+          }
+        } catch {
+          this.applyTicketScannerError(generation);
+          return;
+        }
       }
       this.ticketScannerDetectionFrame = requestAnimationFrame(tick);
     };
@@ -355,9 +271,6 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
   }
 
   private beginTicketValidation(code: string, generation: number): void {
-    if (!this.scannerSessionIsCurrent(generation)) {
-      return;
-    }
     this.ticketScannerPendingFrameUrl = this.captureTicketScannerFrame();
     this.ngZone.run(() => {
       this.store.applyTicketScannerValidating();
@@ -370,7 +283,7 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
     try {
       const response = await this.assetTicketsService.validateTicket({
         code,
-        userId: this.currentActiveUserId()
+        userId: this.userProfileStore.getActiveUserId().trim()
       });
       if (!this.scannerSessionIsCurrent(generation, 'validating')) {
         return;
@@ -431,7 +344,6 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
       this.ticketScannerMediaStream.getTracks().forEach(track => track.stop());
       this.ticketScannerMediaStream = null;
     }
-    this.ticketScannerDetectBusy = false;
   }
 
   private captureTicketScannerFrame(): string {
@@ -466,20 +378,7 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
     this.ticketScannerLastFrameUrl.set('');
   }
 
-  private async waitForTicketScannerVideo(): Promise<HTMLVideoElement | null> {
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      const videoElement = this.ticketScannerVideoElement;
-      if (videoElement) {
-        return videoElement;
-      }
-      await new Promise<void>(resolve => {
-        requestAnimationFrame(() => resolve());
-      });
-    }
-    return null;
-  }
-
-  private async startTicketScannerMediaStream(): Promise<MediaStream | null> {
+  private async startTicketScannerMediaStream(generation: number): Promise<MediaStream | null> {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       return null;
     }
@@ -493,6 +392,7 @@ export class AssetTicketScanPopupComponent implements OnDestroy {
         audio: false
       });
     } catch {
+      if (!this.scannerSessionIsCurrent(generation)) return null;
       try {
         return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       } catch {

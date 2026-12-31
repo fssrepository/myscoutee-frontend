@@ -1,9 +1,10 @@
 import { CommonModule } from '@angular/common';
 import {
   computed,
+  type Signal,
   input,
   Component,
-  DoCheck,
+  OnChanges,
   EventEmitter,
   Output,
   ViewEncapsulation,
@@ -38,11 +39,17 @@ export interface EventResourceListItem {
   infoCard: InfoCardData;
 }
 
+interface ResourceRow {
+  id: string;
+  view: Signal<EventResourceListItem>;
+}
+
 export interface EventResourceListModel {
   filter: AppConstants.AssetType;
   metricIdentity: string;
   filterCounts: Record<AppConstants.AssetType, number>;
-  items: readonly EventResourceListItem[];
+  items: readonly AppDTOs.SubEventResourceCardDTO[];
+  rowView: (card: AppDTOs.SubEventResourceCardDTO) => Signal<EventResourceListItem>;
   canAssign?: boolean;
 }
 
@@ -72,7 +79,7 @@ const EMPTY_FILTER_COUNTS: Record<AppConstants.AssetType, number> = {
   [AppConstants.ASSET_TYPE_SUPPLIES]: 0
 };
 
-const EMPTY_MODEL: EventResourceListModel = {
+const EMPTY_MODEL: Omit<EventResourceListModel, 'rowView'> = {
   filter: AppConstants.ASSET_TYPE_TRANSPORT,
   metricIdentity: '',
   filterCounts: EMPTY_FILTER_COUNTS,
@@ -93,7 +100,7 @@ const EMPTY_MODEL: EventResourceListModel = {
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.Eager
 })
-export class EventResourceListComponent implements DoCheck {
+export class EventResourceListComponent implements OnChanges {
   readonly model = input<EventResourceListModel | null>(null);
 
   @Output() filterSelected = new EventEmitter<AppConstants.AssetType>();
@@ -103,7 +110,7 @@ export class EventResourceListComponent implements DoCheck {
   @Output() badgeDetailsRequested = new EventEmitter<AppDTOs.SubEventResourceCardDTO>();
   @Output() cardActionRequested = new EventEmitter<EventResourceCardActionRequest>();
 
-  private lastItemsSignature = '';
+  private lastItems?: EventResourceListModel['items'];
   private resourceListRevision = 0;
 
   protected readonly resourceFilterOptions: readonly AppConstants.AssetType[] = AppConstants.ASSET_TYPES;
@@ -115,11 +122,11 @@ export class EventResourceListComponent implements DoCheck {
     }
   };
 
-  protected readonly resourceSmartListLoadPage: SmartListLoadPage<EventResourceListItem, ResourceSmartListFilters> = (
+  protected readonly resourceSmartListLoadPage: SmartListLoadPage<ResourceRow, ResourceSmartListFilters> = (
     query
   ) => of(this.loadResourceSmartListPage(query));
 
-  protected readonly resourceSmartListConfig: SmartListConfig<EventResourceListItem, ResourceSmartListFilters> = {
+  protected readonly resourceSmartListConfig: SmartListConfig<ResourceRow, ResourceSmartListFilters> = {
     pageSize: 18,
     defaultView: 'list',
     headerProgress: {
@@ -138,17 +145,14 @@ export class EventResourceListComponent implements DoCheck {
       'assets-card-list': true,
       'subevent-resource-card-list': true
     },
-    trackBy: (_index, item) => item.card.id
+    trackBy: (_index, item) => item.id
   };
 
-  ngDoCheck(): void {
+  ngOnChanges(): void {
     const model = this.currentModel();
     const contextKey = `${model.metricIdentity}:${model.filter}`;
-    const signature = `${contextKey}:${model.items.map(item => this.itemSignature(item)).join('|')}`;
-    if (signature === this.lastItemsSignature) {
-      return;
-    }
-    this.lastItemsSignature = signature;
+    if (model.items === this.lastItems && contextKey === this.resourceSmartListQuery.filters?.contextKey) return;
+    this.lastItems = model.items;
     this.resourceListRevision += 1;
     this.resourceSmartListQuery = {
       filters: {
@@ -275,30 +279,17 @@ export class EventResourceListComponent implements DoCheck {
 
   private loadResourceSmartListPage(
     query: ListQuery<ResourceSmartListFilters>
-  ): PageResult<EventResourceListItem> {
-    const items = this.currentModel().items;
+  ): PageResult<ResourceRow> {
+    const model = this.model();
+    if (!model) return { items: [], total: 0 };
+    const { items, rowView } = model;
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 1));
     const start = page * pageSize;
     return {
-      items: items.slice(start, start + pageSize),
+      items: items.slice(start, start + pageSize).map(card => ({ id: card.id, view: rowView(card) })),
       total: items.length
     };
-  }
-
-  private itemSignature(item: EventResourceListItem): string {
-    return [
-      item.card.id,
-      item.card.accepted,
-      item.card.pending,
-      item.card.capacityTotal,
-      ...(item.card.routes ?? []),
-      item.infoCard.title,
-      item.infoCard.mediaSubtitle,
-      item.infoCard.description,
-      ...(item.infoCard.detailRows ?? []),
-      ...(item.infoCard.menuActions ?? [])
-    ].join(':');
   }
 
   protected infoCardMenuItems(
@@ -312,7 +303,7 @@ export class EventResourceListComponent implements DoCheck {
     return this.currentModel().filterCounts[type] ?? 0;
   }
 
-  private currentModel(): EventResourceListModel {
+  private currentModel(): Omit<EventResourceListModel, 'rowView'> {
     return this.model() ?? EMPTY_MODEL;
   }
 

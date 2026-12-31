@@ -95,7 +95,6 @@ export const EXPLAINABLE_SURFACES: ExplainableSurface[] = [
   { key: 'community.service.calendar', label: 'Your appointment calendar', icon: 'home_repair_service', owner: 'popup', order: 74, enabled: true },
   { key: 'community.case.appointments', label: 'Choose appointment slots', icon: 'home_repair_service', owner: 'popup', order: 75, enabled: true },
   { key: 'community.home', label: 'Community noticeboard', icon: 'help_outline', owner: 'route', order: 66, enabled: true },
-  { key: 'community.voting', label: 'Announcements and results', icon: 'help_outline', owner: 'popup', order: 67, enabled: true },
   { key: 'community.announcement.editor', label: 'Prepare the announcement', icon: 'help_outline', owner: 'popup', order: 68, enabled: true },
   { key: 'work.home', label: 'Choose the opportunity type', icon: 'help_outline', owner: 'route', order: 70, enabled: true },
   { key: 'community.cases', label: 'Cases', icon: 'home_repair_service', owner: 'popup', order: 60, enabled: true },

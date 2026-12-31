@@ -43,7 +43,6 @@ import { SeedProfileExperiencesRepository } from '../../repositories/accounts/pr
 import { SeedUsersRatingsRepository } from '../../repositories/affinity/users-ratings-seed.repository';
 import { SeedUsersRepository } from '../../repositories/accounts/users-seed.repository';
 import { SeedOperatorRegistryRepository } from '../../repositories/operator/operator-registry-seed.repository';
-import { SeedBootstrapRegistryService } from './bootstrap-registry.service';
 
 import { DemoSeedStep, type SeedDemoBootstrapMode } from '@fssrepository/myscoutee-base/app/shared/core/local/seed/services/platform/demo-seed-step';
 
@@ -52,7 +51,6 @@ import { DemoSeedStep, type SeedDemoBootstrapMode } from '@fssrepository/myscout
 })
 export class SeedDemoBootstrapService {
   private readonly process = inject(BootstrapProcessService);
-  private readonly registry = inject(SeedBootstrapRegistryService);
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
   private readonly adminSeed = inject(SeedAdminBootstrapRepository);
   private readonly chatsSeed = inject(SeedChatsRepository);
@@ -284,79 +282,70 @@ export class SeedDemoBootstrapService {
   }
 
   private async seedCommonDemoCollections(): Promise<void> {
-    this.registry.clear();
-    try {
-      let seededUsers: readonly WorkspaceUserRecord[] = [];
-      let seededUserIds: readonly string[] = [];
-      let assetsByUserId: Map<string, AssetRecord[]> = new Map();
-      const ownerUserIds = (): readonly string[] | undefined => seededUserIds.length > 0 ? seededUserIds : undefined;
+    let seededUsers: readonly WorkspaceUserRecord[] = [];
+    let seededUserIds: readonly string[] = [];
+    let assetsByUserId: Map<string, AssetRecord[]> = new Map();
+    const ownerUserIds = (): readonly string[] | undefined => seededUserIds.length > 0 ? seededUserIds : undefined;
 
-      await this.adminSeed.seedNotificationCenter();
-      await this.runBootstrapStep('chats', async () => {
-        this.chatsSeed.seedDefaults();
-        await this.flushBootstrapTables([CHATS_TABLE_NAME, CHAT_MESSAGES_TABLE_NAME]);
-      });
-      await this.runBootstrapStep('events', async () => {
-        const eventsChanged = this.eventsSeed.seedDefaults();
-        const eventTicketsChanged = this.eventTicketsSeed.seedDefaults();
-        if (eventsChanged || eventTicketsChanged) {
-          await this.flushBootstrapTables([EVENTS_TABLE_NAME, EVENT_TICKETS_TABLE_NAME]);
-        }
-      });
-      await this.runBootstrapStep('users', async () => {
-        seededUsers = this.usersSeed.seedDefaults();
-        seededUserIds = seededUsers
-          .map(user => user.id.trim())
-          .filter(userId => userId.length > 0);
-        this.chatsSeed.stampStoredChatCountersForUsers(seededUserIds);
-        this.registry.registerUsers(seededUsers);
-        this.usersSeed.seedDefaultUserFilterPreferencesForUsers(seededUserIds);
-        await this.flushBootstrapTables([USERS_TABLE_NAME, USER_FILTER_PREFERENCES_TABLE_NAME]);
-      });
-      await this.runBootstrapStep('contacts', async () => {
-        this.contactsSeed.seedDefaultContacts(seededUsers);
-        await this.flushBootstrapTables([CONTACTS_TABLE_NAME]);
-      });
-      await this.runBootstrapStep('profileExperiences', async () => {
-        this.profileExperiencesSeed.seedDefaults();
-        await this.flushBootstrapTables([PROFILE_EXPERIENCES_TABLE_NAME]);
-      });
-      await this.runBootstrapStep('ratings', async () => {
-        this.usersRatingsSeed.seedDefaults(seededUsers);
-        await this.flushBootstrapTables([USER_RATES_TABLE_NAME]);
-      });
-      await this.runBootstrapStep('assets', () => {
-        assetsByUserId = this.assetsSeed.seedDefaults(ownerUserIds(), seededUsers);
-        this.registry.registerAssetsByUserId(assetsByUserId);
-      });
-      await this.runBootstrapStep('activityMembers', async () => {
-        this.activityMembersSeed.seedDefaults(ownerUserIds(), assetsByUserId, seededUsers);
-        await this.flushBootstrapTables([ACTIVITY_MEMBERS_TABLE_NAME, EVENTS_TABLE_NAME]);
-      });
-      await this.runBootstrapStep('communityGroups', async () => {
-        await this.adminSeed.seedDemoAdminUsers();
-        if (this.communityGroupsSeed.seedDefaults(this.usersSeed.seedDefaults())) {
-          await this.flushBootstrapTables([COMMUNITY_GROUPS_TABLE_NAME, ACTIVITY_MEMBERS_TABLE_NAME, USERS_TABLE_NAME]);
-        }
-        if (this.campaignsSeed.seedDefaults()) await this.flushBootstrapTables([CAMPAIGNS_TABLE_NAME, USERS_TABLE_NAME]);
-        if (this.serviceOfferingsSeed.seedDefaults()) await this.flushBootstrapTables(['serviceOfferings']);
-        if (this.communityCasesSeed.seedDefaults()) await this.flushBootstrapTables([COMMUNITY_CASES_TABLE_NAME, COMMUNITY_TASKS_TABLE_NAME, CHATS_TABLE_NAME, USERS_TABLE_NAME]);
-        if (this.communityAnnouncementsSeed.seedDefaults()) await this.flushBootstrapTables(['communityAnnouncements', USERS_TABLE_NAME]);
-        this.workActivitySeed.seedDefaults();
-        this.communityGroupsSeed.refreshCounters();
-        await this.flushBootstrapTables([USER_RATES_TABLE_NAME, EVENTS_TABLE_NAME, ACTIVITY_MEMBERS_TABLE_NAME, USERS_TABLE_NAME]);
-      });
-      await this.runBootstrapStep('activityResources', async () => {
-        const sourceRecordsByUserId = this.registry.getEventsByUserId().size > 0
-          ? new Map(this.registry.getEventsByUserId())
-          : this.eventsSeed.queryItemsByUsers(seededUserIds);
-        this.activityResourcesSeed.seedDefaults(ownerUserIds(), sourceRecordsByUserId, assetsByUserId);
-        this.paymentsSeed.seedDefaults();
-        await this.flushBootstrapTables([ACTIVITY_RESOURCES_TABLE_NAME, ASSETS_TABLE_NAME, USERS_TABLE_NAME]);
-      });
-    } finally {
-      this.registry.clear();
-    }
+    await this.adminSeed.seedNotificationCenter();
+    await this.runBootstrapStep('chats', async () => {
+      this.chatsSeed.seedDefaults();
+      await this.flushBootstrapTables([CHATS_TABLE_NAME, CHAT_MESSAGES_TABLE_NAME]);
+    });
+    await this.runBootstrapStep('events', async () => {
+      const eventsChanged = this.eventsSeed.seedDefaults();
+      const eventTicketsChanged = this.eventTicketsSeed.seedDefaults();
+      if (eventsChanged || eventTicketsChanged) {
+        await this.flushBootstrapTables([EVENTS_TABLE_NAME, EVENT_TICKETS_TABLE_NAME]);
+      }
+    });
+    await this.runBootstrapStep('users', async () => {
+      seededUsers = this.usersSeed.seedDefaults();
+      seededUserIds = seededUsers
+        .map(user => user.id.trim())
+        .filter(userId => userId.length > 0);
+      this.chatsSeed.stampStoredChatCountersForUsers(seededUserIds);
+      this.usersSeed.seedDefaultUserFilterPreferencesForUsers(seededUserIds);
+      await this.flushBootstrapTables([USERS_TABLE_NAME, USER_FILTER_PREFERENCES_TABLE_NAME]);
+    });
+    await this.runBootstrapStep('contacts', async () => {
+      this.contactsSeed.seedDefaultContacts();
+      await this.flushBootstrapTables([CONTACTS_TABLE_NAME]);
+    });
+    await this.runBootstrapStep('profileExperiences', async () => {
+      this.profileExperiencesSeed.seedDefaults();
+      await this.flushBootstrapTables([PROFILE_EXPERIENCES_TABLE_NAME]);
+    });
+    await this.runBootstrapStep('ratings', async () => {
+      this.usersRatingsSeed.seedDefaults(seededUsers);
+      await this.flushBootstrapTables([USER_RATES_TABLE_NAME]);
+    });
+    await this.runBootstrapStep('assets', () => {
+      assetsByUserId = this.assetsSeed.seedDefaults(ownerUserIds(), seededUsers);
+    });
+    await this.runBootstrapStep('activityMembers', async () => {
+      this.activityMembersSeed.seedDefaults(ownerUserIds(), assetsByUserId, seededUsers);
+      await this.flushBootstrapTables([ACTIVITY_MEMBERS_TABLE_NAME, EVENTS_TABLE_NAME]);
+    });
+    await this.runBootstrapStep('communityGroups', async () => {
+      await this.adminSeed.seedDemoAdminUsers();
+      if (this.communityGroupsSeed.seedDefaults(this.usersSeed.seedDefaults())) {
+        await this.flushBootstrapTables([COMMUNITY_GROUPS_TABLE_NAME, ACTIVITY_MEMBERS_TABLE_NAME, USERS_TABLE_NAME]);
+      }
+      if (this.campaignsSeed.seedDefaults()) await this.flushBootstrapTables([CAMPAIGNS_TABLE_NAME, USERS_TABLE_NAME]);
+      if (this.serviceOfferingsSeed.seedDefaults()) await this.flushBootstrapTables(['serviceOfferings']);
+      if (this.communityCasesSeed.seedDefaults()) await this.flushBootstrapTables([COMMUNITY_CASES_TABLE_NAME, COMMUNITY_TASKS_TABLE_NAME, CHATS_TABLE_NAME, USERS_TABLE_NAME]);
+      if (this.communityAnnouncementsSeed.seedDefaults()) await this.flushBootstrapTables(['communityAnnouncements', USERS_TABLE_NAME]);
+      this.workActivitySeed.seedDefaults();
+      this.communityGroupsSeed.refreshCounters();
+      await this.flushBootstrapTables([USER_RATES_TABLE_NAME, EVENTS_TABLE_NAME, ACTIVITY_MEMBERS_TABLE_NAME, USERS_TABLE_NAME]);
+    });
+    await this.runBootstrapStep('activityResources', async () => {
+      const sourceRecordsByUserId = this.eventsSeed.queryItemsByUsers(seededUserIds);
+      this.activityResourcesSeed.seedDefaults(ownerUserIds(), sourceRecordsByUserId, assetsByUserId);
+      this.paymentsSeed.seedDefaults();
+      await this.flushBootstrapTables([ACTIVITY_RESOURCES_TABLE_NAME, ASSETS_TABLE_NAME, USERS_TABLE_NAME]);
+    });
   }
 
   private async seedAdminSpecificCollections(): Promise<void> {
@@ -380,12 +369,8 @@ export class SeedDemoBootstrapService {
   }
 
   private async flushBootstrapTables(tableNames: readonly string[]): Promise<void> {
-    const uniqueTableNames = [...new Set(tableNames.map(tableName => tableName.trim()).filter(Boolean))];
-    if (uniqueTableNames.length === 0) {
-      return;
-    }
     const state = this.memoryDb.read() as Record<string, unknown>;
-    for (const tableName of uniqueTableNames) {
+    for (const tableName of tableNames) {
       await this.memoryDb.writeIndexedDbTableEntry(tableName, state[tableName]);
     }
     await this.process.waitForUiYield();
@@ -454,13 +439,12 @@ export class SeedDemoBootstrapService {
     const seededUserIds = seededUsers
       .map(user => user.id.trim())
       .filter(userId => userId.length > 0);
-    if (seededUsers.length === 0 || seededUserIds.length === 0) {
+    if (seededUserIds.length === 0) {
       return false;
     }
 
-    const eventItemsByUserId = this.eventsSeed.queryEventItemsByUsers(seededUserIds);
     const itemsByUserId = this.eventsSeed.queryItemsByUsers(seededUserIds);
-    return this.feedbackSeed.seedDefaults(seededUsers, eventItemsByUserId, itemsByUserId);
+    return this.feedbackSeed.seedDefaults(seededUsers, itemsByUserId);
   }
 
   private emitProgress(state: BootstrapProcessState): void {

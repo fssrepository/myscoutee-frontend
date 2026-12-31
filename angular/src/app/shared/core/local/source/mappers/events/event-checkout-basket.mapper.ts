@@ -1,4 +1,3 @@
-import type { AssetType } from '../../../../common/workspace-constants';
 import type {
   EventCheckoutBasket,
   EventCheckoutBasketItem,
@@ -13,61 +12,16 @@ import type {
 export type LocalEventCheckoutBasketStatus = EventCheckoutState | 'deleted';
 export type LocalEventCheckoutBasketResultState = EventCheckoutResultState;
 
-export interface LocalEventCheckoutPricingSummaryRowRecord {
-  key: string;
-  label: string;
-  detail?: string | null;
-  amount?: number | null;
-  currency?: string | null;
-  multiplier?: number | null;
-}
+export type LocalEventCheckoutPricingSummaryRowRecord = EventCheckoutPricingSummaryRow;
+export type LocalEventCheckoutLineItemRecord = EventCheckoutLineItem;
 
-export interface LocalEventCheckoutLineItemRecord {
-  id: string;
-  kind: 'event' | 'sub_event' | 'resource';
-  label: string;
-  detail: string;
-  amount: number;
-  currency: string;
-}
-
-export interface LocalEventCheckoutBasketItemRecord {
-  id: string;
-  kind: 'event' | 'sub_event' | 'resource';
-  sourceId: string;
-  slotSourceId?: string | null;
-  slotTemplateId?: string | null;
-  selectedDateKey?: string | null;
-  subEventId?: string | null;
-  resourceType?: AssetType | null;
-  label: string;
-  detail: string;
-  amount: number;
-  currency: string;
-  quantity: number;
+export interface LocalEventCheckoutBasketItemRecord extends Omit<EventCheckoutBasketItem, 'status'> {
   status: LocalEventCheckoutBasketStatus;
-  resultState?: LocalEventCheckoutBasketResultState | null;
-  pricingSummaryRows: LocalEventCheckoutPricingSummaryRowRecord[];
-  checkoutSessionId?: string | null;
-  createdAtIso?: string | null;
-  updatedAtIso?: string | null;
-  expiresAtIso?: string | null;
 }
 
-export interface LocalEventCheckoutBasketRecord {
-  userId: string;
-  sourceId: string;
+export interface LocalEventCheckoutBasketRecord extends Omit<EventCheckoutBasket, 'status' | 'items'> {
   status: LocalEventCheckoutBasketStatus;
   items: LocalEventCheckoutBasketItemRecord[];
-  pricingSummaryRows: LocalEventCheckoutPricingSummaryRowRecord[];
-  lineItems: LocalEventCheckoutLineItemRecord[];
-  totalAmount: number;
-  currency: string;
-  slotSourceId?: string | null;
-  selectedDateKey?: string | null;
-  checkoutSessionId?: string | null;
-  expiresAtIso?: string | null;
-  appliedPromoCodes: string[];
 }
 
 export interface LocalEventCheckoutBasketStatePatchRecord {
@@ -87,14 +41,22 @@ export class LocalEventCheckoutBasketsMapper {
     }
     const status = this.normalizeDtoStatus(request.checkoutState);
     const currency = request.currency?.trim() || 'USD';
-    const items = (request.basketItems ?? [])
-      .map(item => this.itemRecordFromDto({
+    const items: LocalEventCheckoutBasketItemRecord[] = [];
+    let slotSourceId = request.slotSourceId?.trim() || null;
+    let selectedDateKey = null, checkoutSessionId = null, expiresAtIso = null;
+    for (const item of request.basketItems ?? []) {
+      const row = this.cloneItemRecord({
         ...item,
-        status: item?.status === 'pay' ? 'pay' : status,
-        resultState: item?.resultState ?? 'pending'
-      }, status, currency))
-      .filter((item): item is LocalEventCheckoutBasketItemRecord => Boolean(item));
-    return this.cloneRecord({
+        status: item?.status === 'pay' ? 'pay' : status
+      }, status, currency);
+      if (!row) continue;
+      items.push(row);
+      slotSourceId ||= row.slotSourceId ?? null;
+      selectedDateKey ||= row.selectedDateKey;
+      checkoutSessionId ||= row.checkoutSessionId;
+      expiresAtIso ||= row.expiresAtIso;
+    }
+    return {
       userId,
       sourceId,
       status,
@@ -103,14 +65,9 @@ export class LocalEventCheckoutBasketsMapper {
       lineItems: this.lineItemsToRecords(request.lineItems, currency),
       totalAmount: this.roundMoney(request.totalAmount),
       currency,
-      slotSourceId: request.slotSourceId?.trim()
-        || items.find(item => item.slotSourceId?.trim())?.slotSourceId
-        || null,
-      selectedDateKey: items.find(item => item.selectedDateKey?.trim())?.selectedDateKey ?? null,
-      checkoutSessionId: items.find(item => item.checkoutSessionId?.trim())?.checkoutSessionId ?? null,
-      expiresAtIso: items.find(item => item.expiresAtIso?.trim())?.expiresAtIso ?? null,
+      slotSourceId, selectedDateKey, checkoutSessionId, expiresAtIso,
       appliedPromoCodes: this.normalizeAppliedPromoCodes(request.appliedPromoCodes)
-    });
+    };
   }
 
   static toStatePatchRecord(
@@ -132,98 +89,13 @@ export class LocalEventCheckoutBasketsMapper {
     };
   }
 
-  static toRecord(dto: EventCheckoutBasket | null | undefined): LocalEventCheckoutBasketRecord | null {
-    if (!dto) {
-      return null;
-    }
-    const userId = dto.userId?.trim() ?? '';
-    const sourceId = dto.sourceId?.trim() ?? '';
-    if (!userId || !sourceId) {
-      return null;
-    }
-    const currency = dto.currency?.trim() || 'USD';
-    const status = this.normalizeStatus(dto.status);
-    const items = (dto.items ?? [])
-      .map(item => this.itemRecordFromDto(item, status, currency))
-      .filter((item): item is LocalEventCheckoutBasketItemRecord => Boolean(item));
-    return this.cloneRecord({
-      userId,
-      sourceId,
-      status,
-      items,
-      pricingSummaryRows: this.pricingRowsToRecords(dto.pricingSummaryRows, currency),
-      lineItems: this.lineItemsToRecords(dto.lineItems, currency),
-      totalAmount: this.roundMoney(dto.totalAmount),
-      currency,
-      slotSourceId: dto.slotSourceId?.trim() || null,
-      selectedDateKey: dto.selectedDateKey?.trim() || null,
-      checkoutSessionId: dto.checkoutSessionId?.trim() || null,
-      expiresAtIso: dto.expiresAtIso?.trim() || null,
-      appliedPromoCodes: this.normalizeAppliedPromoCodes(dto.appliedPromoCodes)
-    });
-  }
-
   static toDto(record: LocalEventCheckoutBasketRecord | null | undefined): EventCheckoutBasket | null {
-    const cloned = this.cloneRecord(record);
-    if (!cloned) {
-      return null;
-    }
+    const basket = this.cloneRecord(record);
+    if (!basket) return null;
     return {
-      userId: cloned.userId,
-      sourceId: cloned.sourceId,
-      status: this.normalizeDtoStatus(cloned.status),
-      items: this.itemRecordsToDtos(cloned.items),
-      pricingSummaryRows: cloned.pricingSummaryRows.map(row => this.pricingRowToDto(row, cloned.currency)),
-      lineItems: cloned.lineItems.map(item => ({
-        id: item.id,
-        kind: item.kind,
-        label: item.label,
-        detail: item.detail,
-        amount: item.amount,
-        currency: item.currency || cloned.currency || 'USD'
-      })),
-      totalAmount: cloned.totalAmount,
-      currency: cloned.currency || 'USD',
-      slotSourceId: cloned.slotSourceId ?? null,
-      selectedDateKey: cloned.selectedDateKey ?? null,
-      checkoutSessionId: cloned.checkoutSessionId ?? null,
-      expiresAtIso: cloned.expiresAtIso ?? null,
-      appliedPromoCodes: [...cloned.appliedPromoCodes]
-    };
-  }
-
-  static itemRecordsToDtos(records: readonly LocalEventCheckoutBasketItemRecord[]): EventCheckoutBasketItem[] {
-    return (records ?? [])
-      .map(record => this.itemRecordToDto(record))
-      .filter((item): item is EventCheckoutBasketItem => Boolean(item));
-  }
-
-  static itemRecordToDto(record: LocalEventCheckoutBasketItemRecord | null | undefined): EventCheckoutBasketItem | null {
-    const cloned = this.cloneItemRecord(record);
-    if (!cloned) {
-      return null;
-    }
-    return {
-      id: cloned.id,
-      kind: cloned.kind,
-      sourceId: cloned.sourceId,
-      slotSourceId: cloned.slotSourceId ?? null,
-      slotTemplateId: cloned.slotTemplateId ?? null,
-      selectedDateKey: cloned.selectedDateKey ?? null,
-      subEventId: cloned.subEventId ?? null,
-      resourceType: cloned.resourceType ?? null,
-      label: cloned.label,
-      detail: cloned.detail,
-      amount: cloned.amount,
-      currency: cloned.currency,
-      quantity: cloned.quantity,
-      status: this.normalizeDtoStatus(cloned.status),
-      resultState: this.normalizeResultState(cloned.resultState),
-      pricingSummaryRows: cloned.pricingSummaryRows.map(row => this.pricingRowToDto(row, cloned.currency)),
-      checkoutSessionId: cloned.checkoutSessionId ?? null,
-      createdAtIso: cloned.createdAtIso ?? null,
-      updatedAtIso: cloned.updatedAtIso ?? null,
-      expiresAtIso: cloned.expiresAtIso ?? null
+      ...basket,
+      status: this.normalizeDtoStatus(basket.status),
+      items: basket.items.map(item => ({ ...item, status: this.normalizeDtoStatus(item.status) }))
     };
   }
 
@@ -333,57 +205,10 @@ export class LocalEventCheckoutBasketsMapper {
     return normalizedUserId && normalizedSourceId ? `${normalizedUserId}::${normalizedSourceId}` : '';
   }
 
-  private static itemRecordFromDto(
-    item: EventCheckoutBasketItem | null | undefined,
-    fallbackStatus: LocalEventCheckoutBasketStatus,
-    fallbackCurrency?: string | null
-  ): LocalEventCheckoutBasketItemRecord | null {
-    if (!item) {
-      return null;
-    }
-    return this.cloneItemRecord({
-      id: item.id,
-      kind: item.kind,
-      sourceId: item.sourceId,
-      slotSourceId: item.slotSourceId ?? null,
-      slotTemplateId: item.slotTemplateId ?? null,
-      selectedDateKey: item.selectedDateKey ?? null,
-      subEventId: item.subEventId ?? null,
-      resourceType: item.resourceType ?? null,
-      label: item.label,
-      detail: item.detail,
-      amount: item.amount,
-      currency: item.currency,
-      quantity: item.quantity,
-      status: this.normalizeStatus(item.status ?? fallbackStatus),
-      resultState: this.normalizeResultState(item.resultState),
-      pricingSummaryRows: this.pricingRowsToRecords(item.pricingSummaryRows, item.currency || fallbackCurrency),
-      checkoutSessionId: item.checkoutSessionId ?? null,
-      createdAtIso: item.createdAtIso ?? null,
-      updatedAtIso: item.updatedAtIso ?? null,
-      expiresAtIso: item.expiresAtIso ?? null
-    }, fallbackStatus, fallbackCurrency);
-  }
-
-  private static pricingRowToDto(
-    row: LocalEventCheckoutPricingSummaryRowRecord,
-    fallbackCurrency?: string | null
-  ): EventCheckoutPricingSummaryRow {
-    return {
-      key: row.key,
-      label: row.label,
-      detail: row.detail ?? null,
-      amount: Number.isFinite(row.amount) ? Number(row.amount) : null,
-      currency: row.currency?.trim() || fallbackCurrency?.trim() || 'USD',
-      multiplier: Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : null
-    };
-  }
-
   private static pricingRowsToRecords(
-    rows: readonly (LocalEventCheckoutPricingSummaryRowRecord | EventCheckoutPricingSummaryRow)[] | null | undefined,
-    fallbackCurrency?: string | null
+    rows: readonly LocalEventCheckoutPricingSummaryRowRecord[] | null | undefined,
+    currency: string
   ): LocalEventCheckoutPricingSummaryRowRecord[] {
-    const currency = fallbackCurrency?.trim() || 'USD';
     return (rows ?? []).map(row => ({
       key: row.key?.trim() || row.label?.trim() || 'pricing',
       label: row.label?.trim() || 'Pricing',
@@ -391,14 +216,13 @@ export class LocalEventCheckoutBasketsMapper {
       amount: Number.isFinite(row.amount) ? this.roundMoney(Number(row.amount)) : null,
       currency: row.currency?.trim() || currency,
       multiplier: Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : null
-    })).filter(row => row.label);
+    }));
   }
 
   private static lineItemsToRecords(
-    items: readonly (LocalEventCheckoutLineItemRecord | EventCheckoutLineItem)[] | null | undefined,
-    fallbackCurrency?: string | null
+    items: readonly LocalEventCheckoutLineItemRecord[] | null | undefined,
+    currency: string
   ): LocalEventCheckoutLineItemRecord[] {
-    const currency = fallbackCurrency?.trim() || 'USD';
     return (items ?? []).map(item => ({
       id: item.id?.trim() ?? '',
       kind: this.normalizeKind(item.kind),

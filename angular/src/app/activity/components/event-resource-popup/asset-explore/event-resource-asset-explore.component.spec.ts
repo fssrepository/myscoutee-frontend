@@ -1,4 +1,4 @@
-import { signal } from '@angular/core';
+import { ErrorHandler, signal } from '@angular/core';
 import { ComponentFixtureAutoDetect, TestBed } from '@angular/core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
@@ -8,7 +8,6 @@ import { ActivityResourcesService } from '../../../../shared/core/base/services/
 import { AssetsService as SharedAssetsService } from '../../../../shared/core/base/services/assets/assets.service';
 import { EventsService } from '../../../../shared/core/base/services/events/events.service';
 import { WorkspaceDeploymentConfigurationService } from '../../../../shared/core/base/services/platform/workspace-deployment-configuration.service';
-import { GameService } from '../../../../shared/core/base/services/accounts/game.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { PaymentAuthorizationService } from '../../../../shared/core/base/services/payments/payment-authorization.service';
 import { WorkspaceUsersService } from '../../../../shared/core/base/services/accounts/workspace-users.service';
@@ -42,7 +41,7 @@ function explore(cards = [asset()]) {
   vi.stubGlobal('matchMedia', () => ({ matches: mobile() }));
   const checkout = signal<any>(null);
   const assets = {
-    assetCards: signal([]), showAssetForm: signal(false), assetFormCheckout: checkout,
+    findAsset: vi.fn(() => null), hasAsset: vi.fn(() => false), showAssetForm: signal(false), assetFormCheckout: checkout,
     openAssetEditorEdit: vi.fn(options => {
       checkout.set(options.checkout ?? null);
       return 3;
@@ -57,13 +56,12 @@ function explore(cards = [asset()]) {
     saveOwnedAsset: vi.fn()
   };
   const resources = { replaceSubEventResourceState: vi.fn() };
-  const events = { saveCheckoutBasket: vi.fn(), authorizeCheckout: vi.fn(), updateCheckoutBasketState: vi.fn() };
+  const events = { saveCheckoutBasket: vi.fn(), authorizeCheckout: vi.fn(), updateCheckoutBasketState: vi.fn().mockResolvedValue(null) };
   const payment = { openProviderWindow: vi.fn(), completeCustomerAction: vi.fn(), closeProviderWindow: vi.fn() };
   const provider = { paymentProviderId: signal('stripe') };
   const profile = { activeUserId: signal('alice'), activeUserProfile: signal<typeof alice | null>(alice),
     getUserProfile: vi.fn(), reportTargetName: vi.fn() };
   const users = { peekCachedUsers: vi.fn(() => [alice, bob]), peekCachedUserById: vi.fn() };
-  const game = { getGameCardsUsersSnapshot: vi.fn(() => [bob]) };
   const activity = {
     activityMembersSyncByOwnerId: signal<Record<string, object>>({}), cacheActivityMemberStatusChange: vi.fn(),
     emitActivityResourceMemberDeltaSync: vi.fn()
@@ -96,7 +94,6 @@ function explore(cards = [asset()]) {
     { provide: I18nService, useValue: { revision: signal(0), currentLanguage: signal('en'),
       translate: (key: string) => key, translateParams: (key: string) => key } },
     { provide: ChatShareStore, useValue: share },
-    { provide: GameService, useValue: game },
     { provide: WorkspaceDeploymentConfigurationService, useValue: provider },
     { provide: PaymentAuthorizationService, useValue: payment }
   ] });
@@ -117,7 +114,7 @@ function explore(cards = [asset()]) {
   };
   open();
   return { view, store, fixture, open, popup, dialog, drafts, share, mobile, checkout, payment, provider,
-    assets, catalog, editor, resources, events, profile, users, game, activity, dialogs, reports, activities, guide, unregister };
+    assets, catalog, editor, resources, events, profile, users, activity, dialogs, reports, activities, guide, unregister };
 }
 
 afterEach(() => {
@@ -127,7 +124,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('visible asset pages', () => {
+describe('Asset Explore template', () => {
   it('renders the empty state and server error in the actual explore outlet', () => {
     const fixture = TestBed.createComponent(EventResourceAssetExploreComponent);
     const store = TestBed.inject(SubEventResourcePopupStore);
@@ -142,6 +139,225 @@ describe('visible asset pages', () => {
     store.assetExplorePopupRef.set({ ...store.assetExplorePopupRef()!, error: 'Unable to load assets' });
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.asset-explore-empty-state-error').textContent).toContain('Unable to load assets');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(store.assetExplorePopupRef()).toBeNull();
+  });
+});
+
+describe('Asset request snapshots', () => {
+  it('saves each assignment type once, keeping only assigned fallback cards and independent bookings', async () => {
+    const { view, assets, store, resources } = explore();
+    const booking = { eventId: 'trip', subEventId: 'hike', acceptedPolicyIds: ['terms'] };
+    const van = asset({ requests: [
+      { id: 'guest', status: 'pending', booking },
+      { id: 'past', status: 'accepted', booking: { ...booking, subEventId: 'past' } }
+    ] });
+    const water = asset({ id: 'water', type: 'Supplies' });
+    const bike = asset({ id: 'bike', capacityTotal: 1 });
+    assets.hasAsset.mockImplementation((...args: any[]) => args[0] === 'bike');
+    assets.findAsset.mockImplementation((...args: any[]) => args[0] === 'bike' ? bike as any : null);
+    const context = { ...store.popupContextRef()!, fallbackCardsByType: {
+      Transport: [van, bike, asset({ id: 'unused' })], Supplies: [water]
+    } } as any;
+    store.popupContextRef.set(context);
+    store.assignedAssetIdsByKey['hike:Transport'] = ['van', 'bike', 'gone'];
+    store.assignedAssetIdsByKey['hike:Supplies'] = ['water'];
+    store.setSupplyContributionEntries('hike', 'water', [{ quantity: 3 }] as any);
+    const resolve = vi.spyOn(store, 'resolveAssignedAssetIds');
+    const state = view.buildResourceState(context, van);
+    expect(resolve).toHaveBeenCalledTimes(3);
+    expect(assets.findAsset).toHaveBeenCalledTimes(4);
+    expect(state.assetAssignmentIds).toEqual({ Transport: ['van', 'bike'], Accommodation: [], Supplies: ['water'] });
+    expect(state.assetSettingsByType.Transport.bike.capacityMax).toBe(1);
+    expect(state.fallbackAssetCardsByType.Transport).toMatchObject([{ id: 'van', requests: [{ id: 'guest' }] }]);
+    state.fallbackAssetCardsByType.Transport[0].requests[0].booking.acceptedPolicyIds.push('extra');
+    expect(booking.acceptedPolicyIds).toEqual(['terms']);
+    state.supplyContributionEntriesByAssetId.water[0].quantity++;
+    expect(store.supplyContributionEntries('hike', 'water')[0].quantity).toBe(3);
+    resources.replaceSubEventResourceState.mockImplementation(async value => value);
+    const saved = await view.persistBorrowedAssetAssignment(context, van);
+    expect(saved.fallbackAssetCardsByType.Transport).toHaveLength(1);
+    store.setSupplyContributionEntries('hike', 'old', [{ quantity: 1 }] as any);
+    store.setSupplyContributionEntries('hike:other', 'old', [{ quantity: 2 }] as any);
+    view.attachBoughtAssetToSubEventLocally(context, van, saved);
+    const fallback = store.popupContextRef()!.fallbackCardsByType;
+    expect(fallback.Supplies).toBe(context.fallbackCardsByType.Supplies);
+    expect(fallback.Transport?.map(item => item.id)).toEqual(['bike', 'unused', 'van']);
+    expect(store.supplyContributionEntries('hike', 'old')).toEqual([]);
+    expect(store.supplyProvidedCount('hike:other', 'old')).toBe(2);
+  });
+
+  it.each([null, { ownerId: 'other' }, { groupId: 'other' }, { subEvent: { id: 'later' } }])(
+    'does not publish a completed assignment into a replacement context %j', patch => {
+      const { view, store } = explore();
+      const context = store.popupContextRef()!;
+      const saved = view.buildResourceState(context, asset());
+      const replacement = patch ? { ...context, ...patch } as any : null;
+      store.popupContextRef.set(replacement);
+      const ids = store.assignedAssetIdsByKey['hike:Transport'];
+      view.attachBoughtAssetToSubEventLocally(context, asset(), saved);
+      expect(store.popupContextRef()).toBe(replacement);
+      expect(store.visibleResourceStates()).toEqual([]);
+      expect(store.assignedAssetIdsByKey['hike:Transport']).toBe(ids);
+    }
+  );
+
+  it('keeps priced stage data isolated on a sparse assignment response', () => {
+    const { view, store, activity } = explore();
+    const context = { ...store.popupContextRef()!, subEvent: {
+      ...store.popupContextRef()!.subEvent, pricing, carsCapacityMin: 1, carsCapacityMax: 2
+    } } as any;
+    store.popupContextRef.set(context);
+    const card = asset({ capacityTotal: 0 });
+    const state = { ...view.buildResourceState(context, card), fallbackAssetCardsByType: undefined,
+      resourceMetricsByType: { Transport: { capacityMin: 0, capacityMax: 0 } } };
+    view.signalBorrowedAssetMemberDelta(context, card, state, 'pending');
+    expect(activity.emitActivityResourceMemberDeltaSync).toHaveBeenCalledWith(expect.objectContaining({
+      capacityMinDelta: -1, capacityMaxDelta: -2, pendingMemberDelta: 1
+    }));
+    view.attachBoughtAssetToSubEventLocally(context, card, state);
+    expect(store.popupContextRef()?.subEvent.pricing).not.toBe(pricing);
+    expect(store.popupContextRef()?.fallbackCardsByType.Transport).toMatchObject([{ id: 'van' }]);
+  });
+
+  it('counts only occupancy for this stage and keeps supply units separate from pending requests', () => {
+    const { view, store } = explore();
+    const requests = [
+      { id: 'seat', status: 'accepted', booking: { subEventId: 'hike' } },
+      { id: 'ask', status: 'pending', booking: { subEventId: 'hike' } },
+      { id: 'manual:hike:owner', requestKind: 'manual', status: 'accepted' },
+      { id: 'wrong', status: 'pending', booking: { subEventId: 'other' } }
+    ];
+    const van = asset({ requests });
+    const water = asset({ type: 'Supplies', id: 'water', requests });
+    store.popupContextRef.update(context => ({ ...context!, fallbackCardsByType: { Transport: [van], Supplies: [water] } } as any));
+    store.assignedAssetIdsByKey['hike:Transport'] = ['van'];
+    store.assignedAssetIdsByKey['hike:Supplies'] = ['water'];
+    store.assignedAssetSettingsByKey['hike:Transport'] = { van: { capacityMin: 1, capacityMax: 3 } } as any;
+    store.setSupplyContributionEntries('hike', 'water', [{ quantity: 3 }] as any);
+    expect(view.capacityMetrics({ id: 'hike' }, 'Transport')).toEqual({ joined: 1, pending: 1, capacityMin: 1, capacityMax: 3 });
+    expect(view.capacityMetrics({ id: 'hike' }, 'Supplies')).toEqual({ joined: 3, pending: 0, capacityMin: 0, capacityMax: 4 });
+  });
+
+  it('rejects assignments without a resource owner and ignores metrics after closing', async () => {
+    const { view, resources, store } = explore();
+    const context = { ...store.popupContextRef()!, ownerId: ' ' };
+    await expect(view.persistBorrowedAssetAssignment(context, asset())).rejects.toThrow('asset.borrow.error.send');
+    expect(resources.replaceSubEventResourceState).not.toHaveBeenCalled();
+    store.popupContextRef.set(null);
+    view.syncMetrics({});
+    expect(store.popupContextRef()).toBeNull();
+  });
+
+  it('counts only the selected stage, without cloning bookings or conflating manual and supplied quantities', () => {
+    const { view, store } = explore();
+    const requests = Array.from({ length: 300 }, (_, index) => ({
+      id: String(index), status: index % 2 ? 'pending' : 'accepted', requestKind: index % 3 ? 'borrow' : 'manual',
+      booking: { subEventId: index < 200 ? 'hike' : 'other' }
+    }));
+    expect(view.assetCardToResourceCard(asset({ requests }), 'hike')).toMatchObject({ accepted: 100, pending: 100 });
+    expect(view.assetCardToResourceCard(asset({ requests }), '')).toMatchObject({ accepted: 150, pending: 150 });
+    store.setSupplyContributionEntries('hike', 'van', [{ quantity: 3 }] as any);
+    expect(view.assetCardToResourceCard(asset({ requests, type: 'Supplies' }), 'hike'))
+      .toMatchObject({ accepted: 3, pending: 100 });
+  });
+
+  it('uses a single directory snapshot for an entire legacy borrow save', async () => {
+    const { view, users, resources, store } = explore();
+    const requests = Array.from({ length: 300 }, (_, id) => ({
+      id: String(id), name: 'Alice', initials: 'A', requestKind: 'borrow', status: 'pending',
+      booking: { eventId: 'trip', subEventId: 'hike', acceptedPolicyIds: [] }
+    }));
+    resources.replaceSubEventResourceState.mockImplementation(async (state: any) => state);
+    const saved = await view.persistBorrowedAssetAssignment(store.popupContextRef(), asset({ requests }));
+    expect(saved.assetSettingsByType.Transport.van.quantity).toBe(300);
+    expect(users.peekCachedUsers).toHaveBeenCalledOnce();
+  });
+});
+
+describe('visible asset pages', () => {
+  it('patches one detail response through the list key without reading the remaining cards', async () => {
+    const { view, catalog, popup } = explore();
+    const cards = Array.from({ length: 300 }, (_, i) => asset({ id: String(i) }));
+    catalog.queryVisibleAssetsPage.mockResolvedValue({ items: cards, total: 500 });
+    view.ngDoCheck();
+    const page = await new Promise<any>((resolve, reject) => {
+      view.smartListLoadPage({ page: 0, pageSize: 300 }).subscribe({ next: resolve, error: reject });
+    });
+    let row = page.items[299];
+    const list = {
+      visibleItemByKey: vi.fn(() => row),
+      patchVisibleItemByKey: vi.fn((_id, patch) => { row = patch(); return true; }),
+      replaceVisibleItems: vi.fn()
+    };
+    view.smartList = list;
+    view.onSmartListStateChange({ ...page, initialLoading: false });
+    const readQuantity = vi.spyOn(view, 'availableQuantity');
+    view.updateLoadedCard(popup(), { ...row, details: 'New seats' });
+    view.ngDoCheck();
+    expect(row.details).toBe('New seats');
+    expect(list.patchVisibleItemByKey).toHaveBeenCalledWith('299', expect.any(Function));
+    expect(list.replaceVisibleItems).not.toHaveBeenCalled();
+    expect(readQuantity).toHaveBeenCalledTimes(2);
+    expect(popup()?.cards[0]).toMatchObject({ id: '0' });
+    view.updateLoadedCard(popup(), asset({ id: 'unloaded' }));
+    expect(list.patchVisibleItemByKey).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['availability', { ownerName: 'Another owner' }],
+    ['availability', { title: 'Truck' }],
+    ['availability', { quantity: 0 }],
+    ['lowest-price', { pricing: { enabled: true, basePrice: 42 } }],
+    ['fewest-policies', { policies: [ { id: 'one' } ] }],
+    ['fewest-policies', { quantity: 4 }]
+  ] as const)('rebuilds the visible order after %s changes %#', (order, edit) => {
+    const cards = [asset(), asset({ id: 'bike' })];
+    const { view, popup } = explore(cards);
+    view.order.set(order);
+    view.ngDoCheck();
+    const list = { itemsSnapshot: () => cards, visibleItemByKey: () => cards[0],
+      patchVisibleItemByKey: vi.fn(), replaceVisibleItems: vi.fn() };
+    view.smartList = list;
+    view.onSmartListStateChange({ items: cards, total: 25, initialLoading: false });
+    view.updateLoadedCard(popup(), asset(edit));
+    view.ngDoCheck();
+    expect(list.patchVisibleItemByKey).not.toHaveBeenCalled();
+    expect(list.replaceVisibleItems).toHaveBeenCalledWith(expect.any(Array), { total: 25 });
+  });
+
+  it('keeps policy, price and inventory labels without copying bookings to share a card', () => {
+    const { view } = explore();
+    const card = asset({ details: ' Overnight ', type: 'Accommodation', quantity: 0,
+      policies: [terms, extra], priceLabel: '£25' });
+    const info = view.itemInfoCard(card, null);
+    expect(info.description).toBe('Overnight');
+    expect(info.footerChips).toEqual([{ label: '£25' }, { label: '2 policies' }]);
+    expect(info.mediaEnd).toMatchObject({ label: '0 left', interactive: false });
+    expect(view.smartListConfig.groupBy(card)).toBe('Booked out');
+    const requests = vi.fn(() => []);
+    Object.defineProperty(card, 'requests', { get: requests });
+    expect(view.shareItem(card)).toMatchObject({ assetType: 'Accommodation', entityId: 'van' });
+    expect(requests).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the full type, default order and one item on an incomplete mobile query', async () => {
+    const { view, open, mobile, catalog, popup } = explore();
+    open('hike', { category: null });
+    const filters = view.assetExplorePopupModel().toolbarControls[0];
+    expect(filters.items[0].items[0].checked).toBe(true);
+    expect(filters.trigger.label).toBe('Transport');
+    expect(view.orderLabel('retired')).toBe('available.first');
+    expect(view.orderIcon('retired')).toBe('inventory_2');
+    mobile.set(true);
+    view.smartListConfig.pageSize = undefined;
+    catalog.queryVisibleAssetsPage.mockResolvedValue({ items: [], total: 0 });
+    await view.loadSmartListPage({});
+    expect(catalog.queryVisibleAssetsPage).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 1 }));
+    popup.set(null);
+    view.selectOrder('availability', new Event('click'));
+    expect(view.queryKey()).toBe('');
+    expect(view.popupViewState()).toBeNull();
   });
 
   it('initializes the guide and filters, then releases the context on close', () => {
@@ -333,6 +549,16 @@ describe('asset discovery controls', () => {
     expect(list.replaceVisibleItems).toHaveBeenLastCalledWith(cards, { total: 25 });
   });
 
+  it('uses the server policy count for summary rows before detailed policies have loaded', () => {
+    const { view } = explore();
+    const card = asset({ policies: undefined, policyCount: 3 });
+    const disabled = asset({ id: 'truck', policiesEnabled: false, policyCount: 4 });
+    view.selectOrder('fewest-policies', new Event('click'));
+    expect(view.smartListConfig.groupBy(card)).toBe('2+ policies');
+    expect(view.smartListConfig.groupBy(disabled)).toBe('No policies');
+    expect(view.cardsForView([card, disabled])).toEqual([disabled, card]);
+  });
+
   it('groups available inventory, price thresholds and enabled policies', () => {
     const { view } = explore();
     const { groupBy, trackBy } = view.smartListConfig;
@@ -437,6 +663,15 @@ describe('borrowing windows and policies', () => {
     expect(catalog.saveOwnedAsset).not.toHaveBeenCalled();
   });
 
+  it('locks checkout when the server returns no stock and no configured provider', async () => {
+    const { view, checkout, provider, dialog, fixture } = await borrowing({ pricing }, { quantity: 0, capacityTotal: 0 });
+    provider.paymentProviderId.set(null as any);
+    fixture.detectChanges();
+    expect(dialog()?.availableQuantity).toBe(0);
+    expect(checkout().footerItems.at(-1).disabled).toBe(true);
+    expect(view.cashOnly()).toBe(true);
+  });
+
   it('dismisses an unconfirmed basket without persisting or opening a confirmation', async () => {
     const { dialog, checkout, dialogs, drafts, assets } = await borrowing({ pricing });
     checkout().onFooterItemSelect('borrow-cancel', new Event('click'));
@@ -524,6 +759,23 @@ async function paymentReview(cash = false) {
 }
 
 describe('borrow payments', () => {
+  it('preserves a completed borrow when only the checkout state update is offline', async () => {
+    const { view, dialog, catalog, drafts, events, payment } = await paymentReview();
+    const report = vi.spyOn(TestBed.inject(ErrorHandler), 'handleError').mockImplementation(() => {});
+    const offline = new Error('offline');
+    events.updateCheckoutBasketState.mockRejectedValueOnce(offline);
+    view.confirmBorrow();
+    await vi.waitFor(() => expect(payment.closeProviderWindow).toHaveBeenCalledOnce());
+    expect(events.updateCheckoutBasketState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sourceId: 'van', userId: 'alice', resultState: 'succeeded', checkoutState: 'pay', checkoutSessionId: 'session'
+    }));
+    expect(report).toHaveBeenCalledWith(offline);
+    expect(dialog()).toBeNull();
+    expect(drafts.list('alice', 'hike')).toEqual([]);
+    view.confirmBorrow();
+    expect(catalog.saveOwnedAsset).toHaveBeenCalledOnce();
+  });
+
   it.each([true, false])('finishes a cash-only (%s) checkout once and clears the draft', async cash => {
     const { checkout, events, dialog, catalog, view, drafts, payment, popup } = await paymentReview(cash);
     expect(checkout().footerItems.at(-1).disabled).toBe(false);
@@ -614,6 +866,68 @@ describe('borrow payments', () => {
 });
 
 describe('borrow drafts and cancellation', () => {
+  it.each(['window', 'policies'])('reviews the basket again after the server changes the %s', async change => {
+    const { checkout, view, catalog, events, dialog, fixture, drafts } = await paymentReview();
+    checkout().onClose();
+    const update = change === 'window'
+      ? { borrowWindow: { ...windowForTrip, startAtIso: '2030-07-12T12:15:00' } }
+      : { policies: [terms, extra, { ...terms, id: 'safety' }] };
+    catalog.loadOwnedAssetDetailById.mockResolvedValueOnce(asset({
+      pricing, policies: [terms, extra], borrowWindow: windowForTrip, ...update
+    }));
+    view.resumeBorrowDraft('van');
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(dialog()).toMatchObject({ paymentStep: false, checkoutSessionId: null });
+    expect(checkout().phase).toBe('review');
+    expect(view.borrowDialogViewState().busyLabel).toBe('asset.borrow.updating');
+    const changed = drafts.read('alice', 'hike', 'van');
+    expect(changed?.paymentStep).toBe(false);
+    if (change === 'window') expect(changed?.startAtIso).toContain('T12:15');
+    else expect(changed?.acceptedPolicyIds).toEqual(['terms', 'safety']);
+    view.confirmBorrow();
+    await Promise.resolve();
+    expect(events.saveCheckoutBasket).toHaveBeenCalledTimes(2);
+    expect(events.authorizeCheckout).not.toHaveBeenCalled();
+    expect(dialog()?.paymentStep).toBe(true);
+  });
+
+  it('does not restore the previous owner’s payment or cancel their basket after a transfer', async () => {
+    const { checkout, view, catalog, popup, dialog, drafts, dialogs } = await paymentReview();
+    checkout().onClose();
+    const previous = drafts.read('alice', 'hike', 'van');
+    const replacement = asset({ ownerUserId: 'new', pricing });
+    popup.set({ ...popup()!, cards: [replacement as any] });
+    catalog.loadOwnedAssetDetailById.mockResolvedValueOnce({ ...replacement, borrowWindow: windowForTrip });
+    expect(view.borrowDraftMenuItems()[0].palette).toBe('amber');
+    expect(view.infoCardMenuItems(replacement, { actions: ['borrowAsset'] })[0].label).not.toBe('asset.borrow.continue');
+    view.openBorrowDialog(replacement);
+    await Promise.resolve();
+    expect(dialog()).toMatchObject({ paymentStep: false, ownerUserId: 'new', paymentMethod: null,
+      confirmedSelectionSignature: null });
+    view.requestCancelBorrowLifecycle();
+    expect(dialogs.open).not.toHaveBeenCalled();
+    expect(drafts.read('alice', 'hike', 'van')).toBe(previous);
+  });
+
+  it('refreshes draft availability without enumerating the store again on a page change', async () => {
+    const { view, checkout, drafts, popup, store } = await paymentReview();
+    checkout().onClose();
+    const saved = drafts.read('alice', 'hike', 'van')!;
+    drafts.save({ ...saved, startAtIso: '', endAtIso: '' });
+    const list = vi.spyOn(drafts, 'list');
+    expect(view.borrowDrafts()[0].timeframe).toBe(view.timeframeLabel(start, end));
+    popup.set({ ...popup()!, cards: [], startAtIso: 'invalid' });
+    expect(view.borrowDraftMenuItems()[0].description).toContain('Pending borrow window');
+    expect(list).toHaveBeenCalledOnce();
+    store.popupContextRef.set(null);
+    expect(view.borrowDrafts()).toEqual([]);
+    popup.set(null);
+    view.resumeBorrowDraft('van');
+    expect(view.borrowDrafts()).toEqual([]);
+  });
+
+
   it('resumes a saved payment, removes the draft and keeps unrelated requests', async () => {
     const { checkout, view, dialog, drafts, fixture, store } = await paymentReview();
     const draft = drafts.read('alice', 'hike', 'van')!;
@@ -648,6 +962,31 @@ describe('borrow drafts and cancellation', () => {
     choose(van.context, 'remove');
     expect(view.borrowDrafts()).toEqual([]);
     expect(drafts.read('bob', 'hike', 'van')).not.toBeNull();
+  });
+
+  it('leaves a replacement editor open when a stale cancel arrives without its parent', async () => {
+    const { view, assets, dialog, store, checkout, dialogs } = await borrowing();
+    store.popupContextRef.set(null);
+    checkout.set({ mode: 'borrow', sourceId: 'other' });
+    view.requestCancelBorrowLifecycle();
+    expect(dialog()).toBeNull();
+    expect(dialogs.open).not.toHaveBeenCalled();
+    expect(assets.closeAssetEditor).not.toHaveBeenCalled();
+  });
+
+  it('fills blank draft dates from the event and keeps a fallback title for unnamed assets', async () => {
+    const { view, checkout, drafts, dialog, popup, catalog } = await paymentReview();
+    checkout().onClose();
+    const saved = drafts.read('alice', 'hike', 'van')!;
+    drafts.save({ ...saved, startAtIso: '', endAtIso: '' });
+    const unnamed = asset({ title: '', pricing, policies: [terms] });
+    popup.set({ ...popup()!, cards: [unnamed as any] });
+    catalog.loadOwnedAssetDetailById.mockResolvedValueOnce({ ...unnamed, borrowWindow: windowForTrip });
+    view.resumeBorrowDraft('van');
+    expect(dialog()).toMatchObject({ startAtIso: start, endAtIso: end });
+    await Promise.resolve();
+    view.closeBorrowDialog();
+    expect(drafts.read('alice', 'hike', 'van')?.title).toBe('Borrow draft');
   });
 
   it('only removes a confirmed basket after successful cancellation', async () => {
@@ -742,6 +1081,47 @@ describe('visible inventory', () => {
     expect(order('fewest-policies')).toEqual(['first', 'a', 'z', 'later', 'paid']);
   });
 
+  it('does no availability work on unchanged checks and indexes only incoming pages', () => {
+    const cards = Array.from({ length: 300 }, (_, id) => asset({ id: String(id) }));
+    const { view, popup } = explore(cards);
+    const available = vi.spyOn(view, 'availableQuantity');
+    const clone = vi.spyOn(view, 'cloneAsset');
+    view.ngDoCheck();
+    view.ngDoCheck();
+    expect(available).not.toHaveBeenCalled();
+    expect(view.resolveCard('299')).toBe(cards[299]);
+    const incoming = asset({ id: '300' });
+    view.mergeLoadedPage(popup(), [asset({ id: '299', title: 'Updated' }), incoming], { page: 1 });
+    expect(clone).toHaveBeenCalledTimes(2);
+    expect(view.resolveCard('0')).toBe(cards[0]);
+    view.ngDoCheck();
+    expect(available).not.toHaveBeenCalled();
+    expect(view.resolveCard('299')?.title).toBe('Updated');
+    expect(view.resolveCard('300')).not.toBe(incoming);
+    expect(popup()!.cards).toHaveLength(301);
+    view.mergeLoadedPage(popup(), [incoming], { page: 0 });
+    expect(view.resolveCard('299')).toBeNull();
+    expect(view.resolveCard('300')).toEqual(incoming);
+  });
+
+  it('uses the current positions after a replacement or a removal', () => {
+    const { view, popup } = explore([asset(), asset({ id: 'bike' })]);
+    expect(view.resolveCard('van')).toBe(popup()!.cards[0]);
+    const [van, bike] = popup()!.cards;
+    popup.set({ ...popup()!, cards: [bike, van] });
+    view.updateLoadedCard(popup(), bike, true);
+    expect(view.resolveCard('van')).toBe(van);
+    expect(view.resolveCard('bike')).toBeNull();
+    const current = popup();
+    view.updateLoadedCard(current, bike);
+    expect(popup()).toBe(current);
+    view.updateLoadedCard(current, { ...van, title: 'Updated' });
+    expect(view.resolveCard('van').title).toBe('Updated');
+    popup.set(null);
+    view.ngDoCheck();
+    expect(view.resolveCard('van')).toBeNull();
+  });
+
   it('keeps new pages under list control and refreshes the visible slice on quantity changes', () => {
     const cards = [asset(), asset({ id: 'second' })];
     const { view, popup } = explore(cards);
@@ -760,6 +1140,20 @@ describe('visible inventory', () => {
 });
 
 describe('asset owner and details', () => {
+  it('hides owner actions for an incomplete card and breaks ties by id without owner names', () => {
+    const { view, reports, profile, users } = explore();
+    const card = asset({ ownerUserId: undefined, ownerName: undefined });
+    const another = { ...card, id: 'bus' };
+    expect(view.cardsForView([card, another])).toEqual([another, card]);
+    view.openOwnerProfile(card);
+    view.reportOwner(card);
+    expect(view.canReportOwner(card)).toBe(false);
+    expect(profile.getUserProfile).not.toHaveBeenCalled();
+    expect(users.peekCachedUserById).not.toHaveBeenCalled();
+    expect(reports.openProfileView).not.toHaveBeenCalled();
+    expect(reports.openReportUserPopup).not.toHaveBeenCalled();
+  });
+
   it('uses the owner on the original card for sharing, profiles and reports', () => {
     const { view, reports, profile, share } = explore();
     const card = asset({ ownerAvatarUrl: 'avatar.png' });
@@ -783,24 +1177,22 @@ describe('asset owner and details', () => {
     expect(profile.reportTargetName).toHaveBeenCalledWith('bob', 'Owner', alice);
   });
 
-  it('uses projected, profile, game and cached owner avatars in order', () => {
-    const { view, profile, users, game } = explore();
-    expect(view.ownerAvatarUrl(asset({ ownerAvatarUrl: ' card.jpg ' }))).toBe('card.jpg');
-    profile.getUserProfile.mockReturnValueOnce({ images: [' ', 'profile.jpg'] });
-    expect(view.ownerAvatarUrl(asset())).toBe('profile.jpg');
-    expect(view.ownerAvatarUrl(asset())).toBeNull();
-    expect(game.getGameCardsUsersSnapshot).toHaveBeenCalledOnce();
-    users.peekCachedUserById.mockReturnValueOnce({ images: ['cache.jpg'] });
-    expect(view.ownerAvatarUrl(asset({ ownerUserId: 'carl' }))).toBe('cache.jpg');
-    expect(view.ownerAvatarUrl(asset({ ownerUserId: '' }))).toBeNull();
-    expect(view.ownerAvatarUrl(asset({ ownerUserId: 'dave', ownerName: '' }))).toBeNull();
+  it('renders the owner initials and opens the owner profile without reading an unused avatar', () => {
+    const { view, profile, users, reports } = explore();
+    const card = asset({ ownerAvatarUrl: null });
+    const info = view.itemInfoCard(card, 'Available');
+    expect(info.mediaStart.leadingAccessory.label).toBe('BO');
+    expect(profile.getUserProfile).not.toHaveBeenCalledWith('bob');
+    expect(users.peekCachedUserById).not.toHaveBeenCalledWith('bob');
+    view.openOwnerProfile(card);
+    expect(reports.openProfileView).toHaveBeenCalledWith({ userId: 'bob', label: 'Bob' });
   });
 
   it('builds a service chat scoped to the viewer, owner and stage', async () => {
     const { view, activities } = explore();
     view.onCardMenuAction(asset({ ownerUserId: 'alice' }), { actionId: 'contactOwner' });
     expect(activities.ensureEventChatPopupLoaded).not.toHaveBeenCalled();
-    view.onCardMenuAction(asset(), { actionId: 'contactOwner' });
+    view.onCardMenuAction(asset({ ownerName: '' }), { actionId: 'contactOwner' });
     await Promise.resolve();
     expect(activities.openStackedEventChat).toHaveBeenCalledWith({
       chatId: 'c-service-asset-van-hike-alice', ownerId: 'van', channelType: 'serviceEvent', parentZIndex: 2630
@@ -810,7 +1202,7 @@ describe('asset owner and details', () => {
   it.each(['found', 'missing', 'error', 'stale', 'stale error', 'anonymous'])(
     'resolves a read-only editor for %s details', async state => {
       const { view, assets, catalog, profile } = explore();
-      if (state === 'anonymous') profile.activeUserProfile.set({ ...alice, id: '' });
+      if (state === 'anonymous') profile.activeUserProfile.set({ ...alice, id: undefined as any });
       if (state.includes('error')) catalog.loadOwnedAssetDetailById.mockRejectedValue(new Error('offline'));
       if (state.includes('stale')) assets.isCurrentAssetEditorLoad.mockReturnValue(false);
       if (state === 'found' || state === 'stale') catalog.loadOwnedAssetDetailById.mockResolvedValue(asset());
@@ -863,6 +1255,7 @@ describe('borrow assignment and review', () => {
     const { view, dialog, drafts, popup } = await paymentReview();
     view.onEscapePressed(new KeyboardEvent('keydown'));
     expect(dialog()?.paymentStep).toBe(false);
+    expect(view.borrowDialogViewState().busyLabel).toBe('asset.borrow.continuing');
     view.onEscapePressed(new KeyboardEvent('keydown'));
     expect(dialog()).toBeNull();
     expect(popup()).not.toBeNull();
@@ -880,5 +1273,390 @@ describe('borrow assignment and review', () => {
     store.requestResourceAssetViewClose();
     fixture.detectChanges();
     expect(store.assetExploreAssetViewIdRef()).toBeNull();
+  });
+});
+
+describe('asset checkout identity and recovery', () => {
+  it('only uses the viewer profile by id when the profile store is not hydrated', async () => {
+    const { view, profile, users, catalog } = explore();
+    profile.activeUserProfile.set(null);
+    profile.activeUserId.set('new-viewer');
+    view.openAssetView(asset());
+    await Promise.resolve();
+    expect(catalog.loadOwnedAssetDetailById).toHaveBeenCalledWith('new-viewer', 'van');
+    expect(users.peekCachedUsers).not.toHaveBeenCalled();
+    users.peekCachedUserById.mockReturnValueOnce(bob);
+    profile.activeUserId.set('bob');
+    expect(view.activeUser()).toBe(bob);
+    profile.activeUserId.set('');
+    view.openBorrowFromBadge(asset());
+    expect(catalog.loadOwnedAssetDetailById).toHaveBeenCalledOnce();
+  });
+
+  it.each(['account', 'stage', 'event', 'group', 'generation', 'close'])(
+    'does not apply late checkout details after a change of %s', async reason => {
+      const { view, assets, dialog, catalog, store, profile, fixture } = explore();
+      const context = store.popupContextRef()!;
+      catalog.loadOwnedAssetDetailById.mockResolvedValue({ ...asset(), borrowWindow: windowForTrip });
+      view.openBorrowFromBadge(asset());
+      expect(dialog()).not.toBeNull();
+      if (reason === 'account') profile.activeUserProfile.set(bob);
+      if (reason === 'stage') store.popupContextRef.set({ ...context, subEvent: { ...context.subEvent, id: 'later' } });
+      if (reason === 'event') store.popupContextRef.set({ ...context, ownerId: 'other' });
+      if (reason === 'group') store.popupContextRef.set({ ...context, groupId: 'other' });
+      if (reason === 'generation') assets.isCurrentAssetEditorLoad.mockReturnValue(false);
+      if (reason === 'close') view.closeBorrowDialog();
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(assets.applyAssetEditorForm).not.toHaveBeenCalled();
+      expect(assets.setAssetEditorLoading).not.toHaveBeenCalled();
+      if (reason !== 'generation') expect(dialog()).toBeNull();
+    }
+  );
+
+  it('does not open a basket for a missing asset owner or a closed event', () => {
+    const { view, store, assets, dialog } = explore();
+    view.openBorrowDialog(asset({ ownerUserId: ' ' }));
+    view.openBorrowDialog(asset({ ownerUserId: undefined }));
+    store.popupContextRef.set(null);
+    view.openBorrowDialog(asset());
+    expect(assets.openAssetEditorEdit).not.toHaveBeenCalled();
+    expect(dialog()).toBeNull();
+  });
+
+  it.each([{ id: 'other' }, { ownerUserId: 'other' }, { ownerUserId: undefined }])(
+    'rejects mismatched checkout details even with a matching booking window %j', async replacement => {
+      const { dialog, assets, view, catalog } = await borrowing({}, replacement);
+      expect(dialog()).toMatchObject({ borrowWindow: null, error: 'asset.borrow.error.checkout' });
+      view.confirmBorrow();
+      expect(assets.applyAssetEditorForm).not.toHaveBeenCalled();
+      expect(catalog.saveOwnedAsset).not.toHaveBeenCalled();
+    }
+  );
+
+  it('never sends a pending selection or stores its payment method for a replacement profile', async () => {
+    const { view, profile, events, dialog, drafts, catalog } = await borrowing({ pricing });
+    view.confirmBorrow();
+    await vi.waitFor(() => expect(dialog()?.paymentStep).toBe(true));
+    profile.activeUserProfile.set(bob);
+    view.confirmBorrow();
+    expect(dialog()).toBeNull();
+    expect(events.authorizeCheckout).not.toHaveBeenCalled();
+    expect(catalog.saveOwnedAsset).not.toHaveBeenCalled();
+    expect(drafts.read('bob', 'hike', 'van')).toBeNull();
+    expect(drafts.read('alice', 'hike', 'van')).not.toBeNull();
+  });
+
+  it.each([null, '   offline  ', {}, new Error('')])('allows retry after a failed basket save %#', async error => {
+    const { view, dialog, events, drafts } = await borrowing({ pricing });
+    if (error === null) events.saveCheckoutBasket.mockResolvedValueOnce(null);
+    else events.saveCheckoutBasket.mockRejectedValueOnce(error);
+    view.confirmBorrow();
+    await vi.waitFor(() => expect(dialog()?.busy).toBe(false));
+    expect(dialog()?.error).toBe(typeof error === 'string' ? 'offline' : 'asset.borrow.error.checkout');
+    expect(drafts.read('alice', 'hike', 'van')).toBeNull();
+    events.saveCheckoutBasket.mockResolvedValueOnce({ expiresAtIso: ' ', items: [{}, { expiresAtIso: ' 2031-07-12T12:00:00 ' }] });
+    view.confirmBorrow();
+    await vi.waitFor(() => expect(dialog()?.paymentStep).toBe(true));
+    expect(dialog()?.expiresAtIso).toBe('2031-07-12T12:00:00');
+  });
+
+  it.each([{ id: 'other' }, { type: 'Supplies' }, { ownerUserId: 'other' }, { ownerUserId: undefined }])(
+    'rejects a save response that belongs to a different asset %j', async patch => {
+      const { view, catalog, resources, activity, dialog } = await borrowing();
+      catalog.saveOwnedAsset.mockResolvedValueOnce(asset(patch));
+      view.confirmBorrow();
+      await vi.waitFor(() => expect(dialog()?.error).toBe('asset.borrow.error.send'));
+      expect(resources.replaceSubEventResourceState).not.toHaveBeenCalled();
+      expect(activity.emitActivityResourceMemberDeltaSync).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([{ ownerId: 'different' }, { subEventId: 'different' }, { assetOwnerUserId: 'different' },
+    { assetAssignmentIds: {} }, { assetAssignmentIds: { Transport: ['other'] } }])(
+    'preserves the current counter and draft on an unrelated assignment response %j', async patch => {
+      const { view, resources, activity, dialog, store, drafts } = await paymentReview(true);
+      resources.replaceSubEventResourceState.mockImplementation(async state => ({ ...state, ...patch }));
+      view.confirmBorrow();
+      await vi.waitFor(() => expect(dialog()?.error).toBe('asset.borrow.error.send'));
+      expect(activity.emitActivityResourceMemberDeltaSync).not.toHaveBeenCalled();
+      expect(store.visibleResourceStates()).toEqual([]);
+      expect(drafts.read('alice', 'hike', 'van')).not.toBeNull();
+    }
+  );
+
+  it('keeps the form open after an unconfirmed assignment, without incrementing member counters', async () => {
+    const { view, resources, activity, dialog, store, users } = await borrowing();
+    resources.replaceSubEventResourceState.mockResolvedValue(null);
+    users.peekCachedUsers.mockClear();
+    view.confirmBorrow();
+    await vi.waitFor(() => expect(dialog()?.error).toBe('asset.borrow.error.send'));
+    expect(activity.emitActivityResourceMemberDeltaSync).not.toHaveBeenCalled();
+    expect(store.visibleResourceStates()).toEqual([]);
+    expect(users.peekCachedUsers).not.toHaveBeenCalled();
+  });
+
+  it('ignores edits and cancellation while the request is busy or the card is gone', async () => {
+    const { view, dialog, popup, dialogs } = await borrowing();
+    const update = () => {
+      view.setBorrowTime('end', '17:00');
+      view.setBorrowDateRange(null, null);
+      view.toggleBorrowPolicy('extra');
+      view.onBorrowQuantityChange(2);
+      view.requestCancelBorrowLifecycle();
+    };
+    const pending = { ...dialog()!, busy: true };
+    dialog.set(pending);
+    update();
+    expect(dialog()).toBe(pending);
+    expect(dialogs.open).not.toHaveBeenCalled();
+    dialog.set({ ...pending, busy: false });
+    popup.set({ ...popup()!, cards: [] });
+    view.setBorrowTime('start', '12:00');
+    view.setBorrowDateRange(null, null);
+    view.syncBorrowCheckoutEditor(dialog());
+    view.clearBorrowDraft('van');
+    expect(dialog()).toBeNull();
+    update();
+    popup.set(null);
+    view.clearBorrowDraft('van');
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe('Explore scope changes and partial data', () => {
+  it.each(['account', 'stage', 'group', 'close'])('does not open a delayed service chat after %s changes', async change => {
+    const { activities, view, profile, open, store } = explore();
+    view.onCardMenuAction(asset(), { actionId: 'contactOwner' });
+    expect(activities.ensureEventChatPopupLoaded).toHaveBeenCalledOnce();
+    if (change === 'account') profile.activeUserProfile.set(bob);
+    if (change === 'stage') open('next');
+    if (change === 'group') store.popupContextRef.update(context => ({ ...context!, groupId: 'next' }));
+    if (change === 'close') view.closeExplorePopup();
+    await Promise.resolve();
+    expect(activities.openStackedEventChat).not.toHaveBeenCalled();
+  });
+
+  it('discards details requested under a previous viewer', async () => {
+    const { view, profile, assets, catalog } = explore();
+    catalog.loadOwnedAssetDetailById.mockResolvedValue(asset());
+    view.openAssetView(asset());
+    profile.activeUserProfile.set(bob);
+    await Promise.resolve();
+    expect(assets.applyAssetEditorForm).not.toHaveBeenCalled();
+    expect(assets.setAssetEditorLoading).toHaveBeenCalledWith(false);
+  });
+
+  it('leaves the date window and order intact when an incomplete or delegated menu event arrives', () => {
+    const { view, share, popup, store, activities } = explore();
+    const before = popup();
+    view.setDateRange(null, null);
+    view.onMenuSelect({});
+    share.handleMenu.mockReturnValueOnce(true);
+    view.onMenuSelect({ context: { menu: 'asset-explore-order', order: 'lowest-price' } });
+    expect(popup()).toBe(before);
+    expect(view.order()).toBe('availability');
+    const state = view.popupViewState();
+    const partial = { ...state, categoryOptionsByType: { Transport: [], Accommodation: [], Supplies: [] } };
+    expect(view.categoryMenuItems(partial)).toEqual([]);
+    const categories = view.categoryMenuItems(state);
+    expect(categories.map((branch: any) => branch.label)).toEqual(['Transport', 'Accommodation', 'Supplies']);
+    expect(categories[0].items.slice(1).map((item: any) => item.label)).toEqual(state.categoryOptionsByType.Transport);
+    view.onCardMenuAction(asset(), { actionId: 'unknown' });
+    view.onCardMenuAction(asset({ ownerUserId: undefined }), { actionId: 'contactOwner' });
+    expect(activities.ensureEventChatPopupLoaded).not.toHaveBeenCalled();
+    store.assetExploreAssetViewIdRef.set('missing');
+    expect(view.assetView()).toBeNull();
+    expect(view.resolveCard('  ')).toBeNull();
+    store.closeResourcePopup();
+    view.selectCategory('Transport', '');
+    view.setDateRange(null, null);
+    view.clearBorrowDraft('van');
+    view.onEscapePressed(new KeyboardEvent('keydown'));
+    expect(popup()).toBeNull();
+    expect(view.popupSubtitle()).toBe('event');
+  });
+
+  it('normalizes missing dates to the allowed window and refuses unparseable booking bounds', async () => {
+    const { view, dialog, catalog, checkout, fixture } = await borrowing();
+    expect(view.normalizeBorrowSelectionToWindow('invalid', 'invalid', windowForTrip)).toEqual(
+      { startAtIso: expect.stringContaining('T12:00'), endAtIso: expect.stringContaining('T14:00') });
+    dialog.set({ ...dialog()!, startAtIso: 'invalid', borrowWindow: { ...windowForTrip, endAtIso: undefined as any } });
+    fixture.detectChanges();
+    expect(view.borrowDialogViewState().lineItems[0].detail).toBe('asset.borrow.request');
+    expect(checkout().footerItems.at(-1).disabled).toBe(true);
+    view.confirmBorrow();
+    expect(catalog.saveOwnedAsset).not.toHaveBeenCalled();
+  });
+
+  it('uses the parent or stage subtitle alone and supports a missing event title', () => {
+    const { view, store } = explore();
+    const context = store.popupContextRef()!;
+    store.popupContextRef.set({ ...context, parentTitle: '' });
+    expect(view.popupViewState().subtitle).toBe('Hiking');
+    store.popupContextRef.set({ ...context, subEvent: { ...context.subEvent, name: undefined as any } });
+    expect(view.popupViewState()).toMatchObject({ title: 'Explore - Sub Event', subtitle: 'Trip' });
+    store.popupContextRef.set({ ...store.popupContextRef()!, parentTitle: '' });
+    expect(view.popupViewState().subtitle).toBe('event');
+    expect(view.timeframeLabel('invalid', end)).toBe('');
+    view.i18n.currentLanguage.set('hu');
+    expect(view.timeframeLabel(start, '2030-07-14T14:00:00')).toContain(' - ');
+  });
+
+  it('keeps the previous draft while a stale editor reports changes', async () => {
+    const { view, dialog, drafts } = await paymentReview();
+    const old = dialog()!;
+    const review = drafts.read('alice', 'hike', 'van');
+    view.setBorrowDateRange(null, null);
+    view.setBorrowTime('start', '12:00');
+    expect(dialog()).toBe(old);
+    expect(drafts.read('alice', 'hike', 'van')).toBe(review);
+    view.setBorrowTime('start', '12:15');
+    expect(dialog()).toMatchObject({ paymentStep: false, checkoutSessionId: null });
+    const saved = drafts.read('alice', 'hike', 'van');
+    expect(saved?.startAtIso).toMatch(/T12:15/);
+    view.saveBorrowDraft('alice', 'hike', old);
+    expect(drafts.read('alice', 'hike', 'van')).toBe(saved);
+    const current = dialog();
+    view.backToBorrowDetails();
+    expect(dialog()).toBe(current);
+  });
+
+  it('rejects a missing required choice and ignores an invalid authorized range', async () => {
+    const { view, dialog, catalog } = await borrowing({ policies: [terms] });
+    dialog.set({ ...dialog()!, acceptedPolicyIds: [] });
+    view.confirmBorrow();
+    await Promise.resolve();
+    expect(catalog.saveOwnedAsset).not.toHaveBeenCalled();
+    dialog.set({ ...dialog()!, borrowWindow: { ...windowForTrip, endAtIso: start } });
+    const invalid = dialog();
+    view.setBorrowTime('end', '13:00');
+    expect(dialog()).toBe(invalid);
+  });
+
+  it('retains existing bookings and forwards the pending count on top of the matching parent snapshot', async () => {
+    const old = { id: 'old', userId: 'other', status: 'pending', requestKind: 'borrow',
+      booking: { ...windowForTrip, inventoryApplied: true, acceptedPolicyIds: ['terms'] } };
+    const { view, catalog, activity, resources, store, dialog } = await borrowing({ requests: [old] });
+    activity.activityMembersSyncByOwnerId.set({ van: { eventId: 'trip', subEventId: 'hike',
+      acceptedMembers: 1, pendingMembers: 2 } });
+    store.popupContextRef.update(context => ({ ...context!, subEvent: {
+      ...context!.subEvent, carsCapacityMin: 1, carsCapacityMax: 3
+    } }));
+    resources.replaceSubEventResourceState.mockImplementation(async state => ({ ...state,
+      resourceMetricsByType: { Transport: { capacityMin: 2, capacityMax: 5, pending: 3, accepted: 1 } }
+    }));
+    view.confirmBorrow();
+    await vi.waitFor(() => expect(dialog()).toBeNull());
+    const saved = catalog.saveOwnedAsset.mock.calls[0][1];
+    expect(saved.requests[1]).toEqual(old);
+    expect(saved.requests[1].booking.acceptedPolicyIds).not.toBe(old.booking.acceptedPolicyIds);
+    expect(activity.cacheActivityMemberStatusChange).toHaveBeenCalledWith(expect.objectContaining({ pendingMemberDelta: 1 }),
+      { acceptedMembers: 1, pendingMembers: 2, capacityTotal: 4 });
+    expect(activity.emitActivityResourceMemberDeltaSync).toHaveBeenCalledWith(expect.objectContaining({
+      assetId: 'van', pendingMemberDelta: 1, capacityMinDelta: 1, capacityMaxDelta: 2
+    }));
+  });
+});
+
+describe('Explore request failures and board refreshes', () => {
+  it.each([true, false])('keeps the original send error when failure reporting is offline (cash %s)', async cash => {
+    const { view, catalog, events, dialog, drafts, payment, checkout, fixture } = await paymentReview(cash);
+    catalog.saveOwnedAsset.mockResolvedValueOnce(null);
+    const report = vi.spyOn(TestBed.inject(ErrorHandler), 'handleError').mockImplementation(() => {});
+    const offline = new Error('report offline');
+    events.updateCheckoutBasketState.mockRejectedValueOnce(offline);
+    view.confirmBorrow();
+    fixture.detectChanges();
+    expect(checkout().footerItems.at(-1).label).toBe(cash
+      ? 'event.editor.payment.cash.confirming' : 'asset.borrow.paying');
+    const pending = dialog();
+    view.selectBorrowPaymentMethod({ id: 'later' });
+    expect(dialog()).toBe(pending);
+    await vi.waitFor(() => expect(payment.closeProviderWindow).toHaveBeenCalledOnce());
+    expect(dialog()).toMatchObject({ busy: false, error: 'asset.borrow.error.send' });
+    expect(report).toHaveBeenCalledWith(offline);
+    expect(drafts.read('alice', 'hike', 'van')).not.toBeNull();
+    expect(events.updateCheckoutBasketState).toHaveBeenCalledWith(expect.objectContaining({
+      resultState: 'failed', checkoutState: cash ? 'confirmed' : 'pay'
+    }));
+  });
+
+  it.each(['basket', 'payment'])('does not publish a late %s error to the next stage', async mode => {
+    const { view, events, dialog, open, payment } = mode === 'basket' ? await borrowing({ pricing }) : await paymentReview();
+    const reject = async () => {
+      view.closeExplorePopup();
+      open('new');
+      throw new Error('late');
+    };
+    (mode === 'basket' ? events.saveCheckoutBasket : events.authorizeCheckout).mockImplementation(reject);
+    view.confirmBorrow();
+    if (mode === 'payment') await vi.waitFor(() => expect(payment.closeProviderWindow).toHaveBeenCalledOnce());
+    else await Promise.resolve();
+    expect(dialog()).toBeNull();
+    expect(events.updateCheckoutBasketState).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale detail error after closing the editor', async () => {
+    const { view, dialog, catalog, assets } = explore();
+    catalog.loadOwnedAssetDetailById.mockRejectedValueOnce(new Error('timeout'));
+    view.openBorrowFromBadge(asset());
+    view.closeBorrowDialog();
+    await Promise.resolve();
+    expect(dialog()).toBeNull();
+    expect(assets.setAssetEditorLoading).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current selection on removal and ignores an already closed cancellation', async () => {
+    const { view, drafts, popup, dialogs, dialog, checkout } = await paymentReview();
+    popup.set({ ...popup()!, cards: [] });
+    view.requestCancelBorrowLifecycle();
+    expect(dialogs.open.mock.calls[0][0].message).toBe('borrow');
+    drafts.clear('alice', 'hike', 'van');
+    await dialogs.open.mock.calls[0][0].onConfirm();
+    expect(dialog()).toBeNull();
+    checkout.set({ mode: 'borrow', sourceId: 'van' });
+    view.closeBorrowDialog();
+    expect(checkout()).toBeNull();
+  });
+
+  it('preserves independent assignment groups and supplies on a new borrow', () => {
+    const { view, store } = explore();
+    const truck = asset({ id: 'truck' });
+    const water = asset({ id: 'water', type: 'Supplies' });
+    store.popupContextRef.update(context => ({ ...context!,
+      fallbackCardsByType: { Transport: [truck], Supplies: [water] }
+    } as any));
+    store.assignedAssetIdsByKey['hike:Transport'] = ['truck'];
+    store.assignedAssetIdsByKey['hike:Supplies'] = ['water'];
+    store.setSupplyContributionEntries('hike', 'water', [{ quantity: 3 }] as any);
+    const context = store.popupContextRef();
+    const next = view.buildResourceState(context, water);
+    expect(next.fallbackAssetCardsByType.Transport).toMatchObject([{ id: 'truck' }]);
+    expect(next.assetAssignmentIds.Supplies).toEqual(['water']);
+    expect(next.supplyContributionEntriesByAssetId.water).toMatchObject([{ quantity: 1 }, { quantity: 3 }]);
+    expect(store.supplyContributionEntries('hike', 'water')).toEqual([{ quantity: 3 }]);
+    const requests = [
+      { requestKind: 'manual' }, { requestKind: 'borrow', status: 'pending', userId: 'alice', booking: windowForTrip },
+      { requestKind: 'borrow', status: 'accepted', userId: 'alice', booking: windowForTrip },
+      { requestKind: 'borrow', status: 'accepted', userId: 'alice', booking: { ...windowForTrip, eventId: 'other' } }
+    ];
+    const saved = view.buildResourceState(context, asset({ requests }));
+    expect(saved.assetSettingsByType.Transport.van.quantity).toBe(2);
+    expect(saved.assetAssignmentIds.Transport).toEqual(['truck', 'van']);
+    expect(store.assignedAssetIdsByKey['hike:Transport']).toEqual(['truck']);
+  });
+
+  it('defaults to the configured desktop page size without a browser window', () => {
+    const { view } = explore();
+    const original = window;
+    try {
+      vi.stubGlobal('window', undefined);
+      expect(view.initialPageSize(7)).toBe(20);
+      view.smartListConfig.initialPageSize = undefined;
+      expect(view.initialPageSize(7)).toBe(7);
+    } finally {
+      vi.stubGlobal('window', original);
+    }
   });
 });

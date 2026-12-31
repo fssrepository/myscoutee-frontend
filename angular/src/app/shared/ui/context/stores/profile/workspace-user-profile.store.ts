@@ -1,3 +1,4 @@
+import { cloneImpressions } from '../../../../core/base/builders/accounts/user-impressions.builder';
 import type { ActivitiesChatContextFilter } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import { ProfileState } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/profile/user-profile.store';
 import { GroupWorkspaceContextService } from '../../../../core/base/services/groups/group-workspace-context.service';
@@ -5,15 +6,14 @@ import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/ba
 import { Injectable, computed, inject, signal } from '@angular/core';
 
 import type { UserGameFilterPreferencesDto } from '../../../../core/contracts/common/activity.interface';
-import type { ProfileExtDto, UserDto, UserImpressionsDto, UserPaymentTotalsDto, UserRealtimeLongPollResponseDto } from '../../../../core/contracts/accounts/workspace-user.interface';
-import { UserRealtimeUiConverter } from '../../../converters/profile/user-realtime-ui.converter';
+import type { ProfileExtDto, UserDto, UserImpressionsDto, UserRealtimeLongPollResponseDto } from '../../../../core/contracts/accounts/workspace-user.interface';
+import { UserRealtimeUiConverter, type UserRealtimeUiPatch } from '../../../converters/profile/user-realtime-ui.converter';
 import { ACTIVITY_COUNTER_KEYS, type ActivityCounterSyncToken, type ActivityCounters } from '../activity/activity.store';
 import {
   adminUserFromProfile,
   cloneAssetCounters,
   cloneEventCounters,
   cloneFeedbackCounters,
-  cloneImpressions,
   cloneProfileExt,
   cloneUserProfile,
   normalizeCounterValue,
@@ -40,14 +40,6 @@ export const DEFAULT_USER_IMPRESSION_CHANGE_FLAGS: UserImpressionChangeFlags = {
   host: false,
   member: false
 };
-
-export interface UserRealtimeProfilePatch {
-  counterPatch: Partial<ActivityCounters>;
-  impressions: UserImpressionsDto;
-  changeFlags: UserImpressionChangeFlags | null;
-  clearChangeFlags: boolean;
-  paymentTotals: UserPaymentTotalsDto | null;
-}
 
 export interface UserProfileSaveSignal {
   revision: number;
@@ -98,7 +90,6 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
   private readonly workspace = inject(GroupWorkspaceContextService);
 
   private readonly _profileExtByUserId = signal<Record<string, ProfileExtDto>>({});
-  private readonly _filterCountByUserId = signal<Record<string, number>>({});
   private readonly _filterPreferencesByUserId = signal<Record<string, UserGameFilterPreferencesDto>>({});
   private readonly _impressionsByUserId = signal<Record<string, UserImpressionsDto>>({});
   private readonly _impressionChangeFlagsByUserId = signal<Record<string, UserImpressionChangeFlags>>({});
@@ -110,11 +101,7 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
   private profileSavedRevision = 0;
   private realtimePollInFlight = false;
 
-  readonly profileExtByUserId = this._profileExtByUserId.asReadonly();
-  readonly filterCountByUserId = this._filterCountByUserId.asReadonly();
   readonly filterPreferencesByUserId = this._filterPreferencesByUserId.asReadonly();
-  readonly impressionsByUserId = this._impressionsByUserId.asReadonly();
-  readonly impressionChangeFlagsByUserId = this._impressionChangeFlagsByUserId.asReadonly();
 
   readonly profileSaved = this._profileSaved.asReadonly();
 
@@ -173,8 +160,7 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
   readonly liteChatCount = computed(() => {
     const contexts = this.liteChatContexts();
     if (!contexts) return null;
-    const user = this.activeUserProfile();
-    if (!user) return 0;
+    const user = this.activeUserProfile()!;
     const counts = this.activityStore.getUserCounterOverrides(user.id).chat ?? user.activities?.chat;
     return contexts.reduce((sum, key) => sum + normalizeCounterValue(counts?.[key]), 0);
   });
@@ -192,8 +178,13 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
   readonly advancedBadgeCount = computed(() => {
     const user = this.activeUserProfile();
     if (!user || !this.datingModeAvailable()) return 0;
-    return this.activityStore.getUserCounterOverrides(user.id).menuCounters?.['datingAdvanced']
-      ?? user.activities?.menuCounters?.['datingAdvanced'] ?? 0;
+    const current = this.activityStore.getUserCounterOverrides(user.id).menuCounters;
+    const counters = current?.['datingAdvanced'] != null ? current : user.activities?.menuCounters;
+    // The profile total includes memberships across all products.
+    const other = (counters?.['datingAdvanced'] ?? 0)
+      - (counters?.['groups_hosting'] ?? 0) - (counters?.['groups_participation'] ?? 0);
+    const groups = this.workspace.membershipTotals();
+    return Math.max(0, other) + groups.hosting + groups.participation;
   });
 
   readonly activeAdminUser = computed(() =>
@@ -295,28 +286,9 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     if (!currentUser) {
       return null;
     }
-    const nextUser = cloneUserProfile({
-      ...currentUser,
+    return this.updateProfile(currentUser, {
       activities: this.applyActivityCounterPatch(currentUser.activities, patch)
     });
-    this._userProfilesByUserId.update(state => ({
-      ...state,
-      [normalizedUserId]: nextUser
-    }));
-    this._profileExtByUserId.update(state => {
-      const currentExt = state[normalizedUserId];
-      if (!currentExt) {
-        return state;
-      }
-      return {
-        ...state,
-        [normalizedUserId]: {
-          ...currentExt,
-          profile: nextUser
-        }
-      };
-    });
-    return cloneUserProfile(nextUser);
   }
 
   patchUserNotificationPreferences(userId: string, muted: boolean): UserDto | null {
@@ -332,13 +304,17 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     if (!currentUser) {
       return null;
     }
-    const nextUser = cloneUserProfile({
-      ...currentUser,
+    return this.updateProfile(currentUser, {
       ...patch,
       notificationPreferences: patch.notificationPreferences
         ? { ...currentUser.notificationPreferences, ...patch.notificationPreferences }
         : currentUser.notificationPreferences
     });
+  }
+
+  private updateProfile(current: UserDto, patch: Partial<UserDto>): UserDto {
+    const normalizedUserId = current.id;
+    const nextUser = cloneUserProfile({ ...current, ...patch });
     this._userProfilesByUserId.update(state => ({
       ...state,
       [normalizedUserId]: nextUser
@@ -359,77 +335,13 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     return cloneUserProfile(nextUser);
   }
 
-  getActiveAdminUser(): UserProfileAdminUserDto | null {
-    return this.activeAdminUser();
-  }
-
   isAdminUserProfile(user: UserDto | null | undefined, fallbackUserId = ''): boolean {
-    const normalizedUserId = `${user?.id ?? fallbackUserId ?? ''}`.trim();
+    const normalizedUserId = `${user?.id ?? fallbackUserId}`.trim();
     return user?.admin === true
       || user?.hostTier === 'Admin'
       || user?.statusText === 'Admin workspace'
       || normalizedUserId === 'admin'
       || normalizedUserId.startsWith('admin-');
-  }
-
-  clearUserProfile(userId: string): void {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
-    this._userProfilesByUserId.update(state => {
-      if (!Object.prototype.hasOwnProperty.call(state, normalizedUserId)) {
-        return state;
-      }
-      const { [normalizedUserId]: _removed, ...rest } = state;
-      return rest;
-    });
-  }
-
-  getUserFilterCountOverride(userId: string): number | null {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return null;
-    }
-    const value = this._filterCountByUserId()[normalizedUserId];
-    if (!Number.isFinite(value)) {
-      return null;
-    }
-    return normalizeCounterValue(value);
-  }
-
-  setUserFilterCountOverride(userId: string, value: number): void {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
-    const normalizedValue = normalizeCounterValue(value);
-    this._filterCountByUserId.update(state => ({
-      ...state,
-      [normalizedUserId]: normalizedValue
-    }));
-  }
-
-  clearUserFilterCountOverride(userId: string): void {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
-    this._filterCountByUserId.update(state => {
-      if (!Object.prototype.hasOwnProperty.call(state, normalizedUserId)) {
-        return state;
-      }
-      const { [normalizedUserId]: _removed, ...rest } = state;
-      return rest;
-    });
-  }
-
-  resolveUserFilterCount(userId: string, fallbackValue: number): number {
-    const override = this.getUserFilterCountOverride(userId);
-    if (override !== null) {
-      return override;
-    }
-    return normalizeCounterValue(fallbackValue);
   }
 
   getUserFilterPreferences(userId: string): UserGameFilterPreferencesDto | null {
@@ -504,20 +416,6 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     }));
   }
 
-  clearUserImpressions(userId: string): void {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
-    this._impressionsByUserId.update(state => {
-      if (!Object.prototype.hasOwnProperty.call(state, normalizedUserId)) {
-        return state;
-      }
-      const { [normalizedUserId]: _removed, ...rest } = state;
-      return rest;
-    });
-  }
-
   getUserImpressionChangeFlags(userId: string): UserImpressionChangeFlags {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
@@ -531,21 +429,6 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
       host: flags.host === true,
       member: flags.member === true
     };
-  }
-
-  setUserImpressionChangeFlags(userId: string, flags: UserImpressionChangeFlags): void {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
-    const normalizedFlags: UserImpressionChangeFlags = {
-      host: flags.host === true,
-      member: flags.member === true
-    };
-    this._impressionChangeFlagsByUserId.update(state => ({
-      ...state,
-      [normalizedUserId]: normalizedFlags
-    }));
   }
 
   clearUserImpressionChangeFlags(userId: string): void {
@@ -588,28 +471,13 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     }
   }
 
-  applyUserRealtimeCounters(
-    userId: string,
-    snapshot: UserRealtimeLongPollResponseDto,
-    counterSyncToken: ActivityCounterSyncToken
-  ): boolean {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId || counterSyncToken.userId !== normalizedUserId) {
-      return false;
-    }
-    return this.activityStore.applyRealtimeCounterOverrides(
-      counterSyncToken,
-      UserRealtimeUiConverter.toCounterPatch(snapshot)
-    );
-  }
-
   applyUserRealtimeSnapshot(
     userId: string,
     snapshot: UserRealtimeLongPollResponseDto,
     counterSyncToken?: ActivityCounterSyncToken
   ): void {
     const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
+    if (!normalizedUserId || (counterSyncToken && counterSyncToken.userId !== normalizedUserId)) {
       return;
     }
 
@@ -654,27 +522,16 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
     this.patchProfilePreference(normalizedUserId, { profileStatus: normalizedStatus });
   }
 
-  private applyUserRealtimePatch(userId: string, patch: UserRealtimeProfilePatch): UserDto | null {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return null;
-    }
-
+  private applyUserRealtimePatch(normalizedUserId: string, patch: UserRealtimeUiPatch): void {
     const impressions = cloneImpressions(patch.impressions);
     const currentUser = this._userProfilesByUserId()[normalizedUserId] ?? null;
-    let nextUser: UserDto | null = null;
-
     if (currentUser) {
-      nextUser = cloneUserProfile({
+      this.setUserProfile({
         ...currentUser,
         activities: this.applyActivityCounterPatch(currentUser.activities, patch.counterPatch),
         impressions,
         paymentTotals: patch.paymentTotals ?? currentUser.paymentTotals
       });
-      this._userProfilesByUserId.update(state => ({
-        ...state,
-        [normalizedUserId]: nextUser as UserDto
-      }));
     }
 
     this._impressionsByUserId.update(state => {
@@ -684,35 +541,22 @@ export class WorkspaceUserProfileStore extends ProfileState<UserDto> {
       };
     });
 
-    this._impressionChangeFlagsByUserId.update(state => {
-      if (patch.clearChangeFlags) {
-        if (!Object.prototype.hasOwnProperty.call(state, normalizedUserId)) {
-          return state;
-        }
-        const { [normalizedUserId]: _removed, ...rest } = state;
-        return rest;
-      }
-      if (!patch.changeFlags) {
-        return state;
-      }
-      return {
-        ...state,
-        [normalizedUserId]: {
-          host: patch.changeFlags.host === true,
-          member: patch.changeFlags.member === true
-        }
-      };
-    });
-
-    return nextUser ? cloneUserProfile(nextUser) : null;
+    const flags = patch.changeFlags;
+    if (!flags) {
+      this.clearUserImpressionChangeFlags(normalizedUserId);
+    } else {
+      this._impressionChangeFlagsByUserId.update(state => ({ ...state, [normalizedUserId]: flags }));
+    }
   }
 
   private applyActivityCounterPatch(
     current: UserDto['activities'],
     patch: Partial<ActivityCounters>
   ): UserDto['activities'] {
-    const next: UserDto['activities'] = { ...current,
-      menuCounters: { ...current.menuCounters, ...patch.menuCounters } };
+    const next: UserDto['activities'] = { ...current };
+    if (patch.menuCounters) {
+      next.menuCounters = { ...current.menuCounters, ...patch.menuCounters };
+    }
     for (const key of ACTIVITY_COUNTER_KEYS) {
       if (!Object.prototype.hasOwnProperty.call(patch, key)) {
         continue;

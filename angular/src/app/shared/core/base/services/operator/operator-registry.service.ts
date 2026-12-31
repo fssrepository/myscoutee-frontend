@@ -8,7 +8,6 @@ import type {
   OperatorClaimMutationResultDto,
   OperatorClaimOverviewDto,
   OperatorClaimRequestDto,
-  OperatorCommunityAvailability,
   OperatorCommunityStatusDto,
   OperatorConfigurationDto,
   OperatorConfigurationSaveRequestDto,
@@ -35,8 +34,6 @@ import type {
   OperatorSettlementPageDto,
   OperatorRegistryMutationResultDto,
   OperatorRegistryRegisterRequestDto,
-  OperatorRegistryInspectRequestDto,
-  OperatorRegistryInspectionDto,
   OperatorRegistryStatusDto
 } from '../../../contracts/operator/workspace-operator.interface';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
@@ -71,16 +68,8 @@ export class OperatorRegistryService extends BaseRouteModeService {
   private readonly httpService = this.transportAdapters.reference(HTTP_ADAPTER.OPERATOR_REGISTRY);
   private readonly localService = this.transportAdapters.reference(LOCAL_ADAPTER.OPERATOR_REGISTRY);
 
-  loadStatus(): Promise<OperatorRegistryStatusDto> {
-    return this.registryService.loadStatus();
-  }
-
-  inspect(request: OperatorRegistryInspectRequestDto): Promise<OperatorRegistryInspectionDto> {
-    return this.registryService.inspect(request);
-  }
-
-  confirm(inspectionToken: string): Promise<OperatorRegistryStatusDto> {
-    return this.registryService.confirm(inspectionToken);
+  loadStatus(workspace = false): Promise<OperatorRegistryStatusDto> {
+    return this.registryService.loadStatus(workspace);
   }
 
   register(
@@ -107,10 +96,6 @@ export class OperatorRegistryService extends BaseRouteModeService {
         registrationError
       };
     }
-  }
-
-  retry(): Promise<OperatorRegistryStatusDto> {
-    return this.registryService.retry();
   }
 
   disconnect(): Promise<OperatorRegistryMutationResultDto> {
@@ -248,28 +233,9 @@ export class OperatorRegistryService extends BaseRouteModeService {
     return this.registryService.loadCommunityStatus();
   }
 
-  setCommunityAvailability(
-    availability: OperatorCommunityAvailability
-  ): Promise<OperatorCommunityStatusDto> {
-    return this.registryService.setCommunityAvailability(availability);
-  }
-
   private get registryService(): AdapterInstance<typeof LOCAL_ADAPTER.OPERATOR_REGISTRY> | AdapterInstance<typeof HTTP_ADAPTER.OPERATOR_REGISTRY> {
     const mode = resolveOperatorRegistryRouteMode(environment.operatorRegistryDataSource);
-    if (mode === 'local') {
-      return this.resolveRouteService(
-        OPERATOR_REGISTRY_ROUTE,
-        this.localService,
-        this.httpService,
-        { mode: 'local' }
-      );
-    }
-    return this.resolveRouteService(
-      OPERATOR_REGISTRY_ROUTE,
-      this.localService,
-      this.httpService,
-      { mode: 'http' }
-    );
+    return this.resolveRouteService(OPERATOR_REGISTRY_ROUTE, this.localService, this.httpService, { mode });
   }
 }
 

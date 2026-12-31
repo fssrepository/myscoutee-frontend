@@ -10,6 +10,7 @@ import { LocalEventsRepository } from '../../repositories/events/events.reposito
 import { LocalAssetsMapper } from '../../mappers/assets/asset.mapper';
 import { LocalActivityResourcesService } from '../events/activity-resources.service';
 
+import { ActivityEventDetailDTO } from '../../../../contracts/common/activity.interface';
 import type * as AppDTOs from '../../../../contracts';
 @Injectable({
   providedIn: 'root'
@@ -107,16 +108,9 @@ export class LocalAssetsService extends LocalRouteDelayService {
           page.items.map(item => item.id)
         );
         const checkoutResultStates: Record<string, AppDTOs.EventCheckoutResultState> = {};
-        for (const [sourceId, basket] of baskets) {
-          const resultStates = (basket.items ?? []).map(item => item.resultState ?? 'pending');
-          checkoutResultStates[sourceId] = resultStates.some(resultState => resultState === 'failed')
-            ? 'failed'
-            : resultStates.length > 0 && resultStates.every(resultState => resultState === 'deleted')
-              ? 'deleted'
-              : resultStates.length > 0 && resultStates.every(resultState => resultState === 'deleted' || resultState === 'succeeded')
-                ? 'succeeded'
-                : 'pending';
-        }
+        baskets.forEach((basket, sourceId) => {
+          checkoutResultStates[sourceId] = ActivityEventDetailDTO.checkoutBasketResultState(basket) ?? 'pending';
+        });
         return {
           ...page,
           checkoutResultStates
@@ -180,12 +174,12 @@ export class LocalAssetsService extends LocalRouteDelayService {
     const [, response] = await Promise.all([
       this.waitForRouteDelay(LocalAssetsService.ASSETS_ROUTE),
       (async (): Promise<AppDTOs.AssetMemberStatusChangeDTO | null> => {
-        const asset = this.assetsRepository.peekAssetDetailForMembershipById(request.assetId);
-        const managerUserId = this.activityResourcesService.peekAssignedAssetManagerUserId(
-          request.eventId,
-          request.subEventId,
-          request.assetId
-        );
+        const leavingManager = request.action === 'leave'
+          && this.activityResourcesService.peekAssignedAssetManagerUserId(
+            request.eventId, request.subEventId, request.assetId
+          ) === request.actorUserId.trim();
+        // Keep the pre-leave requests only when succession can affect the assignment.
+        const asset = leavingManager ? this.assetsRepository.peekAssetDetailForMembershipById(request.assetId) : null;
         const result = await this.assetsRepository.applyMemberStatusChange(request);
         let resourceAssignmentRemoved = false;
         if (result && request.action === 'take-over' && result.status === 'accepted') {
@@ -198,12 +192,7 @@ export class LocalAssetsService extends LocalRouteDelayService {
           );
           return transferred ? result : null;
         }
-        if (
-          result
-          && request.action === 'leave'
-          && result.previousStatus === 'accepted'
-          && managerUserId === request.actorUserId.trim()
-        ) {
+        if (leavingManager && result?.previousStatus === 'accepted') {
           const acceptedSuccessorRemains = (asset?.requests ?? []).some(candidate =>
             candidate.requestKind === 'borrow'
             && candidate.status === 'accepted'
@@ -231,11 +220,6 @@ export class LocalAssetsService extends LocalRouteDelayService {
       })()
     ]);
     return response;
-  }
-
-  async replaceOwnedAssets(userId: string, assets: readonly AppDTOs.AssetDTO[]): Promise<AppDTOs.AssetDTO[]> {
-    await this.waitForRouteDelay(LocalAssetsService.ASSETS_ROUTE);
-    return this.assetsRepository.replaceOwnedAssets(userId, assets);
   }
 
   async deleteOwnedAsset(userId: string, assetId: string): Promise<void> {

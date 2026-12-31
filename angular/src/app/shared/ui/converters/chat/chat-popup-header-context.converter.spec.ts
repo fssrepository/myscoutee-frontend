@@ -53,6 +53,78 @@ describe('ChatPopupHeaderContextConverter event lifecycle', () => {
       ]
     });
   });
+  it('counts unique IDs in order but only formats the first four different members', () => {
+    const member = { id: 'a', name: 'Alice', gender: 'woman' as const, initials: 'A' };
+    const hidden = {
+      ...member,
+      id: 'e',
+      get name(): string {
+        throw new Error('invisible thumbnail');
+      }
+    };
+    const dto = chat({
+      memberIds: [' a ', '', 'b', 'f'],
+      members: [
+        member,
+        member,
+        { ...member, id: ' ' },
+        { ...member, id: 'b' },
+        { ...member, id: 'c' },
+        { ...member, id: 'd' },
+        hidden
+      ]
+    });
+    const result = ChatPopupHeaderContextConverter.convert(dto, { includeThumbs: true });
+    expect(result.revision).toContain(':a:b:f:c:d:e');
+    expect(result.controls?.[0]).toMatchObject({
+      summary: '6 members',
+      badge: { value: 2 },
+      visual: { kind: 'thumbStack', thumbs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }] }
+    });
+    expect(ChatPopupHeaderContextConverter.convert(dto).controls?.[0]).toMatchObject({
+      summary: '6 members',
+      badge: null,
+      visual: { kind: 'icon' }
+    });
+  });
+  it('ignores blank and duplicate sources, keeps deleted identities and skips mismatched profiles', () => {
+    const user = {
+      id: 'gone',
+      name: 'Pat',
+      gender: 'woman' as const,
+      profileStatus: 'deleted' as const,
+      initials: 'P',
+      images: []
+    };
+    const summaries = ChatPopupHeaderContextConverter.memberSummaries([
+      { id: '', user },
+      { id: 'gone', user },
+      { id: ' gone ', user },
+      { id: 'other', user },
+      { id: null! }
+    ]);
+    expect(summaries).toEqual([
+      { id: 'gone', name: 'Pat', initials: 'P', gender: 'deleted', imageUrl: null },
+      { id: 'other', name: 'User', initials: 'US', gender: 'man', imageUrl: null }
+    ]);
+    expect(
+      ChatPopupHeaderContextConverter.convert(chat({ id: null!, title: null!, memberIds: undefined }))
+    ).toMatchObject({ title: 'Chat', controls: [] });
+    const one = ChatPopupHeaderContextConverter.convert(
+      chat({
+        memberIds: [],
+        members: [
+          { id: null!, name: '', initials: '', gender: 'man' },
+          { id: 'Sam', name: null!, initials: null!, gender: 'man' }
+        ]
+      }),
+      { includeThumbs: true }
+    );
+    expect(one.controls?.[0]).toMatchObject({
+      summary: '1 member',
+      visual: { thumbs: [{ id: 'Sam', label: 'Sam', initials: 'SA' }] }
+    });
+  });
 });
 
 function chat(overrides: Partial<ChatDTO> = {}): ChatDTO {

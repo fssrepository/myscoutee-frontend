@@ -1,3 +1,5 @@
+import { ActivityInvitePopupStore } from '../../../shared/ui/context/stores/activity/activity-invite-popup.store';
+import { WorkspaceProfileStore } from '../../../shared/ui/context/stores/profile/workspace-profile.store';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   scheduleAfterPaint,
@@ -6,6 +8,7 @@ import {
   I18nPipe,
   PopupComponent,
   type FormFlowMenuControlConfig,
+  type FormFlowModel,
   type AppMenuGroup,
   type AppMenuItem,
   type AppMenuItemSelectEvent,
@@ -34,6 +37,8 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatSliderModule } from '@angular/material/slider';
+import { CAMPAIGN_KINDS, CAMPAIGN_CATEGORIES } from '../../../shared/core/contracts/campaigns/campaign.interface';
+import { CAMPAIGN_KIND_STYLE, CAMPAIGN_CATEGORY_STYLE } from '../../../shared/ui/converters/activity/campaign.converter';
 import { ProfileFormFlowConverter } from '../../../shared/ui/converters/profile/profile-form-flow.converter';
 
 import {
@@ -47,12 +52,29 @@ import {
 } from '../../shared/home-game-filter.shared';
 import type {
   GameFilterMenuKind,
+  GameType,
+  GameFilterResult,
   HomeGameFilterPopupContext
 } from '../../shared/home-game-filter.shared';
 
 type GameFilterMenuId = string;
+type CampaignField = 'campaignKind' | 'campaignCategory';
+type FilterKind = GameFilterMenuKind | CampaignField;
+interface FilterColumn {
+  id: string;
+  sections: readonly { id: string; kinds: readonly FilterKind[] }[];
+}
+
+const campaignOptions: Record<CampaignField, AppMenuItem[]> = {
+  campaignKind: CAMPAIGN_KINDS.map(id => ({ id, label: 'campaign.kind.' + id, ...CAMPAIGN_KIND_STYLE[id] })),
+  campaignCategory: [
+    { id: 'all', label: 'groups.category.all', icon: 'category', palette: 'teal' },
+    ...CAMPAIGN_CATEGORIES.map(id => ({ id, label: 'campaign.category.' + id, ...CAMPAIGN_CATEGORY_STYLE[id] }))
+  ]
+};
+
 type GameFilterMenuContext =
-  | { kind: GameFilterMenuKind; value: string }
+  | { kind: FilterKind; value: string }
   | { kind: 'apply' };
 
 interface FilterMenu {
@@ -81,7 +103,17 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
   @Input() context: HomeGameFilterPopupContext | null = null;
   readonly saving = input(false);
 
-  @Output() readonly closed = new EventEmitter<GameFilterForm | null>();
+  @Output() readonly closed = new EventEmitter<GameFilterResult | null>();
+
+  private readonly picker = inject(ActivityInvitePopupStore);
+  private readonly profiles = inject(WorkspaceProfileStore);
+  protected typeDraft?: { gameType: GameType };
+  protected readonly typeFlow: FormFlowModel = {
+    title: '', layout: 'grouped', header: false, deferPreparation: false, allowMenuOverflow: true,
+    steps: [{ id: 'game-type', title: '', chrome: 'none', controls: [
+      { id: 'gameType', kind: 'game-type', bind: 'gameType', layout: 'wide', guideFieldId: 'home-mode' }
+    ] }]
+  };
 
   protected filterDraft!: GameFilterForm;
   protected readonly preparing = signal(true);
@@ -89,12 +121,12 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
   private readonly explanationGuide = inject(ExplanationGuideService);
   private unregisterExplanationContext: (() => void) | null = null;
   private cachedProfileFieldMenus: Map<string, FormFlowMenuControlConfig> | null = null;
-  protected readonly menus = {} as Record<GameFilterMenuKind, FilterMenu>;
+  protected readonly menus = {} as Record<FilterKind, FilterMenu>;
 
   private get profileFieldMenus(): Map<string, FormFlowMenuControlConfig> {
     return this.cachedProfileFieldMenus ??= new Map(
       ProfileFormFlowConverter.convert(null, { imageEditor: 'external', showHeader: false, showSave: false })
-        .steps.flatMap(step => step.controls ?? [])
+        .steps.flatMap(step => step.controls)
         .filter(control => control.kind === 'menu')
         .map(control => [control.id, control.config as FormFlowMenuControlConfig])
     );
@@ -120,10 +152,7 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
     familyPlans: 'familyPlans', children: 'children', loveStyles: 'loveStyle',
     communicationStyles: 'communicationStyle', sexualOrientations: 'sexualOrientation', religions: 'religion'
   };
-  protected readonly columns: readonly {
-    id: string;
-    sections: readonly { id: string; kinds: readonly GameFilterMenuKind[] }[];
-  }[] = [
+  private readonly profileColumns: FilterColumn[] = [
     { id: 'basics', sections: [
       { id: 'basics', kinds: ['horoscopes', 'languages'] },
       { id: 'beliefs', kinds: ['values', 'religions'] }
@@ -138,6 +167,8 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
     ] }
   ];
 
+  protected columns = this.profileColumns;
+
   ngOnChanges(changes: SimpleChanges): void {
     if (!changes['context']) {
       return;
@@ -149,13 +180,17 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
       this.unregisterExplanationContext = null;
     }
     if (!this.context) return;
+    this.typeDraft = this.context.gameType ? { gameType: this.context.gameType } : undefined;
     this.filterDraft = cloneGameFilter(this.context.filter);
+    this.columns = this.context.work
+      ? [{ id: 'campaign', sections: [{ id: 'campaign.title', kinds: ['campaignKind', 'campaignCategory'] }] }]
+      : this.profileColumns;
     if (!this.preparing()) this.prepareMenus();
   }
 
   @HostListener('window:keydown.escape', ['$event'])
   protected onEscapePressed(event: Event): void {
-    if (event.defaultPrevented) {
+    if (event.defaultPrevented || this.picker.activityInvitePopup() || this.profiles.profileViewOpen()) {
       return;
     }
     event.preventDefault();
@@ -169,14 +204,15 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
   protected readonly maxHeightBoundCm = GAME_FILTER_HEIGHT_MAX_CM;
 
   protected readonly gameFilterPopupModel = computed<PopupModel<GameFilterMenuContext>>(() => {
+    const work = this.context?.work;
     return {
-      title: 'game.filters',
-      ariaLabel: 'home.filters.aria',
+      title: work ? 'home.filters' : 'game.filters',
+      ariaLabel: work ? 'home.filters' : 'home.filters.aria',
       closeAriaLabel: 'close.filter.popup',
-      size: 'wide',
-      height: 'full',
+      size: work ? 'default' : 'wide',
+      height: work ? 'auto' : 'full',
       headerTone: 'accent',
-      bodyLayout: 'fill',
+      bodyLayout: work ? 'overflow' : 'fill',
       backdropTone: 'dim',
       closeOnBackdrop: !this.saving(),
       headerControls: this.gameFilterPopupHeaderControls(),
@@ -216,7 +252,9 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
     }];
   }
 
-  private readonly titles: Record<GameFilterMenuKind, string> = {
+  private readonly titles: Record<FilterKind, string> = {
+    campaignKind: 'guide.work.home.work-kind.label',
+    campaignCategory: 'category',
     interests: 'interest',
     values: 'values',
     physiques: 'physique',
@@ -237,13 +275,19 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
   };
 
   private prepareMenus(): void {
-    for (const kind of Object.keys(this.titles) as GameFilterMenuKind[]) {
+    const fields = this.columns.flatMap(column => column.sections.flatMap(section => section.kinds));
+    for (const kind of fields) {
+      if (kind === 'campaignKind' || kind === 'campaignCategory') {
+        this.menus[kind] = this.campaignMenu(kind);
+        continue;
+      }
+      const field = this.profileFieldIds[kind];
       const title = this.titles[kind];
       this.menus[kind] = {
         title,
         searchable: kind === 'languages' || kind === 'interests' || kind === 'values',
         trigger: {
-          ...this.profileFieldMenus.get(this.profileFieldIds[kind] ?? '')?.trigger,
+          ...(field && this.profileFieldMenus.get(field)?.trigger),
           label: undefined,
           ...(kind === 'horoscopes' ? { icon: 'brightness_5', palette: 'gold' as const } : {}),
           ...(kind === 'traitLabels' ? { icon: 'stars', palette: 'pink' as const } : {}),
@@ -253,6 +297,22 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
         model: this.filterMenuModel(kind)
       };
     }
+  }
+
+  private campaignMenu(kind: CampaignField): FilterMenu {
+    const title = this.titles[kind];
+    const selected = this.filterDraft[kind] ?? (kind === 'campaignKind' ? 'both' : 'all');
+    const trigger: AppMenuTrigger = { layout: 'field', ariaLabel: title };
+    const items = campaignOptions[kind].map(({ id, label, icon, palette }) => {
+      const checked = id === selected;
+      if (checked) {
+        trigger.icon = icon;
+        trigger.palette = palette;
+      }
+      return { id, label, icon, palette, value: id, kind: 'radio' as const, surface: 'tinted' as const,
+        showCheck: true, checked, active: checked, context: { kind, value: id } };
+    });
+    return { title, searchable: false, trigger, model: { summary: { maxLabels: 1 }, groups: [{ id: kind, items }] } };
   }
 
   private filterMenuModel(kind: GameFilterMenuKind): AppMenuModel<GameFilterMenuId, GameFilterMenuContext> {
@@ -315,6 +375,11 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
     if (!value) {
       return;
     }
+    if (context.kind === 'campaignKind' || context.kind === 'campaignCategory') {
+      this.filterDraft = { ...this.filterDraft, [context.kind]: value };
+      this.menus[context.kind] = this.campaignMenu(context.kind);
+      return;
+    }
     if (event.action === 'remove') {
       this.removeFilterMenuValue(context.kind, value, event.sourceEvent);
       return;
@@ -334,7 +399,7 @@ export class HomeGameFilterPopupComponent implements OnChanges, AfterViewInit, O
     if (this.saving() || this.preparing()) {
       return;
     }
-    this.closed.emit(normalizeGameFilter(this.filterDraft));
+    this.closed.emit({ ...normalizeGameFilter(this.filterDraft), ...this.typeDraft });
   }
 
   private updateSelection(kind: GameFilterMenuKind, selected: string[]): void {

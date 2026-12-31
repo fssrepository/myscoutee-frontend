@@ -70,13 +70,13 @@
         [card]="row.card"
         (menuRequest)="openMenu($event)"
         [sharedMenuContext]="row.context"
-        (menuAction)="onCardMenuAction(definition, $event)"
+        (menuAction)="onDefinitionAction(definition.id, $event.actionId)"
       ></app-info-card>
     }
   </ng-template>
 
   <ng-template #definitionTimelineTemplate let-definition>
-    @if (timelineCards()[definition.id]; as card) {
+    @if (timeline().cards[definition.id]; as card) {
       <app-text-card
         data-guide-field="event-stage-summary" class="subevent-definition-panel__timeline-card"
         [title]="definition.name"

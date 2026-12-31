@@ -47,24 +47,34 @@ export class ChatPopupHeaderContextConverter {
   ): PopupHeaderContext {
     const chatId = `${chat.id ?? ''}`.trim();
     const title = `${chat.title ?? ''}`.trim() || 'Chat';
-    const members = this.resolveChatMembers(chat);
-    const memberIds = this.uniqueUserIds([
-      ...(chat.memberIds ?? []),
-      ...members.map(member => member.id)
-    ]);
+    const memberIds = new Set<string>();
     const controls: PopupHeaderControl[] = [];
+    const thumbs: PopupHeaderThumb[] = [];
+    const maxVisibleThumbs = 4;
+    chat.memberIds?.forEach(value => {
+      const id = value.trim();
+      if (id) memberIds.add(id);
+    });
+    chat.members?.forEach(member => {
+      const id = member.id?.trim();
+      if (!id) return;
+      memberIds.add(id);
+      if (!options.includeThumbs || thumbs.length === maxVisibleThumbs || thumbs.some(thumb => thumb.id === id)) return;
+      const label = member.name?.trim() || id;
+      thumbs.push({
+        id, label,
+        initials: member.initials?.trim() || AppUtils.initialsFromText(label),
+        imageUrl: member.imageUrl?.trim() || null
+      });
+    });
 
-    if (chatId && memberIds.length > 0) {
-      const maxVisibleThumbs = 4;
-      const thumbs = options.includeThumbs === true
-        ? this.buildChatHeaderThumbs(members, maxVisibleThumbs)
-        : [];
-      const hiddenThumbCount = thumbs.length > 0 ? Math.max(0, memberIds.length - thumbs.length) : 0;
+    if (chatId && memberIds.size > 0) {
+      const hiddenThumbCount = thumbs.length > 0 ? Math.max(0, memberIds.size - thumbs.length) : 0;
 
       controls.push({
         id: 'members',
         label: 'members',
-        summary: this.memberCountLabel(memberIds.length),
+        summary: this.memberCountLabel(memberIds.size),
         visual: thumbs.length > 0
           ? { kind: 'thumbStack', thumbs, maxVisible: maxVisibleThumbs }
           : { kind: 'icon', icon: 'groups' },
@@ -86,39 +96,6 @@ export class ChatPopupHeaderContextConverter {
     };
   }
 
-  private static uniqueUserIds(userIds: readonly string[]): string[] {
-    return [...new Set(userIds.map(userId => userId.trim()).filter(Boolean))];
-  }
-
-  private static resolveChatMembers(
-    chat: Pick<ChatDTO, 'memberIds' | 'members'>
-  ): ChatMemberSummaryDto[] {
-    return (chat.members ?? [])
-      .map(member => ({
-        ...member,
-        id: `${member.id ?? ''}`.trim(),
-        name: `${member.name ?? ''}`.trim() || null,
-        initials: `${member.initials ?? ''}`.trim(),
-        imageUrl: `${member.imageUrl ?? ''}`.trim() || null
-      }))
-      .filter(member => member.id.length > 0);
-  }
-
-  private static buildChatHeaderThumbs(
-    members: readonly ChatMemberSummaryDto[],
-    maxVisible: number
-  ): PopupHeaderThumb[] {
-    return members.slice(0, Math.max(0, Math.trunc(maxVisible))).map(member => {
-      const label = `${member.name ?? ''}`.trim() || member.id;
-      return {
-        id: member.id,
-        label,
-        initials: `${member.initials ?? ''}`.trim() || AppUtils.initialsFromText(label),
-        imageUrl: `${member.imageUrl ?? ''}`.trim() || null
-      };
-    });
-  }
-
   private static memberCountLabel(count: number): string {
     return count === 1 ? '1 member' : `${count} members`;
   }
@@ -126,7 +103,7 @@ export class ChatPopupHeaderContextConverter {
   private static chatHeaderRevision(
     chatId: string,
     title: string,
-    memberIds: readonly string[],
+    memberIds: ReadonlySet<string>,
     ownerStatus: ChatDTO['ownerStatus']
   ): string {
     return ['chat-header', chatId, title, ownerStatus ?? '', ...memberIds].join(':');

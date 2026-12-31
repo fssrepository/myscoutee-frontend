@@ -10,7 +10,6 @@ import type { ChatServiceEnsureInput } from '../../../contracts/chat/event-chat.
 import type { IChatsService } from '../../../contracts/common/activity.interface';
 
 import { ChatTransport } from '@fssrepository/myscoutee-base/app/shared/core/base/services/chat/chats.service';
-import { ActivityMembersService } from '../events/activity-members.service';
 import type * as ActivityContracts from '../../../contracts/common/activity.interface';
 type ChatMessagesLoadContext = {
   readReceipt?: ContractTypes.ChatReadReceipt | null;
@@ -24,7 +23,6 @@ export class EventChatsService extends ChatTransport implements IChatsService {
   private readonly transportAdapters = inject(TRANSPORT_ADAPTERS);
   private readonly localChatsService = this.transportAdapters.reference(LOCAL_ADAPTER.CHATS);
   private readonly httpChatsService = this.transportAdapters.reference(HTTP_ADAPTER.CHATS);
-  private readonly activityMembersService = inject(ActivityMembersService);
 
   protected get chatsService(): AdapterInstance<typeof LOCAL_ADAPTER.CHATS> | AdapterInstance<typeof HTTP_ADAPTER.CHATS> {
     return this.resolveRouteService(EventChatsService.CHAT_ROUTE, this.localChatsService, this.httpChatsService);
@@ -61,28 +59,6 @@ export class EventChatsService extends ChatTransport implements IChatsService {
     return this.chatsService.queryChatSharedMessages(chat, kind);
   }
 
-  override async queryChatMessagesPage(
-    chat: ChatDTO,
-    query: ListQuery
-  ): Promise<ContractTypes.ChatMessagesPageResultDTO> {
-    const page = await super.queryChatMessagesPage(chat, query);
-    return {
-      items: page.items,
-      total: page.total,
-      nextCursor: page.nextCursor ?? null,
-      readReceipt: page.readReceipt ?? null,
-      notificationUnread: page.notificationUnread ?? null
-    };
-  }
-
-  async queryChatMemberEntries(chatId: string): Promise<ActivityContracts.ActivityMemberDTO[]> {
-    const normalizedChatId = `${chatId ?? ''}`.trim();
-    if (!normalizedChatId) {
-      return [];
-    }
-    return this.chatsService.queryChatMembers(normalizedChatId);
-  }
-
   async syncChatHeader(
     chatId: string,
     knownRevision: number,
@@ -106,13 +82,6 @@ export class EventChatsService extends ChatTransport implements IChatsService {
     return this.chatsService.queryChatMembersPage(normalizedChatId, query);
   }
 
-  async watchChatMessages(
-    chat: ChatDTO,
-    onMessage: (message: ContractTypes.ChatMessageDto) => void
-  ): Promise<() => void> {
-    return this.chatsService.watchChatMessages(chat, onMessage);
-  }
-
   async updateSupportCase(chat: ChatDTO, action: ContractTypes.SupportCaseAction): Promise<ChatDTO | null> {
     return this.chatsService.updateSupportCase(chat, action);
   }
@@ -123,87 +92,6 @@ export class EventChatsService extends ChatTransport implements IChatsService {
     );
   }
 
-  async resolveEventServiceChat(input: {
-    activeUserId: string;
-    eventId: string;
-    ownerId: string;
-    title: string;
-    actionLabel: string;
-    creatorName?: string | null;
-    acceptedMemberUserIds?: readonly string[] | null;
-    pendingMemberUserIds?: readonly string[] | null;
-    hosting?: boolean;
-    notification: boolean;
-  }): Promise<ChatDTO | null> {
-    const activeUserId = input.activeUserId.trim();
-    const eventId = input.eventId.trim();
-    const ownerId = input.ownerId.trim();
-    const title = input.title.trim() || 'Event';
-    if (!activeUserId || !eventId || !ownerId) {
-      return null;
-    }
-
-    const existingChat = await this.resolveExistingEventServiceChat({
-      activeUserId,
-      eventId,
-      notification: input.notification
-    });
-    if (existingChat) {
-      return existingChat;
-    }
-
-    const memberSummary = input.notification
-      ? await this.activityMembersService.querySummaryByOwnerId(eventId)
-      : null;
-    const serviceChat = this.buildActivityServiceChat({
-      activeUserId,
-      eventId,
-      ownerId,
-      title,
-      actionLabel: input.actionLabel,
-      creatorName: input.creatorName,
-      hosting: input.hosting === true,
-      notification: input.notification,
-      acceptedMemberUserIds: input.acceptedMemberUserIds ?? memberSummary?.acceptedMemberUserIds ?? [],
-      pendingMemberUserIds: input.pendingMemberUserIds ?? memberSummary?.pendingMemberUserIds ?? []
-    });
-    if (input.notification) {
-      return serviceChat;
-    }
-    return this.ensureServiceChat({
-      serviceContext: 'event',
-      eventId,
-      targetUserId: ownerId,
-      title: serviceChat.title,
-      lastMessage: serviceChat.lastMessage,
-      avatarSource: input.creatorName ?? title
-    });
-  }
-
-  private async resolveExistingEventServiceChat(
-    input: {
-      activeUserId: string;
-      eventId: string;
-      notification: boolean;
-    }
-  ): Promise<ChatDTO | null> {
-    const expectedId = `c-service-event-${input.eventId}-${input.activeUserId}`;
-    const expectedServiceContext = input.notification ? 'notification' : 'event';
-    const chat = await this.chatsService.queryChatById(expectedId);
-    if (
-      chat?.channelType !== 'serviceEvent'
-      || chat.serviceContext !== expectedServiceContext
-      || chat.ownerId !== input.eventId
-    ) {
-      return null;
-    }
-    return {
-      ...chat,
-      memberIds: [...(chat.memberIds ?? [])],
-      members: (chat.members ?? []).map(member => ({ ...member }))
-    };
-  }
-
   buildActivityServiceChat(input: {
     activeUserId: string;
     eventId: string;
@@ -211,26 +99,8 @@ export class EventChatsService extends ChatTransport implements IChatsService {
     title: string;
     actionLabel: string;
     creatorName?: string | null;
-    acceptedMemberUserIds?: readonly string[] | null;
-    pendingMemberUserIds?: readonly string[] | null;
-    hosting: boolean;
     notification: boolean;
   }): ChatDTO {
-    const acceptedMemberUserIds = Array.isArray(input.acceptedMemberUserIds)
-      ? input.acceptedMemberUserIds
-      : [];
-    const pendingMemberUserIds = Array.isArray(input.pendingMemberUserIds)
-      ? input.pendingMemberUserIds
-      : [];
-    const acceptedAdmins = input.hosting
-      ? this.uniqueUserIds([input.ownerId, input.activeUserId])
-      : this.uniqueUserIds([input.ownerId]);
-    const memberIds = this.uniqueUserIds([
-      input.activeUserId,
-      ...acceptedAdmins,
-      ...(input.notification ? acceptedMemberUserIds : []),
-      ...(input.notification ? pendingMemberUserIds : [])
-    ]);
     const creatorName = `${input.creatorName ?? ''}`.trim();
 
     return {
@@ -240,8 +110,8 @@ export class EventChatsService extends ChatTransport implements IChatsService {
       lastMessage: input.notification
         ? 'Notification channel for cancellations, postponements, and urgent event updates.'
         : `Service chat with the organizer for ${input.title}.`,
-      lastSenderId: input.ownerId || input.activeUserId,
-      memberIds: memberIds.length > 0 ? memberIds : [input.activeUserId],
+      lastSenderId: input.ownerId,
+      memberIds: input.activeUserId === input.ownerId ? [input.activeUserId] : [input.activeUserId, input.ownerId],
       unread: 0,
       dateIso: new Date().toISOString(),
       channelType: 'serviceEvent',
@@ -270,9 +140,4 @@ export class EventChatsService extends ChatTransport implements IChatsService {
       }
     };
   }
-
-  private uniqueUserIds(userIds: readonly string[]): string[] {
-    return [...new Set(userIds.map(userId => userId.trim()).filter(Boolean))];
-  }
-
 }

@@ -38,8 +38,7 @@ export class ServiceOfferingEditorComponent implements OnChanges, OnDestroy {
  protected readonly popup = computed<PopupModel>(() => ({errorMessage:this.store.error(),title:this.editor().readOnly?'service.view':'service.edit',size:'wide',height:'full',onClose:()=>this.store.closeEditor(),
    headerControls:this.editor().readOnly?[]:[{id:'save',icon:'done',ariaLabel:'save',palette:'success',disabled:this.store.busy()||!this.form().title.trim()||!this.form().staffAccountIds.length}],onAction:()=>void this.store.save(this.form())}));
  protected readonly staffFlow = computed<FormFlowModel>(() => {
-   const members=new Map(this.store.staffMembers().map(member=>[member.userId,member]));
-   const selected=this.form().staffAccountIds.flatMap(id=>{const member=members.get(id);return member?[member]:[];});
+   const selected = this.store.selectedStaff(this.form().staffAccountIds);
    return {title:'',layout:'grouped',header:false,save:null,summary:{enabled:false},steps:[{
      id:'staff',title:this.i18n.translate('service.staff'),icon:'groups',palette:'teal',
      headerControl:this.editor().readOnly?null:{id:'choose-staff',kind:'menu',config:{kind:'inline',items:[{id:'choose-staff',icon:'add',ariaLabel:'service.staff',palette:'green',disabled:this.store.busy()}]}},
@@ -52,7 +51,6 @@ export class ServiceOfferingEditorComponent implements OnChanges, OnDestroy {
    if(event.control.id==='choose-staff')this.chooseStaff();
  }
  protected chooseStaff():void{if(!this.editor().readOnly)void this.store.chooseStaff(this.form().staffAccountIds,ids=>this.form.update(form=>({...form,staffAccountIds:ids})));}
- protected imagesChanged(imageUrls: string[]): void { this.form.update(form => ({ ...form, imageUrls })); }
  protected readonly flow = computed<FormFlowModel>(() => {const t=(k:string)=>this.i18n.translate(k);const model:FormFlowModel={title:'',layout:'grouped',header:false,save:null,summary:{enabled:false},steps:[...this.staffFlow().steps,{id:'details',title:'',presentation:'media',controls:[
    {id:'imageUrls',guideFieldId:'imageUrls',bind:'imageUrls',kind:'image-carousel',layout:'wide',rowSpan:4,config:{presentation:'cover',slotCount:4,uploadOwnerId:this.store.profileId(),uploadEntityId:this.form().id??'service-draft'},summary:{hidden:true}},
    {id:'title',guideFieldId:'title',bind:'title',kind:'text',label:t('name'),maxLength:120,required:true},{id:'description',guideFieldId:'description',bind:'description',kind:'textarea',label:t('description'),rows:2,maxLength:120},

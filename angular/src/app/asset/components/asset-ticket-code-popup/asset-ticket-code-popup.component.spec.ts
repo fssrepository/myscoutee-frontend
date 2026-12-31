@@ -28,6 +28,36 @@ describe('AssetTicketCodePopupComponent', () => {
     TestBed.resetTestingModule();
   });
 
+  it('clears the label on a missing row and keeps an unparseable check-in value', () => {
+    const fixture = TestBed.createComponent(AssetTicketCodePopupComponent);
+    const label = () => fixture.componentInstance['checkedInAtLabel']();
+    expect(label()).toBe('');
+    fixture.componentRef.setInput('selectedTicketRow', ticketRow({usedAtIso: ' pending '}));
+    expect(label()).toBe('pending');
+    fixture.componentRef.setInput('selectedTicketRow', ticketRow());
+    expect(label()).toBe('');
+  });
+
+  it('removes the QR image once a ticket is checked in', () => {
+    const fixture = TestBed.createComponent(AssetTicketCodePopupComponent);
+    const element = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    expect(element.querySelector('.ticket-code-sheet')).toBeNull();
+    fixture.componentRef.setInput('initials', 'AB');
+    fixture.componentRef.setInput('selectedTicketRow', ticketRow());
+    fixture.detectChanges();
+    expect(element.textContent).toContain('AB');
+    fixture.componentRef.setInput('qrImageUrl', 'data:image/png;base64,AA==');
+    fixture.detectChanges();
+    expect(element.querySelector('.ticket-code-qr-image')).toBeTruthy();
+    fixture.componentRef.setInput('roleBadgeLabel', 'Member');
+    fixture.componentRef.setInput('avatarUrl', '/photo');
+    fixture.componentRef.setInput('selectedTicketRow', ticketRow({usedAtIso: '2030-04-18T18:45:00Z'}));
+    fixture.detectChanges();
+    expect(element.querySelector('.ticket-code-qr-image')).toBeNull();
+    expect(element.querySelector('.ticket-code-used-panel')).toBeTruthy();
+  });
+
   it('formats the check-in timestamp with the language selected in the app', () => {
     currentLanguage.set('hu');
     const fixture = TestBed.createComponent(AssetTicketCodePopupComponent);

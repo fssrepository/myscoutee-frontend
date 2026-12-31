@@ -65,7 +65,7 @@ export class ActivityEventInfoCardConverter {
       smartListKey: this.smartListKey(dto),
       dateIso: dto.startAtIso,
       endAtIso: dto.endAtIso,
-      distanceMetersExact: Math.max(0, Math.round((Number(dto.distanceKm) || 0) * 1000)),
+      distanceMetersExact: this.distanceMeters(dto),
       status,
       ownerId: profileUserId,
       ownerUserId: profileUserId,
@@ -222,6 +222,10 @@ export class ActivityEventInfoCardConverter {
 
   private static profileUserId(dto: ActivityEventDTO): string {
     return `${dto.organizerUserId ?? ''}`.trim() || `${dto.creatorUserId ?? ''}`.trim();
+  }
+
+  static distanceMeters(dto: ActivityEventDTO): number {
+    return Math.max(0, Math.round((Number(dto.distanceKm) || 0) * 1000));
   }
 
   static smartListKey(dto: ActivityEventDTO): string {

@@ -1,5 +1,9 @@
 import '@angular/compiler';
 import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { DialogStore } from '@fssrepository/myscoutee-components';
+import { FollowingService } from '../../../../core/base/services/accounts/following.service';
+import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
 import { describe, expect, it, vi } from 'vitest';
 import { FollowingStore } from './following.store';
 import type { FollowingChangeResult, FollowingState } from '../../../../core/contracts/accounts/following.interface';
@@ -35,4 +39,48 @@ describe('following committed state and delta', () => {
     await expect(saving).rejects.toThrow('Save failed');
     expect(stateRef()).toEqual({ organizerIds: ['organizer'], eventCount: 3 });
   });
+});
+
+it('scopes snapshots, member requests and the pending confirmation to the selected profile', async () => {
+  const activeUserId = signal('');
+  const members = vi.fn().mockResolvedValue([]);
+  const service = { members, change: vi.fn().mockResolvedValue({ organizerIds: [], eventCount: 0, eventCountDelta: -1 }) };
+  const open = vi.fn();
+  TestBed.configureTestingModule({ providers: [
+    { provide: FollowingService, useValue: service }, { provide: WorkspaceUserProfileStore, useValue: { activeUserId } },
+    { provide: DialogStore, useValue: { open } }
+  ] });
+  const following = TestBed.inject(FollowingStore);
+  TestBed.tick();
+  expect(following.captureRevision()).toBe(0);
+  activeUserId.set('alice');
+  TestBed.tick();
+  const version = following.captureRevision();
+  const snapshot = { organizerIds: ['host'], eventCount: 1 };
+  following.applySnapshot('alice', undefined, version);
+  following.applySnapshot('bob', snapshot, version);
+  expect(following.memberCount()).toBe(0);
+  following.applySnapshot('alice', snapshot, version);
+  expect(following.memberCount()).toBe(1);
+  const ids = following.followedIds();
+  expect(ids.has('host')).toBe(true);
+  expect(following.followedIds()).toBe(ids);
+  await following.members();
+  expect(members).toHaveBeenCalledWith('alice');
+  const commit = vi.fn();
+  following.confirmChange('host', 'Host', false, commit);
+  const saving = open.mock.lastCall![0].onConfirm();
+  activeUserId.set('bob');
+  TestBed.tick();
+  await saving;
+  expect(commit).not.toHaveBeenCalled();
+  expect(following.followedIds().has('host')).toBe(false);
+  expect(following.memberCount()).toBe(0);
+  following.confirmChange('host', 'Host', true);
+  await open.mock.lastCall![0].onConfirm();
+  expect(service.change).toHaveBeenLastCalledWith('bob', 'host', true);
+  following.confirmChange('host', 'Host', false);
+  activeUserId.set('alice');
+  await open.mock.lastCall![0].onConfirm();
+  expect(service.change).toHaveBeenCalledTimes(2);
 });

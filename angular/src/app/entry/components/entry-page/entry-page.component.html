@@ -29,7 +29,7 @@
 
 @if (!documentViewerComponent() && (showEntryConsentPopup || showEntryTermsPopup)) {
   <app-popup [model]="{ title: showEntryConsentPopup ? 'privacy.document.title' : 'terms.document.title', size: 'wide', height: 'full', headerLayout: 'document', closeOnBackdrop: showEntryConsentPopup ? entryConsentViewOnly : true }"
-    (close)="showEntryConsentPopup ? closeEntryConsentPopup() : closeEntryTermsPopup()">
+    (closeRequested)="showEntryConsentPopup ? closeEntryConsentPopup() : closeEntryTermsPopup()">
     <app-indicator kind="load-ring" state="loading"></app-indicator>
   </app-popup>
 }
@@ -39,11 +39,17 @@
 
 @if ((showFirebaseAuthPopup && !firebaseAuthPopup()) || (onboardingOpen && !onboardingPopup())) {
   <app-popup [model]="{ title: onboardingOpen ? onboardingTitle : 'login', size: 'small', height: 'auto' }"
-    [zIndex]="3200" (close)="onboardingOpen ? onOnboardingDismissed() : closeFirebaseAuthPopup()">
+    [zIndex]="3200" (closeRequested)="onboardingOpen ? onOnboardingDismissed() : closeFirebaseAuthPopup()">
     <app-indicator kind="load-ring" state="loading"></app-indicator>
   </app-popup>
 }
 
-@if (!entryFrontendUnavailable) {
+@if (!entryPrivacyLoading && (setupConsentPrompt || entryConsentPrompt); as policy) {
+  <app-entry-consent [revision]="policy" [version]="privacyVersion()" [updated]="entryPrivacyUpdated"
+    [setup]="!!setupConsentPrompt" [covered]="showEntryConsentPopup || showEntryTermsPopup"
+    [error]="entryPrivacySaveError" (optionsRequested)="openEntryConsentPopup(true)"
+    (acceptAll)="acceptAllEntryConsent(policy)" (rejectAll)="rejectEntryConsent(true)"
+    (closeRequested)="setupConsentPrompt = null" />
+} @else if (!entryFrontendUnavailable) {
   <app-explanation-launcher [introduce]="!entryPrivacyLoading"></app-explanation-launcher>
 }

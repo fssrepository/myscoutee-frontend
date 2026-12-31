@@ -64,7 +64,7 @@ export class PartnerLocalIntegrationService extends IntegrationSettingsService {
         await this.repository.flushToIndexedDb();
         return {groupId: invite.entityId, invitationAvailable: true};
       }
-      const event = this.requireEventInvite(invite.ownerUserId, invite.entityId);
+      const { event, inviterCanInvite } = this.requireEventInvite(invite.ownerUserId, invite.entityId);
       const ownerProfile = this.users.queryUserById(invite.ownerUserId);
       const workspaceGroupId = ownerProfile?.workspaceGroupId ?? null;
       if (Date.parse(event.endAtIso) <= Date.now() || event.cancelled) return {eventId: event.id, workspaceGroupId, invitationAvailable: false};
@@ -76,17 +76,15 @@ export class PartnerLocalIntegrationService extends IntegrationSettingsService {
         user = this.users.queryUserById(user.accountUserId);
         if (!user) throw new Error('User unavailable');
       }
-      if ((ownerProfile?.workspaceGroupId ?? null) !== (user.workspaceGroupId ?? null)) throw new Error('Forbidden');
-      const owner = {ownerType: 'event' as const, ownerId: event.id};
-      const current = this.members.peekMembersByOwner(owner);
-      const inviterCanInvite = event.adminIds?.includes(invite.ownerUserId) || event.creatorUserId === invite.ownerUserId
-        || event.acceptedMemberUserIds?.includes(invite.ownerUserId);
+      if (workspaceGroupId !== (user.workspaceGroupId ?? null)) throw new Error('Forbidden');
       if (!inviterCanInvite) {
-        if (!this.events.queryExploreItems(user.id, true).some(item => item.id === event.id)) throw new Error('Forbidden');
+        if (!this.events.canExploreEvent(user.id, event.id)) throw new Error('Forbidden');
         const result = await this.eventActions.requestJoin(user.id, event.id, { skipLocalRouteDelay: true });
         if (!result || result.membershipStatus === 'unchanged') throw new Error('Event participation is unavailable');
         return {eventId: event.id, workspaceGroupId, invitationAvailable: true};
       }
+      const owner = {ownerType: 'event' as const, ownerId: event.id};
+      const current = this.members.peekMembersByOwner(owner);
       if (!current.some(member => member.userId === user.id && ['accepted', 'pending'].includes(member.status))) {
         const now = new Date().toISOString();
         const candidate: ActivityMemberDTO = {id: `event:${event.id}:${user.id}`, userId: user.id, name: user.name,
@@ -104,8 +102,11 @@ export class PartnerLocalIntegrationService extends IntegrationSettingsService {
 
   private requireEventInvite(actor: string, entityId: string) {
     const event = this.events.queryEventRecordById(actor, entityId);
-    if (!event || !(event.adminIds?.includes(actor) || event.creatorUserId === actor || event.acceptedMemberUserIds?.includes(actor) || this.events.queryExploreItems(actor, true).some(item => item.id === entityId))) throw new Error('Forbidden');
-    return event;
+    if (!event) throw new Error('Forbidden');
+    const inviterCanInvite = event.creatorUserId === actor || event.adminIds?.includes(actor)
+      || event.acceptedMemberUserIds?.includes(actor);
+    if (!inviterCanInvite && !this.events.canExploreEvent(actor, entityId)) throw new Error('Forbidden');
+    return { event, inviterCanInvite };
   }
 
   protected override async settingsSnapshot(owner: string, admin = false): Promise<IntegrationSettingsDto> {

@@ -1,7 +1,6 @@
 import { GroupWorkspaceContextService } from '../../../core/base/services/groups/group-workspace-context.service';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { groupType } from '../../../core/contracts/groups/group-type';
-import { groupTypeTrigger, groupTypeMenuItems } from '../../converters/community/group-type-menu';
 import { computed, input, signal, Component, Input, OnChanges, OnDestroy, OnInit, inject, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
@@ -28,6 +27,12 @@ interface GroupForm extends SaveCommunityGroup { images: string[]; }
   host: { '[class.group-editor--readonly]': 'readOnly()' },
   styleUrl: '../grouped-media-editor.scss',
   styles: [`
+    .group-editor-flow {
+      --form-flow-control-columns: repeat(3, minmax(0, 1fr));
+      --form-flow-menu-item-width: 100%;
+      --app-menu-row-width: 100%;
+    }
+
     :host {
       --image-single-slot-content-width: 100%;
       --image-single-slot-aspect-ratio: auto;
@@ -50,12 +55,12 @@ interface GroupForm extends SaveCommunityGroup { images: string[]; }
   changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <app-popup [model]="popupModel()" [zIndex]="zIndex">
-        <app-form-flow [model]="flowModel()" [(ngModel)]="form" [disabled]="loading() || store.busy()" [loading]="loading()"
+        <app-form-flow class="group-editor-flow" [model]="flowModel()" [ngModel]="form()" (ngModelChange)="form.set($event)" [disabled]="loading() || store.busy()" [loading]="loading()"
           [saving]="store.busy()" (action)="action($event)"></app-form-flow>
     </app-popup>
     @if (policyDraft()) {
       <app-popup [model]="policyPopupModel()" [zIndex]="zIndex + 40">
-        <app-form-flow class="group-policy-fields" data-guide-field="policy-fields" [model]="policyFlowModel()" [(ngModel)]="policyDraft" [disabled]="readOnly()"></app-form-flow>
+        <app-form-flow class="group-policy-fields" data-guide-field="policy-fields" [model]="policyFlowModel()" [ngModel]="policyDraft()" (ngModelChange)="policyDraft.set($event)" [disabled]="readOnly()"></app-form-flow>
       </app-popup>
     }
   `
@@ -104,7 +109,7 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
   }
   private initialForm(g: CommunityGroup | null): GroupForm {
     return { userId: this.store.openUserId() ?? '', id: g?.id, version: g?.version,
-      groupType: this.workspace.resolveType(groupType(g?.groupType)), name: g?.name ?? '', description: g?.description ?? '', imageUrl: g?.imageUrl ?? null,
+      groupType: g ? groupType(g.groupType) : this.workspace.groupType(), name: g?.name ?? '', description: g?.description ?? '', imageUrl: g?.imageUrl ?? null,
       images: g?.imageUrl ? [g.imageUrl] : [], category: g?.category ?? 'friends', visibility: g?.visibility ?? 'private',
       hideMembers: g?.hideMembers ?? false, policy: structuredClone(g?.policy ?? { workspace: true, enabled: false, requiredFields: [] }) };
   }
@@ -113,35 +118,28 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     const name = this.form().name;
     return !!name.trim() && Array.from(name).length <= 20;
   });
-  private readonly visibility = computed(() => this.form().visibility);
   private readonly formLayout = computed(() => {
-    const { userId, id, groupType, category, hideMembers, policy } = this.form();
+    const { userId, id, visibility, category, hideMembers, policy } = this.form();
     return {
-      userId, id, groupType, category, hideMembers,
+      userId, id, visibility, category, hideMembers,
       enabled: policy.enabled,
       hasPolicies: !!policy.policiesEnabled && !!policy.policies?.length,
       required: policy.requiredFields
     };
   }, {
-    equal: (a, b) => a.userId === b.userId && a.id === b.id && a.groupType === b.groupType
+    equal: (a, b) => a.userId === b.userId && a.id === b.id && a.visibility === b.visibility
       && a.category === b.category && a.hideMembers === b.hideMembers && a.enabled === b.enabled
       && a.hasPolicies === b.hasPolicies && a.required.length === b.required.length
       && a.required.every((field, index) => field === b.required[index])
   });
   protected readonly popupModel = computed<PopupModel>(() => {
-    const visibility = this.visibility();
     return { errorMessage: this.store.error(), title: this.group() || this.loading() ? 'groups.edit' : 'groups.create', size: 'wide', height: 'full', mobilePresentation: 'fullscreen',
       onClose: () => this.store.closeEditor(),
-      headerControls: this.loading() ? [] : [{ id: 'visibility', kind: 'menu', menuKind: 'select',
-        trigger: { label: `groups.visibility.${visibility}`, ...GROUP_VISIBILITY_STYLE[visibility], layout: 'pill', disabled: this.readOnly() },
-        items: (['public','private','invitation'] as GroupVisibility[]).map(id => ({ id, label: `groups.visibility.${id}`,
-          ...GROUP_VISIBILITY_STYLE[id], kind: 'radio', showCheck: true, active: id === visibility, checked: id === visibility, surface: 'tinted', disabled: this.readOnly() })) },
-        ...(!this.readOnly() ? [{ id: 'save', kind: 'menu' as const, menuKind: 'inline' as const, items: [{ id: 'save', icon: 'done',
+      headerControls: this.loading() || this.readOnly() ? [] : [{ id: 'save', kind: 'menu' as const, menuKind: 'inline' as const, items: [{ id: 'save', icon: 'done',
           kind: 'action' as const, palette: this.validName() ? 'success' as const : 'danger' as const,
           disabled: this.store.busy() || !this.validName(), ariaLabel: 'save',
-          progress: this.store.busy() ? { state: 'loading' as const, shape: 'circle' as const } : null }] }] : [])],
+          progress: this.store.busy() ? { state: 'loading' as const, shape: 'circle' as const } : null }] }],
       onMenuSelect: event => {
-        if (event.control.id === 'visibility' && !this.readOnly()) this.form.set({ ...this.form(), visibility: event.itemSelect.id as GroupVisibility });
         if (event.control.id === 'save') this.save();
       } };
   });
@@ -150,21 +148,27 @@ export class CommunityGroupEditorComponent implements OnChanges, OnInit, OnDestr
     const layout = this.formLayout();
     const required = layout.required;
     const model: FormFlowModel = { title: 'groups.title', layout: 'grouped', header: false, save: null, summary: { enabled: false }, allowMenuOverflow: true,
-      steps: [{ id: 'basics', title: '', presentation: 'media', wrapControlsOnMobile: true, palette: 'blue', controls: [
-        { id: 'image', bind: 'images', kind: 'image-carousel', config: { slotCount: 1, presentation: 'compact', slotImageVariant: 'medium', uploadOwnerId: layout.userId, uploadEntityId: layout.id ?? 'group' } },
-        { id: 'name', bind: 'name', kind: 'text', label: this.t('name'), required: true, maxLength: 20 },
-        { id: 'description', bind: 'description', kind: 'textarea', label: this.t('description'), rows: 3, maxLength: 4000 },
-        { id: 'groupType', bind: 'groupType', kind: 'menu', layout: 'wide', config: { kind: 'select',
-          trigger: groupTypeTrigger(groupType(layout.groupType)), items: groupTypeMenuItems(groupType(layout.groupType), this.workspace.enabledTypes()) } },
-        { id: 'category', bind: 'category', kind: 'menu', layout: 'half', config: { kind: 'select',
+      steps: [{ id: 'settings', title: 'groups.settings', icon: 'tune', wrapControlsOnMobile: true, controls: [
+        { id: 'visibility', bind: 'visibility', guideFieldId: 'visibility:trigger', kind: 'menu', label: 'visibility', layout: 'half',
+          config: { kind: 'select',
+            trigger: { label: `groups.visibility.${layout.visibility}`, ...GROUP_VISIBILITY_STYLE[layout.visibility], layout: 'pill' },
+            items: (['public', 'private', 'invitation'] as GroupVisibility[]).map(id => ({
+              id, value: id, label: `groups.visibility.${id}`, ...GROUP_VISIBILITY_STYLE[id], kind: 'radio',
+              showCheck: true, active: id === layout.visibility, checked: id === layout.visibility, surface: 'tinted'
+            })) } },
+        { id: 'category', bind: 'category', kind: 'menu', label: 'category', layout: 'half', config: { kind: 'select',
           trigger: { label: `groups.category.${layout.category}`, icon: GROUP_CATEGORY_ICON[layout.category], palette: GROUP_CATEGORY_PALETTE[layout.category], layout: 'pill' },
           items: GROUP_CATEGORIES.map(id => ({ id, value: id, label: `groups.category.${id}`, icon: GROUP_CATEGORY_ICON[id], kind: 'radio', showCheck: true, active: layout.category === id, checked: layout.category === id, palette: GROUP_CATEGORY_PALETTE[id], surface: 'tinted' })) } },
-        { id: 'members-visible', kind: 'menu', layout: 'half', align: 'end', config: { kind: 'inline', layout: 'row', closeOnSelect: false, items: [
-          { id: 'hideMembers', label: 'groups.member.list', ariaLabel: layout.hideMembers ? 'groups.hide.members' : 'groups.show.members',
+        { id: 'members-visible', label: 'members', kind: 'menu', config: { kind: 'inline', layout: 'row', closeOnSelect: false, items: [
+          { id: 'hideMembers', label: layout.hideMembers ? 'groups.hide.members' : 'groups.show.members',
             icon: layout.hideMembers ? 'visibility_off' : 'visibility', kind: 'toggle', layout: 'pill', showToggleIndicator: true,
-            palette: layout.hideMembers ? 'red' : 'green', active: !layout.hideMembers, checked: !layout.hideMembers,
+            palette: layout.hideMembers ? 'red' : 'green', surface: 'tinted', checked: !layout.hideMembers,
             closeOnSelect: false, disabled: this.readOnly() }
         ] } }
+      ] }, { id: 'basics', title: '', presentation: 'media', wrapControlsOnMobile: true, palette: 'blue', controls: [
+        { id: 'image', bind: 'images', kind: 'image-carousel', config: { slotCount: 1, presentation: 'compact', slotImageVariant: 'medium', uploadOwnerId: layout.userId, uploadEntityId: layout.id ?? 'group' } },
+        { id: 'name', bind: 'name', kind: 'text', label: this.t('name'), required: true, maxLength: 20 },
+        { id: 'description', bind: 'description', kind: 'textarea', label: this.t('description'), rows: 3, maxLength: 4000 }
       ] }, { id: 'policy', title: this.t('groups.policy'), icon: 'badge', palette: 'violet', headerControl:
         { id: 'rules-enabled', bind: 'policy.enabled', kind: 'toggle', label: 'groups.visibility.rules', disabled: this.readOnly() }, controls: [
         { id: 'rules-open', kind: 'menu', layout: 'wide', config: { kind: 'inline', items: [

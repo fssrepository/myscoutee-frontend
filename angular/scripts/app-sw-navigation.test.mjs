@@ -30,7 +30,7 @@ async function navigate(path, offline = false, shell = 'APP SHELL') {
       addEventListener: (name, handler) => handlers.set(name, handler)
     }
   });
-  vm.runInContext(source, context);
+  vm.runInContext(source, context, { filename: new URL('../src/app-sw.js', import.meta.url).href });
   let response;
   handlers.get('fetch')({
     request: { url: `https://qa.example${path}`, method: 'GET', mode: 'navigate', destination: 'iframe' },

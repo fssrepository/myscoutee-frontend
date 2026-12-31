@@ -18,13 +18,24 @@ export type AssetCardFormValue = Omit<AppDTOs.AssetDetailDTO, 'id' | 'requests'>
 
 export class AssetCardBuilder {
 
-  static assignedAssetCapacities(source: {
-    capacityTotal: number;
-  }, previous: {
-    capacityMin: number;
-    capacityMax: number;
-    quantity?: number;
-  } | undefined) { const capacityLimit = Math.max(0, source.capacityTotal); const capacityMax = clampNumber(Math.trunc(previous?.capacityMax ?? capacityLimit), 0, capacityLimit); const capacityMin = clampNumber(Math.trunc(previous?.capacityMin ?? 0), 0, capacityMax); return { capacityMin, capacityMax, quantity: Math.max(1, Math.trunc(Number(previous?.quantity) || 1)) }; }
+  static assignedAssetSettings(
+    source: Pick<AppDTOs.AssetDTO, 'capacityTotal' | 'type'>,
+    previous: AppDTOs.SubEventAssignedAssetSettingsDTO | undefined,
+    activeUserId: string,
+    routeStops = previous?.routes
+  ): AppDTOs.SubEventAssignedAssetSettingsDTO {
+    const limit = Math.max(0, source.capacityTotal);
+    const capacityMax = clampNumber(Math.trunc(previous?.capacityMax ?? limit), 0, limit);
+    const routes = ActivityResourceBuilder.normalizeAssetRoutes(source.type, routeStops);
+    return {
+      capacityMin: clampNumber(Math.trunc(previous?.capacityMin ?? 0), 0, capacityMax),
+      capacityMax,
+      quantity: this.positiveQuantity(previous?.quantity),
+      addedByUserId: previous?.addedByUserId ?? activeUserId,
+      routeEnabled: previous?.routeEnabled ?? routes.length > 0,
+      routes
+    };
+  }
 
   static normalizeRequestIdentity(request: AppDTOs.AssetMemberRequestDTO): Pick<AppDTOs.AssetMemberRequestDTO, 'id' | 'userId' | 'name' | 'initials' | 'gender' | 'status' | 'note' | 'requestKind' | 'requestedAtIso' | 'menuActions'> {
     return {
@@ -61,16 +72,7 @@ export class AssetCardBuilder {
         ? card.topics.map(topic => `${topic ?? ''}`.trim()).filter(topic => topic.length > 0)
         : [],
       policiesEnabled: AssetCardBuilder.assetPoliciesEnabled(card),
-      policies: Array.isArray(card?.policies)
-        ? card.policies
-          .map(item => ({
-            id: `${item?.id ?? ''}`.trim(),
-            title: `${item?.title ?? ''}`.trim(),
-            description: `${item?.description ?? ''}`.trim(),
-            required: item?.required !== false
-          }))
-          .filter(item => item.id || item.title || item.description)
-        : [],
+      policies: this.normalizePolicies(card?.policies),
       pricing: PricingBuilder.normalizePricingConfig(card?.pricing, { context: 'asset' })
     };
   }
@@ -144,15 +146,7 @@ export class AssetCardBuilder {
       ownerUserId: card.ownerUserId,
       ownerName: card.ownerName,
       ownerAvatarUrl: card.ownerAvatarUrl ?? null,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      })),
+      requests: card.requests.map(AssetDto.cloneRequest),
       menuActions: card.menuActions ? [...card.menuActions] : undefined
     };
   }
@@ -162,15 +156,7 @@ export class AssetCardBuilder {
       ...card,
       routes: [...(card.routes ?? [])],
       pricing: card.pricing ? PricingBuilder.clonePricingConfig(card.pricing) : undefined,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      }))
+      requests: card.requests.map(AssetDto.cloneRequest)
     };
   }
 
@@ -184,6 +170,47 @@ export class AssetCardBuilder {
     return eventId && subEventId && startAtIso && endAtIso
       ? { eventId, subEventId, startAtIso, endAtIso }
       : null;
+  }
+
+  static activeAssetPolicies(card: AssetResourceValue | null): readonly AppDTOs.EventPolicyItemDTO[] {
+    return card && this.assetPoliciesEnabled(card) ? card.policies ?? [] : [];
+  }
+
+  static hasRequiredAssetPolicies(card: AssetResourceValue, acceptedIds: readonly string[]): boolean {
+    const policies = this.activeAssetPolicies(card);
+    if (!policies.length) return true;
+    const accepted = new Set(acceptedIds.map(id => id.trim()).filter(Boolean));
+    return policies.every(policy => policy.required === false || accepted.has(`${policy.id ?? ''}`.trim()));
+  }
+
+  static toggleOptionalAssetPolicy(
+    card: AssetResourceValue | null, policyId: string, acceptedIds: readonly string[]
+  ): string[] | null {
+    const id = `${policyId ?? ''}`.trim();
+    if (!id) return null;
+    const policy = this.activeAssetPolicies(card).find(item => `${item.id ?? ''}`.trim() === id);
+    if (policy?.required !== false) return null;
+    const accepted = new Set(acceptedIds.map(item => item.trim()).filter(Boolean));
+    if (!accepted.delete(id)) accepted.add(id);
+    return [...accepted];
+  }
+
+  static initialAssetPolicyIds(card: AssetResourceValue, previous: readonly string[] = []): string[] {
+    const policies = this.activeAssetPolicies(card);
+    if (!policies.length) return [];
+    const valid = new Set<string>();
+    const selected = new Set<string>();
+    policies.forEach(policy => {
+      const id = `${policy.id ?? ''}`.trim();
+      if (!id) return;
+      valid.add(id);
+      if (policy.required !== false) selected.add(id);
+    });
+    previous.forEach(value => {
+      const id = `${value ?? ''}`.trim();
+      if (valid.has(id)) selected.add(id);
+    });
+    return [...selected];
   }
 
   static assetPolicyCount(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO): number {
@@ -213,10 +240,7 @@ export class AssetCardBuilder {
     if (type !== AppConstants.ASSET_TYPE_ACCOMMODATION || !('routes' in card)) {
       return card.city?.trim() ?? '';
     }
-    return (card.routes ?? [])
-      .map(route => `${route ?? ''}`.trim())
-      .find(route => route.length > 0)
-      ?? card.city.trim();
+    return this.normalizeAssetRoutes(type, card.routes)[0] || card.city.trim();
   }
 
   static buildEmptyAssetForm(type: AppConstants.AssetType): AssetCardFormValue {
@@ -242,7 +266,7 @@ export class AssetCardBuilder {
   static buildAssetFormFromCard(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO): AssetCardFormValue {
     const detailCard = this.asDetail(card);
     const imageUrl = this.normalizeAssetLink(card.imageUrl);
-    const sourceLink = this.normalizeAssetLink(card.sourceLink ?? detailCard?.sourceLink);
+    const sourceLink = this.normalizeAssetLink(card.sourceLink);
     return {
       type: card.type,
       title: card.title,
@@ -269,7 +293,6 @@ export class AssetCardBuilder {
     const title = assetForm.title.trim();
     const city = assetForm.city.trim();
     const routes = this.normalizeAssetRoutes(assetForm.type, assetForm.routes);
-    const accommodationLocation = routes.find(stop => stop.trim().length > 0)?.trim() || '';
     const imageUrl = this.normalizeAssetLink(resolvedImageUrl || assetForm.imageUrl);
     const sourceLink = this.normalizeAssetLink(assetForm.sourceLink);
     return {
@@ -277,7 +300,7 @@ export class AssetCardBuilder {
       title,
       subtitle: assetForm.subtitle.trim(),
       category: AssetDefaultsBuilder.normalizeCategory(assetForm.type, assetForm.category),
-      city: assetForm.type === AppConstants.ASSET_TYPE_ACCOMMODATION ? accommodationLocation : city,
+      city: assetForm.type === AppConstants.ASSET_TYPE_ACCOMMODATION ? routes[0] : city,
       capacityTotal: Math.max(1, Number(assetForm.capacityTotal) || (assetForm.type === AppConstants.ASSET_TYPE_SUPPLIES ? 6 : 4)),
       quantity: this.normalizeQuantity(assetForm.type, assetForm.quantity, assetForm.capacityTotal),
       details: assetForm.details.trim(),
@@ -321,16 +344,9 @@ export class AssetCardBuilder {
   }
 
   static cloneRequest(request: AppDTOs.AssetMemberRequestDTO): AppDTOs.AssetMemberRequestDTO {
-    return {
-      ...request,
-      menuActions: [...(request.menuActions ?? [])],
-      booking: request.booking
-        ? {
-            ...request.booking,
-            acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-          }
-        : null
-    };
+    const copy = AssetDto.cloneRequest(request);
+    copy.menuActions ??= [];
+    return copy;
   }
 
   static normalizeAssetStatus(status: string | null | undefined): string {
@@ -359,17 +375,8 @@ export class AssetCardBuilder {
     return 'A';
   }
 
-  static normalizeAssetRoutes(type: AppConstants.AssetType, routes: string[] | undefined | null): string[] {
-    if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return [];
-    }
-    const cleaned = (routes ?? [])
-      .map(value => value.trim())
-      .filter((value, index, arr) => value.length > 0 && arr.indexOf(value) === index);
-    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return cleaned.length > 0 ? [cleaned[0]] : [''];
-    }
-    return cleaned.length > 0 ? cleaned : [''];
+  static normalizeAssetRoutes(type: AppConstants.AssetType, routes: readonly string[] | undefined | null): string[] {
+    return ActivityResourceBuilder.normalizeAssetRoutes(type, routes);
   }
 
   static normalizeAssetLink(
@@ -429,6 +436,17 @@ export class AssetCardBuilder {
     return this.normalizeQuantity(card.type, card.quantity, card.capacityTotal);
   }
 
+  static positiveQuantity(value: unknown, fallback = 1): number {
+    const quantity = Math.trunc(Number(value));
+    if (Number.isFinite(quantity) && quantity > 0) return quantity;
+    const previous = Math.trunc(Number(fallback));
+    return Number.isFinite(previous) && previous > 0 ? previous : 1;
+  }
+
+  static runtimeQuantity(value: unknown, max: unknown, fallback = 1): number {
+    return Math.min(this.positiveQuantity(max), this.positiveQuantity(value, fallback));
+  }
+
   static defaultQuantity(type: AppConstants.AssetType): number {
     return type === AppConstants.ASSET_TYPE_SUPPLIES ? 6 : 1;
   }
@@ -459,27 +477,19 @@ export class AssetCardBuilder {
   }
 
   static assetPoliciesEnabled(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO | null | undefined): boolean {
-    if (!card) {
-      return false;
-    }
-    if ('policiesEnabled' in card && card.policiesEnabled !== undefined) {
-      return card.policiesEnabled === true;
-    }
-    if ('policyCount' in card && Number.isFinite(Number(card.policyCount)) && Number(card.policyCount) > 0) {
-      return true;
-    }
-    return 'policies' in card && (card.policies ?? []).length > 0;
+    return !!card && AssetDto.assetPoliciesEnabled(card);
   }
 
   private static normalizePolicies(
     policies: readonly AppDTOs.EventPolicyItemDTO[] | null | undefined
   ): AppDTOs.EventPolicyItemDTO[] {
-    return (policies ?? [])
+    if (!Array.isArray(policies)) return [];
+    return policies
       .map(item => ({
-        id: `${item.id ?? ''}`.trim(),
-        title: `${item.title ?? ''}`.trim(),
-        description: `${item.description ?? ''}`.trim(),
-        required: item.required !== false
+        id: `${item?.id ?? ''}`.trim(),
+        title: `${item?.title ?? ''}`.trim(),
+        description: `${item?.description ?? ''}`.trim(),
+        required: item?.required !== false
       }))
       .filter(item => item.id || item.title || item.description);
   }
@@ -495,12 +505,8 @@ export class AssetCardBuilder {
   }
 
   private static isLegacyGeneratedAssetImage(value: string): boolean {
-    const normalized = value.trim().toLowerCase();
-    if (!normalized) {
-      return false;
-    }
     try {
-      const url = new URL(normalized);
+      const url = new URL(value);
       return (url.protocol === 'https:' || url.protocol === 'http:')
         && (url.hostname === 'loremflickr.com' || url.hostname === 'www.loremflickr.com');
     } catch {

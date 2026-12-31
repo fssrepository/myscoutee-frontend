@@ -1,6 +1,9 @@
+import { UiDateUtils } from '@fssrepository/myscoutee-components/foundation';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 
 import type * as AssetContracts from '../../../contracts/assets/asset.interface';
+
+export type TicketIndex = ReturnType<typeof AssetTicketBuilder.index>;
 
 type TicketHolder = {
   id?: string | null;
@@ -35,12 +38,85 @@ export class AssetTicketBuilder {
       row.imageUrl,
       row.visibility,
       row.creatorName,
-      row.creatorAvatarUrl
+      row.creatorAvatarUrl,
+      row.workspaceGroupName,
+      row.avatarInitials,
+      row.creatorInitials,
+      row.distanceMetersExact,
+      row.isAdmin,
+      row.holderUserId
     ].map(value => `${value ?? ''}`).join('\u001f');
   }
 
   static pollPosition(row: AssetContracts.AssetTicketDTO): string {
     return row.dateIso;
+  }
+
+  static index(rows: readonly AssetContracts.AssetTicketDTO[], order: AssetContracts.AssetTicketPageQueryDTO['order']) {
+    const now = Date.now();
+    let expires = Infinity;
+    const visible: { row: AssetContracts.AssetTicketDTO; start: number }[] = [];
+    rows.forEach(row => {
+      const start = Date.parse(row.dateIso) || 0;
+      const end = Date.parse(row.endAt ?? '');
+      const until = end > 0 ? end : start;
+      if (until >= now) expires = Math.min(expires, until);
+      if ((until < now) === (order === 'past')) visible.push({ row, start });
+    });
+    visible.sort((a, b) => a.start - b.start);
+    if (order === 'past') visible.reverse();
+    const positions = new Map<string, number>();
+    const items = visible.map(({ row }, index) => {
+      positions.set(this.identity(row), index);
+      return row;
+    });
+    return { items, positions, now, expires, order };
+  }
+
+  static page(
+    index: TicketIndex, query: AssetContracts.AssetTicketPageQueryDTO
+  ): AssetContracts.AssetTicketPageResultDTO {
+    const page = Math.max(0, Math.trunc(Number(query.page) || 0));
+    const size = Math.max(1, Math.trunc(Number(query.pageSize) || 1));
+    const start = page * size;
+    const length = Math.max(0, Math.min(size, index.items.length - start));
+    return { items: Array.from({length}, (_, i) => ({...index.items[start + i]})), total: index.items.length };
+  }
+
+  static sync(
+    index: TicketIndex, request: AssetContracts.AssetTicketSyncRequestDTO, partialTotal?: number
+  ): AssetContracts.AssetTicketSyncResultDTO {
+    const known = new Map<string, string>();
+    request.knownItems.forEach(item => {
+      const id = item.id.trim();
+      if (id) known.set(id, item.revision);
+    });
+    const removedIds: string[] = [];
+    const upserts: AssetContracts.AssetTicketDTO[] = [];
+    let firstNew = 0;
+    known.forEach((revision, id) => {
+      const position = index.positions.get(id);
+      if (position === undefined) {
+        if (partialTotal === undefined) removedIds.push(id);
+      } else {
+        if (position === firstNew) firstNew++;
+        const current = index.items[position];
+        if (this.revision(current) !== revision) upserts.push({ ...current });
+      }
+    });
+    const limit = Math.max(1, Math.trunc(Number(request.limit) || 18));
+    const loaded = (index.positions.get(request.loadedTail?.id.trim() ?? '') ?? -1) + 1;
+    const stop = Math.min(index.items.length, Math.max(known.size, loaded) + limit);
+    // Compare all known revisions above. Only new IDs within the window may be appended.
+    let position = firstNew;
+    while (position < stop && (partialTotal !== undefined || known.size - removedIds.length < index.positions.size)) {
+      const row = index.items[position++];
+      const id = this.identity(row);
+      if (known.has(id)) continue;
+      upserts.push({ ...row });
+      known.set(id, '');
+    }
+    return { upserts, removedIds, total: partialTotal ?? index.items.length };
   }
 
   static createScanPayload(
@@ -104,12 +180,7 @@ export class AssetTicketBuilder {
     if (Number.isNaN(parsed.getTime())) {
       return row.detail;
     }
-    return parsed.toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit'
-    });
+    return `${UiDateUtils.shortMonthDayLabel(parsed)}, ${UiDateUtils.clockTimeLabel(parsed)}`;
   }
 
   static groupLabel(dateIso: string): string {
@@ -117,10 +188,6 @@ export class AssetTicketBuilder {
     if (Number.isNaN(parsed.getTime())) {
       return 'Date unavailable';
     }
-    return parsed.toLocaleDateString('en-US', {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric'
-    });
+    return UiDateUtils.weekdayMonthDayLabel(parsed);
   }
 }

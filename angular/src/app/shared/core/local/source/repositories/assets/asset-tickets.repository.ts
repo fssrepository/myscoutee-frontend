@@ -1,13 +1,13 @@
 import { Injectable, inject } from '@angular/core';
 
-import { AssetTicketBuilder } from '../../../../base/builders';
+import { AssetTicketBuilder, type TicketIndex } from '../../../../base/builders/assets/asset-ticket.builder';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { LocalAssetTicketsMapper } from '../../mappers/assets/asset.mapper';
 import { LocalActivityMembersRepository } from '../events/activity-members.repository';
 import { LocalEventsRepository } from '../events/events.repository';
 import { WorkspaceUsersRepository } from '../accounts/workspace-users.repository';
 import { WorkspaceNotificationsRepository } from '../notifications/workspace-notifications.repository';
-import { ACTIVITY_MEMBERS_TABLE_NAME, type ActivityMemberRecord } from '../../entity/common/activity.entity';
+import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { EVENTS_TABLE_NAME } from '../../entity/events/event.entity';
 import {
   EVENT_TICKETS_TABLE_NAME,
@@ -36,60 +36,28 @@ export class LocalAssetTicketsRepository {
     return this.visibleTicketRecordsByUser(userId).length;
   }
 
-  async queryTicketPage(query: AssetContracts.AssetTicketPageQueryDTO): Promise<AssetContracts.AssetTicketPageResultDTO> {
-    return LocalAssetTicketsMapper.pageRows(
-      LocalAssetTicketsMapper.toTicketDTOs(
-        this.visibleTicketRecordsByUser(query.userId), this.memoryDb.read()[USERS_TABLE_NAME].byId, this.memoryDb.read().communityGroups.byId
-      ),
-      query
+  private readonly ticketPages = new WeakMap<WorkspaceMemorySchema, { userId: string; index: TicketIndex }>();
+
+  private ticketPage({ userId, order }: AssetContracts.AssetTicketPageQueryDTO | AssetContracts.AssetTicketSyncRequestDTO) {
+    const state = this.memoryDb.read();
+    const cached = this.ticketPages.get(state);
+    const now = Date.now();
+    if (cached?.userId === userId && cached.index.order === order
+      && now >= cached.index.now && now <= cached.index.expires) return cached.index;
+    const rows = LocalAssetTicketsMapper.toTicketDTOs(
+      this.visibleTicketRecordsByUser(userId), state[USERS_TABLE_NAME].byId, state.communityGroups.byId
     );
+    const index = AssetTicketBuilder.index(rows, order);
+    this.ticketPages.set(state, { userId, index });
+    return index;
+  }
+
+  async queryTicketPage(query: AssetContracts.AssetTicketPageQueryDTO): Promise<AssetContracts.AssetTicketPageResultDTO> {
+    return AssetTicketBuilder.page(this.ticketPage(query), query);
   }
 
   syncTickets(request: AssetContracts.AssetTicketSyncRequestDTO): AssetContracts.AssetTicketSyncResultDTO {
-    const rows = LocalAssetTicketsMapper.pageRows(
-      LocalAssetTicketsMapper.toTicketDTOs(
-        this.visibleTicketRecordsByUser(request.userId), this.memoryDb.read()[USERS_TABLE_NAME].byId, this.memoryDb.read().communityGroups.byId
-      ),
-      {
-        userId: request.userId,
-        page: 0,
-        pageSize: Number.MAX_SAFE_INTEGER,
-        order: request.order
-      }
-    );
-    const currentById = new Map(rows.items.map(row => [AssetTicketBuilder.identity(row), row]));
-    const knownRevisions = new Map(
-      request.knownItems.map(item => [`${item.id}`.trim(), `${item.revision}`])
-    );
-    const removedIds = [...knownRevisions.keys()].filter(id => !currentById.has(id));
-    const upsertsById = new Map<string, AssetContracts.AssetTicketDTO>();
-    for (const [id, revision] of knownRevisions.entries()) {
-      const current = currentById.get(id);
-      if (current && AssetTicketBuilder.revision(current) !== revision) {
-        upsertsById.set(id, current);
-      }
-    }
-
-    const limit = Math.max(1, Math.trunc(Number(request.limit) || 18));
-    const tailId = `${request.loadedTail?.id ?? ''}`.trim();
-    const tailIndex = tailId
-      ? rows.items.findIndex(row => AssetTicketBuilder.identity(row) === tailId)
-      : -1;
-    const windowLimit = tailIndex >= 0
-      ? Math.max(request.knownItems.length + limit, tailIndex + 1 + limit)
-      : (request.knownItems.length > 0 ? request.knownItems.length + limit : limit);
-    for (const current of rows.items.slice(0, windowLimit)) {
-      const id = AssetTicketBuilder.identity(current);
-      const knownRevision = knownRevisions.get(id);
-      if (knownRevision === undefined || knownRevision !== AssetTicketBuilder.revision(current)) {
-        upsertsById.set(id, current);
-      }
-    }
-    return {
-      upserts: LocalAssetTicketsMapper.cloneDTOs([...upsertsById.values()]),
-      removedIds,
-      total: rows.total
-    };
+    return AssetTicketBuilder.sync(this.ticketPage(request), request);
   }
 
   synchronizeForEvent(eventId: string, now = new Date()): void {
@@ -98,43 +66,33 @@ export class LocalAssetTicketsRepository {
     if (!normalizedEventId || !event) {
       return;
     }
-    const eligibleHolderIds = this.eligibleHolderUserIds(event);
+    const { eligible: eligibleHolderIds, participants } = this.ticketRoster(event);
     const issuedAtIso = now.toISOString();
 
-    this.memoryDb.write(state => {
+    this.updateTickets(state => {
       const currentTable = state[EVENT_TICKETS_TABLE_NAME];
-      const nextById = { ...currentTable.byId };
-      const nextIds = [...currentTable.ids];
+      let nextById: EventTicketRecordCollection['byId'] | undefined;
+      let nextIds: string[] | undefined;
       const ticketingEnabled = event.ticketing === true;
-      const affectedUserIds = new Set<string>([
-        ...eligibleHolderIds,
-        ...this.eventParticipantUserIds(event),
-        ...nextIds
-          .map(id => nextById[id])
-          .filter(ticket => ticket?.eventId === normalizedEventId)
-          .map(ticket => ticket.holderUserId)
-      ]);
-
-      for (const id of nextIds) {
-        const ticket = nextById[id];
-        if (!ticket || ticket.eventId !== normalizedEventId || ticket.status !== 'A') {
-          continue;
-        }
+      const affectedUserIds = new Set(participants);
+      const activeHolders = new Set<string>();
+      this.ticketIndex(state).byEvent.get(normalizedEventId)?.forEach(ticket => {
+        affectedUserIds.add(ticket.holderUserId);
+        if (ticket.status !== 'A') return;
         if (!ticketingEnabled || !eligibleHolderIds.has(ticket.holderUserId)) {
-          nextById[id] = { ...ticket, status: 'D' };
+          nextById ??= { ...currentTable.byId };
+          nextById[ticket.id] = { ...ticket, status: 'D' };
+        } else {
+          activeHolders.add(ticket.holderUserId);
         }
-      }
+      });
 
       if (ticketingEnabled && this.isPublished(event)) {
         for (const holderUserId of eligibleHolderIds) {
-          const existingActive = nextIds
-            .map(id => nextById[id])
-            .some(ticket => ticket?.eventId === normalizedEventId
-              && ticket.holderUserId === holderUserId
-              && ticket.status === 'A');
-          if (existingActive) {
-            continue;
-          }
+          affectedUserIds.add(holderUserId);
+          if (activeHolders.has(holderUserId)) continue;
+          nextById ??= { ...currentTable.byId };
+          nextIds ??= currentTable.ids.slice();
           const ticket = this.createTicketRecord(
             normalizedEventId,
             holderUserId,
@@ -146,13 +104,10 @@ export class LocalAssetTicketsRepository {
         }
       }
 
-      return this.withSynchronizedTicketCounters({
+      return this.withSynchronizedTicketCounters(nextById ? {
         ...state,
-        [EVENT_TICKETS_TABLE_NAME]: {
-          byId: nextById,
-          ids: nextIds
-        }
-      }, affectedUserIds);
+        [EVENT_TICKETS_TABLE_NAME]: { byId: nextById, ids: nextIds ?? currentTable.ids }
+      } : state, affectedUserIds);
     });
   }
 
@@ -163,22 +118,20 @@ export class LocalAssetTicketsRepository {
     if (!normalizedEventId || !normalizedHolderUserId || !event) {
       return;
     }
-    const holderEligible = this.eligibleHolderUserIds(event).has(normalizedHolderUserId);
+    const holderEligible = this.ticketRoster(event).eligible.has(normalizedHolderUserId);
     const issuedAtIso = now.toISOString();
 
-    this.memoryDb.write(state => {
+    this.updateTickets(state => {
       const currentTable = state[EVENT_TICKETS_TABLE_NAME];
-      const nextById = { ...currentTable.byId };
-      const nextIds = [...currentTable.ids];
-      const activeTicket = nextIds
-        .map(id => nextById[id])
-        .find(ticket => ticket?.eventId === normalizedEventId
-          && ticket.holderUserId === normalizedHolderUserId
-          && ticket.status === 'A') ?? null;
+      let nextById: EventTicketRecordCollection['byId'] | undefined;
+      let nextIds: string[] | undefined;
+      const activeTicket = this.ticketIndex(state).activeByEvent.get(normalizedEventId)?.get(normalizedHolderUserId);
 
       if ((!holderEligible || event.ticketing !== true) && activeTicket) {
-        nextById[activeTicket.id] = { ...activeTicket, status: 'D' };
+        nextById = { ...currentTable.byId, [activeTicket.id]: { ...activeTicket, status: 'D' } };
       } else if (holderEligible && event.ticketing === true && this.isPublished(event) && !activeTicket) {
+        nextById = { ...currentTable.byId };
+        nextIds = currentTable.ids.slice();
         const ticket = this.createTicketRecord(
           normalizedEventId,
           normalizedHolderUserId,
@@ -189,13 +142,10 @@ export class LocalAssetTicketsRepository {
         nextIds.push(ticket.id);
       }
 
-      return this.withSynchronizedTicketCounters({
+      return this.withSynchronizedTicketCounters(nextById ? {
         ...state,
-        [EVENT_TICKETS_TABLE_NAME]: {
-          byId: nextById,
-          ids: nextIds
-        }
-      }, new Set([normalizedHolderUserId]));
+        [EVENT_TICKETS_TABLE_NAME]: { byId: nextById, ids: nextIds ?? currentTable.ids }
+      } : state, new Set([normalizedHolderUserId]));
     });
   }
 
@@ -212,7 +162,7 @@ export class LocalAssetTicketsRepository {
     if (!ticket) {
       return this.invalid('not_found');
     }
-    if (ticket.status === 'D') {
+    if (ticket.status !== 'A') {
       return this.invalid('revoked');
     }
 
@@ -220,13 +170,14 @@ export class LocalAssetTicketsRepository {
     if (!event) {
       return this.invalid('not_found');
     }
-    if (!this.actorCanManageEvent(event, actorUserId)) {
+    const roster = this.ticketRoster(event);
+    if (!roster.managers.has(actorUserId)) {
       return this.invalid('not_authorized');
     }
     if (!this.isPublished(event) || !!event.trashedAtIso) {
       return this.invalid('event_unavailable');
     }
-    if (event.ticketing !== true || !this.eligibleHolderUserIds(event).has(ticket.holderUserId)) {
+    if (event.ticketing !== true || !roster.eligible.has(ticket.holderUserId)) {
       return this.invalid('revoked');
     }
     const endAtMs = new Date(event.endAtIso).getTime();
@@ -240,19 +191,16 @@ export class LocalAssetTicketsRepository {
     }
     if (ticket.usedAtIso) {
       const attemptedAtIso = new Date().toISOString();
-      this.persistReplayAudit(ticket, actorUserId, attemptedAtIso);
-      this.appendReplayWarning(ticket, event, actorUserId, attemptedAtIso);
+      this.recordReplay(ticket, event, actorUserId, attemptedAtIso, ticket.usedAtIso);
       return this.invalid('already_used');
     }
 
     const usedAtIso = new Date().toISOString();
-    const usedTicket = this.persistTicketCheckIn(ticket.id, actorUserId, usedAtIso);
-    const ticketRow = LocalAssetTicketsMapper.toTicketDTOs(
-      [{ ticket: usedTicket, event }], this.memoryDb.read()[USERS_TABLE_NAME].byId, this.memoryDb.read().communityGroups.byId
-    )[0];
-    if (!ticketRow) {
-      return this.invalid('revoked');
-    }
+    const usedTicket = this.persistTicketCheckIn(ticket, roster.acceptedByUser.get(ticket.holderUserId), actorUserId, usedAtIso);
+    const state = this.memoryDb.read();
+    const ticketRow = LocalAssetTicketsMapper.toTicketDTO(
+      usedTicket, event, state[USERS_TABLE_NAME].byId[event.creatorUserId], state.communityGroups.byId
+    );
     return {
       valid: true,
       reason: 'valid',
@@ -260,56 +208,77 @@ export class LocalAssetTicketsRepository {
     };
   }
 
+  // Ticket writes replace the table. Profile moves also change the account's ticket list.
+  private readonly ticketIndexes = new WeakMap<EventTicketRecordCollection, {
+    users: WorkspaceMemorySchema[typeof USERS_TABLE_NAME];
+    byCode: Map<string, EventTicketRecord>;
+    byEvent: Map<string, EventTicketRecord[]>;
+    activeByEvent: Map<string, Map<string, EventTicketRecord>>;
+    activeByUser: Map<string, EventTicketRecord[]>;
+  }>();
+
+  private ticketIndex(state: WorkspaceMemorySchema) {
+    const table = state[EVENT_TICKETS_TABLE_NAME];
+    const users = state[USERS_TABLE_NAME];
+    const cached = this.ticketIndexes.get(table);
+    if (cached?.users === users) return cached;
+    const byCode = new Map<string, EventTicketRecord>();
+    const byEvent = new Map<string, EventTicketRecord[]>();
+    const activeByEvent = new Map<string, Map<string, EventTicketRecord>>();
+    const activeByUser = new Map<string, EventTicketRecord[]>();
+    const add = (index: Map<string, EventTicketRecord[]>, key: string, ticket: EventTicketRecord) => {
+      const bucket = index.get(key);
+      if (bucket) bucket.push(ticket);
+      else index.set(key, [ticket]);
+    };
+    table.ids.forEach(id => {
+      const ticket = table.byId[id];
+      if (!ticket) return;
+      if (!byCode.has(ticket.code)) byCode.set(ticket.code, ticket);
+      add(byEvent, ticket.eventId, ticket);
+      if (ticket.status !== 'A') return;
+      const holder = ticket.holderUserId;
+      let holders = activeByEvent.get(ticket.eventId);
+      if (!holders) activeByEvent.set(ticket.eventId, holders = new Map());
+      if (!holders.has(holder)) holders.set(holder, ticket);
+      const profile = users.byId[holder];
+      if (!profile) return;
+      add(activeByUser, holder, ticket);
+      const account = profile.accountUserId;
+      if (account && account !== holder) add(activeByUser, account, ticket);
+    });
+    const index = {users, byCode, byEvent, activeByEvent, activeByUser};
+    this.ticketIndexes.set(table, index);
+    return index;
+  }
+
   private visibleTicketRecordsByUser(
     userId: string
   ): Array<{ ticket: EventTicketRecord; event: ActivityEventRecord }> {
-    const normalizedUserId = this.usersRepository.accountId(userId);
-    const users = this.memoryDb.read()[USERS_TABLE_NAME];
-    const holders = new Set(users.ids.filter(id => id === normalizedUserId || users.byId[id]?.accountUserId === normalizedUserId));
-    if (!normalizedUserId) {
-      return [];
-    }
-    const table = this.memoryDb.read()[EVENT_TICKETS_TABLE_NAME];
-    return table.ids
-      .map(id => table.byId[id])
-      .filter((ticket): ticket is EventTicketRecord => Boolean(ticket)
-        && ticket.status === 'A'
-        && holders.has(ticket.holderUserId))
-      .map(ticket => ({ ticket, event: this.resolveEventRecord(ticket.eventId, ticket.holderUserId) }))
-      .filter((pair): pair is { ticket: EventTicketRecord; event: ActivityEventRecord } => Boolean(pair.event))
-      .filter(({ event, ticket }) => this.isPublished(event)
-        && !event.trashedAtIso
-        && event.ticketing === true
-        && this.eligibleHolderUserIds(event).has(ticket.holderUserId));
+    const account = this.usersRepository.accountId(userId);
+    const visible: Array<{ ticket: EventTicketRecord; event: ActivityEventRecord }> = [];
+    if (!account) return visible;
+    this.ticketIndex(this.memoryDb.read()).activeByUser.get(account)?.forEach(ticket => {
+      const event = this.resolveEventRecord(ticket.eventId, ticket.holderUserId);
+      if (event && this.isPublished(event) && !event.trashedAtIso && event.ticketing === true
+        && this.ticketRoster(event).eligible.has(ticket.holderUserId)) {
+        visible.push({ ticket, event });
+      }
+    });
+    return visible;
   }
 
   private ticketByScanCode(code: string): EventTicketRecord | null {
-    const table = this.memoryDb.read()[EVENT_TICKETS_TABLE_NAME];
-    return table.ids
-      .map(id => table.byId[id])
-      .find(ticket => ticket?.code === code) ?? null;
+    return this.ticketIndex(this.memoryDb.read()).byCode.get(code) ?? null;
   }
 
-  private persistTicketCheckIn(ticketId: string, actorUserId: string, usedAtIso: string): EventTicketRecord {
-    let persisted: EventTicketRecord | null = null;
+  private persistTicketCheckIn(
+    current: EventTicketRecord, memberId: string | undefined, actorUserId: string, usedAtIso: string
+  ): EventTicketRecord {
+    const persisted = { ...current, usedAtIso, usedByUserId: actorUserId };
     this.memoryDb.write(state => {
       const table = state[EVENT_TICKETS_TABLE_NAME];
-      const current = table.byId[ticketId];
-      if (!current) {
-        return state;
-      }
-      persisted = {
-        ...current,
-        usedAtIso,
-        usedByUserId: actorUserId
-      };
       const membersTable = state[ACTIVITY_MEMBERS_TABLE_NAME];
-      const memberId = (membersTable.idsByOwnerKey[`event:${current.eventId}`] ?? [])
-        .find(id => {
-          const member = membersTable.byId[id];
-          return member?.userId === current.holderUserId
-            && member.status === 'accepted';
-        });
       const currentMember = memberId ? membersTable.byId[memberId] : null;
       const checkedInMember = currentMember && !currentMember.checkedInAtIso
         ? {
@@ -328,7 +297,7 @@ export class LocalAssetTicketsRepository {
           ...table,
           byId: {
             ...table.byId,
-            [ticketId]: persisted
+            [current.id]: persisted
           }
         },
         ...(memberId && checkedInMember
@@ -344,13 +313,12 @@ export class LocalAssetTicketsRepository {
           : {})
       };
     });
-    return persisted ?? this.memoryDb.read()[EVENT_TICKETS_TABLE_NAME].byId[ticketId];
+    return persisted;
   }
 
-  private persistReplayAudit(
-    ticket: EventTicketRecord,
-    actorUserId: string,
-    attemptedAtIso: string
+  private recordReplay(
+    ticket: EventTicketRecord, event: ActivityEventRecord, actorUserId: string,
+    attemptedAtIso: string, originalUsedAtIso: string
   ): void {
     const audit: EventTicketReplayAuditRecord = {
       id: `ticket-replay:${ticket.id}:${attemptedAtIso}:${actorUserId}`,
@@ -358,15 +326,11 @@ export class LocalAssetTicketsRepository {
       result: 'already_used',
       actorUserId,
       attemptedAtIso,
-      originalUsedAtIso: `${ticket.usedAtIso ?? ''}`,
+      originalUsedAtIso,
       originalUsedByUserId: `${ticket.usedByUserId ?? ''}`
     };
     this.memoryDb.write(state => {
       const table = state[EVENT_TICKETS_TABLE_NAME];
-      const current = table.byId[ticket.id];
-      if (!current) {
-        return state;
-      }
       return {
         ...state,
         [EVENT_TICKETS_TABLE_NAME]: {
@@ -374,21 +338,14 @@ export class LocalAssetTicketsRepository {
           byId: {
             ...table.byId,
             [ticket.id]: {
-              ...current,
-              replayAudits: [...(current.replayAudits ?? []), audit]
+              ...ticket,
+              replayAudits: [...(ticket.replayAudits ?? []), audit]
             }
           }
         }
       };
     });
-  }
 
-  private appendReplayWarning(
-    ticket: EventTicketRecord,
-    event: ActivityEventRecord,
-    actorUserId: string,
-    attemptedAtIso: string
-  ): void {
     const actor = this.usersRepository.queryUserById(actorUserId);
     const record: NotificationRecord = {
       id: `event-ticket-replay-warning:${ticket.id}:${ticket.holderUserId}`,
@@ -412,7 +369,7 @@ export class LocalAssetTicketsRepository {
         eventScope: 'tickets',
         ticketId: ticket.id,
         ticketStatus: 'already-used',
-        usedAtIso: `${ticket.usedAtIso ?? ''}`,
+        usedAtIso: originalUsedAtIso,
         actorUserId,
         notification_message_key: 'notification.ticket.reuse.message',
         notification_tone: 'warning',
@@ -427,64 +384,65 @@ export class LocalAssetTicketsRepository {
     if (!normalizedEventId) {
       return null;
     }
-    const records = this.memoryDb.read()[EVENTS_TABLE_NAME].ids
-      .map(id => this.memoryDb.read()[EVENTS_TABLE_NAME].byId[id])
-      .filter((record): record is ActivityEventRecord => Boolean(record) && record.id === normalizedEventId);
-    return records.find(record => record.userId === preferredUserId)
-      ?? records.find(record => record.userId === record.creatorUserId)
-      ?? records[0]
-      ?? null;
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    const keys = this.eventsRepository.eventKeys(table, normalizedEventId);
+    if (!keys.length) return null;
+    if (keys.length === 1) return table.byId[keys[0]];
+    // Multiple workspace copies share an event ID. Preserve storage order for ties.
+    let copies = this.ticketEventCopies.get(keys);
+    if (!copies) {
+      const byUser = new Map<string, ActivityEventRecord>();
+      let creator: ActivityEventRecord | undefined;
+      keys.forEach(key => {
+        const record = table.byId[key];
+        if (!byUser.has(record.userId)) byUser.set(record.userId, record);
+        if (record.userId === record.creatorUserId) creator ??= record;
+      });
+      copies = { byUser, fallback: creator ?? table.byId[keys[0]] };
+      this.ticketEventCopies.set(keys, copies);
+    }
+    return copies.byUser.get(preferredUserId) ?? copies.fallback;
   }
 
-  private eligibleHolderUserIds(event: ActivityEventRecord): Set<string> {
-    const memberRecords = this.activityMembersRepository.peekRecordsByOwner({
-      ownerType: 'event',
-      ownerId: event.id
+  private readonly ticketEventCopies = new WeakMap<readonly string[], {
+    byUser: Map<string, ActivityEventRecord>;
+    fallback: ActivityEventRecord;
+  }>();
+
+  private readonly rosters = new WeakMap<ActivityEventRecord, {
+    members: WorkspaceMemorySchema[typeof ACTIVITY_MEMBERS_TABLE_NAME];
+    eligible: Set<string>;
+    participants: Set<string>;
+    managers: Set<string>;
+    acceptedByUser: Map<string, string>;
+  }>();
+
+  private ticketRoster(event: ActivityEventRecord) {
+    const members = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const cached = this.rosters.get(event);
+    if (cached?.members === members) return cached;
+    const managers = new Set([event.creatorUserId, ...(event.adminIds ?? [])]);
+    const excluded = new Set(Array.from(managers, id => id.trim()));
+    const eligible = new Set((event.acceptedMemberUserIds ?? []).map(id => id.trim()).filter(Boolean));
+    const participants = new Set([...excluded, ...eligible, ...(event.pendingMemberUserIds ?? []).map(id => id.trim())]);
+    const acceptedByUser = new Map<string, string>();
+    this.activityMembersRepository.peekRecordsByOwner({ ownerType: 'event', ownerId: event.id }, true).forEach(member => {
+      const id = member.userId.trim();
+      participants.add(id);
+      if (member.status === 'deleted' || member.status === 'removed') return;
+      const manager = member.role === 'Admin' || member.role === 'Manager';
+      // Pending managers cannot hold a ticket or validate anyone else's.
+      if (manager) excluded.add(id);
+      if (member.status !== 'accepted') return;
+      if (manager) managers.add(member.userId);
+      if (id) eligible.add(id);
+      if (!acceptedByUser.has(member.userId)) acceptedByUser.set(member.userId, member.id);
     });
-    const adminIds = new Set<string>([
-      event.creatorUserId,
-      ...(event.adminIds ?? []),
-      ...memberRecords
-        .filter(member => member.role === 'Admin' || member.role === 'Manager')
-        .map(member => member.userId)
-    ].map(id => id.trim()).filter(Boolean));
-    const acceptedIds = new Set<string>([
-      ...(event.acceptedMemberUserIds ?? []),
-      ...memberRecords
-        .filter(member => member.status === 'accepted')
-        .map(member => member.userId)
-    ].map(id => id.trim()).filter(Boolean));
-    for (const adminId of adminIds) {
-      acceptedIds.delete(adminId);
-    }
-    return acceptedIds;
-  }
-
-  private eventParticipantUserIds(event: ActivityEventRecord): string[] {
-    return [...new Set([
-      event.creatorUserId,
-      ...(event.adminIds ?? []),
-      ...(event.acceptedMemberUserIds ?? []),
-      ...(event.pendingMemberUserIds ?? []),
-      ...this.eventMemberRecords(event.id).map(member => member.userId)
-    ].map(id => id.trim()).filter(Boolean))];
-  }
-
-  private eventMemberRecords(eventId: string): ActivityMemberRecord[] {
-    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
-    return (table.idsByOwnerKey[`event:${eventId}`] ?? [])
-      .map(id => table.byId[id])
-      .filter((record): record is ActivityMemberRecord => Boolean(record));
-  }
-
-  private actorCanManageEvent(event: ActivityEventRecord, actorUserId: string): boolean {
-    if (event.creatorUserId === actorUserId || (event.adminIds ?? []).includes(actorUserId)) {
-      return true;
-    }
-    return this.eventMemberRecords(event.id).some(member =>
-      member.userId === actorUserId
-      && member.status === 'accepted'
-      && (member.role === 'Admin' || member.role === 'Manager'));
+    excluded.forEach(id => eligible.delete(id));
+    participants.delete('');
+    const roster = { members, eligible, participants, managers, acceptedByUser };
+    this.rosters.set(event, roster);
+    return roster;
   }
 
   private createTicketRecord(
@@ -510,12 +468,20 @@ export class LocalAssetTicketsRepository {
     };
   }
 
+  // TableStorage normalizes and persists even when an updater returns the same
+  // state. Check the synchronous result before publishing a ticket change.
+  private updateTickets(update: (state: WorkspaceMemorySchema) => WorkspaceMemorySchema): void {
+    const current = this.memoryDb.read();
+    const next = update(current);
+    if (next !== current) this.memoryDb.write(() => next);
+  }
+
   private withSynchronizedTicketCounters(state: WorkspaceMemorySchema, affectedUserIds: ReadonlySet<string>): WorkspaceMemorySchema {
-    const table = state[EVENT_TICKETS_TABLE_NAME];
+    const tickets = this.ticketIndex(state);
     const eventsTable = state[EVENTS_TABLE_NAME];
     const usersTable = state[USERS_TABLE_NAME];
-    const nextUsersById = { ...usersTable.byId };
-    let changed = false;
+    let nextUsersById: typeof usersTable.byId | undefined;
+    const available = new Map<string, boolean>();
 
     const counterUserIds = new Set(affectedUserIds);
     for (const userId of affectedUserIds) {
@@ -527,19 +493,22 @@ export class LocalAssetTicketsRepository {
       if (!user) {
         continue;
       }
-      const ticketCount = table.ids
-        .map(id => table.byId[id])
-        .filter(ticket => ticket?.status === 'A' && (ticket.holderUserId === userId || usersTable.byId[ticket.holderUserId]?.accountUserId === userId))
-        .filter(ticket => eventsTable.ids.some(recordId => {
-          const event = eventsTable.byId[recordId];
-          return event?.id === ticket.eventId
-            && this.isPublished(event)
-            && event.ticketing === true
-            && !event.trashedAtIso;
-        })).length;
+      let ticketCount = 0;
+      tickets.activeByUser.get(userId)?.forEach(ticket => {
+        let countable = available.get(ticket.eventId);
+        if (countable === undefined) {
+          countable = this.eventsRepository.eventKeys(eventsTable, ticket.eventId).some(key => {
+            const event = eventsTable.byId[key];
+            return this.isPublished(event) && event.ticketing === true && !event.trashedAtIso;
+          });
+          available.set(ticket.eventId, countable);
+        }
+        if (countable) ticketCount++;
+      });
       if (user.activities.tickets === ticketCount && user.activities.asset?.tickets === ticketCount) {
         continue;
       }
+      nextUsersById ??= { ...usersTable.byId };
       nextUsersById[userId] = {
         ...user,
         activities: {
@@ -551,9 +520,8 @@ export class LocalAssetTicketsRepository {
           }
         }
       };
-      changed = true;
     }
-    return changed
+    return nextUsersById
       ? {
         ...state,
         [USERS_TABLE_NAME]: {

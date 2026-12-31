@@ -19,6 +19,13 @@ import type {
   SubEventResourcePopupPresentationHeader
 } from '../event/sub-event-resource-popup.store';
 
+export type ActivityMembersChangedHandler = (
+  members: readonly ActivityMemberDTO[],
+  statusChange: AssetMemberStatusChangeDTO | undefined,
+  totals: { acceptedMembers: number; pendingMembers: number },
+  acceptedViewerId?: string
+) => void;
+
 export interface NavigatorActivitiesRequest {
   updatedMs: number;
   primaryFilter: 'rates' | 'chats' | 'events';
@@ -97,10 +104,7 @@ export type ActivitiesNavigationRequest =
       members?: readonly ActivityMemberDTO[];
       metricIdentity?: string;
       lookup?: PopupHeaderLookup;
-      onMembersChanged?: (
-        members: readonly ActivityMemberDTO[],
-        statusChange?: AssetMemberStatusChangeDTO
-      ) => void;
+      onMembersChanged?: ActivityMembersChangedHandler;
       onTakeOverAsset?: () => void;
       onInvite?: () => void;
     }

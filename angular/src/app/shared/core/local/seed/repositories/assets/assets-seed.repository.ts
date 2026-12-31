@@ -2,10 +2,12 @@ import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { Injectable, inject } from '@angular/core';
 import { environment } from '../../../../../../../environments/environment';
 
+import { AssetCardBuilder } from '../../../../base/builders/assets/asset-card.builder';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import {
   ASSET_REQUESTS_TABLE_NAME,
   ASSETS_TABLE_NAME,
+  assetRequestOwnerKey,
   type AssetRequestRecord,
   type AssetRequestsRecordCollection,
   type AssetRecord,
@@ -26,9 +28,8 @@ export class SeedAssetsRepository {
   private lastSeedToken = '';
 
   seedDefaults(ownerUserIds?: readonly string[], seedUsers: readonly WorkspaceUserRecord[] = []): Map<string, AssetRecord[]> {
-    const allUsers = [...seedUsers];
     const normalizedOwnerIds = Array.from(new Set(
-      (ownerUserIds ?? allUsers.map(user => user.id))
+      (ownerUserIds ?? seedUsers.map(user => user.id))
         .map(userId => `${userId ?? ''}`.trim())
         .filter(Boolean)
     ));
@@ -37,40 +38,25 @@ export class SeedAssetsRepository {
     }
 
     const currentState = this.memoryDb.read();
-    const currentTable = this.normalizeCollection(currentState[ASSETS_TABLE_NAME]);
-    const currentRequestsTable = this.normalizeRequestsCollection(currentState[ASSET_REQUESTS_TABLE_NAME]);
-    const seedToken = `${currentTable.ids.length}:${normalizedOwnerIds.join('|')}`;
-    if (this.lastSeedToken !== seedToken) {
-      const nextTable = this.mergeSeededRecords(currentTable, currentRequestsTable, normalizedOwnerIds, allUsers);
-      if (nextTable.changed) {
+    const currentTable = currentState[ASSETS_TABLE_NAME];
+    const owners = normalizedOwnerIds.join('|');
+    const seedToken = `${seedUsers.length}:${owners}`;
+    if (this.lastSeedToken !== `${currentTable.ids.length}:${seedToken}`) {
+      const next = this.mergeSeededRecords(currentTable, currentState[ASSET_REQUESTS_TABLE_NAME], normalizedOwnerIds, seedUsers);
+      if (next.changed) {
         this.memoryDb.write(state => ({
           ...state,
-          [ASSETS_TABLE_NAME]: nextTable.assetsTable,
-          [ASSET_REQUESTS_TABLE_NAME]: nextTable.requestsTable
+          [ASSETS_TABLE_NAME]: next.assetsTable,
+          [ASSET_REQUESTS_TABLE_NAME]: next.requestsTable
         }));
       }
-      this.lastSeedToken = seedToken;
+      this.lastSeedToken = next.complete ? `${next.assetsTable.ids.length}:${seedToken}` : '';
     }
 
-    return this.peekOwnedAssetsByUsers(normalizedOwnerIds);
-  }
-
-  peekOwnedAssetsByUsers(userIds: readonly string[]): Map<string, AssetRecord[]> {
-    const table = this.normalizeCollection(this.memoryDb.read()[ASSETS_TABLE_NAME]);
-    const assetsByUserId = new Map<string, AssetRecord[]>();
-    for (const userId of userIds) {
-      const normalizedUserId = `${userId ?? ''}`.trim();
-      if (!normalizedUserId) {
-        continue;
-      }
-      const assets = (table.idsByOwnerUserId[normalizedUserId] ?? [])
-        .map(id => table.byId[id])
-        .filter((record): record is AssetRecord => Boolean(record))
-        .filter(record => !this.isSuppressedAssetStatus(record.status))
-        .sort((left, right) => right.updatedMs - left.updatedMs);
-      assetsByUserId.set(normalizedUserId, assets);
-    }
-    return assetsByUserId;
+    const table = this.memoryDb.read()[ASSETS_TABLE_NAME];
+    return new Map(normalizedOwnerIds.map(id => [
+      id, SeedAssetBuilder.ownedAssets(table, id).sort((left, right) => right.updatedMs - left.updatedMs)
+    ]));
   }
 
   private mergeSeededRecords(
@@ -78,74 +64,55 @@ export class SeedAssetsRepository {
     currentRequestsTable: AssetRequestsRecordCollection,
     ownerUserIds: readonly string[],
     allUsers: readonly WorkspaceUserRecord[]
-  ): { assetsTable: AssetsRecordCollection; requestsTable: AssetRequestsRecordCollection; changed: boolean } {
+  ): { assetsTable: AssetsRecordCollection; requestsTable: AssetRequestsRecordCollection; changed: boolean; complete: boolean } {
     const sampleCards = SeedAssetBuilder.buildSampleAssetCards(allUsers);
     const sampleCardById = new Map(sampleCards.map(card => [card.id, card]));
-    const managedOwnerIds = new Set(ownerUserIds);
-    const managedTemplateIds = new Set(sampleCards.map(card => card.id));
-    const desiredSeedAssetIds = new Set(
-      ownerUserIds.flatMap(ownerUserId => (
-        demoAssetTemplateIds(ownerUserId).map(templateId => `${ownerUserId}:${templateId}`)
-      ))
-    );
     const usersById = new Map(allUsers.map(user => [user.id, user]));
     const nextById = { ...currentTable.byId };
-    let nextIds = [...currentTable.ids];
-    const nextIdSet = new Set(nextIds);
-    const nextIdsByOwnerUserId = this.cloneOwnerUserIdIndex(currentTable.idsByOwnerUserId);
-    let nextRequestsTable = this.cloneRequestsCollection(currentRequestsTable);
+    const nextIdsByOwnerUserId = { ...currentTable.idsByOwnerUserId };
+    const requestsById = { ...currentRequestsTable.byId };
+    const idsByOwnerKey = { ...currentRequestsTable.idsByOwnerKey };
+    const removed = new Set<string>();
+    const replacedRequests = new Set<string>();
+    const added: string[] = [];
+    const addedRequests: string[] = [];
+    let complete = true;
     let changed = false;
-
-    const isManagedSeedAssetId = (assetId: string): boolean => {
-      const separatorIndex = assetId.indexOf(':');
-      if (separatorIndex <= 0) return false;
-      return managedOwnerIds.has(assetId.slice(0, separatorIndex))
-        && managedTemplateIds.has(assetId.slice(separatorIndex + 1));
-    };
-    const staleSeedAssetIds = nextIds.filter(assetId => (
-      isManagedSeedAssetId(assetId) && !desiredSeedAssetIds.has(assetId)
-    ));
-    if (staleSeedAssetIds.length > 0) {
-      const staleSeedAssetIdSet = new Set(staleSeedAssetIds);
-      for (const assetId of staleSeedAssetIds) {
-        delete nextById[assetId];
-        nextIdSet.delete(assetId);
-      }
-      nextIds = nextIds.filter(assetId => !staleSeedAssetIdSet.has(assetId));
-      for (const [ownerUserId, assetIds] of Object.entries(nextIdsByOwnerUserId)) {
-        nextIdsByOwnerUserId[ownerUserId] = assetIds.filter(assetId => !staleSeedAssetIdSet.has(assetId));
-      }
-      changed = true;
-    }
-
-    const managedRequestIds = new Set(
-      nextRequestsTable.ids.filter(requestId => {
-        const request = nextRequestsTable.byId[requestId];
-        return Boolean(request && isManagedSeedAssetId(request.assetId));
-      })
+    const createdAt = UiDateUtils.shiftDate(
+      new Date('2026-02-01T12:00:00.000Z'),
+      SEED_SCHEDULE_REFERENCE_DATE,
+      environment.bootstrapOffsetInDays
     );
-    if (managedRequestIds.size > 0) {
-      for (const requestId of managedRequestIds) delete nextRequestsTable.byId[requestId];
-      nextRequestsTable.ids = nextRequestsTable.ids.filter(requestId => !managedRequestIds.has(requestId));
-      for (const [ownerKey, requestIds] of Object.entries(nextRequestsTable.idsByOwnerKey)) {
-        nextRequestsTable.idsByOwnerKey[ownerKey] = requestIds.filter(requestId => !managedRequestIds.has(requestId));
-      }
-      changed = true;
-    }
-
     for (const ownerUserId of ownerUserIds) {
       const owner = usersById.get(ownerUserId);
       if (!owner) {
+        complete = false;
         continue;
       }
-      const ownerBucket = nextIdsByOwnerUserId[ownerUserId] ?? [];
-      const ownerIdSet = new Set(ownerBucket);
-      const createdAt = UiDateUtils.shiftDate(
-        new Date('2026-02-01T12:00:00.000Z'),
-        SEED_SCHEDULE_REFERENCE_DATE,
-        environment.bootstrapOffsetInDays
-      );
-      const ownerCards = demoAssetTemplateIds(ownerUserId)
+      const templates = demoAssetTemplateIds(ownerUserId);
+      const prefix = ownerUserId + ':';
+      const ownerBucket = (currentTable.idsByOwnerUserId[ownerUserId] ?? []).filter(id => {
+        if (!id.startsWith(prefix)) return true;
+        const template = id.slice(prefix.length);
+        if (!sampleCardById.has(template)) return true;
+        // Only the fixtures in this owner's bucket are replaced on a seed upgrade.
+        const key = assetRequestOwnerKey(id);
+        const requests = idsByOwnerKey[key];
+        if (requests) {
+          for (const requestId of requests) {
+            replacedRequests.add(requestId);
+            delete requestsById[requestId];
+          }
+          idsByOwnerKey[key] = [];
+        }
+        if (templates.includes(template)) return true;
+        removed.add(id);
+        delete nextById[id];
+        return false;
+      });
+      // Only the first five other people can be referenced by fixture requests.
+      const members = allUsers.slice(0, 6).filter(user => user.id !== ownerUserId);
+      const ownerCards = templates
         .map(templateId => sampleCardById.get(templateId))
         .filter((card): card is SeedAssetTemplate => Boolean(card));
       for (const [index, card] of ownerCards.entries()) {
@@ -159,15 +126,15 @@ export class SeedAssetsRepository {
           details: presentation.details,
           imageUrl: presentation.imageUrl
         };
-        const seededRequests = this.seedAssetRequests(id, seededCard, owner, allUsers, createdAt);
-        for (const request of seededRequests) {
-          const upserted = this.upsertAssetRequest(nextRequestsTable, request);
-          nextRequestsTable = upserted.table;
-          changed = upserted.changed || changed;
+        const requests = this.seedAssetRequests(id, seededCard, owner, members, createdAt);
+        for (const request of requests) {
+          requestsById[request.id] = request;
+          addedRequests.push(request.id);
+          (idsByOwnerKey[request.ownerKey] ??= []).unshift(request.id);
         }
-        if (ownerIdSet.has(id)) {
-          const existing = nextById[id];
-          if (existing && (
+        const existing = nextById[id];
+        if (existing) {
+          if (
             existing.title !== presentation.title
             || existing.subtitle !== presentation.subtitle
             || existing.category !== presentation.category
@@ -176,7 +143,7 @@ export class SeedAssetsRepository {
             || existing.visibility !== presentation.visibility
             || existing.status !== presentation.status
             || existing.statusBeforeSuppression !== null
-          )) {
+          ) {
             nextById[id] = {
               ...existing,
               title: presentation.title,
@@ -207,7 +174,7 @@ export class SeedAssetsRepository {
           pricing: SeedAssetBuilder.clonePricingConfig(card.pricing) ?? undefined,
           policies: (card.policies ?? []).map(policy => ({ ...policy })),
           requests: [],
-          routes: [...(card.routes ?? [])],
+          routes: [...card.routes],
           topics: [...(card.topics ?? [])],
           menuActions: [...(card.menuActions ?? [])],
           affinity: Math.max(0, Math.trunc(Number(owner.affinity) || 0)),
@@ -218,13 +185,8 @@ export class SeedAssetsRepository {
           updatedMs: createdMs
         };
         nextById[id] = record;
-        if (!nextIdSet.has(id)) {
-          nextIds.unshift(id);
-          nextIdSet.add(id);
-        }
+        added.push(id);
         ownerBucket.unshift(id);
-        ownerIdSet.add(id);
-        changed = true;
       }
       nextIdsByOwnerUserId[ownerUserId] = ownerBucket;
     }
@@ -232,11 +194,16 @@ export class SeedAssetsRepository {
     return {
       assetsTable: {
         byId: nextById,
-        ids: nextIds,
+        ids: added.reverse().concat(currentTable.ids.filter(id => !removed.has(id))),
         idsByOwnerUserId: nextIdsByOwnerUserId
       },
-      requestsTable: nextRequestsTable,
-      changed
+      requestsTable: {
+        byId: requestsById,
+        ids: addedRequests.reverse().concat(currentRequestsTable.ids.filter(id => !replacedRequests.has(id))),
+        idsByOwnerKey
+      },
+      changed: changed || added.length > 0 || removed.size > 0 || addedRequests.length > 0 || replacedRequests.size > 0,
+      complete
     };
   }
 
@@ -244,12 +211,9 @@ export class SeedAssetsRepository {
     assetId: string,
     card: SeedAssetTemplate,
     owner: WorkspaceUserRecord,
-    allUsers: readonly WorkspaceUserRecord[],
+    members: readonly WorkspaceUserRecord[],
     anchorDate: Date
   ): AssetRequestRecord[] {
-    const members = allUsers
-      .filter(user => user.id !== owner.id)
-      .slice(0, 6);
     if (members.length === 0) {
       return [];
     }
@@ -285,7 +249,7 @@ export class SeedAssetsRepository {
           eventTitle: 'Outdoor Skills',
           subEventTitle: 'Tent handoff'
         })
-      ];
+      ].filter(request => request !== null);
     }
     if (card.id === 'asset-sup-3') {
       return [
@@ -301,7 +265,7 @@ export class SeedAssetsRepository {
           eventTitle: 'Field Breakfast',
           subEventTitle: 'Serving tools'
         })
-      ];
+      ].filter(request => request !== null);
     }
     if (card.id === 'asset-transport-3') {
       return [
@@ -323,7 +287,7 @@ export class SeedAssetsRepository {
           eventTitle: 'Crew Shuttle',
           subEventTitle: 'Evening return'
         })
-      ];
+      ].filter(request => request !== null);
     }
     if (card.id === 'asset-transport-4') {
       return [
@@ -345,7 +309,7 @@ export class SeedAssetsRepository {
           eventTitle: 'Partner Meetup',
           subEventTitle: 'Station transfer'
         })
-      ];
+      ].filter(request => request !== null);
     }
     return [];
   }
@@ -355,7 +319,7 @@ export class SeedAssetsRepository {
     ownerUserId: string,
     card: SeedAssetTemplate,
     requestKey: string,
-    user: WorkspaceUserRecord,
+    user: WorkspaceUserRecord | undefined,
     requestKind: AppConstants.AssetRequestKind,
     status: AppConstants.AssetRequestStatus,
     anchorDate: Date,
@@ -368,7 +332,8 @@ export class SeedAssetsRepository {
       eventTitle: string;
       subEventTitle: string;
     }
-  ): AssetRequestRecord {
+  ): AssetRequestRecord | null {
+    if (!user) return null;
     const start = this.seedRequestDate(anchorDate, offsetDays, hour);
     const end = new Date(start.getTime() + Math.max(1, durationHours) * 60 * 60 * 1000);
     const requestedAtIso = UiDateUtils.addDays(start, -1).toISOString();
@@ -377,8 +342,10 @@ export class SeedAssetsRepository {
       id: `${assetId}:${requestKey}`,
       assetId,
       ownerUserId,
-      ownerKey: this.assetRequestOwnerKey(assetId),
-      assetCapacity: this.assetRequestCapacity(card),
+      ownerKey: assetRequestOwnerKey(assetId),
+      assetCapacity: card.type === AppConstants.ASSET_TYPE_SUPPLIES
+        ? AssetCardBuilder.storedQuantityValue(card)
+        : AssetCardBuilder.capacityValue(card),
       userId: user.id,
       name: user.name,
       initials: user.initials,
@@ -394,10 +361,10 @@ export class SeedAssetsRepository {
         subEventTitle: options.subEventTitle,
         slotKey: `${requestKey}:slot`,
         slotLabel: options.subEventTitle,
-        timeframe: `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${start.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`,
+        timeframe: `${UiDateUtils.shortMonthDayLabel(start)} ${UiDateUtils.clockTimeLabel(start)}`,
         startAtIso: start.toISOString(),
         endAtIso: end.toISOString(),
-        quantity: Math.max(1, Math.trunc(Number(options.quantity) || 1)),
+        quantity: options.quantity,
         totalAmount: null,
         currency: null,
         acceptedPolicyIds: [],
@@ -416,137 +383,5 @@ export class SeedAssetsRepository {
     const date = UiDateUtils.addDays(anchorDate, offsetDays);
     date.setHours(Math.max(0, Math.min(23, Math.trunc(hour))), 0, 0, 0);
     return date;
-  }
-
-  private cloneAssetRequest(request: AssetRequestRecord): AssetRequestRecord {
-    return {
-      ...request,
-      booking: request.booking
-        ? {
-            ...request.booking,
-            acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-          }
-        : null,
-      menuActions: [...(request.menuActions ?? [])]
-    };
-  }
-
-  private normalizeCollection(value: unknown): AssetsRecordCollection {
-    const source = value as Partial<AssetsRecordCollection> | null | undefined;
-    return {
-      byId: source?.byId && typeof source.byId === 'object'
-        ? { ...(source.byId as Record<string, AssetRecord>) }
-        : {},
-      ids: Array.isArray(source?.ids)
-        ? source.ids.map(id => String(id)).filter(Boolean)
-        : [],
-      idsByOwnerUserId: this.cloneOwnerUserIdIndex(source?.idsByOwnerUserId)
-    };
-  }
-
-  private normalizeRequestsCollection(value: unknown): AssetRequestsRecordCollection {
-    const source = value as Partial<AssetRequestsRecordCollection> | null | undefined;
-    return {
-      byId: source?.byId && typeof source.byId === 'object'
-        ? { ...(source.byId as Record<string, AssetRequestRecord>) }
-        : {},
-      ids: Array.isArray(source?.ids)
-        ? source.ids.map(id => String(id)).filter(Boolean)
-        : [],
-      idsByOwnerKey: this.cloneOwnerUserIdIndex(source?.idsByOwnerKey)
-    };
-  }
-
-  private cloneRequestsCollection(table: AssetRequestsRecordCollection): AssetRequestsRecordCollection {
-    return {
-      byId: Object.fromEntries(
-        Object.entries(table.byId).map(([id, request]) => [id, this.cloneAssetRequest(request)])
-      ),
-      ids: [...table.ids],
-      idsByOwnerKey: this.cloneOwnerUserIdIndex(table.idsByOwnerKey)
-    };
-  }
-
-  private upsertAssetRequest(
-    table: AssetRequestsRecordCollection,
-    request: AssetRequestRecord
-  ): { table: AssetRequestsRecordCollection; changed: boolean } {
-    const existing = table.byId[request.id];
-    if (existing && existing.updatedAtIso === request.updatedAtIso) {
-      return { table, changed: false };
-    }
-    const nextById = {
-      ...table.byId,
-      [request.id]: this.cloneAssetRequest(request)
-    };
-    const nextIds = table.ids.includes(request.id) ? [...table.ids] : [request.id, ...table.ids];
-    const nextIdsByOwnerKey = this.cloneOwnerUserIdIndex(table.idsByOwnerKey);
-    const ownerBucket = nextIdsByOwnerKey[request.ownerKey] ?? [];
-    nextIdsByOwnerKey[request.ownerKey] = ownerBucket.includes(request.id)
-      ? [...ownerBucket]
-      : [request.id, ...ownerBucket];
-    return {
-      table: {
-        byId: nextById,
-        ids: nextIds,
-        idsByOwnerKey: nextIdsByOwnerKey
-      },
-      changed: true
-    };
-  }
-
-  private assetRequestOwnerKey(assetId: string): string {
-    return `asset:${assetId.trim()}`;
-  }
-
-  private storedQuantityValue(
-    card: Pick<SeedAssetTemplate, 'type' | 'capacityTotal'> & { quantity: unknown }
-  ): number {
-    const parsed = Math.trunc(Number(card.quantity));
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed;
-    }
-    return this.normalizeQuantity(card.type, card.quantity, card.capacityTotal);
-  }
-
-  private assetRequestCapacity(card: Pick<SeedAssetTemplate, 'type' | 'capacityTotal'> & { quantity: unknown }): number {
-    if (card.type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return this.storedQuantityValue(card);
-    }
-    const capacity = Math.trunc(Number(card.capacityTotal));
-    return Number.isFinite(capacity) && capacity > 0 ? capacity : 1;
-  }
-
-  private normalizeQuantity(
-    type: AppConstants.AssetType,
-    value: unknown,
-    capacityTotal: unknown
-  ): number {
-    const parsed = Math.trunc(Number(value));
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed;
-    }
-    const capacity = Math.trunc(Number(capacityTotal));
-    if (Number.isFinite(capacity) && capacity >= 0) {
-      return capacity;
-    }
-    return type === AppConstants.ASSET_TYPE_SUPPLIES ? 6 : 1;
-  }
-
-  private cloneOwnerUserIdIndex(value: Record<string, readonly string[] | string[] | undefined> | undefined): Record<string, string[]> {
-    const next: Record<string, string[]> = {};
-    for (const [ownerUserId, ids] of Object.entries(value ?? {})) {
-      const normalizedOwnerUserId = ownerUserId.trim();
-      if (!normalizedOwnerUserId || !Array.isArray(ids)) {
-        continue;
-      }
-      next[normalizedOwnerUserId] = ids.map(id => String(id)).filter(Boolean);
-    }
-    return next;
-  }
-
-  private isSuppressedAssetStatus(status: string | null | undefined): boolean {
-    const normalized = `${status ?? ''}`.trim();
-    return normalized === 'UR' || normalized === 'B' || normalized === 'D' || normalized === 'I' || normalized === 'T';
   }
 }

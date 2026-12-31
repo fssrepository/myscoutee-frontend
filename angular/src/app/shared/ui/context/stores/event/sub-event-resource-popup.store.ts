@@ -1,6 +1,8 @@
+import { clampNumber } from '@fssrepository/myscoutee-components/core';
+import type { AssetStore } from '../asset/asset.store';
 import type { AssetResourceValue } from '../../../../core/base/builders/assets/asset-card.builder';
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../popup-adapter-loaders';
-import { Injectable, Type, computed, signal, inject } from '@angular/core';
+import { ErrorHandler, Injectable, Type, computed, signal, inject } from '@angular/core';
 
 import * as AppConstants from '../../../../core/common/workspace-constants';
 import type {
@@ -9,7 +11,7 @@ import type {
 import { ActivityResourceBuilder } from '../../../../core/base/builders/events/activity-resource.builder';
 import type * as AppDTOs from '../../../../core/contracts';
 import type * as ContractTypes from '../../../../core/contracts';
-import type { ActivityMemberDTO } from '../../../../core/contracts/common/activity.interface';
+import type { ActivityMemberDTO, EventCheckoutRequest, IEventsService } from '../../../../core/contracts/common/activity.interface';
 
 export type ResourceAssetDTO = AssetResourceValue & {
   description?: string;
@@ -155,6 +157,7 @@ export interface AssetExplorePopupState {
 }
 
 export interface AssetExploreBorrowDialogState {
+  scopeKey: string;
   cardId: string;
   ownerUserId: string;
   quantity: number;
@@ -173,6 +176,8 @@ export interface AssetExploreBorrowDialogState {
 }
 
 export interface AssignedAssetJoinDialogState {
+  viewerUserId: string;
+  policySource?: AppDTOs.AssetDetailDTO;
   cardId: string;
   type: AppConstants.AssetType;
   sourceAssetId: string;
@@ -214,9 +219,38 @@ export interface AssignedAssetJoinPricingPreview {
 })
 export class SubEventResourcePopupStore {
   private readonly popupAdapters = inject(POPUP_ADAPTERS);
+  private readonly actionErrors = inject(ErrorHandler);
+
+  // The assignment has already succeeded or failed. A reporting error must not
+  // reverse that outcome or invite a second payment for a completed assignment.
+  async reportAssetCheckout(
+    events: Pick<IEventsService, 'updateCheckoutBasketState'>,
+    checkoutRequest: EventCheckoutRequest,
+    onlinePayment: boolean,
+    checkoutSessionId: string | null,
+    resultState: 'succeeded' | 'failed'
+  ): Promise<void> {
+    try {
+      await events.updateCheckoutBasketState({
+        userId: checkoutRequest.userId,
+        sourceId: checkoutRequest.sourceId,
+        slotSourceId: null,
+        checkoutState: onlinePayment ? 'pay' : 'confirmed',
+        resultState,
+        checkoutSessionId,
+        checkoutRequest
+      });
+    } catch (error) {
+      this.actionErrors.handleError(error);
+    }
+  }
+
   readonly assignedAssetIdsByKey: Record<string, string[]> = {};
   readonly assignedAssetSettingsByKey: Record<string, Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO>> = {};
-  readonly supplyContributionEntriesByAssignmentKey: Record<string, AppDTOs.SubEventSupplyContributionEntryDTO[]> = {};
+  private readonly suppliesByStage = new Map<string, Map<string, {
+    entries: AppDTOs.SubEventSupplyContributionEntryDTO[];
+    quantity: number;
+  }>>();
 
   readonly popupContextRef = signal<ResourcePopupContext | null>(null);
   readonly resourceFilterRef = signal<AppConstants.AssetType>(AppConstants.ASSET_TYPE_TRANSPORT);
@@ -303,11 +337,7 @@ export class SubEventResourcePopupStore {
       }
       return changed ? remaining : states;
     });
-    for (const key of Object.keys(this.supplyContributionEntriesByAssignmentKey)) {
-      if (key.endsWith(`:${cardId}`)) {
-        delete this.supplyContributionEntriesByAssignmentKey[key];
-      }
-    }
+    this.suppliesByStage.forEach(supplies => supplies.delete(cardId));
     for (const key of Object.keys(this.assignedAssetIdsByKey)) {
       this.assignedAssetIdsByKey[key] = this.assignedAssetIdsByKey[key].filter(id => id !== cardId);
     }
@@ -326,18 +356,58 @@ export class SubEventResourcePopupStore {
     }
   }
 
-  upsertVisibleResourceState(state: AppDTOs.ActivitySubEventResourceStateDTO): void {
+  upsertVisibleResourceState(state: AppDTOs.ActivitySubEventResourceStateDTO): AppDTOs.ActivitySubEventResourceStateDTO | null {
     const normalized = ActivityResourceBuilder.normalizeState(state);
-    if (!normalized) {
-      return;
-    }
+    if (!normalized) return null;
     const recordId = ActivityResourceBuilder.recordId(normalized);
     const next = this.visibleResourceStatesRef()
       .filter(current => ActivityResourceBuilder.recordId(current) !== recordId);
     if (ActivityResourceBuilder.hasResourceData(normalized)) {
       next.push(normalized);
     }
-    this.setVisibleResourceStates(next);
+    // The incoming row was cloned by normalizeState. The other snapshots
+    // are already owned by the store and can retain their references.
+    this.visibleResourceStatesRef.set(next);
+    return normalized;
+  }
+
+  applyPersistedPopupState(
+    state: AppDTOs.ActivitySubEventResourceStateDTO,
+    source: 'assignment' | 'resource'
+  ): AppDTOs.ActivitySubEventResourceStateDTO | null {
+    const active = this.popupContextRef();
+    if (!active || active.ownerId !== state.ownerId || active.subEvent.id !== state.subEventId) return null;
+    const saved = this.upsertVisibleResourceState(state);
+    if (!saved) return null;
+    const fallbackCardsByType = source === 'assignment' && active.origin === 'subEventResource'
+      ? {}
+      : this.mergePersistedFallbackCards(active, saved);
+    // Publish the reactive context only after all assignment maps are ready.
+    this.replaceStageAssignments(saved);
+    this.popupContextRef.set({ ...active, fallbackCardsByType });
+    return saved;
+  }
+
+  private mergePersistedFallbackCards(
+    active: ResourcePopupContext,
+    saved: AppDTOs.ActivitySubEventResourceStateDTO
+  ): ResourcePopupContext['fallbackCardsByType'] {
+    const next = { ...active.fallbackCardsByType };
+    AppConstants.ASSET_TYPES.forEach(type => {
+      const cards = saved.fallbackAssetCardsByType?.[type];
+      if (!cards?.length) return;
+      const byId = new Map<string, ResourceAssetDTO>();
+      next[type]?.forEach(card => byId.set(card.id, card));
+      // The store already cloned the reply. Keep the detailed card, including
+      // its policies and route, and limit bookings to this event and stage.
+      cards.forEach(card => byId.set(card.id, {
+        ...card,
+        requests: card.requests.filter(request =>
+          ActivityResourceBuilder.isSubEventScopedAssetRequest(request, saved.subEventId, saved.ownerId))
+      }));
+      next[type] = [...byId.values()];
+    });
+    return next;
   }
 
   requestSubEventResourcePopup(request: SubEventResourcePopupRequest): void {
@@ -378,16 +448,172 @@ export class SubEventResourcePopupStore {
     this.visibleResourceStatesRef.set([]);
   }
 
+  private readonly visibleStatesById = computed(() => {
+    const index = new Map<string, AppDTOs.ActivitySubEventResourceStateDTO>();
+    this.visibleResourceStates().forEach(state => {
+      const key = ActivityResourceBuilder.recordId(state);
+      if (!index.has(key)) index.set(key, state);
+    });
+    return index;
+  });
+
+  visibleResourceState(ref: AppDTOs.ActivitySubEventResourceStateRefDTO) {
+    return this.visibleStatesById().get(ActivityResourceBuilder.recordId(ref));
+  }
+
+  // The assignment map is the viewer's write payload. Only totals are
+  // shared between contributors, scoped to the event and stage.
+  private readonly visibleSupplyTotals = computed(() => {
+    const totals = new Map<string, Map<string, Map<string, number>>>();
+    this.visibleResourceStates().forEach(state => {
+      let owner = totals.get(state.ownerId);
+      if (!owner) totals.set(state.ownerId, owner = new Map());
+      let stage = owner.get(state.subEventId);
+      if (!stage) owner.set(state.subEventId, stage = new Map());
+      const amounts = stage;
+      Object.entries(state.supplyContributionEntriesByAssetId).forEach(([id, entries]) => {
+        amounts.set(id, entries.reduce((sum, entry) => sum + entry.quantity, amounts.get(id) ?? 0));
+      });
+    });
+    return totals;
+  });
+
+  visibleSupplyCount(ownerId: string, subEventId: string, assetId: string): number {
+    return this.visibleSupplyTotals().get(ownerId)?.get(subEventId)?.get(assetId) ?? 0;
+  }
+
+  private readonly visibleAssignments = computed(() => {
+    type Owners = Map<string, AppDTOs.ActivitySubEventResourceStateDTO>;
+    const index = new Map<string, Map<string, Owners>>();
+    this.visibleResourceStates().forEach(state => {
+      AppConstants.ASSET_TYPES.forEach(type => {
+        const ids = state.assetAssignmentIds[type];
+        if (!ids?.length) return;
+        const key = this.assetAssignmentKey(state.subEventId, type);
+        let assets = index.get(key);
+        if (!assets) index.set(key, assets = new Map());
+        ids.forEach(id => {
+          let owners = assets.get(id);
+          if (!owners) assets.set(id, owners = new Map());
+          if (!owners.has(state.assetOwnerUserId)) owners.set(state.assetOwnerUserId, state);
+        });
+      });
+    });
+    return index;
+  });
+
+  visibleAssignmentSettings(subEventId: string, type: AppConstants.AssetType, assetId: string, owner?: string | null) {
+    const owners = this.visibleAssignments().get(this.assetAssignmentKey(subEventId, type))?.get(assetId);
+    if (!owners) return undefined;
+    const ownerId = owner?.trim();
+    const state = (ownerId ? owners.get(ownerId) : undefined) ?? owners.values().next().value;
+    return state?.assetSettingsByType[type]?.[assetId];
+  }
+
+  private readonly visibleFallbackById = computed(() => {
+    const cards = new Map<string, ResourceAssetDTO>();
+    this.visibleResourceStates().forEach(state => {
+      this.indexFallbackCards(cards, state.fallbackAssetCardsByType);
+    });
+    return cards;
+  });
+
+  private readonly contextFallbackById = computed(() => {
+    const cards = new Map<string, ResourceAssetDTO>();
+    this.indexFallbackCards(cards, this.popupContextRef()?.fallbackCardsByType);
+    return cards;
+  });
+
+  private indexFallbackCards(
+    cards: Map<string, ResourceAssetDTO>,
+    source?: Partial<Record<AppConstants.AssetType, readonly ResourceAssetDTO[]>>
+  ): void {
+    AppConstants.ASSET_TYPES.forEach(type => source?.[type]?.forEach(card => {
+      const key = `${type}:${card.id}`;
+      if (card.type === type && !cards.has(key)) cards.set(key, card);
+    }));
+  }
+
+  visibleFallbackCard(type: AppConstants.AssetType, assetId: string): ResourceAssetDTO | null {
+    return this.visibleFallbackById().get(`${type}:${assetId}`) ?? null;
+  }
+
+  contextFallbackCard(
+    subEventId: string,
+    type: AppConstants.AssetType,
+    assetId: string,
+    origin?: ResourcePopupContext['origin']
+  ): ResourceAssetDTO | null {
+    const context = this.popupContextRef();
+    if (context?.subEvent.id !== subEventId || (origin && context.origin !== origin)) {
+      return null;
+    }
+    return this.contextFallbackById().get(`${type}:${assetId}`) ?? null;
+  }
+
+  resolveAssignedAssetIds(
+    subEventId: string,
+    type: AppConstants.AssetType,
+    assets: Pick<AssetStore, 'findAsset'>,
+    options: {
+      normalizeStore?: boolean;
+      fallbackOrigin?: ResourcePopupContext['origin'];
+      onResolved?: (id: string, card: ResourceAssetDTO) => void;
+    } = {}
+  ): string[] {
+    const key = this.assetAssignmentKey(subEventId, type);
+    const stored = this.assignedAssetIdsByKey[key];
+    const normalized = (stored ?? []).filter(id => {
+      const card = assets.findAsset(id, type) ?? this.contextFallbackCard(subEventId, type, id, options.fallbackOrigin);
+      if (!card) return false;
+      options.onResolved?.(id, card);
+      return true;
+    });
+    if (options.normalizeStore !== false && normalized.length !== stored?.length) {
+      this.assignedAssetIdsByKey[key] = [...normalized];
+    }
+    return normalized;
+  }
+
   assetAssignmentKey(subEventId: string, type: AppConstants.AssetType): string {
-    return `${subEventId}:${type}`;
+    return ActivityResourceBuilder.subEventAssetAssignmentKey(subEventId, type);
   }
 
-  supplyAssignmentKey(subEventId: string, cardId: string): string {
-    return `${subEventId}:${cardId}`;
+  // The viewer's editable data is separate from totals across all contributors.
+  replaceStageAssignments(state: AppDTOs.ActivitySubEventResourceStateDTO): void {
+    const { subEventId, assetAssignmentIds, assetSettingsByType, supplyContributionEntriesByAssetId } = state;
+    AppConstants.ASSET_TYPES.forEach(type => {
+      const key = this.assetAssignmentKey(subEventId, type);
+      this.assignedAssetIdsByKey[key] = [...(assetAssignmentIds[type] ?? [])];
+      this.assignedAssetSettingsByKey[key] = { ...assetSettingsByType[type] };
+    });
+    this.suppliesByStage.delete(subEventId);
+    Object.entries(supplyContributionEntriesByAssetId).forEach(([id, entries]) =>
+      this.setSupplyContributionEntries(subEventId, id, entries)
+    );
   }
 
-  supplyContributionEntries(subEventId: string, cardId: string): AppDTOs.SubEventSupplyContributionEntryDTO[] {
-    return this.supplyContributionEntriesByAssignmentKey[this.supplyAssignmentKey(subEventId, cardId)] ?? [];
+  setSupplyContributionEntries(
+    subEventId: string,
+    cardId: string,
+    entries: readonly AppDTOs.SubEventSupplyContributionEntryDTO[]
+  ): void {
+    let supplies = this.suppliesByStage.get(subEventId);
+    if (!supplies) this.suppliesByStage.set(subEventId, supplies = new Map());
+    let quantity = 0;
+    const snapshot = entries.map(entry => {
+      quantity += clampNumber(Math.trunc(entry.quantity), 0, Number.MAX_SAFE_INTEGER);
+      return { ...entry };
+    });
+    supplies.set(cardId, { entries: snapshot, quantity });
+  }
+
+  supplyContributionEntries(subEventId: string, cardId: string): readonly Readonly<AppDTOs.SubEventSupplyContributionEntryDTO>[] {
+    return this.suppliesByStage.get(subEventId)?.get(cardId)?.entries ?? [];
+  }
+
+  supplyProvidedCount(subEventId: string, cardId: string): number {
+    return this.suppliesByStage.get(subEventId)?.get(cardId)?.quantity ?? 0;
   }
 
   publishSubEventResourceMetrics(

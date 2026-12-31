@@ -1,5 +1,5 @@
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import { AssetTicketBuilder } from '../../../core/base/builders';
+import { AssetTicketBuilder } from '../../../core/base/builders/assets/asset-ticket.builder';
 import type * as AssetContracts from '../../../core/contracts/assets/asset.interface';
 import type * as AppConstants from '../../../core/common/workspace-constants';
 import { type InfoCardData, type UiListConverter } from '@fssrepository/myscoutee-components';
@@ -16,7 +16,7 @@ export class AssetTicketInfoCardConverter {
     options: AssetTicketInfoCardConverterOptions = {}
   ): AssetTicketInfoCardModel {
     return {
-      id: `${row.type}:${row.id}`,
+      id: AssetTicketBuilder.identity(row),
       dateIso: row.dateIso,
       distanceMetersExact: row.distanceMetersExact,
       status: row.usedAtIso ? 'used' : 'active',

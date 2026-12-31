@@ -1,7 +1,7 @@
 import { ARTICLE_FALLBACK_IMAGE_URL, WORKSPACE_IMAGE_URLS } from '../../../common/workspace-images';
 import { TRANSPORT_ADAPTERS, HTTP_ADAPTER, LOCAL_ADAPTER, type AdapterInstance } from '../../product-adapters';
 import SUPPORTED_CONTENT_LANGUAGES from '../../../common/content-languages.json';
-import { Injectable, inject, signal } from '@angular/core';
+import { computed, Injectable, inject, signal } from '@angular/core';
 
 import type { IdeaArticleDetailDto, IdeaPostAdminFilter, IdeaPostAdminPageQueryDto, IdeaPostAdminPageResultDto, IdeaPostDto, IdeaPostPublicPageQueryDto, IdeaPostPublicPageResultDto, IdeaPostSaveRequestDto } from '../../../contracts/content/publishing.interface';
 import { type PageResult, type InfoCardData, type CardMenuActionId } from '@fssrepository/myscoutee-components';
@@ -20,25 +20,44 @@ export class IdeaPostsService extends BaseRouteModeService {
 
   private readonly localIdeaPostsService = this.transportAdapters.reference(LOCAL_ADAPTER.IDEA_POSTS);
   private readonly httpIdeaPostsService = this.transportAdapters.reference(HTTP_ADAPTER.IDEA_POSTS);
-  private readonly postsRef = signal<IdeaPostDto[]>([]);
-  private readonly adminPostsRef = signal<IdeaPostDto[]>([]);
-  private readonly adminPostSyncRef = signal<IdeaPostDto | null>(null);
-  private adminPostsLang = 'en';
+  private readonly publishedById = signal(new Map<string, IdeaPostDto>(), { equal: () => false });
+  private readonly adminById = signal(new Map<string, IdeaPostDto>(), { equal: () => false });
+  private readonly adminPostSyncRef = signal<{
+    actor: string; post: IdeaPostDto; previous: IdeaPostDto | null;
+  } | null>(null);
+  private publicationScope?: { lang: string; group: string | null };
+  private adminQuery?: { actor: string; lang: string; status: string };
 
-  readonly posts = this.postsRef.asReadonly();
-  readonly adminPosts = this.adminPostsRef.asReadonly();
+  // SmartList consumes pages and keyed changes directly. Only materialize a sorted list on explicit reads.
+  readonly posts = computed(() => Array.from(this.publishedById().values())
+    .sort((left, right) => this.sortValue(right) - this.sortValue(left)));
+  readonly adminPosts = computed(() => Array.from(this.adminById().values())
+    .sort((left, right) => this.compareAdminPosts(left, right)));
   readonly adminPostSync = this.adminPostSyncRef.asReadonly();
 
+  adminPostById(id: string): IdeaPostDto | null {
+    return this.adminById().get(id) ?? null;
+  }
+
+  clearAdminPosts(): void {
+    this.adminQuery = undefined;
+    this.adminById.set(new Map());
+  }
+
   applyPublishedPosts(posts: readonly IdeaPostDto[]): void {
-    this.postsRef.set(this.clonePosts(posts)
-      .filter(post => post.published && !post.trashed)
-      .sort((left, right) => this.sortValue(right) - this.sortValue(left)));
+    const published = new Map<string, IdeaPostDto>();
+    posts.forEach(post => {
+      if (post.published && !post.trashed) published.set(post.id, this.clonePost(post));
+    });
+    const first = posts[0];
+    this.publicationScope = first ? { lang: first.lang, group: first.workspaceGroupId ?? null } : undefined;
+    this.publishedById.set(published);
   }
 
   async loadPublishedPosts(lang?: string | null, groupId: string | null = null): Promise<IdeaPostDto[]> {
     const posts = await this.ideaService().loadPublishedPosts(lang, groupId);
     this.applyPublishedPosts(posts);
-    return this.clonePosts(this.postsRef());
+    return this.clonePosts(this.posts());
   }
 
   async loadPublishedPostsPage(
@@ -67,12 +86,13 @@ export class IdeaPostsService extends BaseRouteModeService {
   }
 
   async loadAdminPosts(adminUserId: string, lang = 'en'): Promise<IdeaPostDto[]> {
-    const posts = await this.ideaService().loadAdminPosts(adminUserId, lang);
-    const cloned = this.clonePosts(posts).sort((left, right) => this.compareAdminPosts(left, right));
-    this.adminPostsLang = this.normalizeLang(lang);
-    this.adminPostsRef.set(cloned);
-    this.applyPublishedPosts(cloned.filter(post => post.published));
-    return this.clonePosts(cloned);
+    const scope = this.beginAdminQuery(adminUserId, lang, {});
+    const posts = await this.loadAdminPostsSnapshot(adminUserId, lang);
+    if (this.adminQuery === scope) {
+      this.indexAdminPage(posts);
+      this.applyPublishedPosts(posts);
+    }
+    return posts;
   }
 
   async loadAdminPostsSnapshot(adminUserId: string, lang = 'en'): Promise<IdeaPostDto[]> {
@@ -85,12 +105,10 @@ export class IdeaPostsService extends BaseRouteModeService {
     lang = 'en',
     query: IdeaPostAdminPageQueryDto = {}
   ): Promise<IdeaPostAdminPageResultDto> {
+    const scope = this.beginAdminQuery(adminUserId, lang, query);
     const page = await this.ideaService().loadAdminPostsPage(adminUserId, lang, query);
     const records = this.clonePosts(page.records).sort((left, right) => this.compareAdminPosts(left, right));
-    this.adminPostsLang = this.normalizeLang(lang);
-    this.adminPostsRef.set(this.shouldResetAdminPage(query)
-      ? records
-      : this.mergePostLists(this.adminPostsRef(), records));
+    if (this.adminQuery === scope) this.indexAdminPage(records);
     return {
       records,
       total: Math.max(0, Math.trunc(Number(page.total) || 0)),
@@ -106,27 +124,15 @@ export class IdeaPostsService extends BaseRouteModeService {
   }
 
   async savePost(request: IdeaPostSaveRequestDto): Promise<IdeaPostDto> {
-    const post = await this.ideaService().savePost(request);
-    this.mergeAdminPost(post);
-    const sync = { ...post, imageUrls: [...post.imageUrls] };
-    this.adminPostSyncRef.set(sync);
-    return sync;
+    return this.syncAdminPost(await this.ideaService().savePost(request), request.actorUserId);
   }
 
   async deletePost(postId: string, actorUserId: string): Promise<IdeaPostDto> {
-    const post = await this.ideaService().deletePost(postId, actorUserId);
-    this.mergeAdminPost(post);
-    const sync = { ...post, imageUrls: [...post.imageUrls] };
-    this.adminPostSyncRef.set(sync);
-    return sync;
+    return this.syncAdminPost(await this.ideaService().deletePost(postId, actorUserId), actorUserId);
   }
 
   async restorePost(postId: string, actorUserId: string): Promise<IdeaPostDto> {
-    const post = await this.ideaService().restorePost(postId, actorUserId);
-    this.mergeAdminPost(post);
-    const sync = { ...post, imageUrls: [...post.imageUrls] };
-    this.adminPostSyncRef.set(sync);
-    return sync;
+    return this.syncAdminPost(await this.ideaService().restorePost(postId, actorUserId), actorUserId);
   }
 
   clearAdminPostSync(): void {
@@ -134,18 +140,19 @@ export class IdeaPostsService extends BaseRouteModeService {
   }
 
   publishedIdeaInfoCards(
-    posts: readonly IdeaPostDto[] = this.postsRef()
+    posts: readonly IdeaPostDto[] = this.posts()
   ): InfoCardData<IdeaArticleDetailDto>[] {
     return posts.map(post => this.entryIdeaInfoCard(post));
   }
 
   adminIdeaInfoCards(
-    posts: readonly IdeaPostDto[] = this.adminPostsRef()
+    posts: readonly IdeaPostDto[] = this.adminPosts()
   ): InfoCardData<IdeaArticleDetailDto>[] {
     return posts.map(post => this.adminIdeaInfoCard(post));
   }
 
   private entryIdeaInfoCard(post: IdeaPostDto): InfoCardData<IdeaArticleDetailDto> {
+    const detail = this.ideaArticleDetail(post, 'fresh.article');
     return {
       id: `entry-idea:${post.id}`,
       status: post.published ? 'published' : 'draft',
@@ -153,9 +160,9 @@ export class IdeaPostsService extends BaseRouteModeService {
       title: post.title,
       titleLines: 1,
       textSize: 'large',
-      imageUrl: this.ideaImageUrl(post) || null,
+      imageUrl: detail.imageUrl,
       placeholderLabel: 'no.image',
-      metaRows: [this.ideaDateLabel(post, 'fresh.article')],
+      metaRows: [detail.dateLabel],
       metaRowsLimit: 1,
       description: post.excerpt,
       descriptionLines: 3,
@@ -177,11 +184,12 @@ export class IdeaPostsService extends BaseRouteModeService {
         { label: 'read.more', actionId: 'viewArticle' }
       ],
       clickable: true,
-      eagerDetail: this.ideaArticleDetail(post, 'fresh.article')
+      eagerDetail: detail
     };
   }
 
   adminIdeaInfoCard(post: IdeaPostDto): InfoCardData<IdeaArticleDetailDto> {
+    const detail = this.ideaArticleDetail(post, 'no.date');
     const statusLabel = this.adminPostStatusLabel(post);
     const publicationAction: CardMenuActionId = post.published ? 'unpublish' : 'publish';
     const featuredAction: CardMenuActionId = post.featured ? 'unfeature' : 'feature';
@@ -200,9 +208,9 @@ export class IdeaPostsService extends BaseRouteModeService {
       status: post.trashed ? 'trashed' : post.published ? 'published' : 'draft',
       dateIso: post.submittedAtIso,
       title: post.title,
-      imageUrl: this.ideaImageUrl(post) || null,
+      imageUrl: detail.imageUrl,
       placeholderLabel: 'no.image',
-      metaRows: [this.ideaDateLabel(post, 'no.date')],
+      metaRows: [detail.dateLabel],
       metaRowsLimit: 1,
       description: post.excerpt,
       descriptionLines: 3,
@@ -234,20 +242,36 @@ export class IdeaPostsService extends BaseRouteModeService {
       menuTitle: null,
       footerChips: [],
       clickable: false,
-      eagerDetail: this.ideaArticleDetail(post, 'no.date')
+      eagerDetail: detail
     };
   }
 
-  private mergeAdminPost(post: IdeaPostDto): void {
-    if (this.normalizeLang(post.lang) !== this.adminPostsLang) {
-      return;
+  private syncAdminPost(value: IdeaPostDto, actor: string): IdeaPostDto {
+    const post = this.clonePost(value);
+    const scope = this.adminQuery;
+    let previous: IdeaPostDto | null = null;
+    if (scope?.actor === actor && scope.lang === this.normalizeLang(post.lang)) {
+      previous = this.adminPostById(post.id);
+      this.adminById.update(index => index.set(post.id, this.clonePost(post)));
+      this.syncPublication(post);
     }
-    const merged = this.clonePosts([
-      ...this.adminPostsRef().filter(current => current.id !== post.id),
-      post
-    ]).sort((left, right) => this.compareAdminPosts(left, right));
-    this.adminPostsRef.set(merged);
-    this.applyPublishedPosts(merged.filter(current => current.published));
+    this.adminPostSyncRef.set({ actor, previous, post });
+    return post;
+  }
+
+  private syncPublication(post: IdeaPostDto): void {
+    // Admin pages can be filtered. An edit must not replace the full landing feed with one page.
+    const group = post.workspaceGroupId ?? null;
+    const scope = this.publicationScope;
+    if (scope && (scope.lang !== post.lang || scope.group !== group)) return;
+    const published = this.publishedById();
+    if (post.trashed || !post.published) {
+      if (!published.delete(post.id)) return;
+    } else {
+      this.publicationScope ??= { lang: post.lang, group };
+      published.set(post.id, this.clonePost(post));
+    }
+    this.publishedById.set(published);
   }
 
   adminPostMatchesFilter(post: IdeaPostDto, filter: IdeaPostAdminFilter): boolean {
@@ -269,21 +293,23 @@ export class IdeaPostsService extends BaseRouteModeService {
     return true;
   }
 
-  private shouldResetAdminPage(query: IdeaPostAdminPageQueryDto): boolean {
+  private beginAdminQuery(actor: string, language: string, query: IdeaPostAdminPageQueryDto) {
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
-    return page === 0 && !`${query.cursor ?? ''}`.trim();
+    const first = page === 0 && !query.cursor?.trim();
+    const lang = this.normalizeLang(language);
+    const status = query.status ?? 'all';
+    if (first || this.adminQuery?.actor !== actor || this.adminQuery.lang !== lang || this.adminQuery.status !== status) {
+      this.adminQuery = { actor, lang, status };
+      this.adminById.set(new Map());
+    }
+    return this.adminQuery;
   }
 
-  private mergePostLists(existing: readonly IdeaPostDto[], incoming: readonly IdeaPostDto[]): IdeaPostDto[] {
-    const byId = new Map<string, IdeaPostDto>();
-    for (const post of existing) {
-      byId.set(post.id, post);
-    }
-    for (const post of incoming) {
-      byId.set(post.id, post);
-    }
-    return this.clonePosts(Array.from(byId.values()))
-      .sort((left, right) => this.compareAdminPosts(left, right));
+  private indexAdminPage(posts: readonly IdeaPostDto[]): void {
+    this.adminById.update(index => {
+      posts.forEach(post => index.set(post.id, this.clonePost(post)));
+      return index;
+    });
   }
 
   private compareAdminPosts(left: IdeaPostDto, right: IdeaPostDto): number {
@@ -303,8 +329,12 @@ export class IdeaPostsService extends BaseRouteModeService {
     );
   }
 
+  private clonePost(post: IdeaPostDto): IdeaPostDto {
+    return { ...post, imageUrls: [...post.imageUrls] };
+  }
+
   private clonePosts(posts: readonly IdeaPostDto[]): IdeaPostDto[] {
-    return posts.map(post => ({ ...post, imageUrls: [...post.imageUrls] }));
+    return posts.map(post => this.clonePost(post));
   }
 
   private ideaArticleDetail(post: IdeaPostDto, fallbackDateLabel: string): IdeaArticleDetailDto {
@@ -360,9 +390,9 @@ export class IdeaPostsService extends BaseRouteModeService {
 
   private dateFormatter?: Intl.DateTimeFormat;
 
-  private ideaDateLabel(
+  ideaDateLabel(
     post: Pick<IdeaPostDto, 'submittedAtIso' | 'updatedAtIso' | 'createdAtIso'> | null,
-    fallback: string
+    fallback = 'no.date'
   ): string {
     const parsed = Date.parse(post?.submittedAtIso || post?.updatedAtIso || post?.createdAtIso || '');
     if (!Number.isFinite(parsed)) {

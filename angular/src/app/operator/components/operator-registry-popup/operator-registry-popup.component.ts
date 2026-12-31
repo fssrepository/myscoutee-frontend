@@ -1,4 +1,3 @@
-import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -36,7 +35,7 @@ import {
 import type { OperatorMeasurementReportDto, OperatorMeasurementReportFilters, OperatorMeasurementSyncState } from '../../../shared/core/contracts';
 
 import { OperatorMenuStore } from '../../../shared/ui/context/stores/operator/operator-menu.store';
-import { OperatorRegistryStore } from '../../../shared/ui/context/stores/operator/operator-registry.store';
+import { OperatorRegistryStore, sameRegistryUrl } from '../../../shared/ui/context/stores/operator/operator-registry.store';
 import { RegistryWorkspaceStore } from '../../../shared/ui/context/stores/operator/registry-workspace.store';
 
 @Component({
@@ -106,7 +105,7 @@ export class OperatorRegistryPopupComponent implements OnInit {
         description: option.description
           ? this.i18n.translate(option.description)
           : option.registryScope || option.baseUrl,
-        disabled: option.selected === true || this.sameUrl(option.baseUrl, currentUrl)
+        disabled: option.selected === true || sameRegistryUrl(option.baseUrl, currentUrl)
       })),
       availableUrlsAriaLabel: this.i18n.translate('operator.registration.registry.options'),
       pasteAriaLabel: this.i18n.translate('operator.registration.url.paste'),
@@ -258,27 +257,12 @@ export class OperatorRegistryPopupComponent implements OnInit {
   protected updateRegistryBaseUrl(value: string): void {
     this.registry.setRegistryBaseUrl(value);
     const selectedOption = this.registry.registryOptions()
-      .find(option => this.sameUrl(option.baseUrl, value));
+      .find(option => sameRegistryUrl(option.baseUrl, value));
     this.registry.setExpectedRegistryScope(selectedOption?.registryScope?.trim() ?? '');
   }
 
   protected async registerNode(): Promise<void> {
-    const currentRegistryScope = (
-      this.status()?.selection?.registryScope
-      ?? this.status()?.selection?.registryIdentity?.registryScope
-      ?? ''
-    ).trim();
-    const targetRegistryScope = this.registry.expectedRegistryScope().trim();
-    const replacingActiveBinding = this.registered()
-      && Boolean(this.currentRegistryUrl())
-      && (
-        !this.sameUrl(this.currentRegistryUrl(), this.registryBaseUrl())
-        || Boolean(
-          currentRegistryScope
-          && targetRegistryScope
-          && currentRegistryScope !== targetRegistryScope
-        )
-      );
+    const replacingActiveBinding = this.registered() && this.registry.replacingBinding();
     const requireHttps = this.status()?.mode === 'REAL';
     const baseUrlError = validateOperatorRegistryBaseUrl(
       this.registryBaseUrl(),
@@ -296,7 +280,7 @@ export class OperatorRegistryPopupComponent implements OnInit {
     const status = await this.registry.register();
     if (
       replacingActiveBinding
-      && (Boolean(status) || !this.registered())
+      && (status || this.registry.error() === 'operator.registration.error.switch.partial')
     ) {
       this.workspace.applyRegistryDeactivation();
     }
@@ -377,7 +361,7 @@ export class OperatorRegistryPopupComponent implements OnInit {
     id: string
   ): Promise<void> {
     const reportId = id?.trim() ?? '';
-    if (!reportId) {
+    if (!reportId || this.requeueingMeasurementReportId()) {
       return;
     }
     this.requeueingMeasurementReportId.set(reportId);
@@ -443,18 +427,6 @@ export class OperatorRegistryPopupComponent implements OnInit {
   private onPopupAction(event: PopupActionEvent): void {
     if (event.action.id === 'refresh') {
       void this.registry.loadStatus();
-    }
-  }
-
-  private sameUrl(left: string, right: string): boolean {
-    if (!left.trim() || !right.trim()) {
-      return false;
-    }
-    try {
-      return normalizeOperatorRegistryBaseUrl(left, false)
-        === normalizeOperatorRegistryBaseUrl(right, false);
-    } catch {
-      return AppUtils.trimEndCharacters(left.trim(), "/") === AppUtils.trimEndCharacters(right.trim(), "/");
     }
   }
 

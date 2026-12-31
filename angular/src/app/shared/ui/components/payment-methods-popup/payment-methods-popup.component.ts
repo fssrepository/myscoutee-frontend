@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../smart-list-row';
 import { RowViewPipe } from '../../converters/row-view.pipe';
 import { PricingBuilder } from '../../../core/base/builders/payments/pricing.builder';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
@@ -30,7 +31,6 @@ import {
 } from '@fssrepository/myscoutee-components';
 import { AssetCardBuilder, AssetsService, WorkspaceDeploymentConfigurationService, EventsService, I18nService, PaymentMethodsService, WorkspaceUsersService } from '../../../core';
 import type * as AppDTOs from '../../../core/contracts';
-import * as AppConstants from '../../../core/common/workspace-constants';
 
 import type {
   PaymentHistoryDirection,
@@ -53,6 +53,12 @@ import { AssetPopupStore } from '../../context/stores/asset/asset-popup.store';
 import { ChatPopupHeaderContextConverter } from '../../converters/chat/chat-popup-header-context.converter';
 
 interface PaymentListFilters { counterpartyUserId?:string; revision: number; direction?: PaymentHistoryDirection; }
+const HISTORY_FILTERS = {
+  all: { label: 'payment.history.filter.all', icon: 'swap_vert', palette: 'blue' },
+  expenses: { label: 'payment.history.filter.expenses', icon: 'north_east', palette: 'red' },
+  income: { label: 'payment.history.filter.income', icon: 'south_west', palette: 'green' }
+} as const;
+
 interface PaymentPopupMenuContext {
   action: 'counterparty' | 'summary-currency' | 'record-cash' | 'open-cards' | 'add-card' | 'confirm-card' | 'set-history-direction';
   direction?: PaymentHistoryDirection;
@@ -90,7 +96,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   private readonly cardsOpenRef = signal(false);
   private readonly registrationRef = signal<{
     id: string;
-    url: string;
+    origin: string;
     safeUrl: SafeResourceUrl;
     verificationHold?: PaymentMethodRegistrationDto['verificationHold'];
     provider: PaymentProvider;
@@ -117,7 +123,28 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   });
   protected readonly euroSummary = this.store.euroSummary;
   private readonly historyDirectionRef = signal<PaymentHistoryDirection>('all');
-  private readonly loadedCardsById = new Map<string, SavedPaymentMethodDto>();
+  private readonly viewer = computed(() => ({
+    userId: this.userProfileStore.activeUserId().trim(),
+    cards: new Map<string, SavedPaymentMethodDto>(),
+    bookings: new WeakMap<readonly AppDTOs.AssetMemberRequestDTO[], Map<string, AppDTOs.AssetMemberRequestDTO>>()
+  }));
+  private historyVersion = 0;
+  private popupVersion = 0;
+  private readonly popupLifetime = effect(onCleanup => {
+    if (!this.store.isOpen()) return;
+    this.viewer();
+    onCleanup(() => this.clearPopup());
+  });
+
+  private paymentContext() {
+    const viewer = this.viewer();
+    const version = this.popupVersion;
+    return {
+      userId: this.activeUserId(),
+      current: () => version === this.popupVersion && viewer === this.viewer() && this.store.isOpen()
+    };
+  }
+
   private registrationPoll: ReturnType<typeof setTimeout> | null = null;
   private registrationRefreshInFlight = false;
 
@@ -184,16 +211,20 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     trackBy: (_index, item) => item.id
   };
 
-  protected readonly loadCards: SmartListLoadPage<SavedPaymentMethodDto, PaymentListFilters> = (query, context) => from(
-    this.paymentMethods.queryPage(this.activeUserId(), query, context?.signal).then(page => {
+  protected readonly loadCards: SmartListLoadPage<SavedPaymentMethodDto, PaymentListFilters> = (query, context) => {
+    const { userId, current } = this.paymentContext();
+    return from(this.paymentMethods.queryPage(userId, query, context?.signal).then(page => {
+      context?.signal?.throwIfAborted();
+      if (!current()) throw new DOMException('Payment window changed', 'AbortError');
       if (page.currentProvider) {
         this.deploymentConfiguration.applyPaymentProviderId(
           page.currentProvider === 'none' ? null : page.currentProvider
         );
       }
       const orderedItems = this.orderPaymentMethods(page.items);
-      this.loadedCardsById.clear();
-      orderedItems.forEach(item => this.loadedCardsById.set(item.id, { ...item }));
+      const cards = this.viewer().cards;
+      cards.clear();
+      orderedItems.forEach(item => cards.set(item.id, { ...item }));
       this.canAddRef.set(page.canAdd === true);
       if (page.pendingRegistration?.status === 'pending') {
         this.trackRegistration(page.pendingRegistration, false);
@@ -203,18 +234,19 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
         : null;
       if (!pending) return { ...page, items: orderedItems };
       const replacedId = page.pendingRegistration?.replacesPaymentMethodId?.trim() || null;
-      const replaced = Boolean(replacedId && orderedItems.some(item => item.id === replacedId));
+      const replaced = replacedId && cards.has(replacedId);
       const items = replaced
         ? orderedItems.map(item => item.id === replacedId ? pending : item)
         : [...orderedItems, pending];
       return { ...page, items, total: Math.min(6, page.total + (replaced ? 0 : 1)) };
-    })
-  );
+    }));
+  };
 
   protected readonly loadAllHistory: SmartListLoadPage<PaymentHistoryItemDto, PaymentListFilters> = (query, context) => {
-    const userId = this.activeUserId();
+    const { userId, current } = this.paymentContext();
     return from(this.paymentMethods.queryAllHistory(userId, query, context?.signal).then(page => {
       context?.signal?.throwIfAborted();
+      if (!current()) throw new DOMException('Payment window changed', 'AbortError');
       this.store.applyHistorySummary(userId, page);
       return page;
     }));
@@ -481,6 +513,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   }
 
   private confirmDelete(method: SavedPaymentMethodDto): void {
+    const { userId, current } = this.paymentContext();
     this.dialogStore.open({
       title: 'payment.cards.delete.title',
       message: this.i18n.translateParams('payment.cards.delete.message', {
@@ -493,8 +526,10 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
       confirmTone: 'danger',
       failureMessage: 'payment.cards.delete.error',
       onConfirm: async () => {
-        await this.paymentMethods.deletePaymentMethod(this.activeUserId(), method.id);
-        this.loadedCardsById.delete(method.id);
+        if (!current()) return;
+        await this.paymentMethods.deletePaymentMethod(userId, method.id);
+        if (!current()) return;
+        this.viewer().cards.delete(method.id);
         this.errorRef.set('');
         this.revisionRef.update(value => value + 1);
       }
@@ -504,7 +539,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   @HostListener('window:message', ['$event'])
   protected onProviderMessage(event: MessageEvent): void {
     const registration = this.registrationRef();
-    if (!registration || event.origin !== this.origin(registration.url)) return;
+    if (!registration || event.origin !== registration.origin) return;
     const payload = event.data as { type?: string; registrationId?: string; status?: string } | null;
     if (payload?.type !== 'myscoutee:payment-method-registration' || payload.registrationId !== registration.id) return;
     if (payload.status === 'completed' || payload.status === 'cancelled' || payload.status === 'expired' || payload.status === 'failed') {
@@ -546,7 +581,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
 
   private selectedPaymentMethod(): SavedPaymentMethodDto | null {
     const selectedId = this.store.selectedPaymentMethodId();
-    const selected = selectedId ? this.loadedCardsById.get(selectedId) ?? null : null;
+    const selected = selectedId ? this.viewer().cards.get(selectedId) ?? null : null;
     return selected?.status === 'active' && !this.paymentMethodExpired(selected)
       && !this.paymentMethodRequiresRetokenization(selected)
       ? selected
@@ -583,15 +618,18 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
 
   private async beginRegistration(replacesPaymentMethodId: string | null): Promise<void> {
     if (this.localMode || this.busyRef()) return;
+    const { userId, current } = this.paymentContext();
     this.busyRef.set(true);
     this.errorRef.set('');
     try {
-      const registration = await this.paymentMethods.beginRegistration(this.activeUserId(), {
+      const registration = await this.paymentMethods.beginRegistration(userId, {
         replacesPaymentMethodId
       });
+      if (!current()) return;
       this.trackRegistration(registration, true);
       this.revisionRef.update(value => value + 1);
     } catch (error) {
+      if (!current()) return;
       if (error instanceof Error && 'error' in error) {
         this.deploymentConfiguration.applyPaymentProviderChangeResponse(
           (error as Error & { error?: unknown }).error
@@ -599,7 +637,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
       }
       this.errorRef.set(this.errorKey(error, 'payment.registration.error.start'));
     } finally {
-      this.busyRef.set(false);
+      if (current()) this.busyRef.set(false);
     }
   }
 
@@ -611,15 +649,18 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   private async refreshRegistration(): Promise<void> {
     const current = this.registrationRef();
     if (!current || this.registrationRefreshInFlight) return;
+    const context = this.paymentContext();
+    const isCurrent = () => context.current() && this.registrationRef() === current;
     this.registrationRefreshInFlight = true;
     try {
-      const registration = await this.paymentMethods.refreshRegistration(this.activeUserId(), current.id);
+      const registration = await this.paymentMethods.refreshRegistration(context.userId, current.id);
+      if (!isCurrent()) return;
       if (registration.status === 'pending') {
         if (this.registrationExpired(current.expiresAtIso)) this.finishRegistration('expired');
         return;
       }
       if (registration.status === 'completed' && registration.paymentMethod) {
-        this.loadedCardsById.set(registration.paymentMethod.id, { ...registration.paymentMethod });
+        this.viewer().cards.set(registration.paymentMethod.id, { ...registration.paymentMethod });
         if (this.pickerMode()) {
           this.store.selectPickerPaymentMethod(registration.paymentMethod.id);
         }
@@ -635,6 +676,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
         this.errorRef.set('payment.registration.error.failed');
       }
     } catch (error) {
+      if (!isCurrent()) return;
       if (error instanceof Error && 'error' in error) {
         this.deploymentConfiguration.applyPaymentProviderChangeResponse(
           (error as Error & { error?: unknown }).error
@@ -643,8 +685,8 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
       this.errorRef.set(this.errorKey(error, 'payment.registration.error.status'));
       if (this.registrationExpired(current.expiresAtIso)) this.finishRegistration('expired');
     } finally {
-      this.registrationRefreshInFlight = false;
-      if (this.registrationRef()?.id === current.id) this.startRegistrationPolling();
+      if (context.current()) this.registrationRefreshInFlight = false;
+      if (isCurrent()) this.startRegistrationPolling();
     }
   }
 
@@ -652,11 +694,22 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     this.registrationFrameOpenRef.set(false);
   }
 
-  private closeAll(): void {
+  private clearPopup(): void {
+    this.popupVersion++;
+    this.stopRegistrationPolling();
+    this.registrationRefreshInFlight = false;
+    this.registrationRef.set(null);
+    this.busyRef.set(false);
+    this.canAddRef.set(false);
+    this.currencyPickerOpen.set(false);
     this.cashReceiptOpen.set(false);
     this.closeRegistration();
     this.cardsOpenRef.set(false);
     this.errorRef.set('');
+  }
+
+  private closeAll(): void {
+    this.clearPopup();
     this.store.close();
   }
 
@@ -696,7 +749,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     if (current?.id !== registration.id) {
       this.registrationRef.set({
         id: registration.id,
-        url: paymentUrl,
+        origin: new URL(paymentUrl).origin,
         safeUrl: this.sanitizer.bypassSecurityTrustResourceUrl(paymentUrl), // NOSONAR S6268: authenticated registration response, normalized to HTTP(S).
         verificationHold: registration.verificationHold,
         provider: registration.provider,
@@ -741,7 +794,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   }
 
   protected readonly activeUserId = computed<string>(() => {
-    const userId = this.userProfileStore.activeUserId().trim();
+    const userId = this.viewer().userId;
     if (!userId) throw new Error('payment.error.user.required');
     return userId;
   });
@@ -751,12 +804,8 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     return message.startsWith('payment.') ? message : fallback;
   }
 
-  private origin(url: string): string {
-    try { return new URL(url, window.location.href).origin; } catch { return ''; }
-  }
-
-  private headerActionControl(trigger: AppMenuTrigger): PopupControl<PaymentPopupMenuContext> {
-    return { kind: 'menu', id: trigger.id ?? 'payment-header-action', trigger };
+  private headerActionControl(trigger: AppMenuTrigger & { id: string }): PopupControl<PaymentPopupMenuContext> {
+    return { kind: 'menu', id: trigger.id, trigger };
   }
 
   private paymentStatusLabel(status: string): string {
@@ -786,11 +835,6 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     }
   }
 
-  private isRefundedPaymentStatus(status: string): boolean {
-    const normalized = `${status ?? ''}`.trim().toLowerCase();
-    return normalized === 'released' || normalized === 'refunded' || normalized === 'partially_refunded';
-  }
-
   protected historyHeaderTotals(): ReadonlyArray<{ text: string; tone: 'expense' | 'income' }> {
     const summary = this.euroSummary();
     if (!summary) return [];
@@ -806,26 +850,19 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
 
   private historyFilterControl(): PopupControl<PaymentPopupMenuContext> {
     const direction = this.historyDirectionRef();
-    const labels: Record<PaymentHistoryDirection, string> = {
-      all: 'payment.history.filter.all',
-      expenses: 'payment.history.filter.expenses',
-      income: 'payment.history.filter.income'
-    };
     const pendingRefundCount = this.store.pendingRefundCount();
     const items: AppMenuItem<string, PaymentPopupMenuContext>[] = (['all', 'expenses', 'income'] as const)
       .map(value => ({
         id: `payment-history-${value}`,
-        label: labels[value],
-        icon: value === 'all' ? 'swap_vert' : value === 'income' ? 'south_west' : 'north_east',
+        ...HISTORY_FILTERS[value],
         kind: 'radio',
-        palette: value === 'income' ? 'green' : value === 'expenses' ? 'red' : 'blue',
         surface: 'tinted',
         active: value === direction,
         checked: value === direction,
         counter: value === 'all' || value === 'expenses' ? pendingRefundCount || undefined : undefined,
         context: { action: 'set-history-direction', direction: value }
       }));
-    const selected = items.find(item => item.checked) ?? items[0];
+    const selected = HISTORY_FILTERS[direction];
     return {
       kind: 'menu',
       id: 'payment-history-filter',
@@ -863,14 +900,21 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     return actions;
   }
 
+  private historyConfirmation(mutate: (userId: string) => Promise<AppDTOs.PaymentHistoryMutationDto>) {
+    const { userId, current } = this.paymentContext();
+    return async () => {
+      if (!current()) return;
+      const mutation = await mutate(userId);
+      if (current()) this.applyPaymentHistoryMutation(mutation);
+    };
+  }
+
   private confirmCashReceiptDeletion(item: PaymentHistoryItemDto): void {
     this.dialogStore.open({
       title: 'payment.cash.delete.title', message: 'payment.cash.delete.message',
       cancelLabel: 'cancel', confirmLabel: 'delete', confirmTone: 'danger',
       busyConfirmLabel: 'payment.cards.delete.busy', failureMessage: 'payment.cash.delete.error',
-      onConfirm: async () => this.applyPaymentHistoryMutation(
-        await this.paymentMethods.deleteCashReceipt(this.activeUserId(), item.id)
-      )
+      onConfirm: this.historyConfirmation(userId => this.paymentMethods.deleteCashReceipt(userId, item.id))
     });
   }
 
@@ -883,9 +927,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
       confirmLabel: 'payment.history.refund.request',
       confirmTone: 'warning',
       failureMessage: 'payment.history.refund.request.error',
-      onConfirm: async () => this.applyPaymentHistoryMutation(
-        await this.paymentMethods.requestRefund(this.activeUserId(), item.id)
-      )
+      onConfirm: this.historyConfirmation(userId => this.paymentMethods.requestRefund(userId, item.id))
     });
   }
 
@@ -898,9 +940,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
       confirmLabel: 'payment.history.refund.approve',
       confirmTone: 'accent',
       failureMessage: 'payment.history.refund.approve.error',
-      onConfirm: async () => this.applyPaymentHistoryMutation(
-        await this.paymentMethods.approveRefund(this.activeUserId(), item.id)
-      )
+      onConfirm: this.historyConfirmation(userId => this.paymentMethods.approveRefund(userId, item.id))
     });
   }
 
@@ -951,19 +991,54 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     this.store.applyHistorySummary(this.activeUserId(), mutation);
     const list = this.historyList();
     const direction = this.historyDirectionRef();
+    const member = this.store.counterparty();
     for (const item of mutation.items ?? [mutation.item]) {
       const matches = (direction === 'all' || (direction === 'expenses' ? item.direction === 'expense' : item.direction === 'income'))
-        && (!this.store.counterparty()||this.store.counterparty()?.userId===item.counterpartyUserId);
+        && (!member || member.userId === item.counterpartyUserId);
       if (!matches) {
-        list?.removeVisibleItems(row => row.id === item.id);
-      } else if (!list?.patchVisibleItem(row => row.id === item.id, () => item)) {
+        list?.removeVisibleItemByIdentity(item.id);
+      } else if (!patchVisibleRowById(list, item.id, () => item)) {
         list?.reinsertVisibleItem(item, { loadedRange: 'before-or-within' });
       }
     }
   }
 
+  private beginHistoryAction() {
+    this.errorRef.set('');
+    const context = this.paymentContext();
+    const version = ++this.historyVersion;
+    return { userId: context.userId, current: () => version === this.historyVersion && context.current() };
+  }
+
+  private paymentRequest(requests: readonly AppDTOs.AssetMemberRequestDTO[] | undefined, sessionId?: string | null) {
+    if (!requests?.length) return null;
+    const viewer = this.viewer();
+    let sessions = viewer.bookings.get(requests);
+    if (!sessions) {
+      // Server updates replace the request array. Index only this viewer, retaining the first legacy match.
+      const bySession = new Map<string, AppDTOs.AssetMemberRequestDTO>();
+      requests.forEach(request => {
+        if (request.userId?.trim() !== viewer.userId) return;
+        const id = request.booking?.paymentSessionId?.trim();
+        if (!bySession.has('')) bySession.set('', request);
+        if (id && !bySession.has(id)) bySession.set(id, request);
+      });
+      viewer.bookings.set(requests, bySession);
+      sessions = bySession;
+    }
+    return sessions.get(sessionId?.trim() || '') ?? null;
+  }
+
   private async openPaymentServiceChat(item: PaymentHistoryItemDto): Promise<void> {
-    const activeUserId = this.activeUserId();
+    const { userId, current } = this.beginHistoryAction();
+    try {
+      await this.showPaymentServiceChat(item, userId, current);
+    } catch {
+      if (current()) this.errorRef.set('payment.history.ask.owner.error');
+    }
+  }
+
+  private async showPaymentServiceChat(item: PaymentHistoryItemDto, activeUserId: string, current: () => boolean): Promise<void> {
     const targetUserId = `${item.recipientUserId ?? ''}`.trim();
     const serviceContext = item.serviceContext === 'asset' ? 'asset' as const : 'event' as const;
     let eventId = `${item.contextEventId ?? (serviceContext === 'event' ? item.sourceId : '')}`.trim();
@@ -973,25 +1048,22 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     let assetCard: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO | null = null;
     if (serviceContext === 'asset') {
       assetCard = await this.findPaymentAsset(activeUserId, assetId);
+      if (!current()) return;
       title = assetCard?.title ?? item.sourceId;
       if (!eventId || !subEventId) {
-        const request = (assetCard?.requests ?? []).find(candidate =>
-          `${candidate.userId ?? ''}`.trim() === activeUserId
-          && (!item.checkoutSessionId || candidate.booking?.paymentSessionId === item.checkoutSessionId)
-        );
+        const request = this.paymentRequest(assetCard?.requests, item.checkoutSessionId);
         eventId = `${request?.booking?.eventId ?? eventId}`.trim();
         subEventId = `${request?.booking?.subEventId ?? subEventId}`.trim();
       }
-    } else {
-      title = item.sourceId;
     }
-    if (!activeUserId || !targetUserId || targetUserId === activeUserId || !eventId
+    if (!targetUserId || targetUserId === activeUserId || !eventId
       || (serviceContext === 'asset' && (!assetId || !subEventId))) {
       this.errorRef.set('payment.history.ask.owner.error');
       return;
     }
     if (serviceContext === 'event') {
       await this.users.warmCachedUsers([targetUserId]);
+      if (!current()) return;
     }
     const activeUser = this.userProfileStore.activeUserProfile()
       ?? this.users.peekCachedUserById(activeUserId);
@@ -1027,6 +1099,7 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
       subEventId: subEventId || undefined
     };
     await this.activities.ensureEventChatPopupLoaded();
+    if (!current()) return;
     this.activities.openStackedEventChat(
       { ...eventChatPopupRequestFromChat(chat), parentZIndex: 22200 },
       eventChatHeaderStateFromChat(chat)
@@ -1034,164 +1107,144 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   }
 
   private async openPaymentSummary(item: PaymentHistoryItemDto): Promise<void> {
-    this.errorRef.set('');
-    const userId = this.activeUserId();
-    let paymentMethod: SavedPaymentMethodDto | null = null;
+    const { userId, current } = this.beginHistoryAction();
+    // Cash payments and deleted cards still have a valid read-only receipt.
+    const paymentMethod = await this.paymentMethodForHistoryItem(userId, item, current).catch(() => null);
+    if (!current()) return;
     try {
-      paymentMethod = await this.paymentMethodForHistoryItem(userId, item);
-    } catch {
-      // A payment audit outlives the currently saved card. Cash payments never
-      // have one, and a tokenized method may have been cleaned up since the
-      // transaction, so the read-only summary must remain available without it.
-    }
-    if (item.fulfillmentKind === 'client') {
-      await this.openAssetPaymentSummary(item, paymentMethod);
-      return;
-    }
-    try {
+      if (item.fulfillmentKind === 'client') {
+        await this.openAssetPaymentSummary(item, paymentMethod, userId, current);
+        return;
+      }
       await this.activities.ensureActivitiesPopupLoaded();
+      if (!current()) return;
       const detail = await this.events.loadEventDetailById(userId, item.sourceId);
+      if (!current()) return;
       const record = detail
         ? detail as unknown as AppDTOs.ActivityEventRecord
         : await this.events.queryKnownRecordById(userId, item.sourceId);
+      if (!current()) return;
       if (!record) {
         this.errorRef.set('payment.summary.error.source.unavailable');
         return;
       }
+      const preloadedCheckoutBasket = await this.paymentSummaryBasket(userId, item, record.title);
+      if (!current()) return;
       this.eventCheckoutDialog.open({
         mode: 'join',
         userId,
         record,
         readOnlySummary: true,
-        preloadedCheckoutBasket: await this.paymentSummaryBasket(userId, item, record.title),
+        preloadedCheckoutBasket,
         paymentMethod,
         paymentProvider: item.provider,
         paymentStatusLabel: this.paymentStatusLabel(item.status),
         paymentStatusTone: this.paymentStatusTone(item.status),
         paymentNote: this.paymentHistoryNote(item),
-        title: 'event.checkout.payment.summary',
-        subtitle: record.timeframe,
         failureMessage: this.i18n.translate('payment.summary.error.open'),
         onSubmit: () => undefined
       });
     } catch {
-      this.errorRef.set('payment.summary.error.open');
+      if (current()) this.errorRef.set('payment.summary.error.open');
     }
   }
 
   private async openAssetPaymentSummary(
     item: PaymentHistoryItemDto,
-    paymentMethod: SavedPaymentMethodDto | null
+    paymentMethod: SavedPaymentMethodDto | null,
+    userId: string,
+    current: () => boolean
   ): Promise<void> {
-    this.errorRef.set('');
-    const userId = this.activeUserId();
-    try {
-      const card = await this.findPaymentAsset(userId, item.sourceId);
-      if (!card) {
-        this.errorRef.set('payment.summary.error.asset.unavailable');
-        return;
-      }
-      const request = (card.requests ?? []).find(candidate =>
-        `${candidate.userId ?? ''}`.trim() === userId
-        && (!item.checkoutSessionId
-          || `${candidate.booking?.paymentSessionId ?? ''}`.trim() === item.checkoutSessionId)
-      ) ?? (card.requests ?? []).find(candidate => `${candidate.userId ?? ''}`.trim() === userId) ?? null;
-      const audit = item.checkoutSessionId
-        ? await this.events.loadCheckoutPaymentAudit(userId, card.id, item.checkoutSessionId)
-        : null;
-      const startAtIso = `${audit?.bookingStartAtIso ?? request?.booking?.startAtIso ?? item.createdAtIso}`.trim();
-      const endAtIso = `${audit?.bookingEndAtIso ?? request?.booking?.endAtIso ?? startAtIso}`.trim();
-      const quantity = Math.max(1, Math.trunc(Number(audit?.bookingQuantity ?? request?.booking?.quantity) || 1));
-      const currency = `${audit?.currency ?? item.currency ?? 'USD'}`.trim() || 'USD';
-      const rows = audit?.pricingSummaryRows?.length
-        ? audit.pricingSummaryRows.map(row => ({ ...row }))
-        : audit?.lineItems?.length
-          ? audit.lineItems.map((line, index) => ({
-              key: `payment-history-${line.id || index}`,
-              label: line.label,
-              detail: line.detail,
-              amount: line.amount,
-              currency: line.currency,
-              multiplier: null
-            }))
-          : [{
-              key: `payment-history-${item.id}`,
-              label: card.title,
-              detail: request?.booking?.timeframe ?? null,
-              amount: item.amount,
-              currency,
-              multiplier: null
-            }];
-      await this.assetPopup.ensureAssetPopupLoaded();
-      this.assetStore.openAssetEditorEdit({
-        cardId: card.id,
-        form: AssetCardBuilder.buildAssetFormFromCard(card),
-        visibility: AssetCardBuilder.visibilityFromCard(card),
-        loading: false,
-        readOnly: true,
-        runtimeAssignment: {
-          quantity,
-          quantityMax: quantity,
-          quantityLabel: this.i18n.translate('quantity'),
-          quantityDescription: request?.booking?.timeframe ?? undefined,
-          editable: false
-        },
-        checkout: {
-          sourceId: card.id,
-          mode: 'payment-summary',
-          phase: 'payment',
-          cancellationPolicy: audit?.cancellationPolicy ?? null,
-          refundPreview: audit?.refundPreview ?? item.refundPreview ?? null,
-          refundPolicyUnavailable: !audit,
-          title: this.i18n.translate('event.checkout.payment.summary'),
-          subtitle: card.title,
-          dateRange: { startAt: startAtIso, endAt: endAtIso, precision: 'minute' },
-          dateRangeModel: {
-            mode: 'range',
-            precision: 'minute',
-            valueFormat: 'iso-date-time',
-            range: {
-              start: { label: this.i18n.translate('asset.borrow.start') },
-              end: { label: this.i18n.translate('asset.borrow.end') }
-            }
-          },
-          availableQuantity: quantity,
-          pricingPreview: {
-            rows,
-            totalAmount: Number(audit?.amount ?? item.amount) || 0,
-            currency
-          },
-          acceptedPolicyIds: [...(request?.booking?.acceptedPolicyIds ?? [])],
-          footerItems: [],
-          busy: false,
-          error: null,
-          paymentProvider: item.provider,
-          paymentProviderLabel: 'event.editor.payment.recorded',
-          paymentStatusLabel: audit?.auditKind === 'booking_price_revision'
-            ? 'event.editor.payment.recorded.revised'
-            : this.paymentStatusLabel(audit?.status ?? item.status),
-          paymentStatusTone: this.paymentStatusTone(audit?.status ?? item.status),
-          paymentNote: this.paymentHistoryNote(item),
-          paymentMethod
-        }
-      });
-    } catch {
-      this.errorRef.set('payment.summary.error.open');
+    const card = await this.findPaymentAsset(userId, item.sourceId);
+    if (!current()) return;
+    if (!card) {
+      this.errorRef.set('payment.summary.error.asset.unavailable');
+      return;
     }
+    const request = this.paymentRequest(card.requests, item.checkoutSessionId);
+    const audit = item.checkoutSessionId
+      ? await this.events.loadCheckoutPaymentAudit(userId, card.id, item.checkoutSessionId)
+      : null;
+    if (!current()) return;
+    const startAtIso = `${audit?.bookingStartAtIso ?? request?.booking?.startAtIso ?? item.createdAtIso}`.trim();
+    const endAtIso = `${audit?.bookingEndAtIso ?? request?.booking?.endAtIso ?? startAtIso}`.trim();
+    const quantity = Math.max(1, Math.trunc(Number(audit?.bookingQuantity ?? request?.booking?.quantity) || 1));
+    const currency = `${audit?.currency ?? item.currency ?? 'USD'}`.trim() || 'USD';
+    const totalAmount = Number(audit?.amount ?? item.amount) || 0;
+    const rows = PricingBuilder.assetPaymentRows(audit, {
+      key: `payment-history-${item.id}`,
+      label: card.title,
+      detail: request?.booking?.timeframe ?? null,
+      amount: totalAmount,
+      currency,
+      multiplier: null
+    }, 'payment-history');
+    await this.assetPopup.ensureAssetPopupLoaded();
+    if (!current()) return;
+    this.assetStore.openAssetEditorEdit({
+      cardId: card.id,
+      form: AssetCardBuilder.buildAssetFormFromCard(card),
+      visibility: AssetCardBuilder.visibilityFromCard(card),
+      loading: false,
+      readOnly: true,
+      runtimeAssignment: {
+        quantity,
+        quantityMax: quantity,
+        quantityLabel: this.i18n.translate('quantity'),
+        quantityDescription: request?.booking?.timeframe ?? undefined,
+        editable: false
+      },
+      checkout: {
+        sourceId: card.id,
+        mode: 'payment-summary',
+        phase: 'payment',
+        cancellationPolicy: audit?.cancellationPolicy ?? null,
+        refundPreview: audit?.refundPreview ?? item.refundPreview ?? null,
+        refundPolicyUnavailable: !audit,
+        title: this.i18n.translate('event.checkout.payment.summary'),
+        subtitle: card.title,
+        dateRange: { startAt: startAtIso, endAt: endAtIso, precision: 'minute' },
+        dateRangeModel: {
+          mode: 'range',
+          precision: 'minute',
+          valueFormat: 'iso-date-time',
+          range: {
+            start: { label: this.i18n.translate('asset.borrow.start') },
+            end: { label: this.i18n.translate('asset.borrow.end') }
+          }
+        },
+        availableQuantity: quantity,
+        pricingPreview: { rows, totalAmount, currency },
+        acceptedPolicyIds: [...(request?.booking?.acceptedPolicyIds ?? [])],
+        footerItems: [],
+        busy: false,
+        error: null,
+        paymentProvider: item.provider,
+        paymentProviderLabel: 'event.editor.payment.recorded',
+        paymentStatusLabel: audit?.auditKind === 'booking_price_revision'
+          ? 'event.editor.payment.recorded.revised'
+          : this.paymentStatusLabel(audit?.status ?? item.status),
+        paymentStatusTone: this.paymentStatusTone(audit?.status ?? item.status),
+        paymentNote: this.paymentHistoryNote(item),
+        paymentMethod
+      }
+    });
   }
 
   private async paymentMethodForHistoryItem(
     userId: string,
-    item: PaymentHistoryItemDto
-  ): Promise<SavedPaymentMethodDto> {
+    item: PaymentHistoryItemDto,
+    current: () => boolean
+  ): Promise<SavedPaymentMethodDto | null> {
     if (item.paymentMethod) {
       return { ...item.paymentMethod };
     }
     const paymentMethodId = `${item.paymentMethodId ?? ''}`.trim();
     if (!paymentMethodId) {
-      throw new Error('payment.summary.error.method.unavailable');
+      return null;
     }
-    const cached = this.loadedCardsById.get(paymentMethodId);
+    const cards = this.viewer().cards;
+    const cached = cards.get(paymentMethodId);
     if (cached) {
       return { ...cached };
     }
@@ -1201,18 +1254,16 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
       sort: 'createdAt',
       direction: 'desc'
     });
-    page.items.forEach(method => this.loadedCardsById.set(method.id, { ...method }));
-    const method = this.loadedCardsById.get(paymentMethodId);
-    if (!method) {
-      throw new Error('payment.summary.error.method.unavailable');
-    }
-    return { ...method };
+    if (!current()) return null;
+    page.items.forEach(method => cards.set(method.id, { ...method }));
+    const method = cards.get(paymentMethodId);
+    return method ? { ...method } : null;
   }
 
   private paymentHistoryNote(item: PaymentHistoryItemDto): string {
     const failureReason = `${item.failureReason ?? ''}`.trim();
-    if (item.status.trim().toLowerCase() === 'failed' && failureReason) return failureReason;
-    if (!this.isRefundedPaymentStatus(item.status) || !item.refundPreview) return '';
+    if (item.status?.trim().toLowerCase() === 'failed' && failureReason) return failureReason;
+    if (this.paymentStatusTone(item.status) !== 'refund' || !item.refundPreview) return '';
     const preview = item.refundPreview;
     return [
       this.i18n.translateParams('payment.history.refund.preview.amount', {
@@ -1234,14 +1285,8 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
     if (!normalizedSourceId) return null;
     const cached = this.assets.peekOwnedAssetById(userId, normalizedSourceId);
     if (cached) return cached;
-    const detail = await this.assets.loadOwnedAssetDetailById(userId, normalizedSourceId);
-    if (detail) return detail;
-    const visibleByType = await Promise.all(AppConstants.ASSET_TYPES.map(type =>
-      this.assets.queryVisibleAssets({ userId, type })
-    ));
-    const visible = visibleByType.flat().find(card => card.id === normalizedSourceId) ?? null;
-    if (!visible) return null;
-    return await this.assets.loadOwnedAssetDetailById(userId, visible.id) ?? visible;
+    // Both adapters resolve visible assets by ID and enforce access on this read.
+    return this.assets.loadOwnedAssetDetailById(userId, normalizedSourceId);
   }
 
   private async paymentSummaryBasket(
@@ -1288,6 +1333,5 @@ export class PaymentMethodsPopupComponent implements DoCheck, OnDestroy {
   ngOnDestroy(): void {
     this.unregisterExplanationContext?.();
     this.unregisterExplanationContext = null;
-    this.stopRegistrationPolling();
   }
 }

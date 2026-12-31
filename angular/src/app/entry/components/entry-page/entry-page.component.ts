@@ -1,3 +1,4 @@
+import { EntryConsentComponent } from '@fssrepository/myscoutee-base/app/entry/components/entry-consent.component';
 import { GroupWorkspaceContextService } from '../../../shared/core/base/services/groups/group-workspace-context.service';
 import { MOBILE_VIEWPORT_QUERY } from '@fssrepository/myscoutee-components/foundation';
 import { GUIDE_CONTEXT } from '@fssrepository/myscoutee-components';
@@ -13,7 +14,6 @@ import { preloadAdapterMode } from '../../../shared/core/base/product-adapters';
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../../shared/ui/context/popup-adapter-loaders';
 import { ExplanationLauncherComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/explanation-popup/explanation-launcher.component';
 import {
-  DialogStore,
   IndicatorComponent,
   PopupComponent,
   type InfoCardData
@@ -67,7 +67,7 @@ import {
   hasOperatorRole
 } from '@fssrepository/myscoutee-base/app/shared/core/common/user-role';
 
-import type { SupportedCountryDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
+import type { HelpCenterRevisionDto, SupportedCountryDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/content/content.interface';
 import type {
   EntryConsentAuditRecordDto,
   EntryConsentStateDto,
@@ -146,6 +146,7 @@ interface EntryDemoNewProfileRequestEvent {
   providers: [{ provide: GUIDE_CONTEXT, useExisting: ExplanationGuideService }, { provide: ExplanationGuideService, useFactory: () => inject(LANDING_EXPLANATION_GUIDE) }],
   standalone: true,
   imports: [
+    EntryConsentComponent,
     ExplanationLauncherComponent,
     EntryLandingComponent,
     PopupComponent,
@@ -190,7 +191,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   private readonly termsPolicy = inject(TermsPolicyService);
   private readonly landingContent = inject(LandingContentService);
   private readonly landingGuide = inject(LANDING_EXPLANATION_GUIDE);
-  private readonly dialogStore = inject(DialogStore);
   private readonly i18n = inject(I18nService);
   private usersService: WorkspaceUsersService | undefined;
   private loginEligibilityBusy = false;
@@ -198,6 +198,10 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   private pendingFirebaseEntryCoordinates: LocationCoordinates | null = null;
   private entryContentLoadPromise: Promise<void> | null = null;
 
+  protected readonly privacyVersion = this.privacyPolicy.activeVersionLabel;
+  protected entryPrivacyUpdated = false;
+  protected setupConsentPrompt: HelpCenterRevisionDto | null = null;
+  protected entryConsentPrompt: HelpCenterRevisionDto | null = null;
   private entryConsentPopupOpen = false;
   protected get showEntryConsentPopup(): boolean { return this.entryConsentPopupOpen; }
   protected set showEntryConsentPopup(open: boolean) {
@@ -210,7 +214,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   protected entryConsentViewOnly = false;
   protected entryPrivacyLoading = true;
   protected entryPrivacySaving = false;
-  protected entryPrivacySaveMessage = '';
   protected entryPrivacySaveError = '';
   protected landingArticlesLoading = true;
   protected articleSlug = '';
@@ -248,7 +251,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   protected showFirebaseAuthPopup = false;
   private firebaseEntryTransitionBusy = false;
 
-  protected isMobileView = typeof window !== 'undefined' ? window.matchMedia(MOBILE_VIEWPORT_QUERY).matches : false;
+  protected isMobileView = false;
   protected onboardingOpen = false;
   protected onboardingUser: UserDto | null = null;
   protected onboardingTitle = 'profile.setup';
@@ -263,22 +266,9 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   private landingContentRequestToken = 0;
   private landingLoginAvailability: UserLocationEligibilityResponseDto | null = null;
   private locationEligibilityResolvedFromCoordinates = false;
-  private grantedLocationEligibilityPromise: Promise<void> | null = null;
   private grantedLocationEligibilityRequestToken = 0;
-  private browserLocationAutoRequestAttempted = false;
   private entryApprovedPrivacySectionIds = new Set<string>();
-  private entryOptionalApprovalsLoadedForRevision = '';
-  private geolocationPermissionStatus: PermissionStatus | null = null;
-  private geolocationPermissionState: PermissionState | null = null;
-  private readonly geolocationPermissionChangeHandler = (): void => {
-    this.ngZone.run(() => {
-      this.geolocationPermissionState = this.geolocationPermissionStatus?.state ?? null;
-      if (this.geolocationPermissionState === 'granted' && !this.loginEligibilityBusy) {
-        this.browserLocationAutoRequestAttempted = false;
-      }
-      this.syncEntryAuthGateState();
-    });
-  };
+  private entryOptionalApprovalsLoadedForRevision: HelpCenterRevisionDto | null = null;
 
   constructor() {
     effect(onCleanup => {
@@ -306,14 +296,15 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.landingContent.mode.set(this.routeMode());
     effect(() => {
       const current = this.landingContent.mode();
-      const resolved = this.workspace.resolveType(current);
+      const resolved = this.routeMode();
       if (current !== resolved) this.changeLandingMode(resolved);
     });
     this.initializeEntryFlow();
     effect(() => {
       if (!this.appSetupStore.privacyRequested()) return;
       this.appSetupStore.privacyRequested.set(false);
-      this.openEntryConsentPopup();
+      this.setupConsentPrompt = this.compactConsentPolicy();
+      if (!this.setupConsentPrompt) this.openEntryConsentPopup();
     });
   }
 
@@ -359,9 +350,9 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   ngOnDestroy(): void {
     finishLandingDebug();
     this.queryParamSubscription?.unsubscribe();
+    this.postSessionGateToken += 1;
     this.landingContentRequestToken += 1;
     this.grantedLocationEligibilityRequestToken += 1;
-    this.unbindGeolocationPermissionStatus();
   }
 
   @HostListener('window:resize')
@@ -375,7 +366,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.landingContentRequestToken += 1;
     this.entryContentLoadPromise = null;
     this.grantedLocationEligibilityRequestToken += 1;
-    this.grantedLocationEligibilityPromise = null;
     this.markEntryNetworkUnavailable();
   }
 
@@ -400,7 +390,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   }
 
   protected get hasEntryConsent(): boolean {
-    return !this.entryPrivacyLoading && this.loadEntryConsentState() !== null;
+    return !this.entryPrivacyLoading && this.loadEntryConsentState() === 'current';
   }
 
   protected get authMode(): AuthMode {
@@ -423,7 +413,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     if (this.entryNetworkUnavailable && environment.activitiesDataSource === 'http') {
       return;
     }
-    if (!await this.ensureEntryConsent()) {
+    if (!await this.ensureEntryConsent('demo')) {
       this.resumeExploreAfterConsent = true;
       return;
     }
@@ -580,8 +570,13 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     void this.onFirebaseAuthRequested(request);
   }
 
+  private compactConsentPolicy(): HelpCenterRevisionDto | null {
+    const revision = this.privacyPolicy.activeRevision();
+    return revision?.sections.length ? revision : null;
+  }
+
   protected openEntryConsentPopup(viewOnly = false): void {
-    if (this.entryNetworkUnavailable) {
+    if (this.entryNetworkUnavailable && environment.activitiesDataSource === 'http') {
       return;
     }
     if (this.privacyPolicy.state() === null) {
@@ -600,7 +595,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.resumeExploreAfterConsent = false;
     this.showEntryConsentPopup = false;
     this.entryConsentViewOnly = false;
-    this.entryPrivacySaveMessage = '';
     this.entryPrivacySaveError = '';
   }
 
@@ -639,7 +633,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       sectionMode: 'privacy',
       selectedSectionIds: this.entryApprovedPrivacySectionIds,
       actions: this.entryPrivacyDocumentActions(),
-      statusMessage: this.entryPrivacySaveError || this.entryPrivacySaveMessage,
+      statusMessage: this.entryPrivacySaveError,
       statusTone: this.entryPrivacySaveError ? 'error' : 'default'
     });
   }
@@ -687,26 +681,31 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       return;
     }
     this.entryPrivacySaving = true;
-    this.entryPrivacySaveMessage = '';
     this.entryPrivacySaveError = '';
     try {
       this.saveEntryPrivacyApprovalState(selectedSectionIds);
+      const nowIso = new Date().toISOString();
+      const consent: EntryConsentStateDto = { version, accepted: true, acceptedAtIso: nowIso };
+      const key = EntryPageComponent.ENTRY_CONSENT_KEY;
+      const previous = localStorage.getItem(key);
+      localStorage.setItem(key, JSON.stringify(consent));
+      try {
+        this.appendEntryConsentAudit('accepted', nowIso);
+      } catch (error) {
+        // A failed audit must not turn a retry into an already approved visit.
+        if (previous === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previous);
+        throw error;
+      }
     } catch {
       this.entryPrivacySaveError = this.uiText('privacy.preferences.save.error');
-      this.entryPrivacySaving = false;
       return;
+    } finally {
+      this.entryPrivacySaving = false;
     }
-    const nowIso = new Date().toISOString();
-    const consent: EntryConsentStateDto = {
-      version,
-      accepted: true,
-      acceptedAtIso: nowIso
-    };
-    localStorage.setItem(EntryPageComponent.ENTRY_CONSENT_KEY, JSON.stringify(consent));
-    this.appendEntryConsentAudit('accepted', nowIso);
     this.showEntryConsentPopup = false;
     this.entryConsentViewOnly = false;
-    this.entryPrivacySaving = false;
+    this.setupConsentPrompt = null;
     this.onEntryConsentStateChanged(true);
     const resumeExplore = this.resumeExploreAfterConsent;
     this.resumeExploreAfterConsent = false;
@@ -715,16 +714,27 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
   }
 
-  protected rejectEntryConsent(): void {
+  protected acceptAllEntryConsent(revision: HelpCenterRevisionDto): void {
+    void this.acceptEntryConsent(Array.from(this.privacyPolicy.optionalPrivacySectionIds(revision.sections)));
+  }
+
+  protected rejectEntryConsent(clearOptional = false): void {
     markLandingDebug('privacy.rejected');
     this.resumeExploreAfterConsent = false;
     const nowIso = new Date().toISOString();
-    localStorage.removeItem(EntryPageComponent.ENTRY_CONSENT_KEY);
-    this.appendEntryConsentAudit('rejected', nowIso);
+    try {
+      if (clearOptional) this.saveEntryPrivacyApprovalState([]);
+      localStorage.removeItem(EntryPageComponent.ENTRY_CONSENT_KEY);
+      this.appendEntryConsentAudit('rejected', nowIso);
+    } catch {
+      this.entryPrivacySaveError = this.uiText('privacy.preferences.save.error');
+      if (!this.hasEntryConsent) this.onEntryConsentStateChanged(false);
+      return;
+    }
     this.showEntryConsentPopup = false;
     this.entryConsentViewOnly = false;
-    this.entryPrivacySaveMessage = '';
     this.entryPrivacySaveError = '';
+    this.setupConsentPrompt = null;
     this.onEntryConsentStateChanged(false);
   }
 
@@ -749,7 +759,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.syncEntryAuthGateState();
   }
 
-  private async ensureEntryConsent(prompt: 'setup' | 'consent' = 'consent'): Promise<boolean> {
+  private async ensureEntryConsent(prompt: 'setup' | 'demo' | 'consent' = 'consent'): Promise<boolean> {
     if (this.entryNetworkUnavailable && environment.activitiesDataSource === 'http') {
       return false;
     }
@@ -762,6 +772,10 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
     if (this.hasEntryConsent) {
       return true;
+    }
+    if (prompt === 'demo') {
+      this.entryConsentPrompt = this.compactConsentPolicy();
+      return false;
     }
     if (prompt === 'setup') {
       this.appSetupStore.privacyMissing.set(true);
@@ -778,13 +792,14 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.pendingFirebaseEntryCoordinates = null;
     const identity = this.sessionService.identity();
     const requestToken = ++this.grantedLocationEligibilityRequestToken;
-    const current = () => requestToken === this.grantedLocationEligibilityRequestToken
-      && identity === this.sessionService.identity();
+    const current = (fromPopup = false) => requestToken === this.grantedLocationEligibilityRequestToken
+      && identity === this.sessionService.identity()
+      && (!fromPopup || (this.appSetupStore.loginRequested() && this.appSetupStore.isOpen()));
     const check = async (coordinates: LocationCoordinates, fromPopup = false): Promise<boolean> => {
       const usersService = await this.loadUsersService();
+      if (!current(fromPopup)) return false;
       const result = await usersService.checkLocationEligibility(coordinates);
-      if (!current() || (fromPopup && (!this.appSetupStore.loginRequested()
-        || !this.appSetupStore.isOpen()))) return false;
+      if (!current(fromPopup)) return false;
       this.syncLandingLoginAvailability(result, 'coordinates');
       if (!result.eligible) throw new Error(this.loginUnavailableMessage(result));
       this.pendingFirebaseEntryCoordinates = coordinates;
@@ -882,10 +897,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     }
     await this.enterDemoWorkspace(selection, normalizedUserId, usersService, () => {
       // The destination's existing avatar hydration owns profile loading.
-      if (usersService.localModeEnabled || (this.landingContent.mode() !== 'dating'
-        && selection.user?.baseGroupTypes?.includes(this.landingContent.mode()))) {
-        usersService.stageInitialWorkspace(baseGroupId(this.landingContent.mode()));
-      }
+      usersService.stageInitialWorkspace(baseGroupId(this.landingContent.mode()));
       return navigateDemoMember(this.router, this.memberRedirectUrl(), usersService.localModeEnabled);
     });
   }
@@ -978,6 +990,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       if (session.kind === 'authenticated' && entryCoordinates) {
         await this.appLocationService.stageLoginCoordinates(session.profile.id, entryCoordinates);
       }
+      (await this.loadUsersService()).stageInitialWorkspace(baseGroupId(this.landingContent.mode()));
       this.pendingFirebaseEntryCoordinates = null;
       this.firebaseEntryAccessApproved = false;
       this.logNativeAuthStage('entry-post-gate-started');
@@ -1021,7 +1034,19 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
 
   protected onEntryConsentStateChanged(accepted: boolean): void {
     this.entryConsentAccepted = accepted;
-    this.appSetupStore.privacyMissing.set(this.entryConsentVersion().length > 0 && !accepted);
+    const version = this.entryConsentVersion();
+    const missing = version.length > 0 && !accepted;
+    this.appSetupStore.privacyMissing.set(missing);
+    this.entryConsentPrompt = null;
+    if (missing) {
+      const last = this.loadEntryConsentAudit()[0];
+      const rejectedVersion = last?.action === 'rejected' && typeof last.version === 'string'
+        ? canonicalEntryConsentVersion(last.version) : '';
+      if (rejectedVersion) this.entryPrivacyUpdated = rejectedVersion !== version;
+      if (rejectedVersion !== version && automaticPrivacyConsentEnabled()) this.entryConsentPrompt = this.compactConsentPolicy();
+    } else {
+      this.entryPrivacyUpdated = false;
+    }
     this.beginAutoOnboardingIfReady();
   }
 
@@ -1031,8 +1056,9 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     const demoSessionUserId = this.pendingDemoSessionUserId;
     this.pendingRedirectAfterOnboarding = '';
     this.pendingDemoSessionUserId = '';
+    let session: AppSession | null = null;
     if (demoSessionUserId) {
-      const session = usersService.localModeEnabled
+      session = usersService.localModeEnabled
         ? this.sessionService.startDemoSession(demoSessionUserId)
         : await this.sessionService.startTrackedDemoSession(demoSessionUserId);
       if (!session) {
@@ -1046,6 +1072,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
         // Read under the registered session before displaying protected media,
         // just as the ordinary demo selector does after sign-in.
         const user = await usersService.loadUserById(demoSessionUserId, 8000);
+        if (session !== this.sessionService.currentSession()) return;
         if (!user) {
           await this.sessionService.logout();
           this.onboardingOpen = false;
@@ -1053,6 +1080,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
           return;
         }
       }
+      if (demoSessionUserId) usersService.stageInitialWorkspace(baseGroupId(this.landingContent.mode()));
       const navigated = await this.router.navigateByUrl(redirect);
       if (navigated && demoSessionUserId) {
         this.demoBootstrapSelectorStore.closeDemoBootstrapSelector();
@@ -1117,8 +1145,9 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   ): Promise<void> {
     const gateToken = ++this.postSessionGateToken;
     const sessionIdentity = this.sessionService.identity();
+    const current = () => gateToken === this.postSessionGateToken && sessionIdentity === this.sessionService.identity();
     await preloadAdapterMode(environment.activitiesDataSource);
-    if (gateToken !== this.postSessionGateToken || sessionIdentity !== this.sessionService.identity()) return;
+    if (!current()) return;
     const adminShellRedirect = this.isAdminShellRedirect(redirectUrl);
     let user: UserDto | null = loadedUser ?? null;
     if (!loadedUser) {
@@ -1129,9 +1158,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
         user = null;
       }
     }
-    if (gateToken !== this.postSessionGateToken || sessionIdentity !== this.sessionService.identity()) {
-      return;
-    }
+    if (!current()) return;
     if (!user && session.kind === 'authenticated') {
       await this.openOnboardingGate(
         this.buildFirebaseRegistrationUser(session.profile),
@@ -1139,7 +1166,8 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
         {
           title: 'account.registration.required',
           message: 'profile.setup.registration.message'
-        }
+        },
+        current
       );
       return;
     }
@@ -1176,7 +1204,8 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
             title: 'account.registration.required',
             message: 'profile.setup.registration.message'
           }
-        : undefined
+        : undefined,
+      current
     );
   }
 
@@ -1222,12 +1251,14 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   private async openOnboardingGate(
     user: UserDto,
     redirectUrl: string,
-    copy?: { title: string; message?: string }
+    copy?: { title: string; message?: string },
+    current?: () => boolean
   ): Promise<void> {
     copy ??= { title: 'profile.setup' };
     // Keep the auth popup open (and its busy state bound) until the onboarding
     // component is ready, then switch surfaces in one change-detection turn.
     await this.ensureOnboardingPopupLoaded();
+    if (this.destroyRef.destroyed || (current && !current())) return;
     this.ngZone.run(() => {
       this.pendingRedirectAfterOnboarding = redirectUrl;
       this.onboardingUser = user;
@@ -1351,39 +1382,28 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     return initials || 'U';
   }
 
-  private requestCurrentLocation(): Promise<LocationCoordinates | null> {
-    return this.appLocationService.requestCurrentCoordinates();
-  }
-
-
   private uiText(value: string): string {
     return this.i18n.translate(value);
   }
 
-  private loadEntryConsentState(): EntryConsentStateDto | null {
+  private loadEntryConsentState(): 'current' | 'outdated' | null {
     const expectedVersion = this.entryConsentVersion();
     if (!expectedVersion) {
       return null;
     }
-    const raw = localStorage.getItem(EntryPageComponent.ENTRY_CONSENT_KEY);
-    if (!raw) {
-      return null;
-    }
     try {
+      const raw = localStorage.getItem(EntryPageComponent.ENTRY_CONSENT_KEY);
+      if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<EntryConsentStateDto>;
       if (
-        canonicalEntryConsentVersion(parsed.version ?? '') !== expectedVersion ||
+        !parsed.version?.startsWith('privacy:') ||
         parsed.accepted !== true ||
         typeof parsed.acceptedAtIso !== 'string' ||
-        parsed.acceptedAtIso.length === 0
+        parsed.acceptedAtIso.trim().length === 0
       ) {
         return null;
       }
-      return {
-        version: expectedVersion,
-        accepted: true,
-        acceptedAtIso: parsed.acceptedAtIso
-      };
+      return canonicalEntryConsentVersion(parsed.version) === expectedVersion ? 'current' : 'outdated';
     } catch {
       return null;
     }
@@ -1404,11 +1424,9 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
   }
 
   private loadEntryConsentAudit(): EntryConsentAuditRecordDto[] {
-    const raw = localStorage.getItem(EntryPageComponent.ENTRY_CONSENT_AUDIT_KEY);
-    if (!raw) {
-      return [];
-    }
     try {
+      const raw = localStorage.getItem(EntryPageComponent.ENTRY_CONSENT_AUDIT_KEY);
+      if (!raw) return [];
       const parsed = JSON.parse(raw) as EntryConsentAuditRecordDto[];
       return Array.isArray(parsed) ? parsed : [];
     } catch {
@@ -1434,7 +1452,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     const groupId = baseGroupId(this.landingContent.mode());
     this.landingContentError = '';
     this.startEntryPrivacyLoadingWindow();
-    this.startLandingArticlesLoadingWindow();
+    this.landingArticlesLoading = true;
     this.entryContentLoadPromise = (async () => {
       try {
         const displayState = await this.landingContent.loadDisplayState(groupId);
@@ -1451,7 +1469,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
             this.syncLandingLoginAvailability(displayState.state.loginAvailability, 'bundle');
           }
           this.finishEntryPrivacyLoad(requestToken);
-          this.changeDetectorRef.markForCheck();
         });
       } catch {
         this.ngZone.run(() => {
@@ -1468,13 +1485,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
         });
       }
     })().finally(() => {
-      this.ngZone.run(() => {
-        if (requestToken !== this.landingContentRequestToken) {
-          return;
-        }
-        this.endLandingArticlesLoadingWindow();
-        this.changeDetectorRef.markForCheck();
-      });
       if (requestToken === this.landingContentRequestToken) {
         this.entryContentLoadPromise = null;
       }
@@ -1486,10 +1496,13 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     if (requestToken !== this.landingContentRequestToken) {
       return;
     }
+    this.landingArticlesLoading = false;
     this.endEntryPrivacyLoadingWindow();
     this.syncEntryPrivacyApprovalsForRevision();
     this.changeDetectorRef.markForCheck();
-    this.onEntryConsentStateChanged(this.hasEntryConsent);
+    const consent = this.loadEntryConsentState();
+    this.entryPrivacyUpdated = consent === 'outdated';
+    this.onEntryConsentStateChanged(consent === 'current');
   }
 
   private entryConsentVersion(): string {
@@ -1563,8 +1576,7 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     return !this.entryConsentViewOnly
       && !this.entryPrivacyLoading
       && !this.entryPrivacySaving
-      && Boolean(revision)
-      && (revision?.sections.length ?? 0) > 0;
+      && Boolean(revision?.sections.length);
   }
 
   private entryPrivacySaveButtonLabel(): string {
@@ -1578,19 +1590,15 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     if (!this.canRunEntryPrivacySaveAction()) {
       return;
     }
+    if (!this.hasEntryConsent) {
+      return this.acceptEntryConsent(selectedSectionIds);
+    }
     this.entryPrivacySaving = true;
-    this.entryPrivacySaveMessage = '';
     this.entryPrivacySaveError = '';
     try {
       this.saveEntryPrivacyApprovalState(selectedSectionIds);
-      this.entryPrivacySaveMessage = this.uiText('privacy.preferences.save.success');
-      if (!this.hasEntryConsent) {
-        this.entryPrivacySaving = false;
-        await this.acceptEntryConsent(selectedSectionIds);
-        return;
-      } else {
-        this.closeEntryConsentPopup();
-      }
+      this.setupConsentPrompt = null;
+      this.closeEntryConsentPopup();
     } catch {
       this.entryPrivacySaveError = this.uiText('privacy.preferences.save.error');
     } finally {
@@ -1609,23 +1617,17 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       .sort(ActivityUtils.compareCodeUnits);
     this.privacyPolicy.saveEntryOptionalApprovals(revision, approvedSectionIds);
     this.entryApprovedPrivacySectionIds = new Set(approvedSectionIds);
-    this.entryOptionalApprovalsLoadedForRevision = this.privacyPolicy.revisionKey(revision);
+    this.entryOptionalApprovalsLoadedForRevision = revision;
   }
 
   private syncEntryPrivacyApprovalsForRevision(): void {
     const revision = this.privacyPolicy.activeRevision();
-    const optionalSectionIds = this.privacyPolicy.optionalPrivacySectionIds(revision?.sections ?? []);
-    if (!revision) {
-      this.entryApprovedPrivacySectionIds = this.privacyPolicy.filteredSectionIds(this.entryApprovedPrivacySectionIds, optionalSectionIds);
-      return;
-    }
-    const revisionKey = this.privacyPolicy.revisionKey(revision);
-    if (this.entryOptionalApprovalsLoadedForRevision !== revisionKey) {
-      this.entryApprovedPrivacySectionIds = this.privacyPolicy.loadEntryOptionalApprovals(revision);
-      this.entryOptionalApprovalsLoadedForRevision = revisionKey;
-      return;
-    }
-    this.entryApprovedPrivacySectionIds = this.privacyPolicy.filteredSectionIds(this.entryApprovedPrivacySectionIds, optionalSectionIds);
+    // HelpCenter replaces the revision on refresh, including a change of translation.
+    if (revision === this.entryOptionalApprovalsLoadedForRevision) return;
+    this.entryApprovedPrivacySectionIds = revision
+      ? this.privacyPolicy.loadEntryOptionalApprovals(revision)
+      : new Set<string>();
+    this.entryOptionalApprovalsLoadedForRevision = revision;
   }
 
   private startEntryPrivacyLoadingWindow(): void {
@@ -1636,20 +1638,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.entryPrivacyLoading = false;
   }
 
-  private startLandingArticlesLoadingWindow(): void {
-    this.landingArticlesLoading = true;
-  }
-
-  private endLandingArticlesLoadingWindow(): void {
-    this.changeDetectorRef.markForCheck();
-    setTimeout(() => {
-      this.ngZone.run(() => {
-        this.landingArticlesLoading = false;
-        this.changeDetectorRef.markForCheck();
-      });
-    }, 100);
-  }
-
   private syncLandingLoginAvailability(
     availability: UserLocationEligibilityResponseDto | null | undefined,
     source: 'bundle' | 'coordinates' | 'reset' = 'bundle'
@@ -1658,7 +1646,6 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
       this.locationEligibilityResolvedFromCoordinates = true;
     } else if (source === 'reset') {
       this.locationEligibilityResolvedFromCoordinates = false;
-      this.browserLocationAutoRequestAttempted = false;
     }
     this.landingLoginAvailability = availability
       ? {
@@ -1687,130 +1674,8 @@ export class EntryPageComponent implements OnInit, OnDestroy, DoCheck {
     this.changeDetectorRef.markForCheck();
   }
 
-  private isLoginBlockedByLandingBundle(): boolean {
-    return this.landingLoginAvailability !== null
-      && this.locationEligibilityResolvedFromCoordinates
-      && this.landingLoginAvailability.securityGateEnabled === true
-      && this.landingLoginAvailability.eligible === false;
-  }
-
-  private isLoginLocationRequiredByLandingBundle(): boolean {
-    return !this.entryNetworkUnavailable
-      && !this.locationEligibilityResolvedFromCoordinates;
-  }
-
-  private openBundledLoginUnavailableInfo(): void {
-    this.dialogStore.openInfo(this.loginUnavailableMessage(this.landingLoginAvailability), {
-      title: 'account.registration.required',
-      confirmLabel: 'OK'
-    });
-  }
-
   private loginUnavailableMessage(availability: UserLocationEligibilityResponseDto | null): string {
     return availability?.message?.trim()
       || 'Login is currently unavailable from your country or region for security reasons. Please come back later.';
   }
-
-  private resolveBrowserLocationAccessIfNeeded(): void {
-    if (this.authMode !== 'firebase' || !this.isLoginLocationRequiredByLandingBundle()
-      || this.grantedLocationEligibilityPromise || this.browserLocationAutoRequestAttempted) {
-      return;
-    }
-
-    this.browserLocationAutoRequestAttempted = true;
-    const requestToken = ++this.grantedLocationEligibilityRequestToken;
-    this.grantedLocationEligibilityPromise = this.resolveBrowserLocationAccess(requestToken)
-      .finally(() => {
-        if (requestToken === this.grantedLocationEligibilityRequestToken) {
-          this.ngZone.run(() => {
-            this.grantedLocationEligibilityPromise = null;
-            this.syncEntryAuthGateState();
-          });
-        }
-      });
-  }
-
-  private async resolveBrowserLocationAccess(requestToken: number): Promise<void> {
-    const accountId = this.sessionService.activeUserId();
-    try {
-      const permissionState = await this.queryGeolocationPermissionState();
-      if (
-        requestToken !== this.grantedLocationEligibilityRequestToken
-        || permissionState !== 'granted'
-      ) {
-        return;
-      }
-
-      const coordinates = await this.requestCurrentLocation();
-      if (requestToken !== this.grantedLocationEligibilityRequestToken || !coordinates) {
-        return;
-      }
-
-      let result: UserLocationEligibilityResponseDto;
-      try {
-        const usersService = await this.loadUsersService();
-        if (requestToken !== this.grantedLocationEligibilityRequestToken) return;
-        result = await usersService.checkLocationEligibility(coordinates);
-      } catch {
-        if (requestToken === this.grantedLocationEligibilityRequestToken) {
-          this.ngZone.run(() => this.markEntryNetworkUnavailable());
-        }
-        return;
-      }
-      if (requestToken !== this.grantedLocationEligibilityRequestToken) {
-        return;
-      }
-
-      if (result.eligible && accountId && accountId === this.sessionService.activeUserId()) {
-        await this.appLocationService.stageLoginCoordinates(accountId, coordinates);
-      }
-      if (requestToken !== this.grantedLocationEligibilityRequestToken) return;
-      this.ngZone.run(() => {
-        this.syncLandingLoginAvailability(result, 'coordinates');
-        if (result.eligible && !accountId && accountId === this.sessionService.activeUserId()) {
-          this.pendingFirebaseEntryCoordinates = coordinates;
-        }
-        this.changeDetectorRef.markForCheck();
-      });
-    } catch {
-      // Login retries the permission and eligibility check if the silent refresh cannot complete.
-    }
-  }
-
-  private async queryGeolocationPermissionState(): Promise<PermissionState | null> {
-    if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
-      return null;
-    }
-
-    try {
-      const status = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
-      this.bindGeolocationPermissionStatus(status);
-      this.geolocationPermissionState = status.state;
-      return status.state;
-    } catch {
-      return null;
-    }
-  }
-
-  private bindGeolocationPermissionStatus(status: PermissionStatus): void {
-    if (this.geolocationPermissionStatus === status) {
-      return;
-    }
-
-    this.unbindGeolocationPermissionStatus();
-    this.geolocationPermissionStatus = status;
-    this.geolocationPermissionState = status.state;
-    status.addEventListener('change', this.geolocationPermissionChangeHandler);
-  }
-
-  private unbindGeolocationPermissionStatus(): void {
-    if (!this.geolocationPermissionStatus) {
-      return;
-    }
-
-    this.geolocationPermissionStatus.removeEventListener('change', this.geolocationPermissionChangeHandler);
-    this.geolocationPermissionStatus = null;
-    this.geolocationPermissionState = null;
-  }
-
 }

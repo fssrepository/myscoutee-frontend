@@ -1,4 +1,5 @@
-import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
+import { ProfileFormFlowConverter } from '../../../../../converters/profile/profile-form-flow.converter';
+import { ProfileExperiencesMapper } from '../../../../../../core/base/mappers/accounts/profile-experiences.mapper';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
 import {
   UiDateUtils,
@@ -144,12 +145,12 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
   protected readonly experienceFilterOptions = APP_STATIC_DATA.experienceFilterOptions;
   protected readonly experienceTypeOptions = APP_STATIC_DATA.experienceTypeOptions;
 
-  protected experienceEntries: ExperienceEntry[] = [];
+  private readonly experienceEntries = signal<readonly ExperienceEntry[]>([]);
+  private readonly sortedEntries = computed(() => ProfileFormFlowConverter.experienceEntriesByType(this.experienceEntries(), this.experienceFilter()));
   protected readonly experienceFilter = signal<ExperienceFilter>('All');
   protected showExperienceForm = false;
   protected readonly editingExperienceId = signal<string | null>(null);
   protected pendingExperienceDeleteId: string | null = null;
-  protected highlightedImportedExperienceIds = new Set<string>();
   protected readonly experienceImportDialog = signal<ExperienceImportDialogState>(this.createEmptyExperienceImportDialogState());
   protected readonly experienceForm = signal<Omit<ExperienceEntry, 'id'>>(this.createEmptyExperienceForm());
   protected experienceSmartListQuery: Partial<ListQuery<ExperienceListFilters>> = this.createExperienceSmartListQuery();
@@ -203,13 +204,18 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
   }
 
   private async loadExperienceRowsPage(query: ListQuery<ExperienceListFilters>): Promise<PageResult<ExperienceListRow>> {
-    const entries = await this.loadExperienceEntriesForList();
-    const rows = this.experienceRowsForFilter(query.filters?.type ?? this.experienceFilter(), entries);
+    if (this.hasExperienceRoute()) {
+      await this.loadExperienceEntriesForList();
+    }
+    const filter = query.filters?.type ?? this.experienceFilter();
+    const rows = filter === this.experienceFilter()
+      ? this.sortedEntries()
+      : ProfileFormFlowConverter.experienceEntriesByType(this.experienceEntries(), filter);
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || rows.length || 50));
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const start = page * pageSize;
     return {
-      items: rows.slice(start, start + pageSize),
+      items: rows.slice(start, start + pageSize).map(entry => this.toExperienceRow(entry)),
       total: rows.length
     } satisfies PageResult<ExperienceListRow>;
   }
@@ -229,9 +235,6 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
   });
 
   openCreate(defaultType: ExperienceEntry['type'] = 'Workspace'): void {
-    if (this.controlDisabled) {
-      return;
-    }
     this.openExperienceForm(undefined, defaultType);
   }
 
@@ -316,22 +319,18 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
 
   protected async submitExperienceImport(): Promise<void> {
     const draft = this.experienceImportDialog().draft;
-    if (this.controlDisabled || !this.canSubmitExperienceImport() || !draft) {
+    if (this.controlDisabled || !draft || !this.canSubmitExperienceImport()) {
       return;
     }
     await this.commitExperienceEntries(draft.nextEntries, draft.importedIds);
-    this.experienceFilter.set('All');
+    this.setFilter('All');
     this.experienceImportDialog.set(this.createEmptyExperienceImportDialogState());
     this.syncOverlayState();
     this.cdr.markForCheck();
   }
 
-  protected isExperienceEntryHighlighted(entryId: string): boolean {
-    return this.highlightedImportedExperienceIds.has(entryId);
-  }
-
   protected readonly importTypes = this.experienceTypeOptions.map(type => ({
-    type, icon: this.experienceTypeIcon(type), classes: this.experienceTypeToneClass(type)
+    type, icon: this.experienceTypeIcon(type), classes: this.experienceFilterClass(type)
   }));
 
   private readonly experienceType = computed(() => this.experienceForm().type);
@@ -394,7 +393,7 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
     return {
       label: this.experienceType(),
       icon: this.experienceTypeIcon(this.experienceType()),
-      palette: this.paletteFromProfileTone(this.experienceTypeToneClass(this.experienceType())),
+      palette: this.paletteFromProfileTone(this.experienceFilterClass(this.experienceType())),
       layout: 'field',
       ariaLabel: 'profile.experience.type.aria'
     };
@@ -408,7 +407,7 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
       kind: 'radio',
       value: option,
       active: option === this.experienceType(),
-      palette: this.paletteFromProfileTone(this.experienceTypeToneClass(option)),
+      palette: this.paletteFromProfileTone(this.experienceFilterClass(option)),
       surface: 'tinted',
       context: { kind: 'experienceType', value: option }
     }));
@@ -594,18 +593,7 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
   }
 
   protected experienceFilterIcon(option: ExperienceFilter): string {
-    switch (option) {
-      case 'Workspace':
-        return 'apartment';
-      case 'School':
-        return 'school';
-      case 'Online Session':
-        return 'videocam';
-      case 'Additional Project':
-        return 'rocket_launch';
-      default:
-        return 'filter_alt';
-    }
+    return option === 'All' ? 'filter_alt' : this.experienceTypeIcon(option);
   }
 
   protected experienceFilterClass(option: ExperienceFilter): string {
@@ -620,19 +608,6 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
         return 'experience-filter-project';
       default:
         return 'experience-filter-all';
-    }
-  }
-
-  protected experienceTypeToneClass(type: ExperienceEntry['type']): string {
-    switch (type) {
-      case 'Workspace':
-        return 'experience-filter-workspace';
-      case 'School':
-        return 'experience-filter-school';
-      case 'Online Session':
-        return 'experience-filter-online';
-      default:
-        return 'experience-filter-project';
     }
   }
 
@@ -676,9 +651,6 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
       return;
     }
     const dateFrom = this.isoDateToYearMonth(this.experienceForm().dateFrom);
-    if (!dateFrom) {
-      return;
-    }
     const dateTo = this.isoDateToYearMonth(this.experienceForm().dateTo) || 'Present';
     const payload: Omit<ExperienceEntry, 'id'> = {
       ...this.experienceForm(),
@@ -686,14 +658,14 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
       title: this.experienceForm().title.trim(),
       org: this.experienceForm().org.trim(),
       city: this.experienceForm().city.trim(),
-      dateTo: dateTo || 'Present',
+      dateTo,
       description: this.experienceForm().description.trim()
     };
     const nextEntries = this.editingExperienceId()
-      ? this.experienceEntries.map(item => item.id === this.editingExperienceId() ? { ...item, ...payload } : item)
+      ? this.experienceEntries().map(item => item.id === this.editingExperienceId() ? { ...item, ...payload } : item)
       : [
-          ...this.experienceEntries,
-          { id: this.createExperienceId(), ...payload }
+          ...this.experienceEntries(),
+          { id: this.userExperiencesService.createExperienceId(), ...payload }
         ];
     await this.commitExperienceEntries(nextEntries);
     this.showExperienceForm = false;
@@ -745,7 +717,7 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
     if (this.controlDisabled || !this.pendingExperienceDeleteId) {
       return;
     }
-    const nextEntries = this.experienceEntries.filter(item => item.id !== this.pendingExperienceDeleteId);
+    const nextEntries = this.experienceEntries().filter(item => item.id !== this.pendingExperienceDeleteId);
     await this.commitExperienceEntries(nextEntries);
     this.pendingExperienceDeleteId = null;
     this.syncOverlayState();
@@ -771,7 +743,7 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
     try {
       const draft = await this.userExperiencesService.prepareUserExperienceImport(
         file,
-        this.experienceEntries,
+        this.experienceEntries(),
         progress => {
           if (importToken !== this.experienceImportToken) {
             return;
@@ -887,40 +859,40 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
     };
   }
 
-  private async loadExperienceEntriesForList(): Promise<ExperienceEntry[]> {
-    if (!this.hasExperienceRoute()) {
-      return this.experienceEntries;
-    }
+  private async loadExperienceEntriesForList(): Promise<void> {
+    const revision = this.experienceEntriesRevision;
     const userId = this.normalizedUserId();
     const routedEntries = await this.userExperiencesService.loadUserExperiences(userId, this.experienceRouteConfig);
+    if (revision !== this.experienceEntriesRevision) return;
     if (
-      this.experienceEntries.length > 0
-      && this.experienceEntriesSignature(routedEntries) !== this.experienceEntriesSignature(this.experienceEntries)
+      this.experienceEntries().length > 0
+      && this.experienceEntriesSignature(routedEntries) !== this.experienceEntriesSignature(this.experienceEntries())
     ) {
       const seededEntries = await this.userExperiencesService.saveUserExperiences(
         userId,
-        this.experienceEntries,
+        this.experienceEntries(),
         this.experienceRouteConfig
       );
-      this.replaceLocalEntriesWithoutListRefresh(seededEntries);
-      return seededEntries;
+      if (revision === this.experienceEntriesRevision) this.experienceEntries.set(seededEntries);
+      return;
     }
-    this.replaceLocalEntriesWithoutListRefresh(routedEntries);
-    return routedEntries;
+    this.experienceEntries.set(routedEntries);
   }
 
   private async commitExperienceEntries(
     entries: readonly ExperienceEntry[],
     highlightedIds: readonly string[] | null = null
   ): Promise<void> {
+    const revision = this.experienceEntriesRevision;
     const savedEntries = await this.saveExperienceEntries(entries);
-    this.setLocalEntries(savedEntries, highlightedIds);
+    if (revision !== this.experienceEntriesRevision) return;
+    this.setLocalEntries(savedEntries);
     this.emitEntriesChange(savedEntries, highlightedIds ?? undefined);
   }
 
-  private async saveExperienceEntries(entries: readonly ExperienceEntry[]): Promise<ExperienceEntry[]> {
+  private async saveExperienceEntries(entries: readonly ExperienceEntry[]): Promise<readonly ExperienceEntry[]> {
     if (!this.hasExperienceRoute()) {
-      return this.cloneExperienceEntries(entries);
+      return entries;
     }
     return this.userExperiencesService.saveUserExperiences(
       this.normalizedUserId(),
@@ -935,12 +907,6 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
 
   private normalizedUserId(): string {
     return this.userId.trim();
-  }
-
-  private replaceLocalEntriesWithoutListRefresh(entries: readonly ExperienceEntry[]): void {
-    const nextEntries = this.cloneExperienceEntries(entries);
-    this.experienceEntries = nextEntries;
-    this.pruneHighlightedExperienceIds(nextEntries);
   }
 
   private experienceEntriesSignature(entries: readonly ExperienceEntry[]): string {
@@ -958,16 +924,8 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
       .join('\u0002');
   }
 
-  private setLocalEntries(entries: readonly ExperienceEntry[], highlightedIds: readonly string[] | null = null): void {
-    const nextEntries = this.cloneExperienceEntries(entries);
-    this.experienceEntries = nextEntries;
-    if (highlightedIds) {
-      const validIds = new Set(nextEntries.map(entry => entry.id));
-      this.highlightedImportedExperienceIds = new Set(highlightedIds.filter(id => validIds.has(id)));
-      this.bumpExperienceRows();
-      return;
-    }
-    this.pruneHighlightedExperienceIds(nextEntries);
+  private setLocalEntries(entries: readonly ExperienceEntry[]): void {
+    this.experienceEntries.set(ProfileExperiencesMapper.cloneEntries(entries));
     this.bumpExperienceRows();
   }
 
@@ -989,16 +947,6 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
         revision: this.experienceEntriesRevision
       }
     };
-  }
-
-  private experienceRowsForFilter(
-    filter: ExperienceFilter,
-    entries: readonly ExperienceEntry[] = this.experienceEntries
-  ): ExperienceListRow[] {
-    const filtered = entries.filter(item => filter === 'All' || item.type === filter);
-    return [...filtered]
-      .sort((a, b) => UiDateUtils.toSortableDate(b.dateFrom) - UiDateUtils.toSortableDate(a.dateFrom))
-      .map(entry => this.toExperienceRow(entry));
   }
 
   private toExperienceRow(entry: ExperienceEntry): ExperienceListRow {
@@ -1038,34 +986,13 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
   }
 
   private emitEntriesChange(entries: readonly ExperienceEntry[], highlightedIds?: readonly string[]): void {
-    const nextEntries = this.cloneExperienceEntries(entries);
+    const nextEntries = ProfileExperiencesMapper.cloneEntries(entries);
     this.onValueChange(nextEntries);
     this.onTouched();
     this.entriesChange.emit({
       entries: nextEntries,
       highlightedIds: highlightedIds ? [...highlightedIds] : undefined
     });
-  }
-
-  private pruneHighlightedExperienceIds(entries: readonly ExperienceEntry[]): void {
-    if (this.highlightedImportedExperienceIds.size === 0) {
-      return;
-    }
-    const validIds = new Set(entries.map(entry => entry.id));
-    this.highlightedImportedExperienceIds = new Set(
-      [...this.highlightedImportedExperienceIds].filter(id => validIds.has(id))
-    );
-  }
-
-  private cloneExperienceEntries(entries: readonly ExperienceEntry[]): ExperienceEntry[] {
-    return entries.map(entry => ({ ...entry }));
-  }
-
-  private createExperienceId(): string {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return `exp-${crypto.randomUUID()}`;
-    }
-    return `exp-${Date.now()}-${secureRandomUuid()}`;
   }
 
   private menuItemId(prefix: string, value: string): string {
@@ -1084,11 +1011,8 @@ export class ProfileExperienceManagerComponent implements ControlValueAccessor, 
         return 'red';
       case 'experience-filter-online':
         return 'green';
-      case 'experience-filter-project':
-      case 'experience-filter-all':
-        return 'purple';
       default:
-        return 'blue';
+        return 'purple';
     }
   }
 

@@ -1,3 +1,4 @@
+import { waitForDemoSelectorClose } from '../demo-selector-close';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { ErrorHandler, ChangeDetectionStrategy } from '@angular/core';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
@@ -41,7 +42,7 @@ import {
 import {
   WorkspaceDeploymentConfigurationService
 } from '../../../shared/core/base/services/platform/workspace-deployment-configuration.service';
-import type { AdminBootstrapProcessState, AdminDashboardDto } from '../../../shared/core/contracts/administration/admin.interface';
+import type { AdminDashboardDto } from '../../../shared/core/contracts/administration/admin.interface';
 
 import {
   AdminMenuStore
@@ -158,26 +159,26 @@ export class AdminPageComponent implements OnInit, OnDestroy {
 
   private async initializeWorkspace(): Promise<void> {
     const session = this.workspace.dashboard() ? null : await this.sessionService.ensureSession();
+    const identity = this.sessionService.identity();
     if (session) {
       this.restoringWorkspace.set(true);
       const dashboard = await this.bootstrapAdmin(
         this.userProfiles.activeUserProfile()?.admin ? this.userProfiles.activeUserId() : session.kind === 'demo' ? session.userId : undefined
       );
       this.restoringWorkspace.set(false);
-      if (dashboard || (session.kind === 'demo' && session !== this.sessionService.currentSession())) return;
+      if (dashboard || identity !== this.sessionService.identity()) return;
     }
-    if (!this.isAdminShellRoute() || this.workspace.dashboard()) {
+    if (!this.currentRouteIsAdminShell() || this.workspace.dashboard()) {
       this.restoringWorkspace.set(false);
       return;
     }
     this.restoringWorkspace.set(true);
     const restored = await this.restoreAdminSession();
     this.restoringWorkspace.set(false);
-    if (!restored) {
+    if (!restored && identity === this.sessionService.identity()) {
       if (session?.kind === 'demo') {
-        if (session !== this.sessionService.currentSession()) return;
         // The entry guard would otherwise send the failed demo back to this dashboard.
-        this.clearAdminSession();
+        this.workspace.clearAdminSessionState();
         await this.sessionService.logout();
         if (this.sessionService.currentSession()) return;
       }
@@ -203,11 +204,7 @@ export class AdminPageComponent implements OnInit, OnDestroy {
       return;
     }
     const dashboard = await this.bootstrapAdmin();
-    if (dashboard) {
-      await this.router.navigateByUrl('/admin', { replaceUrl: true });
-      return;
-    }
-    if (this.workspace.accessDenied()) {
+    if (dashboard || this.workspace.accessDenied()) {
       await this.router.navigateByUrl('/admin', { replaceUrl: true });
     }
   }
@@ -221,14 +218,16 @@ export class AdminPageComponent implements OnInit, OnDestroy {
     if (!adminId) {
       return false;
     }
+    const identity = this.sessionService.identity();
     try {
       const session = await this.sessionService.ensureSession();
+      if (identity !== this.sessionService.identity()) return false;
       if (!session) {
-        this.clearAdminSession();
+        this.workspace.clearAdminSessionState();
         return false;
       }
       if (session.kind === 'demo' && session.userId.trim() !== adminId) {
-        this.clearAdminSession();
+        this.workspace.clearAdminSessionState();
         return false;
       }
       this.workspace.prepareSelectedAdminSession(adminId);
@@ -236,28 +235,33 @@ export class AdminPageComponent implements OnInit, OnDestroy {
         this.userProfiles.activeUserProfile()?.admin ? this.userProfiles.activeUserId() : session.kind === 'demo' ? session.userId : undefined
       ));
     } catch {
-      this.clearAdminSession();
+      if (identity === this.sessionService.identity()) this.workspace.clearAdminSessionState();
       return false;
     }
   }
 
-  private async bootstrapAdmin(
-    adminUserId?: string,
-    onProgress?: (state: AdminBootstrapProcessState) => void
-  ): Promise<AdminDashboardDto | null> {
+  private async bootstrapAdmin(adminUserId?: string): Promise<AdminDashboardDto | null> {
     if (this.workspace.busy()) {
       return this.workspace.dashboard();
     }
+    const identity = this.sessionService.identity();
     this.workspace.setBusy(true);
     this.workspace.clearError();
     this.workspace.setAccessDenied(false);
     try {
-      const dashboard = this.workspace.applyDashboard(await this.workspaceData.loadDashboard(adminUserId, onProgress));
-      await this.refreshAdminMenuCountersFromUserRecord(dashboard.activeAdmin.id);
+      const response = await this.workspaceData.loadDashboard(adminUserId);
+      if (identity !== this.sessionService.identity()) return null;
+      const dashboard = this.workspace.applyDashboard(response);
+      // The periodic poll supplies the counters if the initial read fails.
+      const id = dashboard.activeAdmin.id;
+      const counters = await this.workspaceData.loadDashboardMenuCounters(id).catch(() => null);
+      if (identity !== this.sessionService.identity()) return null;
+      if (counters) this.workspace.applyAdminMenuCounters(id, counters);
       void this.helpCenter.preloadAll();
       this.workspace.persistAdminSession(dashboard.activeAdmin.id);
       return dashboard;
     } catch (error) {
+      if (identity !== this.sessionService.identity()) return null;
       if (this.workspace.isAdminAccessDenied(error)) {
         this.handleAdminAccessDenied();
         return null;
@@ -269,24 +273,9 @@ export class AdminPageComponent implements OnInit, OnDestroy {
     }
   }
 
-  private clearAdminSession(): void {
-    this.workspace.clearAdminSessionState();
-  }
-
   private handleAdminAccessDenied(): void {
     const session = this.sessionService.currentSession();
     this.workspace.handleAdminAccessDeniedState(session?.kind === 'authenticated' ? session.profile.id.trim() : '');
-  }
-
-  private async refreshAdminMenuCountersFromUserRecord(adminUserId: string): Promise<void> {
-    try {
-      const counters = await this.workspaceData.loadDashboardMenuCounters(adminUserId);
-      if (counters) {
-        this.workspace.applyAdminMenuCounters(adminUserId, counters);
-      }
-    } catch {
-      // The periodic user counter poll keeps the admin menu in sync if the first read is unavailable.
-    }
   }
 
   private openAdminSelector(): void {
@@ -307,31 +296,22 @@ export class AdminPageComponent implements OnInit, OnDestroy {
     const session = this.workspaceData.shouldUseLocalAdminHelpSession
       ? this.sessionService.startDemoSession(normalizedAdminUserId)
       : await this.sessionService.startTrackedDemoSession(normalizedAdminUserId);
-    if (!session) {
+    if (session) {
+      void this.navigateToAdminAfterSelectorClose();
+      return true;
+    } else {
       return false;
     }
-    void this.navigateToAdminAfterSelectorClose();
-    return true;
   }
 
   private async navigateToAdminAfterSelectorClose(): Promise<void> {
-    await this.waitForDemoSelectorClose();
+    await waitForDemoSelectorClose();
     await this.router.navigateByUrl('/admin', { replaceUrl: true });
-  }
-
-  private waitForDemoSelectorClose(): Promise<void> {
-    return new Promise(resolve => {
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
-        return;
-      }
-      setTimeout(resolve, 0);
-    });
   }
 
   @HostListener('window:adminLogoutRequested')
   protected onAdminLogoutRequested(): void {
-    this.clearAdminSession();
+    this.workspace.clearAdminSessionState();
   }
 
   @HostListener('window:adminAccessDenied')
@@ -340,10 +320,6 @@ export class AdminPageComponent implements OnInit, OnDestroy {
     if (this.router.url.split('?')[0].startsWith('/admin')) {
       void this.router.navigateByUrl('/admin', { replaceUrl: true });
     }
-  }
-
-  private isAdminShellRoute(): boolean {
-    return this.currentRouteIsAdminShell();
   }
 
   private currentRouteIsAdminShell(): boolean {

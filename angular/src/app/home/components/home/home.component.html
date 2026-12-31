@@ -1,11 +1,11 @@
 @if (isAccountReactivationPending) {
   <div class="game-page game-page-reactivation-pending" aria-hidden="true"></div>
 } @else if (workspace.isCommunity() && workspace.active()?.groupId !== 'myscoutee-community' && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
-  @defer (on immediate) { <app-community-announcements [inline]="true"></app-community-announcements> }
+  @defer (on immediate) { <app-community-announcements></app-community-announcements> }
  } @else if (workspace.isCommunity() && workspace.active()?.groupId === 'myscoutee-community' && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
   @defer (on immediate) { <app-community-services-home></app-community-services-home> }
 } @else if (workspace.isWork() && memberActionsAvailable && isAvatarProfileSettled && !isBlockedUser && !isGameVisibilityPaused) {
-  <app-work-home></app-work-home>
+  <app-work-home (filterRequested)="openFilter()"></app-work-home>
 } @else {
 <div class="game-page" data-guide-surface [ngClass]="gamePageStatusClass()">
   <app-home-header
@@ -14,45 +14,6 @@
     [showControls]="homeHeaderControlsReady"
     (itemSelect)="onHomeHeaderMenuSelect($event)"
   ></app-home-header>
-
-  @if (isSeparatedFriendsMode && !isGameVisibilityPaused && !homeCardsPaused) {
-    <section class="game-social-query-bar">
-      <label class="game-social-query-field">
-        <input
-          type="text"
-          data-guide-field="social-query-left"
-          [value]="leftSocialQuery"
-          [attr.list]="'home-social-left-suggestions'"
-          [attr.aria-label]="isFriendsInCommonMode ? ('person' | i18n) : ('home.pair.left.empty' | i18n)"
-          [placeholder]="isFriendsInCommonMode ? ('home.search.person.placeholder' | i18n) : ('home.search.friend.placeholder' | i18n)"
-          [disabled]="!memberActionsAvailable"
-          (input)="onLeftSocialQueryChanged(($any($event.target).value ?? '').toString())"
-          />
-      </label>
-      <label class="game-social-query-field">
-        <input
-          type="text"
-          data-guide-field="social-query-right"
-          [value]="rightSocialQuery"
-          [attr.list]="'home-social-right-suggestions'"
-          [attr.aria-label]="isFriendsInCommonMode ? ('common.friend' | i18n) : ('home.pair.right.empty' | i18n)"
-          [placeholder]="isFriendsInCommonMode ? ('home.search.mutual.placeholder' | i18n) : ('home.search.friend.placeholder' | i18n)"
-          [disabled]="!memberActionsAvailable"
-          (input)="onRightSocialQueryChanged(($any($event.target).value ?? '').toString())"
-          />
-      </label>
-      <datalist id="home-social-left-suggestions">
-        @for (suggestion of socialQuerySuggestions().left; track suggestion) {
-          <option [value]="suggestion"></option>
-        }
-      </datalist>
-      <datalist id="home-social-right-suggestions">
-        @for (suggestion of socialQuerySuggestions().right; track suggestion) {
-          <option [value]="suggestion"></option>
-        }
-      </datalist>
-    </section>
-  }
 
   <section class="game-layout-single" data-guide-field="home-cards">
     @if (hasAvatarProfileLoadError) {
@@ -150,9 +111,6 @@
         }
       </fieldset>
       <p class="game-hint">{{ 'game.settings.hint' | i18n }}</p>
-      @if (gameModeItems().length) {
-        <app-menu kind="inline" [items]="gameModeItems()" (itemSelect)="onHomeHeaderMenuSelect($event)"></app-menu>
-      }
       @if (gameSaveError()) {
         <p role="alert">{{ 'game.settings.failed' | i18n }}</p>
       }

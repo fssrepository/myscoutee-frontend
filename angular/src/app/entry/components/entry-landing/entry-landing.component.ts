@@ -46,6 +46,7 @@ import { PwaService } from '@fssrepository/myscoutee-base/app/shared/core/base/s
 import { articlePath, landingLanguage } from '../../landing-route';
 
 type IdeaInfoCard = InfoCardData<IdeaArticleDetailDto> & { href?: string };
+type PublishedIdeaCard = IdeaInfoCard & { eagerDetail: IdeaArticleDetailDto };
 type EntryHeroCtaId = 'explore' | 'join';
 
 type HowStepSlide = WarpImageCardData;
@@ -268,7 +269,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
   private readonly ideasPopupArticleCount = signal<number | null>(null);
   private ideasPopupLoadGeneration = 0;
 
-  protected readonly desktopArticleLimit = 4;
+  protected readonly featuredArticleLimit = 4;
   private readonly featuredListDefaults: SmartListConfig<IdeaInfoCard> = {
     emptyLabel: 'landing.articles.empty.title',
     emptyDescription: 'landing.articles.empty.description',
@@ -281,39 +282,24 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
 
   protected readonly featuredDetailConfig: SmartListConfig<IdeaInfoCard> = {
     ...this.featuredListDefaults,
-    pageSize: this.desktopArticleLimit,
+    pageSize: this.featuredArticleLimit,
     listLayout: 'stack',
     snapMode: 'none',
     headerProgress: { enabled: false }
   };
 
-  private desktopArticle(card: IdeaInfoCard, index: number) {
-    const post = card.eagerDetail!;
+  private featuredArticle(card: PublishedIdeaCard, index: number) {
+    const post = card.eagerDetail;
     const imageUrl = ActivityUtils.mediaImageVariantUrl(post.imageUrl, 'large');
     return {
       ...card, imagePosition: index % 2 ? 'end' : 'start',
       detail: {
         title: post.title, imageUrl,
         contentHtml: ActivityUtils.mediaImageVariantHtml(post.contentHtml, 'large', imageUrl)
+          || (card.description ?? post.excerpt ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
       }
     };
   }
-
-  protected readonly featuredCarouselConfig: SmartListConfig<IdeaInfoCard> = {
-    ...this.featuredListDefaults,
-    pageSize: 8,
-    initialPageSize: 8,
-    listLayout: 'card-grid',
-    orientation: 'horizontal',
-    desktopColumns: 4,
-    mobileStepper: true,
-    headerProgress: {
-      enabled: true
-    },
-    pagination: {
-      mode: 'arrows'
-    }
-  };
 
   protected readonly entryFeaturedIdeaSmartListLoadPage: SmartListLoadPage<IdeaInfoCard> = (
     query: ListQuery
@@ -704,31 +690,22 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     onClose: () => this.closePartnersPopup()
   };
 
-  protected readonly featuredIdeaCards = computed<IdeaInfoCard[]>(() => {
+  protected readonly featuredIdeaCards = computed<PublishedIdeaCard[]>(() => {
     return this.publishedIdeaCards()
-      .filter(card => this.ideaCardDetail(card)?.featured === true)
-      .slice(0, 8)
-      .map(card => ({ ...card, menuActions: [], menuTitle: null, clickable: false }));
+      .filter(card => card.eagerDetail.featured === true)
+      .slice(0, 8);
   });
 
-  private readonly carouselIdeaCards = computed<IdeaInfoCard[]>(() =>
-    this.featuredIdeaCards().map(card => ({
-      ...card,
-      metaRows: [],
-      mediaEnd: null,
-      descriptionLines: 4,
-      description: ActivityUtils.htmlToText(card.eagerDetail!.contentHtml) || card.description
-    }))
-  );
-
-  protected readonly publishedIdeaCards = computed<IdeaInfoCard[]>(() => {
-    return [...(this.ideaCards() ?? [])]
-      .map(card => this.asIdeaInfoCard(card))
-      .filter(card => {
-        const detail = this.ideaCardDetail(card);
-        return Boolean(detail);
-      })
-      .sort((left, right) => this.ideaSortValue(this.ideaCardDetail(right)) - this.ideaSortValue(this.ideaCardDetail(left)));
+  protected readonly publishedIdeaCards = computed(() => {
+    const dated = (this.ideaCards() ?? []).reduce<Array<{ card: PublishedIdeaCard; time: number }>>((items, source) => {
+      const detail = this.ideaCardDetail(source);
+      if (detail) {
+        const card = this.asIdeaInfoCard(source, detail);
+        items.push({ card, time: this.ideaSortValue(detail) });
+      }
+      return items;
+    }, []);
+    return dated.sort((left, right) => right.time - left.time).map(item => item.card);
   });
 
   protected readonly publishedIdeaCount = computed<number>(() => {
@@ -756,7 +733,7 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     this.i18n.revision();
     return {
       post, popup: this.ideaArticlePopupModel(post),
-      html: this.articleViewer ? '' : ActivityUtils.mediaImageVariantHtml(post.contentHtml ?? '', 'large')
+      html: this.articleViewer ? '' : ActivityUtils.mediaImageVariantHtml(post.contentHtml, 'large')
     };
   });
 
@@ -834,11 +811,16 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     const initialIndex = featured.findIndex(item => item.eagerDetail?.id === detail.id);
     if (initialIndex >= 0 && featured.length > 1) {
       const items = featured.map(item => ({
-        ...item, html: ActivityUtils.mediaImageVariantHtml(item.eagerDetail!.contentHtml ?? '', 'large')
+        ...item, html: ActivityUtils.mediaImageVariantHtml(item.eagerDetail.contentHtml, 'large')
       }));
       this.articleViewer = {
         config: {
-          ...this.featuredCarouselConfig,
+          ...this.featuredListDefaults,
+          pageSize: items.length,
+          initialPageSize: items.length,
+          listLayout: 'card-grid',
+          orientation: 'horizontal',
+          mobileStepper: true,
           snapMode: 'mandatory',
           desktopColumns: 1,
           headerProgress: { enabled: false },
@@ -957,22 +939,23 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
 
   private updateFeaturedIdeaSmartListFilters(): void {
     const signature = this.featuredIdeaCards()
-      .map(card => this.ideaCardDetail(card)?.id ?? card.id ?? '')
+      .map(card => card.eagerDetail.id)
       .join('|');
     this.featuredIdeaQuery = { filters: { signature } };
   }
 
   private featuredIdeaPageResult(query: ListQuery): PageResult<IdeaInfoCard> {
-    const cards = this.mobile ? this.carouselIdeaCards() : this.featuredIdeaCards().slice(0, this.desktopArticleLimit);
+    const cards = this.featuredIdeaCards();
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || cards.length));
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const start = page * pageSize;
-    const pageCards = cards.slice(start, start + pageSize);
-    const items = this.mobile ? pageCards : pageCards.map((card, index) => this.desktopArticle(card, start + index));
+    const total = Math.min(cards.length, this.featuredArticleLimit);
+    const items = cards.slice(start, Math.min(start + pageSize, total))
+      .map((card, index) => this.featuredArticle(card, start + index));
     return {
       items,
-      total: cards.length,
-      nextCursor: start + items.length < cards.length ? `${start + items.length}` : null
+      total,
+      nextCursor: start + items.length < total ? `${start + items.length}` : null
     };
   }
 
@@ -998,8 +981,9 @@ export class EntryLandingComponent implements OnInit, OnChanges, OnDestroy {
     return { ...result, items: result.items.map(card => this.asIdeaInfoCard(card)) };
   }
 
-  private asIdeaInfoCard(card: InfoCardData): IdeaInfoCard {
-    const detail = this.ideaCardDetail(card);
+  private asIdeaInfoCard(card: InfoCardData, detail: IdeaArticleDetailDto): PublishedIdeaCard;
+  private asIdeaInfoCard(card: InfoCardData): IdeaInfoCard;
+  private asIdeaInfoCard(card: InfoCardData, detail = this.ideaCardDetail(card)): IdeaInfoCard {
     return {
       ...card as IdeaInfoCard,
       href: detail?.contentKey ? articlePath(detail.lang || this.i18n.currentLanguage(), this.landingMode(), detail.contentKey) : undefined

@@ -1,7 +1,6 @@
-import { GroupWorkspaceContextService } from '../../../../base/services/groups/group-workspace-context.service';
 import { DEFAULT_GAME_SETTINGS, type UserGameSettings } from '../../../../contracts/accounts/workspace-user.interface';
 import { UsersRepository } from '@fssrepository/myscoutee-base/app/shared/core/local/source/repositories/accounts/users.repository';
-import { COMMUNITY_GROUPS_TABLE_NAME } from '../../entity/groups/community-group.entity';
+import { COMMUNITY_GROUPS_TABLE_NAME, communityMemberId, groupProfileId } from '../../entity/groups/community-group.entity';
 import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { BASE_GROUP_IDS, groupType, type GroupType } from '../../../../contracts/groups/group-type';
 import { USER_FILTER_PREFERENCES_TABLE_NAME, type UserFilterPreferencesRecord } from '../../entity/affinity/rate.entity';
@@ -26,7 +25,6 @@ import { LocalRatesRepository } from '../affinity/rates.repository';
 })
 export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecord, UserDto, WorkspaceMemorySchema> {
   protected readonly memoryDb = inject(WorkspaceLocalMemoryDb);
-  private readonly workspace = inject(GroupWorkspaceContextService);
   private readonly ratesRepository = inject(LocalRatesRepository);
 
   protected readonly mapper = WorkspaceUsersMapper;
@@ -43,27 +41,32 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
 
   queryDemoBaseGroupTypes(accountIds: readonly string[]): Map<string, GroupType[]> {
     const state = this.memoryDb.read();
-    const types = this.workspace.enabledTypes();
-    const result = new Map<string, GroupType[]>(accountIds.map(id => [id, types.includes('dating') ? ['dating'] : []]));
-    if (types.length === 1 && types[0] === 'dating') return result;
-    const profilesByGroup = new Map<string, Set<string>>();
-    for (const id of state[USERS_TABLE_NAME].ids) {
-      const user = state[USERS_TABLE_NAME].byId[id];
-      if (!user?.workspaceGroupId || !user.accountUserId) continue;
-      const accounts = profilesByGroup.get(user.workspaceGroupId) ?? new Set<string>();
-      accounts.add(user.accountUserId); profilesByGroup.set(user.workspaceGroupId, accounts);
-    }
-    const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
+    const result = new Map<string, GroupType[]>(accountIds.map(id => [id, ['dating']]));
+    const profiles = state[USERS_TABLE_NAME].byId;
+    const members = state[ACTIVITY_MEMBERS_TABLE_NAME].byId;
     for (const baseId of BASE_GROUP_IDS) {
       const group = state[COMMUNITY_GROUPS_TABLE_NAME].byId[baseId];
-      if (!group?.policy.workspace || !types.includes(groupType(group.groupType)) || group.lifecycleStatus === 'deleted') continue;
-      for (const id of members.idsByOwnerKey[`community:${baseId}`] ?? []) {
-        const member = members.byId[id];
-        if (member?.status === 'accepted' && profilesByGroup.get(baseId)?.has(member.userId))
-          result.get(member.userId)?.push(groupType(group.groupType));
+      if (!group?.policy.workspace || group.lifecycleStatus === 'deleted') continue;
+      for (const [id, types] of result) {
+        const member = members[communityMemberId(baseId, id)];
+        if (member?.status !== 'accepted' || member.userId !== id || member.ownerId !== baseId) continue;
+        const profile = profiles[groupProfileId(baseId, id)];
+        if (profile?.accountUserId === id && profile.workspaceGroupId === baseId) types.push(groupType(group.groupType));
       }
     }
     return result;
+  }
+
+  firstDemoUserId(): string {
+    const users = this.memoryDb.read()[USERS_TABLE_NAME];
+    const first = users.ids.find(id => users.byId[id]);
+    return first === undefined ? '' : users.byId[first].id;
+  }
+
+  queryBlockedUsers(): UserDto[] {
+    return this.queryUserRecordsFromTable(USERS_TABLE_NAME)
+      .filter(user => user.profileStatus === 'blocked')
+      .map(user => this.mapper.toDto(user));
   }
 
   queryVisibleUsers(viewerId: string): UserDto[] {
@@ -151,7 +154,7 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
         user = { ...user, partitionKey,
           ...(account && !exists ? { locationCoordinates: account.locationCoordinates, city: account.city } : {}) };
       }
-      const workspaceGroupId = usersTable.byId[user.id]?.workspaceGroupId ?? user.workspaceGroupId;
+      const workspaceGroupId = previous?.workspaceGroupId ?? user.workspaceGroupId;
       const policy = workspaceGroupId ? state.communityGroups.byId[workspaceGroupId]?.policy : null;
       if (policy?.enabled && user.profileDetails) user = { ...user, profileDetails: user.profileDetails.map(section => ({
         ...section, rows: section.rows.map(row => policy.requiredFields.includes(row.labelKey) ? { ...row, privacy: 'Public' } : row)
@@ -173,16 +176,19 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
             [user.id]: { ...user,
               ...this.integrationFields(previous, user),
               blockedUserIds: previous?.blockedUserIds,
-              activeWorkspaceGroupId: usersTable.byId[user.id]?.activeWorkspaceGroupId,
-              workspaceGroupId: usersTable.byId[user.id]?.workspaceGroupId ?? user.workspaceGroupId,
-              accountUserId: usersTable.byId[user.id]?.accountUserId ?? user.accountUserId, devices: usersTable.byId[user.id]?.devices,
-              affiliateCode: usersTable.byId[user.id]?.affiliateCode,
-              affiliateRegistrations: usersTable.byId[user.id]?.affiliateRegistrations,
-              affiliateReferrerUserId: usersTable.byId[user.id]?.affiliateReferrerUserId,
-              affiliateRevenue: usersTable.byId[user.id]?.affiliateRevenue,
-              affiliatePayments: usersTable.byId[user.id]?.affiliatePayments }
+              activeWorkspaceGroupId: previous?.activeWorkspaceGroupId,
+              workspaceGroupId: previous?.workspaceGroupId ?? user.workspaceGroupId,
+              accountUserId: previous?.accountUserId ?? user.accountUserId,
+              devices: previous?.devices,
+              externalInvites: user.externalInvites ?? previous?.externalInvites,
+              savedPaymentMethods: user.savedPaymentMethods ?? previous?.savedPaymentMethods,
+              affiliateCode: previous?.affiliateCode,
+              affiliateRegistrations: previous?.affiliateRegistrations,
+              affiliateReferrerUserId: previous?.affiliateReferrerUserId,
+              affiliateRevenue: previous?.affiliateRevenue,
+              affiliatePayments: previous?.affiliatePayments }
           },
-          ids: exists ? [...usersTable.ids] : [...usersTable.ids, user.id]
+          ids: exists ? usersTable.ids : [...usersTable.ids, user.id]
         }
       };
     });
@@ -246,6 +252,19 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
     return `D${(hash % 9) + 1}`;
   }
 
+  followedMembers(userId: string, selection?: readonly string[]) {
+    const users = this.memoryDb.read()[USERS_TABLE_NAME];
+    const ids = users.byId[userId]?.following?.organizerIds ?? [];
+    const selected = selection && new Set(selection);
+    return ids.flatMap(id => {
+      if (selected && !selected.has(id)) return [];
+      const user = users.byId[id];
+      return user && !personalBlockBetween(users.byId[userId], user) ? [{ id, userId: id, name: user.name, initials: user.initials, gender: user.gender,
+        city: user.city, avatarUrl: user.images?.[0] ?? '', statusText: user.statusText, pendingSource: 'admin' as const,
+        requestKind: 'invite' as const, invitedByActiveUser: false, metAtIso: '', actionAtIso: '', metWhere: '', role: 'Member' as const, status: 'accepted' as const }] : [];
+    }).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   queryUserFilterPreferences(userId: string): UserFilterPreferencesRecord | null {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
@@ -280,17 +299,15 @@ export class WorkspaceUsersRepository extends UsersRepository<WorkspaceUserRecor
     const normalizedRaterId = raterUserId?.trim() ?? '';
     const rater = normalizedRaterId ? this.queryUserById(normalizedRaterId) : null;
     if (normalizedRaterId && !UserProfileState.isPublicGameProfile(rater)) return [];
-    const users = this.queryUserRecordsFromTable(USERS_TABLE_NAME)
-      .filter(user => !normalizedRaterId || (user.workspaceGroupId ?? null) === (rater?.workspaceGroupId ?? null))
-      .filter(user => !rater || !personalBlockBetween(rater, user))
-      .filter(user => UserProfileState.isPublicGameProfile(user))
-      .map(user => WorkspaceUsersMapper.toDto(user));
-    if (!normalizedRaterId) {
-      return users;
-    }
-    const ratedUserIds = new Set(this.ratesRepository.queryRatedGameCardUserIds(normalizedRaterId, 'single'));
-    return users
-      .filter(user => user.id !== normalizedRaterId)
-      .filter(user => !ratedUserIds.has(user.id));
+    const rated = normalizedRaterId
+      ? new Set(this.ratesRepository.queryRatedGameCardUserIds(normalizedRaterId, 'single'))
+      : null;
+    const users = this.queryUserRecordsFromTable(USERS_TABLE_NAME).filter(user =>
+      (!rated || (user.id !== normalizedRaterId && !rated.has(user.id)
+        && (user.workspaceGroupId ?? null) === (rater?.workspaceGroupId ?? null)))
+      && (!rater || !personalBlockBetween(rater, user))
+      && UserProfileState.isPublicGameProfile(user)
+    );
+    return WorkspaceUsersMapper.toDtoList(users);
   }
 }

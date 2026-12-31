@@ -69,6 +69,45 @@ describe('payment adapter startup boundary', () => {
     expect(loadCheckoutPaymentAudit).not.toHaveBeenCalled();
   });
 
+  it('resolves a relative simulator link outside a browser', async () => {
+    const service = TestBed.inject(PaymentAuthorizationService);
+    environment.paymentSimulatorConfigUrl = '/simulator';
+    loadCheckoutPaymentAudit.mockResolvedValue({ status: 'captured' });
+    vi.stubGlobal('window', undefined);
+    try {
+      const completed = service.completeCustomerAction({ ...action, paymentUrl: '/pay' }, 'user', 'event');
+      expect(service.waitingSurface()?.url).toBe('http://localhost/pay');
+      service.receiveProviderStatus(action.id, 'captured');
+      await completed;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the reused provider window open when an older payment finishes late', async () => {
+    const service = TestBed.inject(PaymentAuthorizationService);
+    environment.paymentSimulatorConfigUrl = null;
+    const close = vi.fn();
+    const popup = { closed: false, close, focus: vi.fn(), location: { replace: vi.fn() } } as unknown as Window;
+    let finishPrevious!: (audit: object) => void;
+    let finishCurrent!: (audit: object) => void;
+    loadCheckoutPaymentAudit.mockReturnValueOnce(new Promise(resolve => { finishPrevious = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { finishCurrent = resolve; }));
+    const previous = service.completeCustomerAction(action, 'user', 'event', popup)
+      .finally(() => service.closeProviderWindow(popup));
+    await vi.waitFor(() => expect(loadCheckoutPaymentAudit).toHaveBeenCalledOnce());
+    const next = service.completeCustomerAction({ ...action, id: 'next' }, 'user', 'event', popup);
+    await vi.waitFor(() => expect(loadCheckoutPaymentAudit).toHaveBeenCalledTimes(2));
+    finishPrevious({ status: 'captured' });
+    const outcome = await previous;
+    const prematurelyClosed = close.mock.calls.length;
+    finishCurrent({ status: 'authorized' });
+    expect(await next).toMatchObject({ status: 'authorized' });
+    expect(prematurelyClosed).toBe(0);
+    expect(outcome).toMatchObject({ status: 'captured' });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it('reserves an isolated window only for hosted payments and navigates to the supplied URL', async () => {
     const service = TestBed.inject(PaymentAuthorizationService);
     const popup = { closed: false, close: vi.fn(), focus: vi.fn(), opener: window, location: { replace: vi.fn() } };

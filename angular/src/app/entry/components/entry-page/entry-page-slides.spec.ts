@@ -91,4 +91,29 @@ describe('Landing slide availability', () => {
     expect(loadOnce).toHaveBeenLastCalledWith(nextScope);
     fixture.destroy();
   });
+
+  it('uses the configured page size for missing limits and exposes only the remaining slides', async () => {
+    const slides = Array.from({ length: 5 }, (_, i) => ({ id: 'step-' + i }));
+    const loadOnce = vi.fn().mockResolvedValueOnce({ slides }).mockResolvedValueOnce({ slides }).mockResolvedValueOnce({});
+    const { component } = carousel(loadOnce);
+    const config = component['entryHowSmartListConfig'];
+    const load = component['entryHowSmartListLoadPage'];
+    const query = { page: 0, pageSize: 0 };
+    const first = await firstValueFrom(load(query));
+    expect(first).toEqual({ items: slides.slice(0, 4), total: 5, nextCursor: '4' });
+    expect(config.trackBy?.(0, first.items[0])).toBe('step-0');
+    const marker = {
+      groupIndex: 0, totalGroups: 1, scrollable: true, query,
+      group: { label: 'Slides', startIndex: 0, items: [] }
+    };
+    expect(config.showGroupMarker?.(marker)).toBe(false);
+    expect(component['featuredDetailConfig'].showGroupMarker?.(marker)).toBe(false);
+    expect(await firstValueFrom(load({ page: 1, pageSize: 4 }))).toEqual({
+      items: [slides[4]], total: 5, nextCursor: null
+    });
+    expect(await firstValueFrom(load(query))).toEqual({ items: [], total: 0, nextCursor: null });
+    Reflect.deleteProperty(config, 'pageSize');
+    loadOnce.mockResolvedValueOnce({ slides });
+    expect(await firstValueFrom(load(query))).toEqual({ items: slides, total: 5, nextCursor: null });
+  });
 });

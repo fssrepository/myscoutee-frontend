@@ -55,7 +55,7 @@
 
 }
 
-@if (menuUser(); as user) {
+@if (menuUser()) {
   @if (menuUiState(); as ui) {
     @if (ui.open) {
       <div class="user-menu-backdrop" [class.open]="ui.open" (click)="onCloseMenu()"></div>
@@ -153,6 +153,7 @@
             <app-menu
               kind="inline"
               layout="grid"
+              class="navigator-shortcuts"
               [style.--app-menu-grid-columns]="navigatorCommunityColumnCount()"
               [model]="navigatorCommunityMenuModel()"
               (itemSelect)="onNavigatorCommunityMenuSelect($event)"
@@ -160,6 +161,7 @@
             <app-menu
               kind="inline"
               layout="grid"
+              class="navigator-shortcuts"
               [model]="navigatorMenuModel()"
               [value]="navigatorMenuValues()"
               (itemSelect)="onNavigatorMenuSelect($event)"
@@ -296,10 +298,6 @@
 
 @if (cases.session()) {
   @if (cases.component(); as caseComponent) { <ng-container *ngComponentOutlet="caseComponent"></ng-container> }
-}
-
-@if (announcements.popup()) {
-  @if (announcements.component(); as component) { <ng-container *ngComponentOutlet="component"></ng-container> }
 }
 
 @if (services.session()) {

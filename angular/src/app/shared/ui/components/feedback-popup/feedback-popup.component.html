@@ -66,13 +66,13 @@
                       (save)="onFeedbackFlowSave($event)"
                     ></app-form-flow>
                     @if (feedbackSubmitMessage()) {
-                      <div class="support-submit-success">{{ feedbackSubmitMessage() }}</div>
+                      <div class="support-submit-error">{{ feedbackSubmitMessage() }}</div>
                     }
                   </article>
                 } @else {
                   <article class="editor-list-card support-card feedback-empty-card">
                     @if (feedbackSubmitMessage()) {
-                      <div class="support-submit-success">{{ feedbackSubmitMessage() }}</div>
+                      <div class="support-submit-error">{{ feedbackSubmitMessage() }}</div>
                     }
                   </article>
                 }
@@ -248,6 +248,7 @@
                       <textarea
                         rows="4"
                         name="feedbackNoteText"
+                        [disabled]="feedbackNoteSaving()"
                         [ngModel]="feedbackNoteForm().text"
                         (ngModelChange)="feedbackNoteForm.set({ eventId: feedbackNoteForm().eventId, text: $event })"
                         [attr.placeholder]="'feedback.event.comment.placeholder' | i18n"

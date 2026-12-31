@@ -2,7 +2,6 @@ import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/share
 import { input, ErrorHandler, ChangeDetectionStrategy } from '@angular/core';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import {
-  clampNumber,
   UiDateUtils,
   type CardMenuActionEvent,
   type InfoCardData,
@@ -160,42 +159,38 @@ export class EventResourcePopupComponent {
     });
   }
 
-  private async loadReadonlyAssetEditor(generation: ReturnType<AssetStore['openAssetEditorEdit']>, sourceCard: ResourceAssetDTO, ownerUserId: string): Promise<void> {
+  private isCurrentResourceView(version: number, viewerId: string): boolean {
+    return version === this.subEventResourceOpenVersion && viewerId === this.activeUser().id.trim();
+  }
+
+  private async loadReadonlyAssetEditor(
+    generation: number,
+    cardId: string,
+    lookupUserId: string,
+    onLoaded?: (detail: AppDTOs.AssetDetailDTO) => void
+  ): Promise<void> {
     void this.assetPopupStore.ensureAssetPopupLoaded();
-    if (!ownerUserId) {
+    if (!lookupUserId) {
       this.assetStore.setAssetEditorLoading(false);
       return;
     }
+    const version = this.subEventResourceOpenVersion;
+    const viewer = this.activeUser().id.trim();
+    let loaded: AppDTOs.AssetDetailDTO | null;
     try {
-      const loadedCard = await this.assetsService.loadOwnedAssetDetailById(ownerUserId, sourceCard.id);
-      if (!this.assetStore.isCurrentAssetEditorLoad(generation, sourceCard.id)) {
-        return;
-      }
-      if (loadedCard) {
-        this.assetStore.applyAssetEditorForm(loadedCard.id, AssetCardBuilder.visibilityFromCard(loadedCard), AssetCardBuilder.buildAssetFormFromCard(loadedCard));
-      }
-      this.assetStore.setAssetEditorLoading(false);
+      loaded = await this.assetsService.loadOwnedAssetDetailById(lookupUserId, cardId);
+    } catch {
+      // The editor can still show the original card while offline.
+      loaded = null;
     }
-    catch {
-      if (this.assetStore.isCurrentAssetEditorLoad(generation, sourceCard.id)) {
-        this.assetStore.setAssetEditorLoading(false);
-      }
+    if (!this.assetStore.isCurrentAssetEditorLoad(generation, cardId)) return;
+    if (loaded?.id === cardId && this.isCurrentResourceView(version, viewer)) {
+      this.assetStore.applyAssetEditorForm(
+        cardId, AssetCardBuilder.visibilityFromCard(loaded), AssetCardBuilder.buildAssetFormFromCard(loaded)
+      );
+      onLoaded?.(loaded);
     }
-  }
-
-  private manualAssignmentRequest(card: ResourceAssetDTO, subEvent: ContractTypes.SubEventDTO, ownerId: string, parentTitle: string, activeUser: UserDto, existing: AppDTOs.AssetMemberRequestDTO | null, quantity: number): AppDTOs.AssetMemberRequestDTO {
-    return {
-        id: existing?.id ?? this.newManualAssignmentRequestId(subEvent.id, card.id),
-        userId: activeUser.id,
-        name: activeUser.name,
-        initials: activeUser.initials,
-        gender: activeUser.gender,
-        status: 'accepted',
-        note: 'Reserved and assigned by the owner.',
-        requestKind: 'manual',
-        requestedAtIso: existing?.requestedAtIso ?? new Date().toISOString(),
-        booking: this.assetRequestBookingForSubEvent(subEvent, quantity, ownerId, parentTitle)
-      };
+    this.assetStore.setAssetEditorLoading(false);
   }
 
   private readonly actionErrors = inject(ErrorHandler);
@@ -224,21 +219,16 @@ export class EventResourcePopupComponent {
 
   readonly parentZIndex = input(2500);
 
-  private get users(): UserDto[] {
-    return this.usersService.peekCachedUsers();
-  }
+  private readonly requestUsers = computed(() =>
+    ActivityUtils.indexAssetRequestUsers(this.usersService.peekCachedUsers())
+  );
 
   private ownedAssetCards(): ResourceAssetDTO[] {
     return this.assetStore.assetCards();
   }
 
-  private get userById(): Map<string, UserDto> {
-    return new Map(this.users.map(user => [user.id, user]));
-  }
-
   private lastResourcePopupOutletActionRequestId = 0;
-  private ownedAssetsHydrationLoadedUserId = '';
-  private ownedAssetsHydrationLoadingUserId = '';
+  private ownedAssetsHydration?: { owner: string; result: Promise<boolean> };
   private subEventResourceOpenVersion = 0;
   private destroyed = false;
 
@@ -368,63 +358,48 @@ export class EventResourcePopupComponent {
   });
 
   protected readonly resourceListModel = computed<EventResourceListModel>(() => {
-    const cards = this.resourceCards();
     const context = this.resourcePopupStore.popupContextRef();
-    const memberSyncByOwnerId = this.activityStore.activityMembersSyncByOwnerId();
-    const converterOptions = this.resourceInfoCardConverterOptions(memberSyncByOwnerId);
     return {
       filter: this.resourcePopupStore.resourceFilterRef(),
       metricIdentity: context ? this.chatMetricIdentity(context) : '',
       filterCounts: this.resourceFilterCounts(),
       canAssign: context?.viewOnly !== true,
-      items: cards.map(card => {
-        const memberSync = card.sourceRequestId
-          ? null
-          : this.assignedAssetMembersSync(card.sourceAssetId ?? '', context);
-        const displayCard = memberSync
-          ? {
-              ...card,
-              accepted: memberSync.acceptedMembers,
-              pending: card.type === AppConstants.ASSET_TYPE_SUPPLIES
-                ? card.pending
-                : memberSync.pendingMembers
-            }
-          : card;
-        return {
-          card: displayCard,
-          infoCard: ActivitySubEventResourceInfoCardConverter.convert(
-            displayCard,
-            converterOptions
-          )
-        };
-      })
+      items: this.resourceCards(),
+      rowView: this.resourceRowView
     };
   });
 
+  private readonly resourceCardOptions = computed(() => this.resourceInfoCardConverterOptions({}));
+
+  private readonly resourceRowView: EventResourceListModel['rowView'] = card => {
+    const id = card.sourceAssetId ?? '';
+    const membership = computed(() => this.assignedAssetMembersSync(id));
+    return computed(() => {
+      const sync = membership();
+      const display = sync && !card.sourceRequestId ? {
+        ...card,
+        accepted: sync.acceptedMembers,
+        pending: card.type === AppConstants.ASSET_TYPE_SUPPLIES ? card.pending : sync.pendingMembers
+      } : card;
+      const infoCard = ActivitySubEventResourceInfoCardConverter.convert(display, {
+        ...this.resourceCardOptions(),
+        memberSyncByOwnerId: sync ? { [id]: sync } : undefined
+      });
+      return { card: display, infoCard };
+    });
+  };
+
   private chatMetricIdentity(context: ResourcePopupContext): string {
-    return this.chatMetricIdentityFromParts(
-      context.ownerId,
-      context.subEvent.id,
-      context.groupId,
-      context.subEvent.runtimeKind,
-      context.subEvent.eventId
-    );
+    return this.scopeMetricIdentity(ActivityResourceBuilder.runtimeResourceScopeIdentity({
+      ownerId: context.ownerId,
+      subEventId: context.subEvent.id,
+      groupId: context.groupId,
+      runtimeKind: context.subEvent.runtimeKind,
+      eventId: context.subEvent.eventId
+    }));
   }
 
-  private chatMetricIdentityFromParts(
-    ownerIdValue: string | null | undefined,
-    subEventIdValue: string | null | undefined,
-    groupIdValue?: string | null,
-    runtimeKindValue?: string | null,
-    eventIdValue?: string | null
-  ): string {
-    const scope = ActivityResourceBuilder.runtimeResourceScopeIdentity({
-      ownerId: ownerIdValue,
-      subEventId: subEventIdValue,
-      groupId: groupIdValue,
-      runtimeKind: runtimeKindValue,
-      eventId: eventIdValue
-    });
+  private scopeMetricIdentity(scope: ReturnType<typeof ActivityResourceBuilder.runtimeResourceScopeIdentity>): string {
     if (!scope.chatChannelType || !scope.chatOwnerId) {
       return '';
     }
@@ -440,21 +415,10 @@ export class EventResourcePopupComponent {
     subEventIdValue: string | null | undefined,
     groupIdValue?: string | null
   ): string {
-    const ownerId = `${ownerIdValue ?? ''}`.trim();
-    const subEventId = `${subEventIdValue ?? ''}`.trim();
-    const groupId = `${groupIdValue ?? ''}`.trim();
-    if (ownerId && subEventId && groupId) {
-      return this.scopedGroupOwnerId(ownerId, subEventId, groupId);
-    }
-    if (ownerId && subEventId) {
-      return `${ownerId}:${subEventId}`;
-    }
-    return groupId || subEventId || ownerId;
-  }
-
-  private scopedGroupOwnerId(ownerId: string, subEventId: string, groupId: string): string {
-    const suffix = `:${subEventId}:${groupId}`;
-    return ownerId.endsWith(suffix) ? ownerId : `${ownerId}${suffix}`;
+    const scope = ActivityResourceBuilder.runtimeResourceScopeIdentity({
+      ownerId: ownerIdValue, subEventId: subEventIdValue, groupId: groupIdValue
+    });
+    return scope.chatOwnerId || groupIdValue?.trim() || scope.resourceScopeId || scope.resourceOwnerId;
   }
 
   private parentEventOwnerId(
@@ -500,22 +464,23 @@ export class EventResourcePopupComponent {
       viewOnly: context?.viewOnly === true,
       context,
       activeUserId,
-      activeUserAssets: this.resourceSourceAssetCards(context),
+      assetsByIdentity: this.resourceSourceAssetCards(),
       assetSettingsByKey: this.resourcePopupStore.assignedAssetSettingsByKey,
-      users: this.users,
+      users: this.requestUsers,
       eventCreatorUserId: eventRecord?.creatorUserId ?? context?.assetOwnerUserId ?? null,
       memberSyncByOwnerId
     };
   }
 
-  private resourceSourceAssetCards(context: ResourcePopupContext | null): ResourceAssetDTO[] {
+  private readonly resourceSourceAssetCards = computed(() => {
+    const context = this.resourcePopupStore.popupContextRef();
     const cardsByIdentity = new Map<string, ResourceAssetDTO>();
     const add = (card: ResourceAssetDTO): void => {
-      cardsByIdentity.set(`${card.type}:${card.id}`, card);
+      cardsByIdentity.set(`${card.type}:${card.id.trim()}`, card);
     };
     this.ownedAssetCards().forEach(add);
     if (!context) {
-      return [...cardsByIdentity.values()];
+      return cardsByIdentity;
     }
     for (const type of AppConstants.ASSET_TYPES) {
       (context.fallbackCardsByType[type] ?? []).forEach(add);
@@ -525,8 +490,8 @@ export class EventResourcePopupComponent {
         (state.fallbackAssetCardsByType?.[type] ?? []).forEach(add);
       }
     }
-    return [...cardsByIdentity.values()];
-  }
+    return cardsByIdentity;
+  });
 
   protected openAssetViewMembers(view: ResourceAssetViewState, event: Event): void {
     event.stopPropagation();
@@ -609,6 +574,7 @@ export class EventResourcePopupComponent {
     if (!context || !activeUserId) {
       return;
     }
+    const version = this.subEventResourceOpenVersion;
     const eventId = ActivityResourceBuilder.runtimeResourceScopeIdentity({
       ownerId: context.ownerId,
       subEventId: context.subEvent.id,
@@ -619,18 +585,14 @@ export class EventResourcePopupComponent {
     const sourceCard = card.sourceAssetId && card.type !== 'Members'
       ? this.resolveSubEventAssignedAssetCard(context.subEvent.id, card.type as AppConstants.AssetType, card.sourceAssetId)
       : null;
-    const managerUserId = sourceCard?.ownerUserId?.trim() || (
-      card.type === AppConstants.ASSET_TYPE_TRANSPORT || card.type === AppConstants.ASSET_TYPE_ACCOMMODATION
-        ? this.assignedAssetManagerUserId(context.subEvent.id, card.type, card.sourceAssetId || '')
-        : null
-    );
-    const target = this.resolveResourceReportTarget(card);
-    const targetUserId = target?.userId.trim() || managerUserId || '';
+    const target = this.resolveResourceReportTarget(card, sourceCard);
+    const targetUserId = target?.userId.trim();
     if (!targetUserId || targetUserId === activeUserId) {
       return;
     }
     if (!sourceCard) {
       await this.usersService.warmCachedUsers([targetUserId]);
+      if (!this.isCurrentResourceView(version, activeUserId)) return;
     }
     const activeUser = this.activeUser();
     const targetUser = sourceCard ? null : this.usersService.peekCachedUserById(targetUserId);
@@ -641,7 +603,7 @@ export class EventResourcePopupComponent {
       id: sourceCard
         ? `c-service-asset-${sourceCard.id}-${context.subEvent.id}-${activeUserId}`
         : `c-service-event-${eventId}-${activeUserId}`,
-      avatar: ActivityUtils.initialsFromText(sourceCard?.ownerName || target?.name || sourceCard?.title || card.title),
+      avatar: ActivityUtils.initialsFromText(targetName),
       title: sourceCard ? `Ask Asset Owner · ${card.title}` : `Contact Organizer · ${card.title}`,
       lastMessage: sourceCard
         ? `Service chat with the asset owner for ${card.title}.`
@@ -667,11 +629,8 @@ export class EventResourcePopupComponent {
       eventId,
       subEventId: context.subEvent.id
     };
-    await this.openStackedResourceServiceChat(chat);
-  }
-
-  private async openStackedResourceServiceChat(chat: ChatDTO): Promise<void> {
     await this.activitiesStore.ensureEventChatPopupLoaded();
+    if (!this.isCurrentResourceView(version, activeUserId)) return;
     this.activitiesStore.openStackedEventChat(
       {
         ...eventChatPopupRequestFromChat(chat),
@@ -699,7 +658,7 @@ export class EventResourcePopupComponent {
     });
   }
 
-  private resolveResourceReportTarget(card: AppDTOs.SubEventResourceCardDTO): {
+  private resolveResourceReportTarget(card: AppDTOs.SubEventResourceCardDTO, source?: ResourceAssetDTO | null): {
     userId: string;
     name: string;
     ownerType: AppConstants.ActivityMemberOwnerType;
@@ -708,7 +667,7 @@ export class EventResourcePopupComponent {
     if (!context) {
       return null;
     }
-    const sourceCard = card.sourceAssetId && card.type !== 'Members'
+    const sourceCard = source !== undefined ? source : card.sourceAssetId && card.type !== 'Members'
       ? this.resolveSubEventAssignedAssetCard(context.subEvent.id, card.type as AppConstants.AssetType, card.sourceAssetId)
       : null;
     const managerUserId = sourceCard?.ownerUserId?.trim() || (
@@ -747,7 +706,6 @@ export class EventResourcePopupComponent {
     const activeUserId = this.userProfileStore.activeUserId().trim();
     return this.userProfileStore.activeUserProfile()
       ?? this.usersService.peekCachedUserById(activeUserId)
-      ?? this.users[0]
       ?? this.createFallbackUser(activeUserId);
   }
 
@@ -811,7 +769,7 @@ export class EventResourcePopupComponent {
       : AppConstants.ASSET_TYPE_TRANSPORT;
     const requestedAssetId = `${request.assetId ?? ''}`.trim();
     const initialCard = request.fallbackAsset
-      ?? this.ownedAssetCards().find(card => card.id === requestedAssetId)
+      ?? this.assetStore.findAsset(requestedAssetId)
       ?? null;
     if (request.viewOnly && requestedAssetId && initialCard) {
       this.resourcePopupStore.closeResourcePopup();
@@ -868,29 +826,7 @@ export class EventResourcePopupComponent {
       readOnly: true,
       parentZIndex: this.parentZIndex()
     });
-    void this.assetPopupStore.ensureAssetPopupLoaded();
-    if (!viewerUserId) {
-      this.assetStore.setAssetEditorLoading(false);
-      return;
-    }
-    try {
-      const loadedCard = await this.assetsService.loadOwnedAssetDetailById(viewerUserId, normalizedAssetId);
-      if (!this.assetStore.isCurrentAssetEditorLoad(generation, normalizedAssetId)) {
-        return;
-      }
-      if (loadedCard) {
-        this.assetStore.applyAssetEditorForm(
-          loadedCard.id,
-          AssetCardBuilder.visibilityFromCard(loadedCard),
-          AssetCardBuilder.buildAssetFormFromCard(loadedCard)
-        );
-      }
-      this.assetStore.setAssetEditorLoading(false);
-    } catch {
-      if (this.assetStore.isCurrentAssetEditorLoad(generation, normalizedAssetId)) {
-        this.assetStore.setAssetEditorLoading(false);
-      }
-    }
+    await this.loadReadonlyAssetEditor(generation, normalizedAssetId, viewerUserId);
   }
 
   private async consumeSubEventResourceRequest(
@@ -943,13 +879,7 @@ export class EventResourcePopupComponent {
         acceptedMembers: Math.max(0, Math.trunc(Number(group?.accepted) || 0)),
         pendingMembers: Math.max(0, Math.trunc(Number(group?.pending) || 0)),
         capacityTotal: Math.max(0, Math.trunc(Number(group?.capacityMax) || 0)),
-        metricIdentity: this.chatMetricIdentityFromParts(
-          request.ownerId,
-          request.subEventId,
-          group?.id,
-          request.runtimeKind,
-          request.eventId
-        ),
+        metricIdentity: this.scopeMetricIdentity(scope),
         onMembersChanged: group?.onMembersChanged
       });
       return;
@@ -971,13 +901,15 @@ export class EventResourcePopupComponent {
       request.assetOwnerUserId,
       request.viewOnly
     );
-    const assetOwnerUserId = `${request.assetOwnerUserId ?? this.activeUser().id}`.trim();
+    const viewer = this.activeUser().id.trim();
+    const assetOwnerUserId = context.assetOwnerUserId ?? viewer;
     const scope = await this.activityResourcesService.querySubEventResourceScope(
       context.ownerId,
       context.subEvent.id,
       assetOwnerUserId
     );
-    if (this.destroyed || version !== this.subEventResourceOpenVersion) {
+    if (this.destroyed || !this.isCurrentResourceView(version, viewer)
+      || (scope && !this.matchesResourceScope(scope.viewerState, context, assetOwnerUserId))) {
       return;
     }
     this.openPopupContext(context, request.type, {
@@ -1070,7 +1002,7 @@ export class EventResourcePopupComponent {
     this.resourcePopupStore.openResourcePopup(context, type, options.initialScope?.visibleStates ?? []);
     this.closeAssignPopup();
     if (options.initialScope) {
-      this.applyPersistedPopupState(options.initialScope.viewerState);
+      this.resourcePopupStore.applyPersistedPopupState(options.initialScope.viewerState, 'resource');
     } else if (options.hydrate !== false) {
       this.hydratePopupResourceState(context);
     }
@@ -1084,28 +1016,39 @@ export class EventResourcePopupComponent {
     this.showExplorePopup(context);
   }
 
+  private matchesResourceScope(
+    viewerState: AppDTOs.ActivitySubEventResourceStateRefDTO,
+    context: ResourcePopupContext,
+    assetOwnerUserId: string
+  ): boolean {
+    return viewerState.ownerId === context.ownerId && viewerState.subEventId === context.subEvent.id
+      && viewerState.assetOwnerUserId === assetOwnerUserId;
+  }
+
   private hydratePopupResourceState(context: ResourcePopupContext): void {
+    const version = this.subEventResourceOpenVersion;
+    const viewer = this.activeUser().id.trim();
     const ownerId = context.ownerId.trim();
     const subEventId = context.subEvent.id.trim();
-    const assetOwnerUserId = `${context.assetOwnerUserId ?? this.activeUser().id}`.trim();
+    const assetOwnerUserId = context.assetOwnerUserId ?? viewer;
     if (!ownerId || !subEventId || !assetOwnerUserId) {
       return;
     }
     const applyScope = (scope: AppDTOs.ActivitySubEventResourceScopeDTO | null): void => {
+      if (!scope || !this.isCurrentResourceView(version, viewer)) return;
       const activeContext = this.resourcePopupStore.popupContextRef();
-      const activeAssetOwnerUserId = `${activeContext?.assetOwnerUserId ?? this.activeUser().id}`.trim();
       if (
-        !scope
-        || !activeContext
+        !activeContext
         || activeContext.ownerId !== ownerId
         || activeContext.subEvent.id !== subEventId
-        || activeAssetOwnerUserId !== assetOwnerUserId
-        || scope.viewerState.assetOwnerUserId !== assetOwnerUserId
+        || activeContext.groupId !== context.groupId
+        || (activeContext.assetOwnerUserId ?? viewer) !== assetOwnerUserId
+        || !this.matchesResourceScope(scope.viewerState, context, assetOwnerUserId)
       ) {
         return;
       }
       this.resourcePopupStore.setVisibleResourceStates(scope.visibleStates);
-      this.applyPersistedPopupState(scope.viewerState);
+      this.resourcePopupStore.applyPersistedPopupState(scope.viewerState, 'resource');
       this.hydrateOwnedAssetsForResourcePopup();
     };
     void this.activityResourcesService
@@ -1118,35 +1061,21 @@ export class EventResourcePopupComponent {
     if (!activeUserId) {
       return;
     }
-    const peekedCards = this.assetsService.peekOwnedAssetsByUser(activeUserId);
-    const ownerChanged = this.assetStore.activeOwnerUserIdRef().trim() !== activeUserId;
+    const ownerChanged = !this.assetStore.isActiveOwnerUser(activeUserId);
     if (ownerChanged) {
       this.assetStore.setActiveOwnerUserId(activeUserId);
+      this.ownedAssetsHydration = undefined;
     }
-    if (ownerChanged || (this.assetStore.assetCards().length === 0 && peekedCards.length > 0)) {
-      this.assetStore.applyAssetCards(peekedCards, { reloadList: false });
+    if (ownerChanged || !this.assetStore.assetCards().length) {
+      const peekedCards = this.assetsService.peekOwnedAssetsByUser(activeUserId);
+      if (ownerChanged || peekedCards.length) this.assetStore.applyAssetCards(peekedCards, { reloadList: false });
     }
-    if (
-      this.ownedAssetsHydrationLoadedUserId === activeUserId
-      || this.ownedAssetsHydrationLoadingUserId === activeUserId
-    ) {
-      return;
-    }
-    this.ownedAssetsHydrationLoadingUserId = activeUserId;
-    void this.assetsService.queryOwnedAssetsByUser(activeUserId)
-      .then(cards => {
-        if (this.activeUser().id.trim() !== activeUserId) {
-          return;
-        }
-        this.assetStore.setActiveOwnerUserId(activeUserId);
-        this.assetStore.applyAssetCards(cards, { reloadList: false });
-        this.ownedAssetsHydrationLoadedUserId = activeUserId;
-      })
-      .finally(() => {
-        if (this.ownedAssetsHydrationLoadingUserId === activeUserId) {
-          this.ownedAssetsHydrationLoadingUserId = '';
-        }
-      });
+    if (this.ownedAssetsHydration?.owner === activeUserId) return;
+    const result = this.assetStore.refreshOwnedAssets(activeUserId, this.assetsService, () => this.activeUser().id);
+    this.ownedAssetsHydration = { owner: activeUserId, result };
+    void result.then(applied => {
+      if (!applied && this.ownedAssetsHydration?.result === result) this.ownedAssetsHydration = undefined;
+    });
   }
 
   private closeAssignPopup(): void {
@@ -1159,99 +1088,39 @@ export class EventResourcePopupComponent {
     this.assetPopupStore.primaryVisibleRef.set(false);
   }
 
-  private applyPersistedPopupState(state: AppDTOs.ActivitySubEventResourceStateDTO): void {
-    const normalizedState = ActivityResourceBuilder.normalizeState(state, state);
-    if (!normalizedState) {
-      return;
-    }
-    this.resourcePopupStore.upsertVisibleResourceState(normalizedState);
-    const activeContext = this.resourcePopupStore.popupContextRef();
-    const nextContext = (
-      activeContext
-      && activeContext.ownerId === normalizedState.ownerId
-      && activeContext.subEvent.id === normalizedState.subEventId
-    )
-      ? {
-        ...activeContext,
-        fallbackCardsByType: this.mergePersistedFallbackCards(
-          activeContext.fallbackCardsByType,
-          normalizedState.fallbackAssetCardsByType,
-          normalizedState.subEventId
-        )
-      }
-      : null;
-    for (const type of AppConstants.ASSET_TYPES) {
-      this.resourcePopupStore.assignedAssetIdsByKey[ActivityResourceBuilder.subEventAssetAssignmentKey(normalizedState.subEventId, type)] = [
-        ...(normalizedState.assetAssignmentIds[type] ?? [])
-      ];
-      this.resourcePopupStore.assignedAssetSettingsByKey[ActivityResourceBuilder.subEventAssetAssignmentKey(normalizedState.subEventId, type)] = {
-        ...(normalizedState.assetSettingsByType[type] ?? {})
-      };
-    }
-    for (const key of Object.keys(this.resourcePopupStore.supplyContributionEntriesByAssignmentKey)) {
-      if (key.startsWith(`${normalizedState.subEventId}:`)) {
-        delete this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[key];
-      }
-    }
-    for (const [assetId, entries] of Object.entries(normalizedState.supplyContributionEntriesByAssetId)) {
-      this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[ActivityResourceBuilder.subEventSupplyAssignmentKey(normalizedState.subEventId, assetId)] = entries
-        .map(entry => ({ ...entry }));
-    }
-    if (nextContext) {
-      // Publish the reactive context only after the assignment maps are complete so
-      // the resulting render observes the fetched IDs and fallback cards together.
-      this.resourcePopupStore.popupContextRef.set(nextContext);
-    }
-  }
-
-  private persistPopupResourceState(context: ResourcePopupContext | null = this.resourcePopupStore.popupContextRef()): void {
-    if (context?.viewOnly) {
-      return;
-    }
-    const nextState = this.buildPopupResourceState(context);
-    if (!nextState) {
-      return;
-    }
-    void this.activityResourcesService.replaceSubEventResourceState(nextState);
-  }
-
   private buildPopupResourceState(
-    context: ResourcePopupContext | null = this.resourcePopupStore.popupContextRef()
+    context: ResourcePopupContext,
+    edited?: ResourceAssetDTO
   ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    if (!context) {
-      return null;
-    }
     const ownerId = context.ownerId.trim();
     const subEventId = context.subEvent.id.trim();
-    const assetOwnerUserId = `${context.assetOwnerUserId ?? this.activeUser().id}`.trim();
-    if (!ownerId || !subEventId || !assetOwnerUserId) {
-      return null;
-    }
+    const assetOwnerUserId = (context.assetOwnerUserId ?? this.activeUser().id).trim();
+    if (!ownerId || !subEventId || !assetOwnerUserId) return null;
+
+    const assetAssignmentIds: AppDTOs.ActivitySubEventAssetAssignmentIdsDTO = {};
+    const assetSettingsByType: AppDTOs.ActivitySubEventAssetSettingsByTypeDTO = {};
+    const fallbackAssetCardsByType: AppDTOs.ActivitySubEventResourceStateDTO['fallbackAssetCardsByType'] = {};
+    AppConstants.ASSET_TYPES.forEach(type => {
+      const snapshots: AppDTOs.AssetDetailDTO[] = [];
+      const { ids, settings } = this.resolveStageAssignments(subEventId, type, {
+        onResolved: asset => {
+          if (this.assetStore.hasAsset(asset.id, type)) return;
+          const source = edited?.type === type && edited.id === asset.id ? edited : asset;
+          snapshots.push(AssetCardBuilder.resourceDetail(source.requests.length
+            ? { ...source, requests: this.scopedRequestIndex(source, subEventId, ownerId).scoped }
+            : source));
+        }
+      });
+      assetAssignmentIds[type] = ids;
+      assetSettingsByType[type] = { ...settings };
+      fallbackAssetCardsByType[type] = snapshots;
+    });
+    const supplies = assetAssignmentIds[AppConstants.ASSET_TYPE_SUPPLIES]!;
     return {
-      ownerId,
-      subEventId,
-      assetOwnerUserId,
-      assetAssignmentIds: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: [...this.resolveSubEventAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_TRANSPORT)],
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: [...this.resolveSubEventAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_ACCOMMODATION)],
-        [AppConstants.ASSET_TYPE_SUPPLIES]: [...this.resolveSubEventAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_SUPPLIES)]
-      },
-      assetSettingsByType: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: { ...this.getSubEventAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_TRANSPORT) },
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: { ...this.getSubEventAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_ACCOMMODATION) },
-        [AppConstants.ASSET_TYPE_SUPPLIES]: { ...this.getSubEventAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_SUPPLIES) }
-      },
-      supplyContributionEntriesByAssetId: Object.fromEntries(
-        this.resolveSubEventAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_SUPPLIES).map(assetId => [
-          assetId,
-          this.subEventSupplyContributionEntries(subEventId, assetId).map(entry => ({ ...entry }))
-        ])
-      ),
-      fallbackAssetCardsByType: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: this.persistedAssignedFallbackCards(context, AppConstants.ASSET_TYPE_TRANSPORT),
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: this.persistedAssignedFallbackCards(context, AppConstants.ASSET_TYPE_ACCOMMODATION),
-        [AppConstants.ASSET_TYPE_SUPPLIES]: this.persistedAssignedFallbackCards(context, AppConstants.ASSET_TYPE_SUPPLIES)
-      }
+      ownerId, subEventId, assetOwnerUserId, assetAssignmentIds, assetSettingsByType, fallbackAssetCardsByType,
+      supplyContributionEntriesByAssetId: Object.fromEntries(supplies.map(id => [
+        id, this.resourcePopupStore.supplyContributionEntries(subEventId, id).map(entry => ({ ...entry }))
+      ]))
     };
   }
 
@@ -1306,11 +1175,10 @@ export class EventResourcePopupComponent {
       return null;
     }
     const context = this.resourcePopupStore.popupContextRef();
-    const card = this.resourceCards().find(item => item.id === viewId || `${item.sourceAssetId ?? ''}`.trim() === viewId) ?? null;
+    const resources = this.activeResources();
+    const card = resources?.byCardId?.get(viewId) ?? resources?.byAssetId.get(viewId);
     if (card && context) {
-      const source = card.sourceAssetId
-        ? this.resolveSubEventAssignedAssetCard(context.subEvent.id, card.type as AppConstants.AssetType, card.sourceAssetId)
-        : null;
+      const source = this.resolveSubEventAssignedAssetCard(context.subEvent.id, card.type as AppConstants.AssetType, card.sourceAssetId);
       return {
         card,
         mode: this.resourcePopupStore.resourceAssetViewModeRef(),
@@ -1353,7 +1221,7 @@ export class EventResourcePopupComponent {
       runtimeRoute: this.assignedAssetRuntimeRouteState(context.subEvent.id, card, sourceCard),
       runtimeAssignment: this.assignedAssetRuntimeAssignmentState(context.subEvent.id, card, sourceCard)
     });
-    await this.loadReadonlyAssetEditor(generation, sourceCard, ownerUserId);
+    await this.loadReadonlyAssetEditor(generation, sourceCard.id, ownerUserId);
   }
 
   private async openBorrowedAssetPaymentSummary(card: AppDTOs.SubEventResourceCardDTO, event?: Event): Promise<void> {
@@ -1370,20 +1238,22 @@ export class EventResourcePopupComponent {
     if (!sourceCard || !request) {
       return;
     }
-    const defaultRange = ActivityResourceBuilder.defaultAssetExploreRange(context.subEvent);
-    const startAtIso = `${request.booking?.startAtIso ?? defaultRange.startAtIso}`.trim() || defaultRange.startAtIso;
-    const endAtIso = `${request.booking?.endAtIso ?? defaultRange.endAtIso}`.trim() || defaultRange.endAtIso;
-    const quantity = Math.max(1, Math.trunc(Number(request.booking?.quantity) || 1));
     const paymentSessionId = `${request.booking?.paymentSessionId ?? ''}`.trim();
     const version = this.subEventResourceOpenVersion;
     const editorGeneration = this.assetStore.assetFormLoadGeneration();
+    const viewer = this.activeUser().id.trim();
     const paymentAudit = paymentSessionId
-      ? await this.eventsService.loadCheckoutPaymentAudit(this.activeUser().id, sourceCard.id, paymentSessionId)
+      ? await this.eventsService.loadCheckoutPaymentAudit(viewer, sourceCard.id, paymentSessionId)
       : null;
-    if (version !== this.subEventResourceOpenVersion || editorGeneration !== this.assetStore.assetFormLoadGeneration()) {
+    if (!this.isCurrentResourceView(version, viewer) || editorGeneration !== this.assetStore.assetFormLoadGeneration()) {
       return;
     }
-    const calculatedPricing = PricingBuilder.resolveAssetBorrowPricing({
+    const defaultRange = ActivityResourceBuilder.defaultAssetExploreRange(context.subEvent);
+    const startAtIso = paymentAudit?.bookingStartAtIso?.trim() || request.booking?.startAtIso?.trim() || defaultRange.startAtIso;
+    const endAtIso = paymentAudit?.bookingEndAtIso?.trim() || request.booking?.endAtIso?.trim() || defaultRange.endAtIso;
+    const quantity = Math.max(1, Math.trunc(Number(paymentAudit?.bookingQuantity ?? request.booking?.quantity) || 1));
+    const timeframe = ActivityResourceBuilder.assetRequestTimeframeLabel(startAtIso, endAtIso);
+    const calculatedPricing = paymentAudit ? null : PricingBuilder.resolveAssetBorrowPricing({
       pricing: sourceCard.pricing,
       totalQuantity: this.assignedBorrowTotalQuantity(sourceCard, request),
       requestedQuantity: quantity,
@@ -1392,27 +1262,19 @@ export class EventResourcePopupComponent {
       requests: sourceCard.requests,
       excludeRequestId: request.id
     });
-    const amount = paymentAudit
-      ? Math.max(0, Number(paymentAudit.amount) || 0)
-      : Number.isFinite(request.booking?.totalAmount)
-        ? Math.max(0, Number(request.booking?.totalAmount))
-        : calculatedPricing.amount;
-    const currency = `${paymentAudit?.currency ?? request.booking?.currency ?? calculatedPricing.currency ?? 'USD'}`.trim() || 'USD';
-    const timeframe = ActivityResourceBuilder.assetRequestTimeframeLabel(startAtIso, endAtIso);
-    const auditRows = paymentAudit
-      ? (paymentAudit.pricingSummaryRows.length > 0
-        ? paymentAudit.pricingSummaryRows.map(row => ({ ...row }))
-        : paymentAudit.lineItems.map((lineItem, index) => ({
-          key: `base-payment-audit-${lineItem.id || index}`,
-          label: lineItem.label,
-          detail: lineItem.detail || timeframe,
-          amount: Math.max(0, Number(lineItem.amount) || 0),
-          currency: lineItem.currency?.trim() || currency,
-          multiplier: null
-        })))
-      : [];
-    const useCalculatedRows = !paymentAudit && (!Number.isFinite(request.booking?.totalAmount)
-      || amount === calculatedPricing.amount);
+    const recordedAmount = paymentAudit?.amount ?? request.booking?.totalAmount;
+    const amount = Number.isFinite(recordedAmount)
+      ? Math.max(0, Number(recordedAmount))
+      : calculatedPricing?.amount ?? 0;
+    const currency = paymentAudit?.currency?.trim() || request.booking?.currency?.trim()
+      || calculatedPricing?.currency || sourceCard.pricing?.currency?.trim().toUpperCase() || 'USD';
+    const rows = calculatedPricing && amount === calculatedPricing.amount
+      ? calculatedPricing.rows
+      : PricingBuilder.assetPaymentRows(paymentAudit, {
+          key: paymentAudit ? 'base-payment-audit' : 'base-borrow',
+          label: paymentAudit ? sourceCard.title : 'pricing.base',
+          detail: timeframe, amount, currency
+        }, 'base-payment-audit');
     const checkout: AssetEditorCheckoutState = {
       sourceId: sourceCard.id,
       mode: 'payment-summary',
@@ -1423,8 +1285,8 @@ export class EventResourcePopupComponent {
       title: this.i18n.translate('event.checkout.payment.summary'),
       subtitle: sourceCard.title,
       dateRange: {
-        startAt: paymentAudit?.bookingStartAtIso ?? startAtIso,
-        endAt: paymentAudit?.bookingEndAtIso ?? endAtIso,
+        startAt: startAtIso,
+        endAt: endAtIso,
         precision: 'minute'
       },
       dateRangeModel: {
@@ -1437,29 +1299,7 @@ export class EventResourcePopupComponent {
         }
       },
       availableQuantity: quantity,
-      pricingPreview: {
-        rows: paymentAudit
-          ? (auditRows.length > 0
-            ? auditRows
-            : [{
-              key: 'base-payment-audit',
-              label: sourceCard.title,
-              detail: timeframe,
-              amount,
-              currency
-            }])
-          : useCalculatedRows
-            ? calculatedPricing.rows.map(row => ({ ...row }))
-            : [{
-              key: 'base-borrow',
-              label: 'pricing.base',
-              detail: timeframe,
-              amount,
-              currency
-            }],
-        totalAmount: amount,
-        currency
-      },
+      pricingPreview: { rows, totalAmount: amount, currency },
       acceptedPolicyIds: [...(request.booking?.acceptedPolicyIds ?? [])],
       footerItems: [],
       busy: false,
@@ -1491,7 +1331,7 @@ export class EventResourcePopupComponent {
       },
       checkout
     });
-    await this.loadReadonlyAssetEditor(generation, sourceCard, ownerUserId);
+    await this.loadReadonlyAssetEditor(generation, sourceCard.id, ownerUserId);
   }
 
   private assignedAssetRuntimeRouteState(
@@ -1509,11 +1349,7 @@ export class EventResourcePopupComponent {
       assetId,
       card.assetOwnerUserId
     ) ?? null;
-    const routes = this.resolveViewableCarRoutes(
-      routeSettings?.routes,
-      card.routes,
-      this.assetRouteValues(sourceCard)
-    ).map(stop => stop.trim()).filter(Boolean);
+    const routes = this.resolveViewableCarRoutes(routeSettings?.routes, card.routes, sourceCard.routes);
     return {
       routeEnabled: routeSettings?.routeEnabled ?? routes.length > 0,
       routes,
@@ -1552,7 +1388,7 @@ export class EventResourcePopupComponent {
       assignment,
       card.sourceRequestId
     );
-    const quantity = this.normalizeAssignedRuntimeQuantity(
+    const quantity = AssetCardBuilder.runtimeQuantity(
       card.sourceRequestId ? bounds.reservedQuantity : assignment?.quantity,
       bounds.quantityMax,
       bounds.reservedQuantity
@@ -1568,8 +1404,9 @@ export class EventResourcePopupComponent {
     };
     if (editable) {
       const version = this.subEventResourceOpenVersion;
+      const viewer = this.activeUser().id.trim();
       runtimeState.onChange = nextQuantity => {
-        if (version !== this.subEventResourceOpenVersion) {
+        if (!this.isCurrentResourceView(version, viewer)) {
           return;
         }
         this.assetStore.setAssetEditorRuntimeAssignmentState({
@@ -1583,6 +1420,7 @@ export class EventResourcePopupComponent {
       };
       runtimeState.onSave = state => this.saveAssignedAssetRuntimeAssignment(
         version,
+        viewer,
         subEventId,
         type,
         assetId,
@@ -1643,26 +1481,20 @@ export class EventResourcePopupComponent {
     const fallbackMembers = this.assetMemberEntries(
       sourceCard, managerUserId, context.subEvent.id, context.ownerId, card.sourceRequestId ?? undefined
     );
-    const acceptedMembers = fallbackMembers.filter(member => member.status === 'accepted').length;
-    const pendingMembers = fallbackMembers.filter(member => member.status === 'pending').length;
+    const acceptedMembers = fallbackMembers.reduce((count, member) => count + Number(member.status === 'accepted'), 0);
+    const pendingMembers = fallbackMembers.length - acceptedMembers;
     const capacityTotal = this.assignedAssetOccupancyCapacityTotal(sourceCard, assignmentSettings);
     const subtitle = `${sourceCard.title} · ${this.subEventDisplayName(context.subEvent) || 'Sub Event'}`;
     const parentOwner = this.resourceMemberParent(context);
     const activeUserId = this.activeUser().id.trim();
-    const scopedBorrowRequests = sourceCard.requests.filter(request =>
-      request.requestKind === 'borrow'
-      && ActivityResourceBuilder.isSubEventScopedAssetRequest(
-        request,
-        context.subEvent.id,
-        context.ownerId
-      )
-    );
-    const scopedBorrowAsset = scopedBorrowRequests.length > 0;
+    const index = this.groupedRequests(sourceCard, context.subEvent.id, context.ownerId);
+    const scopedBorrowAsset = index.hasBorrow;
+    const version = this.subEventResourceOpenVersion;
     const canTakeOverScopedAsset = scopedBorrowAsset
       && managerUserId !== null
       && managerUserId !== activeUserId
-      && scopedBorrowRequests.some(request => request.userId === activeUserId && request.status === 'accepted')
-      && !scopedBorrowRequests.some(request => request.userId === managerUserId && request.status === 'accepted');
+      && index.byUser.get(activeUserId)?.acceptedBorrow === true
+      && !index.byUser.get(managerUserId)?.acceptedBorrow;
     this.memberMenuStore.requestActivitiesNavigation({
       type: 'members',
       ownerId: sourceCard.id,
@@ -1684,23 +1516,24 @@ export class EventResourcePopupComponent {
       capacityMin: Math.max(0, Math.trunc(Number(assignmentSettings?.capacityMin) || 0)),
       capacityTotal,
       members: fallbackMembers,
-      onMembersChanged: (members, statusChange) => {
-        const acceptedMemberCount = members.filter(member => member.status === 'accepted').length;
-        const pendingMemberCount = members.filter(member => member.status === 'pending').length;
+      onMembersChanged: (_members, statusChange, totals) => {
+        if (!this.isCurrentResourceView(version, activeUserId)) return;
         if (!statusChange && !card.sourceRequestId) {
           this.activityStore.emitActivityMembersSync({
             id: sourceCard.id,
             eventId: context.ownerId,
             subEventId: context.subEvent.id,
-            acceptedMembers: acceptedMemberCount,
-            pendingMembers: pendingMemberCount,
-            capacityTotal: Math.max(acceptedMemberCount, capacityTotal)
+            acceptedMembers: totals.acceptedMembers,
+            pendingMembers: totals.pendingMembers,
+            capacityTotal: Math.max(totals.acceptedMembers, capacityTotal)
           });
         }
         this.hydratePopupResourceState(context);
       },
       onTakeOverAsset: canTakeOverScopedAsset && managerUserId
-        ? () => this.openScopedAssetTakeOver(card, sourceCard, managerUserId)
+        ? () => {
+            if (this.isCurrentResourceView(version, activeUserId)) this.openScopedAssetTakeOver(card, sourceCard, managerUserId);
+          }
         : undefined
     });
   }
@@ -1740,46 +1573,58 @@ export class EventResourcePopupComponent {
     this.resourcePopupStore.assetExplorePopupRef.set(null);
   }
 
-  resourceCards(): AppDTOs.SubEventResourceCardDTO[] {
-    const context = this.resourcePopupStore.popupContextRef();
-    if (!context) {
-      return [];
-    }
-    return this.resourceCardsForType(context, this.resourcePopupStore.resourceFilterRef());
+  private resourcesFor(type: AppConstants.AssetType) {
+    return computed(() => {
+      const context = this.resourcePopupStore.popupContextRef();
+      if (!context) return null;
+      // Membership counts change in place. Only removals and restorations change the list itself.
+      this.activityStore.resourceAssignmentRevision();
+      return this.resourceCardsForType(context, type);
+    });
   }
 
-  private resourceCardsForType(
-    context: ResourcePopupContext,
-    type: AppConstants.AssetType
-  ): AppDTOs.SubEventResourceCardDTO[] {
+  private readonly resourcesByType = {
+    Transport: this.resourcesFor(AppConstants.ASSET_TYPE_TRANSPORT),
+    Accommodation: this.resourcesFor(AppConstants.ASSET_TYPE_ACCOMMODATION),
+    Supplies: this.resourcesFor(AppConstants.ASSET_TYPE_SUPPLIES)
+  };
+
+  private readonly activeResources = computed(() => this.resourcesByType[this.resourcePopupStore.resourceFilterRef()]());
+
+  readonly resourceCards = computed(() => this.activeResources()?.cards ?? []);
+
+  private resourceCardsForType(context: ResourcePopupContext, type: AppConstants.AssetType) {
     const visibleStates = this.visibleResourceStates(context);
     const states = visibleStates.length > 0
       ? visibleStates
-      : [this.currentViewerResourceState(context)];
-    const cardsByAssignment = new Map<string, AppDTOs.SubEventResourceCardDTO>();
+      : [this.currentViewerResourceState(context, type)];
+    const members = untracked(this.activityStore.activityMembersSyncByOwnerId);
+    const cardsByAssignment = new Map<string, AppDTOs.SubEventResourceCardDTO & { sourceAssetId: string }>();
+    // Only chat deep links address a specific booking by the generated card ID.
+    const byCardId = context.origin === 'chat' ? new Map<string, AppDTOs.SubEventResourceCardDTO & { sourceAssetId: string }>() : null;
+    let hasBookings = false;
     for (const state of states) {
-      const fallbackCardById = new Map(
-        (state.fallbackAssetCardsByType?.[type] ?? []).map(card => [card.id, card] as const)
-      );
+      const fallbackCardById = 'cardsById' in state ? state.cardsById : new Map<string, ResourceAssetDTO>();
+      if ('fallbackAssetCardsByType' in state) {
+        state.fallbackAssetCardsByType?.[type]?.forEach(card => fallbackCardById.set(card.id, card));
+      }
       for (const assetId of state.assetAssignmentIds[type] ?? []) {
-        if (this.assignedAssetMembersSync(assetId, context)?.resourceAssignmentRemoved) {
+        if (this.assignedAssetMembersSync(assetId, context, members)?.resourceAssignmentRemoved) {
           continue;
         }
         const card = fallbackCardById.get(assetId)
-          ?? this.ownedAssetCards().find(item => item.id === assetId && item.type === type)
-          ?? null;
+          ?? this.assetStore.findAsset(assetId, type);
         if (!card) {
           continue;
         }
         const assignmentSettings = state.assetSettingsByType[type]?.[card.id];
-        const managerUserId = AppConstants.isAssetType(type)
-          ? (`${assignmentSettings?.addedByUserId ?? ''}`.trim() || null)
-          : null;
+        const managerUserId = assignmentSettings?.addedByUserId?.trim() || null;
         const borrowRequests = this.assignedBorrowRequestsForCards(
           card,
           context.subEvent.id,
           managerUserId
         );
+        if (borrowRequests.length) hasBookings = true;
         const instances: Array<AppDTOs.AssetMemberRequestDTO | null> = borrowRequests.length > 0
           ? borrowRequests
           : [null];
@@ -1787,19 +1632,16 @@ export class EventResourcePopupComponent {
           const assignmentKey = request ? `${card.id}:request:${request.id}` : card.id;
           const existing = cardsByAssignment.get(assignmentKey);
           const requestQuantity = request
-            ? this.assignedRuntimeQuantityValue(request.booking?.quantity)
+            ? AssetCardBuilder.positiveQuantity(request.booking?.quantity)
             : null;
-          const accepted = request
-            ? (request.status === 'accepted' ? 1 : 0)
-            : card.type === AppConstants.ASSET_TYPE_SUPPLIES
-              ? visibleStates
-                  .flatMap(item => item.supplyContributionEntriesByAssetId[card.id] ?? [])
-                  .reduce((sum, entry) => sum + Math.max(0, Math.trunc(Number(entry.quantity) || 0)), 0)
-              : this.assetAcceptedCount(card, context.subEvent.id, managerUserId);
-          const pending = request
-            ? (request.status === 'pending' ? 1 : 0)
-            : this.assetPendingCount(card, context.subEvent.id, managerUserId);
-          cardsByAssignment.set(assignmentKey, {
+          const counts = request ? {
+            accepted: request.status === 'accepted' ? 1 : 0,
+            pending: request.status === 'pending' ? 1 : 0
+          } : this.assetMemberCounts(card, context.subEvent.id, managerUserId);
+          const accepted = !request && card.type === AppConstants.ASSET_TYPE_SUPPLIES
+            ? this.resourcePopupStore.visibleSupplyCount(context.ownerId, context.subEvent.id, card.id)
+            : counts.accepted;
+          const row = {
             id: request
               ? `subevent-${state.assetOwnerUserId}-${card.id}-${request.id}`
               : `subevent-${state.assetOwnerUserId}-${card.id}`,
@@ -1825,13 +1667,41 @@ export class EventResourcePopupComponent {
                 : Math.max(0, Math.trunc(Number(card.capacityTotal) || 0)) * requestQuantity
             ),
             accepted: Math.max(existing?.accepted ?? 0, accepted),
-            pending: Math.max(existing?.pending ?? 0, pending),
+            pending: Math.max(existing?.pending ?? 0, counts.pending),
             isMembers: false
-          });
+          };
+          if (existing && existing.id !== row.id) byCardId?.delete(existing.id);
+          cardsByAssignment.set(assignmentKey, row);
+          byCardId?.set(row.id, row);
         }
       }
     }
-    return this.numberRepeatedResourceCards([...cardsByAssignment.values()]);
+    const cards = [...cardsByAssignment.values()];
+    // Without individual bookings, assignment keys are already the asset IDs.
+    const byAssetId = hasBookings ? this.numberBookings(cards) : cardsByAssignment;
+    return { cards, byAssetId, byCardId };
+  }
+
+  private numberBookings(cards: (AppDTOs.SubEventResourceCardDTO & { sourceAssetId: string })[]) {
+    const firstByAsset = new Map<string, AppDTOs.SubEventResourceCardDTO & { sourceAssetId: string }>();
+    const sequence = new Map<string, number>();
+    cards.forEach(card => {
+      const id = card.sourceAssetId;
+      const first = firstByAsset.get(id);
+      if (!first) {
+        firstByAsset.set(id, card);
+        return;
+      }
+      const number = (sequence.get(id) ?? 1) + 1;
+      sequence.set(id, number);
+      if (number === 2) first.title += ' #1';
+      card.title += ' #' + number;
+    });
+    return firstByAsset;
+  }
+
+  private requestUserId(request: AppDTOs.AssetMemberRequestDTO): string {
+    return ActivityUtils.resolveAssetRequestUserId(request, this.requestUsers);
   }
 
   private assignedBorrowRequestsForCards(
@@ -1843,40 +1713,15 @@ export class EventResourcePopupComponent {
     if (!normalizedManagerUserId) {
       return [];
     }
-    return this.subEventScopedAssetRequests(card, subEventId)
-      .filter(request => request.requestKind === 'borrow')
+    const user = this.groupedRequests(card, subEventId).byUser.get(normalizedManagerUserId);
+    if (!user?.borrows) return [];
+    // Preserve the original order for direct booking lookups.
+    user.orderedBookings ??= user.borrows
       .filter(request => request.status === 'accepted' || request.status === 'pending')
-      .filter(request => ActivityUtils.resolveAssetRequestUserId(request, this.users) === normalizedManagerUserId)
-      .sort((left, right) => {
-        const leftTime = UiDateUtils.dateTimeMs(left.requestedAtIso) ?? 0;
-        const rightTime = UiDateUtils.dateTimeMs(right.requestedAtIso) ?? 0;
-        return leftTime - rightTime || left.id.localeCompare(right.id);
-      });
-  }
-
-  private numberRepeatedResourceCards(
-    cards: readonly AppDTOs.SubEventResourceCardDTO[]
-  ): AppDTOs.SubEventResourceCardDTO[] {
-    const totalsByAssetId = new Map<string, number>();
-    for (const card of cards) {
-      const assetId = `${card.sourceAssetId ?? ''}`.trim();
-      if (assetId) {
-        totalsByAssetId.set(assetId, (totalsByAssetId.get(assetId) ?? 0) + 1);
-      }
-    }
-    const sequenceByAssetId = new Map<string, number>();
-    return cards.map(card => {
-      const assetId = `${card.sourceAssetId ?? ''}`.trim();
-      if (!assetId || (totalsByAssetId.get(assetId) ?? 0) < 2) {
-        return card;
-      }
-      const sequence = (sequenceByAssetId.get(assetId) ?? 0) + 1;
-      sequenceByAssetId.set(assetId, sequence);
-      return {
-        ...card,
-        title: `${card.title} #${sequence}`
-      };
-    });
+      .map(request => ({ request, time: UiDateUtils.dateTimeMs(request.requestedAtIso) ?? 0 }))
+      .sort((left, right) => left.time - right.time || left.request.id.localeCompare(right.request.id))
+      .map(entry => entry.request);
+    return user.orderedBookings;
   }
 
   private visibleResourceStates(context: ResourcePopupContext): AppDTOs.ActivitySubEventResourceStateDTO[] {
@@ -1886,41 +1731,16 @@ export class EventResourcePopupComponent {
     ));
   }
 
-  private currentViewerResourceState(context: ResourcePopupContext): AppDTOs.ActivitySubEventResourceStateDTO {
-    const subEventId = context.subEvent.id;
+  private currentViewerResourceState(context: ResourcePopupContext, type: AppConstants.AssetType) {
+    const cardsById = new Map<string, ResourceAssetDTO>();
+    const { ids, settings } = this.resolveStageAssignments(context.subEvent.id, type, {
+      normalizeStore: false, onResolved: asset => cardsById.set(asset.id, asset)
+    });
     return {
-      ownerId: context.ownerId,
-      subEventId,
-      assetOwnerUserId: `${context.assetOwnerUserId ?? this.activeUser().id}`.trim(),
-      assetAssignmentIds: Object.fromEntries(AppConstants.ASSET_TYPES.map(type => [
-        type,
-        this.resolveSubEventAssignedAssetIds(subEventId, type, { normalizeStore: false })
-      ])),
-      assetSettingsByType: Object.fromEntries(AppConstants.ASSET_TYPES.map(type => [
-        type,
-        this.getSubEventAssignedAssetSettings(subEventId, type, { normalizeStore: false })
-      ])),
-      supplyContributionEntriesByAssetId: Object.fromEntries(
-        this.resolveSubEventAssignedAssetIds(
-          subEventId,
-          AppConstants.ASSET_TYPE_SUPPLIES,
-          { normalizeStore: false }
-        ).map(assetId => [assetId, this.subEventSupplyContributionEntries(subEventId, assetId)])
-      ),
-      fallbackAssetCardsByType: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: this.persistedAssignedFallbackCards(
-          context,
-          AppConstants.ASSET_TYPE_TRANSPORT
-        ),
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: this.persistedAssignedFallbackCards(
-          context,
-          AppConstants.ASSET_TYPE_ACCOMMODATION
-        ),
-        [AppConstants.ASSET_TYPE_SUPPLIES]: this.persistedAssignedFallbackCards(
-          context,
-          AppConstants.ASSET_TYPE_SUPPLIES
-        )
-      }
+      assetOwnerUserId: (context.assetOwnerUserId ?? this.activeUser().id).trim(),
+      assetAssignmentIds: { [type]: ids },
+      assetSettingsByType: { [type]: settings },
+      cardsById
     };
   }
 
@@ -1930,16 +1750,8 @@ export class EventResourcePopupComponent {
     assetId: string,
     assetOwnerUserId?: string | null
   ): AppDTOs.SubEventAssignedAssetSettingsDTO | undefined {
-    const normalizedAssetOwnerUserId = `${assetOwnerUserId ?? ''}`.trim();
-    const matchingStates = this.resourcePopupStore.visibleResourceStates().filter(candidate => (
-      candidate.subEventId === subEventId
-      && (candidate.assetAssignmentIds[type] ?? []).includes(assetId)
-    ));
-    const state = matchingStates.find(candidate => (
-      !normalizedAssetOwnerUserId || candidate.assetOwnerUserId === normalizedAssetOwnerUserId
-    )) ?? matchingStates[0];
-    return state?.assetSettingsByType[type]?.[assetId]
-      ?? this.getSubEventAssignedAssetSettings(subEventId, type)[assetId];
+    return this.resourcePopupStore.visibleAssignmentSettings(subEventId, type, assetId, assetOwnerUserId)
+      ?? this.resolveStageAssignments(subEventId, type).settings[assetId];
   }
 
   private assignedResourceCardRoutes(
@@ -1976,7 +1788,7 @@ export class EventResourcePopupComponent {
     }
     return ownerUserId.length > 0
       ? ownerUserId === activeUserId
-      : this.ownedAssetCards().some(item => item.id === card.id && item.type === card.type);
+      : this.assetStore.hasAsset(card.id, card.type);
   }
 
   private canManageAssignedAssetMembers(
@@ -1996,27 +1808,87 @@ export class EventResourcePopupComponent {
   private isSubEventScopedAssetRequest(
     request: AppDTOs.AssetMemberRequestDTO,
     subEventId: string,
-    eventId = `${this.resourcePopupStore.popupContextRef()?.ownerId ?? ''}`.trim()
+    eventId: string
   ): boolean {
     return ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId, eventId);
   }
 
-  private subEventScopedAssetRequests(
+  // A new server snapshot replaces the request array. Keep only the most
+  // recent event and stage per array, and index the fields actually requested.
+  private readonly requestIndexes = new WeakMap<ResourceAssetDTO['requests'], {
+    eventId: string;
+    subEventId: string;
+    scoped: AppDTOs.AssetMemberRequestDTO[];
+    byId?: Map<string, AppDTOs.AssetMemberRequestDTO>;
+    shares?: { card: ResourceAssetDTO; manager: string | null; users: () => ReadonlySet<string> };
+    grouped?: () => ReturnType<EventResourcePopupComponent['indexAssetRequests']>;
+  }>();
+
+  private scopedRequestIndex(
     card: ResourceAssetDTO,
     subEventId: string,
     eventId = `${this.resourcePopupStore.popupContextRef()?.ownerId ?? ''}`.trim()
-  ): AppDTOs.AssetMemberRequestDTO[] {
-    return card.requests
-      .filter(request => this.isSubEventScopedAssetRequest(request, subEventId, eventId))
-      .map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      }));
+  ) {
+    const { requests } = card;
+    let index = this.requestIndexes.get(requests);
+    if (!index || index.eventId !== eventId || index.subEventId !== subEventId) {
+      const scoped = requests.filter(request => this.isSubEventScopedAssetRequest(request, subEventId, eventId));
+      index = { eventId, subEventId, scoped };
+      this.requestIndexes.set(requests, index);
+    }
+    return index;
+  }
+
+  private scopedRequestById(card: ResourceAssetDTO, subEventId: string, id: string, eventId?: string) {
+    const index = this.scopedRequestIndex(card, subEventId, eventId);
+    if (!index.byId) {
+      const byId = new Map<string, AppDTOs.AssetMemberRequestDTO>();
+      index.scoped.forEach(request => {
+        if (!byId.has(request.id)) byId.set(request.id, request);
+      });
+      index.byId = byId;
+    }
+    return index.byId.get(id) ?? null;
+  }
+
+  private groupedRequests(card: ResourceAssetDTO, subEventId: string, eventId?: string) {
+    const index = this.scopedRequestIndex(card, subEventId, eventId);
+    // Name-only legacy requests track directory changes through requestUserId.
+    index.grouped ??= computed(() => this.indexAssetRequests(index.scoped));
+    return index.grouped();
+  }
+
+  private indexAssetRequests(requests: ResourceAssetDTO['requests']) {
+    type Request = AppDTOs.AssetMemberRequestDTO;
+    const byUser = new Map<string, {
+      join?: Request;
+      reservation?: Request;
+      borrows?: Request[];
+      orderedBookings?: Request[];
+      acceptedBorrow?: boolean;
+    }>();
+    let manual: Request | undefined;
+    let applied: Request | undefined;
+    let hasBorrow = false;
+    requests.forEach(request => {
+      const id = this.requestUserId(request);
+      let user = byUser.get(id);
+      if (!user) byUser.set(id, user = {});
+      if (request.requestKind === 'manual') {
+        manual ??= request;
+        user.reservation ??= request;
+        return;
+      }
+      user.join ??= request;
+      if (request.requestKind !== 'borrow') return;
+      hasBorrow = true;
+      if (request.booking?.inventoryApplied === true) applied ??= request;
+      user.reservation ??= request;
+      (user.borrows ??= []).push(request);
+      // Takeover rights require an explicit account, never a legacy name match.
+      if (request.userId && request.status === 'accepted') user.acceptedBorrow = true;
+    });
+    return { byUser, hasBorrow, fallback: applied ?? manual ?? null };
   }
 
   private findAssignedAssetJoinRequest(
@@ -2024,11 +1896,7 @@ export class EventResourcePopupComponent {
     subEventId: string,
     activeUserId = this.activeUser().id
   ): AppDTOs.AssetMemberRequestDTO | null {
-    return this.subEventScopedAssetRequests(card, subEventId)
-      .find(request =>
-        request.requestKind !== 'manual'
-        && ActivityUtils.resolveAssetRequestUserId(request, this.users) === activeUserId
-      ) ?? null;
+    return this.groupedRequests(card, subEventId).byUser.get(activeUserId)?.join ?? null;
   }
 
   private findBorrowedAssetRequest(
@@ -2037,45 +1905,43 @@ export class EventResourcePopupComponent {
     activeUserId = this.activeUser().id,
     requestId?: string | null
   ): AppDTOs.AssetMemberRequestDTO | null {
-    const normalizedRequestId = `${requestId ?? ''}`.trim();
-    return this.subEventScopedAssetRequests(card, subEventId)
-      .find(request =>
-        request.requestKind === 'borrow'
-        && (!normalizedRequestId || request.id === normalizedRequestId)
-        && ActivityUtils.resolveAssetRequestUserId(request, this.users) === activeUserId
-      ) ?? null;
+    const id = requestId?.trim();
+    if (!id) return this.groupedRequests(card, subEventId).byUser.get(activeUserId)?.borrows?.[0] ?? null;
+    const request = this.scopedRequestById(card, subEventId, id);
+    return request?.requestKind === 'borrow' && this.requestUserId(request) === activeUserId ? request : null;
   }
 
-  private assignedAssetJoinMemberCounts(
-    card: ResourceAssetDTO,
-    subEventId: string,
-    activeUserId = this.activeUser().id,
-    managerUserId: string | null = null
-  ): { accepted: number; pending: number; shareMemberCount: number } {
-    const relevantRequests = this.assetRequestsForView(card, subEventId, managerUserId);
-    const relevantUserIds = new Set(
-      relevantRequests
-        .filter(request => request.status === 'accepted' || request.status === 'pending' || request.requestKind === 'manual')
-        .map(request => ActivityUtils.resolveAssetRequestUserId(request, this.users) || request.userId || request.id)
-        .filter(value => `${value ?? ''}`.trim().length > 0)
-    );
-    if (`${activeUserId ?? ''}`.trim().length > 0) {
-      relevantUserIds.add(activeUserId);
+  private assignedAssetShareMemberCount(
+    card: ResourceAssetDTO, subEventId: string, activeUserId: string, managerUserId: string | null
+  ): number {
+    const index = this.scopedRequestIndex(card, subEventId);
+    if (index.shares?.card !== card || index.shares.manager !== managerUserId) {
+      // The visible manager may be synthetic. Use the same membership rules as the roster.
+      const users = computed(() => {
+        const ids = new Set<string>();
+        this.assetRequestsForView(card, subEventId, managerUserId, index.eventId).forEach(request => {
+          if (request.status !== 'accepted' && request.status !== 'pending' && request.requestKind !== 'manual') return;
+          const id = this.requestUserId(request);
+          if (id?.trim()) ids.add(id);
+        });
+        return ids;
+      });
+      index.shares = { card, manager: managerUserId, users };
     }
-    return {
-      accepted: relevantRequests.filter(request => request.status === 'accepted').length,
-      pending: relevantRequests.filter(request => request.status === 'pending').length,
-      shareMemberCount: Math.max(1, relevantUserIds.size)
-    };
+    const users = index.shares.users();
+    return Math.max(1, users.size + Number(Boolean(activeUserId.trim()) && !users.has(activeUserId)));
   }
 
   private assetRequestsForView(
     card: ResourceAssetDTO,
     subEventId: string,
     managerUserId: string | null = null,
-    eventId = `${this.resourcePopupStore.popupContextRef()?.ownerId ?? ''}`.trim()
+    eventId = `${this.resourcePopupStore.popupContextRef()?.ownerId ?? ''}`.trim(),
+    bookingId?: string
   ): AppDTOs.AssetMemberRequestDTO[] {
-    const requests = this.subEventScopedAssetRequests(card, subEventId, eventId);
+    const selected = bookingId ? this.scopedRequestById(card, subEventId, bookingId, eventId) : null;
+    if (bookingId && !selected) return [];
+    const requests = selected ? [selected] : this.scopedRequestIndex(card, subEventId, eventId).scoped;
     const normalizedManagerUserId = `${managerUserId ?? ''}`.trim();
     if (!normalizedManagerUserId) {
       return requests;
@@ -2088,23 +1954,21 @@ export class EventResourcePopupComponent {
       return requests;
     }
     const managerOwnsAsset = this.isAssetOwnedByActiveUser(card, normalizedManagerUserId, ownerUserId);
+    let hasManager = false;
     const visibleRequests = managerOwnsAsset
       ? requests.filter(request => {
-          const requestUserId = ActivityUtils.resolveAssetRequestUserId(request, this.users) || `${request.userId ?? ''}`.trim();
-          if (requestUserId !== normalizedManagerUserId) {
-            return true;
-          }
-          return request.status === 'accepted' || request.requestKind === 'manual';
+          if (this.requestUserId(request) !== normalizedManagerUserId) return true;
+          if (request.status !== 'accepted' && request.requestKind !== 'manual') return false;
+          hasManager = true;
+          return true;
         })
       : requests;
-    const hasManagerRequest = visibleRequests.some(request =>
-      ActivityUtils.resolveAssetRequestUserId(request, this.users) === normalizedManagerUserId
-      || `${request.userId ?? ''}`.trim() === normalizedManagerUserId
-    );
-    if (hasManagerRequest) {
+    // A card tied to one booking never includes the synthetic manager row.
+    if (selected || hasManager || (!managerOwnsAsset
+      && this.groupedRequests(card, subEventId, eventId).byUser.has(normalizedManagerUserId))) {
       return visibleRequests;
     }
-    const managerUser = this.userById.get(normalizedManagerUserId) ?? this.createFallbackUser(normalizedManagerUserId);
+    const managerUser = this.usersService.peekCachedUserById(normalizedManagerUserId) ?? this.createFallbackUser(normalizedManagerUserId);
     return [
       {
         id: `manual:${subEventId}:${card.id}`,
@@ -2144,14 +2008,14 @@ export class EventResourcePopupComponent {
       endAtIso,
       requests: card.requests
     });
-    const shareMemberCount = this.assignedAssetJoinMemberCounts(card, subEvent.id, activeUserId, managerUserId).shareMemberCount;
+    const shareMemberCount = this.assignedAssetShareMemberCount(card, subEvent.id, activeUserId, managerUserId);
     if (!normalized.enabled || basePricing.amount <= 0) {
       return {
         totalAmount: 0,
         shareAmount: 0,
         shareMemberCount,
         currency: basePricing.currency,
-        chargeType: normalized.chargeType ?? null
+        chargeType: normalized.chargeType
       };
     }
     const totalAmount = normalized.chargeType === 'per_attendee'
@@ -2165,7 +2029,7 @@ export class EventResourcePopupComponent {
       shareAmount,
       shareMemberCount,
       currency: basePricing.currency,
-      chargeType: normalized.chargeType ?? null
+      chargeType: normalized.chargeType
     };
   }
 
@@ -2176,7 +2040,7 @@ export class EventResourcePopupComponent {
     }
     const routes = ActivityResourceBuilder.normalizeAssetRoutes(card.type as AppConstants.AssetType, card.routes);
     if (card.type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      this.openGoogleMapsSearch(routes[0] ?? card.city);
+      this.openGoogleMapsSearch(routes[0] || card.city);
       return;
     }
     this.openGoogleMapsDirections(routes);
@@ -2201,23 +2065,14 @@ export class EventResourcePopupComponent {
     if (!sourceCard) {
       return;
     }
-    const existingRequest = this.findAssignedAssetJoinRequest(sourceCard, context.subEvent.id, this.activeUser().id);
-    const activePolicies = AssetCardBuilder.assetPoliciesEnabled(sourceCard) ? sourceCard.policies ?? [] : [];
-    const validPolicyIds = new Set(activePolicies.map(policy => `${policy.id ?? ''}`.trim()).filter(Boolean));
-    const requiredPolicyIds = activePolicies
-      .filter(policy => policy.required !== false)
-      .map(policy => `${policy.id ?? ''}`.trim())
-      .filter(Boolean);
+    const viewerUserId = this.activeUser().id;
+    const existingRequest = this.findAssignedAssetJoinRequest(sourceCard, context.subEvent.id, viewerUserId);
     const dialog: AssignedAssetJoinDialogState = {
+      viewerUserId,
       cardId: card.id,
       type,
       sourceAssetId: sourceCard.id,
-      acceptedPolicyIds: [...new Set([
-        ...requiredPolicyIds,
-        ...(existingRequest?.booking?.acceptedPolicyIds ?? [])
-      ])]
-        .map(item => `${item ?? ''}`.trim())
-        .filter(item => item.length > 0 && validPolicyIds.has(item)),
+      acceptedPolicyIds: AssetCardBuilder.initialAssetPolicyIds(sourceCard, existingRequest?.booking?.acceptedPolicyIds),
       busy: false,
       error: null
     };
@@ -2240,27 +2095,16 @@ export class EventResourcePopupComponent {
       return;
     }
     const takeOverAmount = Math.max(0, Number(successorRequest.booking?.previousTotalAmount) || 0);
-    const takeOverCurrency = `${successorRequest.booking?.currency ?? sourceCard.pricing?.currency ?? 'USD'}`.trim() || 'USD';
-    const activePolicies = AssetCardBuilder.assetPoliciesEnabled(sourceCard) ? sourceCard.policies ?? [] : [];
-    const validPolicyIds = new Set(activePolicies.map(policy => `${policy.id ?? ''}`.trim()).filter(Boolean));
-    const requiredPolicyIds = activePolicies
-      .filter(policy => policy.required !== false)
-      .map(policy => `${policy.id ?? ''}`.trim())
-      .filter(Boolean);
     const dialog: AssignedAssetJoinDialogState = {
+      viewerUserId: activeUserId,
       cardId: resourceCard.id,
       type: sourceCard.type,
       sourceAssetId: sourceCard.id,
       mode: 'takeover',
       previousManagerUserId: previousManagerUserId.trim(),
       takeOverAmount,
-      takeOverCurrency,
-      acceptedPolicyIds: [...new Set([
-        ...requiredPolicyIds,
-        ...(successorRequest.booking?.acceptedPolicyIds ?? [])
-      ])]
-        .map(policyId => `${policyId ?? ''}`.trim())
-        .filter(policyId => validPolicyIds.has(policyId)),
+      takeOverCurrency: successorRequest.booking?.currency?.trim() || sourceCard.pricing?.currency?.trim().toUpperCase() || 'USD',
+      acceptedPolicyIds: AssetCardBuilder.initialAssetPolicyIds(sourceCard, successorRequest.booking?.acceptedPolicyIds),
       checkoutSessionId: null,
       paymentMethod: null,
       paymentStep: false,
@@ -2301,45 +2145,17 @@ export class EventResourcePopupComponent {
       runtimeRoute: runtimeRoute ? { ...runtimeRoute, editable: false } : null,
       checkout: this.assignedAssetJoinCheckoutState(sourceCard, dialog, context)
     });
-    void this.assetPopupStore.ensureAssetPopupLoaded();
-    if (!loadDetail) {
-      this.assetStore.setAssetEditorLoading(false);
-      return;
-    }
-    try {
-      const loadedCard = await this.assetsService.loadOwnedAssetDetailById(ownerUserId, sourceCard.id);
-      if (!this.assetStore.isCurrentAssetEditorLoad(generation, sourceCard.id)) {
-        return;
-      }
-      if (loadedCard) {
-        this.assetStore.applyAssetEditorForm(
-          loadedCard.id,
-          AssetCardBuilder.visibilityFromCard(loadedCard),
-          AssetCardBuilder.buildAssetFormFromCard(loadedCard)
-        );
-        const currentDialog = this.resourcePopupStore.assignedAssetJoinDialogRef();
-        if (currentDialog?.sourceAssetId === loadedCard.id && !currentDialog.busy) {
-          const activePolicies = AssetCardBuilder.assetPoliciesEnabled(loadedCard) ? loadedCard.policies ?? [] : [];
-          const validPolicyIds = new Set(activePolicies.map(policy => `${policy.id ?? ''}`.trim()).filter(Boolean));
-          const requiredPolicyIds = activePolicies
-            .filter(policy => policy.required !== false)
-            .map(policy => `${policy.id ?? ''}`.trim())
-            .filter(Boolean);
-          this.resourcePopupStore.assignedAssetJoinDialogRef.set({
-            ...currentDialog,
-            acceptedPolicyIds: [...new Set([
-              ...requiredPolicyIds,
-              ...currentDialog.acceptedPolicyIds
-            ])].filter(policyId => validPolicyIds.has(policyId))
-          });
-        }
-      }
-      this.assetStore.setAssetEditorLoading(false);
-    } catch {
-      if (this.assetStore.isCurrentAssetEditorLoad(generation, sourceCard.id)) {
-        this.assetStore.setAssetEditorLoading(false);
-      }
-    }
+    await this.loadReadonlyAssetEditor(generation, sourceCard.id, loadDetail ? ownerUserId : '', loaded => {
+      const current = this.resourcePopupStore.assignedAssetJoinDialogRef();
+      if (current?.cardId !== dialog.cardId || current.busy) return;
+      const next = {
+        ...current,
+        policySource: loaded,
+        acceptedPolicyIds: AssetCardBuilder.initialAssetPolicyIds(loaded, current.acceptedPolicyIds)
+      };
+      this.resourcePopupStore.assignedAssetJoinDialogRef.set(next);
+      this.syncAssignedAssetJoinCheckoutEditor(next);
+    });
   }
 
   private assignedAssetJoinCheckoutState(
@@ -2350,14 +2166,17 @@ export class EventResourcePopupComponent {
     const startAtIso = `${context.subEvent.startAt ?? ''}`.trim();
     const endAtIso = `${context.subEvent.endAt ?? ''}`.trim();
     const timeframe = ActivityResourceBuilder.assetRequestTimeframeLabel(startAtIso, endAtIso);
-    const pricing = this.resolveAssignedAssetJoinPricing(sourceCard, context.subEvent, this.activeUser().id);
     const takeOver = dialog.mode === 'takeover';
-    const checkoutAmount = takeOver
-      ? Math.max(0, Number(dialog.takeOverAmount) || 0)
-      : pricing.shareAmount;
-    const checkoutCurrency = takeOver
-      ? (`${dialog.takeOverCurrency ?? pricing.currency}`.trim() || pricing.currency)
-      : pricing.currency;
+    const pricing = takeOver
+      ? this.takeOverPricing(dialog)
+      : this.resolveAssignedAssetJoinPricing(sourceCard, context.subEvent, this.activeUser().id);
+    const { shareAmount: checkoutAmount, currency: checkoutCurrency } = pricing;
+    // The editor clones checkout data but retains its callbacks. Joining may
+    // update the pending flag without replacing the open editor.
+    const onClose = () => {
+      if (this.assetStore.assetFormCheckout()?.onClose === onClose) this.closeAssignedAssetJoinDialog();
+    };
+    const current = () => this.resourcePopupStore.assignedAssetJoinDialogRef() === dialog;
     const hasError = !dialog.busy && Boolean(dialog.error);
     return {
       sourceId: sourceCard.id,
@@ -2401,9 +2220,10 @@ export class EventResourcePopupComponent {
       pendingFooterLabel: takeOver ? 'Taking over...' : 'Sending request...',
       busy: dialog.busy,
       error: dialog.error,
-      onPolicyToggle: policyId => this.toggleAssignedAssetJoinPolicy(policyId),
-      onPaymentMethodChange: paymentMethod => this.selectAssignedAssetTakeOverPaymentMethod(paymentMethod),
+      onPolicyToggle: policyId => { if (current()) this.toggleAssignedAssetJoinPolicy(policyId); },
+      onPaymentMethodChange: method => { if (current()) this.selectAssignedAssetTakeOverPaymentMethod(method); },
       onFooterItemSelect: (itemId, sourceEvent) => {
+        if (!current()) return;
         if (itemId === 'join-cancel') {
           this.closeAssignedAssetJoinDialog(sourceEvent);
           return;
@@ -2414,7 +2234,7 @@ export class EventResourcePopupComponent {
         }
         void this.confirmAssignedAssetJoin(sourceEvent);
       },
-      onClose: () => this.closeAssignedAssetJoinDialog()
+      onClose
     };
   }
 
@@ -2515,7 +2335,9 @@ export class EventResourcePopupComponent {
     if (!sourceCard) {
       return;
     }
-    const currentRequest = this.findAssignedAssetJoinRequest(sourceCard, context.subEvent.id, this.activeUser().id);
+    const viewer = this.activeUser().id.trim();
+    const version = this.subEventResourceOpenVersion;
+    const currentRequest = this.findAssignedAssetJoinRequest(sourceCard, context.subEvent.id, viewer);
     const syncedStatus = this.assignedAssetMemberStatusChange(sourceCard.id, context)?.status ?? null;
     if (!currentRequest && syncedStatus !== 'accepted' && syncedStatus !== 'pending') {
       return;
@@ -2531,37 +2353,33 @@ export class EventResourcePopupComponent {
       busyConfirmLabel: 'Leaving...',
       confirmTone: 'danger',
       failureMessage: 'asset.member.leave.error',
-      onConfirm: () => this.confirmAssignedAssetLeave(
-        sourceCard.id,
-        sourceCard.type,
-        context.ownerId,
-        context.subEvent.id
-      )
+      onConfirm: () => this.confirmAssignedAssetLeave(sourceCard, context, version, viewer)
     });
   }
 
   private async confirmAssignedAssetLeave(
-    assetId: string,
-    assetType: AppConstants.AssetType,
-    eventId: string,
-    subEventId: string
+    source: ResourceAssetDTO,
+    context: ResourcePopupContext,
+    version: number,
+    activeUserId: string
   ): Promise<void> {
-    const activeUserId = this.activeUser().id.trim();
-    if (!activeUserId) {
+    if (!activeUserId || !this.isCurrentResourceView(version, activeUserId)) {
       throw new Error('Unable to resolve the active member.');
     }
+    const dialog = this.resourcePopupStore.assignedAssetJoinDialogRef();
     const change = await this.assetsService.applyMemberStatusChange({
-      assetId,
-      eventId,
-      subEventId,
+      assetId: source.id,
+      eventId: context.ownerId,
+      subEventId: context.subEvent.id,
       actorUserId: activeUserId,
       action: 'leave'
     });
     if (!change || change.status !== 'deleted') {
       throw new Error('The asset membership was not removed.');
     }
-    this.applyAssignedAssetMemberStatusChange(assetType, change);
-    if (this.resourcePopupStore.assignedAssetJoinDialogRef()?.sourceAssetId === assetId) {
+    if (!this.isCurrentResourceView(version, activeUserId)) return;
+    this.applyAssignedAssetMemberStatusChange(source.type, change);
+    if (dialog?.sourceAssetId === source.id && this.resourcePopupStore.assignedAssetJoinDialogRef() === dialog) {
       this.closeAssignedAssetJoinDialog();
     }
   }
@@ -2583,28 +2401,18 @@ export class EventResourcePopupComponent {
     if (!dialog || dialog.busy) {
       return;
     }
-    const normalizedPolicyId = `${policyId ?? ''}`.trim();
-    if (!normalizedPolicyId) {
-      return;
-    }
     const context = this.resourcePopupStore.popupContextRef();
     const sourceCard = context
       ? this.resolveSubEventAssignedAssetCard(context.subEvent.id, dialog.type, dialog.sourceAssetId)
       : null;
-    const policy = (sourceCard && AssetCardBuilder.assetPoliciesEnabled(sourceCard) ? sourceCard.policies ?? [] : [])
-      .find(item => `${item.id ?? ''}`.trim() === normalizedPolicyId);
-    if (!policy || policy.required !== false) {
-      return;
-    }
-    const nextAccepted = new Set(dialog.acceptedPolicyIds.map(item => item.trim()).filter(Boolean));
-    if (nextAccepted.has(normalizedPolicyId)) {
-      nextAccepted.delete(normalizedPolicyId);
-    } else {
-      nextAccepted.add(normalizedPolicyId);
-    }
+    if (!sourceCard) return;
+    const acceptedPolicyIds = AssetCardBuilder.toggleOptionalAssetPolicy(
+      dialog.policySource ?? sourceCard, policyId, dialog.acceptedPolicyIds
+    );
+    if (!acceptedPolicyIds) return;
     const nextDialog: AssignedAssetJoinDialogState = {
       ...dialog,
-      acceptedPolicyIds: [...nextAccepted],
+      acceptedPolicyIds,
       error: null
     };
     this.resourcePopupStore.assignedAssetJoinDialogRef.set(nextDialog);
@@ -2614,16 +2422,14 @@ export class EventResourcePopupComponent {
   canSubmitAssignedAssetJoin(): boolean {
     const dialog = this.resourcePopupStore.assignedAssetJoinDialogRef();
     const context = this.resourcePopupStore.popupContextRef();
-    if (!dialog || !context || dialog.busy) {
+    if (!dialog || !context || dialog.busy || dialog.viewerUserId !== this.activeUser().id) {
       return false;
     }
     const sourceCard = this.resolveSubEventAssignedAssetCard(context.subEvent.id, dialog.type, dialog.sourceAssetId);
     if (!sourceCard) {
       return false;
     }
-    const acceptedPolicyIds = new Set(dialog.acceptedPolicyIds.map(item => item.trim()).filter(Boolean));
-    return !(AssetCardBuilder.assetPoliciesEnabled(sourceCard) ? sourceCard.policies ?? [] : [])
-      .some(policy => policy.required !== false && !acceptedPolicyIds.has(`${policy.id ?? ''}`.trim()));
+    return AssetCardBuilder.hasRequiredAssetPolicies(dialog.policySource ?? sourceCard, dialog.acceptedPolicyIds);
   }
 
   async confirmAssignedAssetJoin(event?: Event): Promise<void> {
@@ -2649,13 +2455,11 @@ export class EventResourcePopupComponent {
     }
     const activeUser = this.activeUser();
     const pricing = this.resolveAssignedAssetJoinPricing(sourceCard, context.subEvent, activeUser.id);
-    const activePolicies = AssetCardBuilder.assetPoliciesEnabled(sourceCard) ? sourceCard.policies ?? [] : [];
-    const validPolicyIds = new Set(activePolicies.map(policy => policy.id));
+    const validPolicyIds = new Set(AssetCardBuilder.activeAssetPolicies(dialog.policySource ?? sourceCard)
+      .map(policy => policy.id?.trim()));
     const acceptedPolicyIds = [...new Set(dialog.acceptedPolicyIds.map(item => item.trim()).filter(Boolean))]
       .filter(item => validPolicyIds.has(item));
     const existingRequest = this.findAssignedAssetJoinRequest(sourceCard, context.subEvent.id, activeUser.id);
-    const startAtIso = `${context.subEvent.startAt ?? ''}`.trim();
-    const endAtIso = `${context.subEvent.endAt ?? ''}`.trim();
     const nextRequest: AppDTOs.AssetMemberRequestDTO = {
       id: existingRequest?.id ?? `borrow:${activeUser.id}:${sourceCard.id}:${context.subEvent.id}`,
       userId: activeUser.id,
@@ -2666,19 +2470,15 @@ export class EventResourcePopupComponent {
       note: 'Join request from sub-event assets.',
       requestKind: 'borrow',
       requestedAtIso: existingRequest?.requestedAtIso ?? new Date().toISOString(),
-      booking: this.assetRequestBookingForRange(
-        context.subEvent,
-        context.ownerId,
-        context.parentTitle,
-        startAtIso,
-        endAtIso,
-        1,
-        {
-          totalAmount: pricing.shareAmount,
-          currency: pricing.currency,
-          acceptedPolicyIds
-        }
-      )
+      booking: {
+        ...ActivityResourceBuilder.stageBooking(context.subEvent, context),
+        quantity: 1,
+        totalAmount: pricing.shareAmount,
+        currency: pricing.currency,
+        acceptedPolicyIds: [...acceptedPolicyIds],
+        paymentSessionId: null,
+        inventoryApplied: null
+      }
     };
     const busyDialog: AssignedAssetJoinDialogState = {
       ...dialog,
@@ -2725,7 +2525,7 @@ export class EventResourcePopupComponent {
     event?.stopPropagation();
     const dialog = this.resourcePopupStore.assignedAssetJoinDialogRef();
     const context = this.resourcePopupStore.popupContextRef();
-    if (!dialog || dialog.mode !== 'takeover' || !context || dialog.busy) {
+    if (!dialog || dialog.mode !== 'takeover' || !context || dialog.busy || dialog.sourceAssetId !== sourceCard.id) {
       return;
     }
     const activeUser = this.activeUser();
@@ -2738,25 +2538,21 @@ export class EventResourcePopupComponent {
       return;
     }
 
+    const version = this.subEventResourceOpenVersion;
     const checkoutRequest = amount > 0
       ? this.scopedAssetTakeOverCheckoutRequest(sourceCard, dialog, context, activeUser.id)
       : null;
+    const busyDialog: AssignedAssetJoinDialogState = { ...dialog, busy: true, error: null };
+    this.resourcePopupStore.assignedAssetJoinDialogRef.set(busyDialog);
+    this.syncAssignedAssetJoinCheckoutEditor(busyDialog);
+    const isCurrent = () => this.resourcePopupStore.assignedAssetJoinDialogRef() === busyDialog
+      && this.isCurrentResourceView(version, activeUser.id);
     if (amount > 0 && !dialog.paymentStep) {
-      const busyDialog: AssignedAssetJoinDialogState = {
-        ...dialog,
-        busy: true,
-        error: null
-      };
-      this.resourcePopupStore.assignedAssetJoinDialogRef.set(busyDialog);
-      this.syncAssignedAssetJoinCheckoutEditor(busyDialog);
       try {
         await this.eventsService.saveCheckoutBasket(checkoutRequest!);
-        const current = this.resourcePopupStore.assignedAssetJoinDialogRef();
-        if (current !== busyDialog) {
-          return;
-        }
+        if (!isCurrent()) return;
         const paymentDialog: AssignedAssetJoinDialogState = {
-          ...current,
+          ...busyDialog,
           paymentStep: true,
           busy: false,
           error: null
@@ -2764,7 +2560,7 @@ export class EventResourcePopupComponent {
         this.resourcePopupStore.assignedAssetJoinDialogRef.set(paymentDialog);
         this.syncAssignedAssetJoinCheckoutEditor(paymentDialog);
       } catch (error) {
-        if (this.resourcePopupStore.assignedAssetJoinDialogRef() !== busyDialog) {
+        if (!isCurrent()) {
           return;
         }
         this.restoreAssignedAssetJoinAfterFailure({
@@ -2777,13 +2573,6 @@ export class EventResourcePopupComponent {
     }
 
     const providerWindow = onlinePayment ? this.paymentAuthorization.openProviderWindow() : null;
-    const busyDialog: AssignedAssetJoinDialogState = {
-      ...dialog,
-      busy: true,
-      error: null
-    };
-    this.resourcePopupStore.assignedAssetJoinDialogRef.set(busyDialog);
-    this.syncAssignedAssetJoinCheckoutEditor(busyDialog);
     let checkoutSessionId: string | null = null;
     try {
       if (onlinePayment) {
@@ -2791,6 +2580,7 @@ export class EventResourcePopupComponent {
         if (!session?.id) {
           throw new Error('Unable to authorize the replacement payment.');
         }
+        if (!isCurrent()) return;
         checkoutSessionId = session.id;
         await this.paymentAuthorization.completeCustomerAction(
           session,
@@ -2798,6 +2588,7 @@ export class EventResourcePopupComponent {
           sourceCard.id,
           providerWindow
         );
+        if (!isCurrent()) return;
       }
       const change = await this.assetsService.applyMemberStatusChange({
         assetId: sourceCard.id,
@@ -2813,16 +2604,11 @@ export class EventResourcePopupComponent {
         throw new Error('The Asset responsibility was not transferred.');
       }
       if (checkoutRequest) {
-        await this.eventsService.updateCheckoutBasketState({
-          userId: activeUser.id,
-          sourceId: sourceCard.id,
-          slotSourceId: null,
-          checkoutState: onlinePayment ? 'pay' : 'confirmed',
-          resultState: 'succeeded',
-          checkoutSessionId,
-          checkoutRequest
-        });
+        await this.resourcePopupStore.reportAssetCheckout(
+          this.eventsService, checkoutRequest, onlinePayment, checkoutSessionId, 'succeeded'
+        );
       }
+      if (!this.isCurrentResourceView(version, activeUser.id)) return;
       this.applyAssignedAssetMemberStatusChange(sourceCard.type, change);
       if (change.paymentTotals) {
         this.userProfileStore.patchActiveUserProfile({
@@ -2839,17 +2625,11 @@ export class EventResourcePopupComponent {
       this.hydratePopupResourceState(context);
     } catch (error) {
       if (checkoutRequest) {
-        void this.eventsService.updateCheckoutBasketState({
-          userId: activeUser.id,
-          sourceId: sourceCard.id,
-          slotSourceId: null,
-          checkoutState: onlinePayment ? 'pay' : 'confirmed',
-          resultState: 'failed',
-          checkoutSessionId,
-          checkoutRequest
-        });
+        void this.resourcePopupStore.reportAssetCheckout(
+          this.eventsService, checkoutRequest, onlinePayment, checkoutSessionId, 'failed'
+        );
       }
-      if (this.resourcePopupStore.assignedAssetJoinDialogRef() !== busyDialog) {
+      if (!isCurrent()) {
         return;
       }
       this.restoreAssignedAssetJoinAfterFailure({
@@ -2864,14 +2644,21 @@ export class EventResourcePopupComponent {
     }
   }
 
+  private takeOverPricing(dialog: AssignedAssetJoinDialogState) {
+    return {
+      shareAmount: Math.max(0, Number(dialog.takeOverAmount) || 0),
+      currency: dialog.takeOverCurrency || 'USD',
+      chargeType: null
+    };
+  }
+
   private scopedAssetTakeOverCheckoutRequest(
     sourceCard: ResourceAssetDTO,
     dialog: AssignedAssetJoinDialogState,
     context: ResourcePopupContext,
     activeUserId: string
   ): ActivityContracts.EventCheckoutRequest {
-    const amount = Math.max(0, Number(dialog.takeOverAmount) || 0);
-    const currency = `${dialog.takeOverCurrency ?? sourceCard.pricing?.currency ?? 'USD'}`.trim() || 'USD';
+    const { shareAmount: amount, currency } = this.takeOverPricing(dialog);
     const timeframe = ActivityResourceBuilder.assetRequestTimeframeLabel(
       `${context.subEvent.startAt ?? ''}`.trim(),
       `${context.subEvent.endAt ?? ''}`.trim()
@@ -2949,9 +2736,11 @@ export class EventResourcePopupComponent {
     cardRoutes: string[] | undefined,
     sourceRoutes: string[] | undefined
   ): string[] {
-    const candidates = [settingsRoutes, cardRoutes, sourceRoutes]
-      .map(routes => ActivityResourceBuilder.normalizeAssetRoutes(AppConstants.ASSET_TYPE_TRANSPORT, routes).filter(stop => stop.trim().length > 0));
-    return candidates.find(routes => routes.length > 0) ?? [''];
+    const stops = (values: string[] | undefined) => {
+      const routes = ActivityResourceBuilder.normalizeAssetRoutes(AppConstants.ASSET_TYPE_TRANSPORT, values);
+      return routes[0] ? routes : null;
+    };
+    return stops(settingsRoutes) ?? stops(cardRoutes) ?? stops(sourceRoutes) ?? [];
   }
 
   private assignedRuntimeQuantityMax(card: ResourceAssetDTO): number {
@@ -2976,19 +2765,19 @@ export class EventResourcePopupComponent {
       requestId
     );
     const reservedQuantity = reservation
-      ? this.assignedRuntimeQuantityValue(reservation.booking?.quantity, settings?.quantity)
+      ? AssetCardBuilder.positiveQuantity(reservation.booking?.quantity, settings?.quantity)
       : 0;
     const legacyReservedInventoryQuantity = reservation?.booking?.inventoryApplied === true
       ? reservedQuantity
       : 0;
     const totalQuantity = Math.max(0, remainingQuantity + legacyReservedInventoryQuantity);
     const overlappingReservedQuantity = reservation
-      ? card.requests
-          .filter(request => request.id !== reservation.id)
-          .filter(request => this.isAvailabilityReservation(request))
-          .filter(request => request.booking?.inventoryApplied !== true)
-          .filter(request => this.assignedAssetRequestWindowsOverlap(reservation, request))
-          .reduce((sum, request) => sum + this.assignedRuntimeQuantityValue(request.booking?.quantity), 0)
+      ? card.requests.reduce((sum, request) => {
+          if (request.id === reservation.id || !this.isAvailabilityReservation(request)
+            || request.booking?.inventoryApplied === true
+            || !this.assignedAssetRequestWindowsOverlap(reservation, request)) return sum;
+          return sum + AssetCardBuilder.positiveQuantity(request.booking?.quantity);
+        }, 0)
       : 0;
     return {
       quantityMax: Math.max(1, totalQuantity - overlappingReservedQuantity),
@@ -3024,22 +2813,11 @@ export class EventResourcePopupComponent {
     assignedByUserId?: string | null,
     requestId?: string | null
   ): AppDTOs.AssetMemberRequestDTO | null {
-    const scopedRequests = this.subEventScopedAssetRequests(card, subEventId);
-    const normalizedRequestId = `${requestId ?? ''}`.trim();
-    if (normalizedRequestId) {
-      return scopedRequests.find(request => request.id === normalizedRequestId) ?? null;
-    }
-    const normalizedAssignedByUserId = `${assignedByUserId ?? ''}`.trim();
-    const assignedByRequest = normalizedAssignedByUserId
-      ? scopedRequests.find(request =>
-          (request.requestKind === 'borrow' || request.requestKind === 'manual')
-          && ActivityUtils.resolveAssetRequestUserId(request, this.users) === normalizedAssignedByUserId
-        ) ?? null
-      : null;
-    return assignedByRequest
-      ?? scopedRequests.find(request => request.requestKind === 'borrow' && request.booking?.inventoryApplied === true)
-      ?? scopedRequests.find(request => request.requestKind === 'manual')
-      ?? null;
+    const id = requestId?.trim();
+    if (id) return this.scopedRequestById(card, subEventId, id);
+    const index = this.groupedRequests(card, subEventId);
+    const userId = assignedByUserId?.trim();
+    return (userId && index.byUser.get(userId)?.reservation) || index.fallback;
   }
 
   private assignedRuntimeQuantityDescription(
@@ -3053,36 +2831,17 @@ export class EventResourcePopupComponent {
     });
   }
 
-  private assignedRuntimeQuantityValue(value: unknown, fallback = 1): number {
-    const parsed = Math.trunc(Number(value));
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-    const fallbackValue = Math.trunc(Number(fallback));
-    return Number.isFinite(fallbackValue) && fallbackValue > 0 ? fallbackValue : 1;
-  }
-
   private assignedAssetOccupancyCapacityTotal(
     card: ResourceAssetDTO,
     settings: AppDTOs.SubEventAssignedAssetSettingsDTO | null | undefined
   ): number {
     const capacity = Math.max(0, Math.trunc(Number(card.capacityTotal) || 0));
-    return capacity * this.assignedRuntimeQuantityValue(settings?.quantity);
-  }
-
-  private normalizeAssignedRuntimeQuantity(value: unknown, max: unknown, fallback = 1): number {
-    const parsedMax = Math.trunc(Number(max));
-    const limit = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 1;
-    const parsed = Math.trunc(Number(value));
-    const fallbackValue = Math.trunc(Number(fallback));
-    const resolved = Number.isFinite(parsed) && parsed > 0
-      ? parsed
-      : (Number.isFinite(fallbackValue) && fallbackValue > 0 ? fallbackValue : 1);
-    return Math.min(limit, Math.max(1, resolved));
+    return capacity * AssetCardBuilder.positiveQuantity(settings?.quantity);
   }
 
   private async saveAssignedAssetRuntimeAssignment(
     version: number,
+    viewer: string,
     subEventId: string,
     type: AppConstants.AssetType,
     assetId: string,
@@ -3091,68 +2850,37 @@ export class EventResourcePopupComponent {
     const context = this.resourcePopupStore.popupContextRef();
     const normalizedSubEventId = subEventId.trim();
     const normalizedAssetId = assetId.trim();
-    if (version !== this.subEventResourceOpenVersion || !context || context.viewOnly
+    if (!this.isCurrentResourceView(version, viewer) || !context || context.viewOnly
       || context.subEvent.id !== normalizedSubEventId || !normalizedAssetId) {
       throw new Error('Unable to save route changes.');
     }
-    const nextState = this.buildPopupResourceState(context);
-    if (!nextState) {
-      throw new Error('Unable to save route changes.');
-    }
-    const normalizedRoutes = ActivityResourceBuilder.normalizeAssetRoutes(type, state.routes);
-    const nextSettings = {
-      ...(nextState.assetSettingsByType[type] ?? {})
-    };
     const source = this.resolveSubEventAssignedAssetCard(normalizedSubEventId, type, normalizedAssetId);
-    const currentSettings = nextSettings[normalizedAssetId];
-    const quantityBounds = source
-      ? this.assignedRuntimeQuantityBounds(source, normalizedSubEventId, currentSettings)
-      : { quantityMax: 1, reservedQuantity: 0, reservation: null };
-    const quantityMax = quantityBounds.quantityMax;
-    const quantity = this.normalizeAssignedRuntimeQuantity(
-      state.quantity,
-      quantityMax,
-      quantityBounds.reservedQuantity
-    );
-    const current = nextSettings[normalizedAssetId] ?? {
-      capacityMin: 0,
-      capacityMax: Math.max(0, source?.capacityTotal ?? 0),
-      quantity,
-      addedByUserId: this.activeUser().id,
-      routeEnabled: false,
-      routes: []
-    };
+    if (!source) throw new Error('Unable to save route changes.');
+    const nextState = this.buildPopupResourceState(context, source);
+    const nextSettings = nextState?.assetSettingsByType[type];
+    const current = nextSettings?.[normalizedAssetId];
+    // The editor can outlive an assignment even when the stage and viewer stay the same.
+    if (!nextState || !nextSettings || !current) throw new Error('Unable to save route changes.');
+    const { quantityMax, reservedQuantity } = this.assignedRuntimeQuantityBounds(source, normalizedSubEventId, current);
+    const quantity = AssetCardBuilder.runtimeQuantity(state.quantity, quantityMax, reservedQuantity);
+    const normalizedRoutes = type === AppConstants.ASSET_TYPE_TRANSPORT
+      ? ActivityResourceBuilder.normalizeAssetRoutes(type, state.routes) : [];
     nextSettings[normalizedAssetId] = {
       ...current,
       quantity,
       routeEnabled: type === AppConstants.ASSET_TYPE_TRANSPORT && state.routeEnabled === true,
-      routes: type === AppConstants.ASSET_TYPE_TRANSPORT ? normalizedRoutes : []
+      routes: normalizedRoutes
     };
-    nextState.assetSettingsByType = {
-      ...nextState.assetSettingsByType,
-      [type]: nextSettings
-    };
-    if (
-      source
-      && !this.ownedAssetCards().some(item => item.id === normalizedAssetId && item.type === type)
-    ) {
-      nextState.fallbackAssetCardsByType = {
-        ...(nextState.fallbackAssetCardsByType ?? {}),
-        [type]: [
-          ...(nextState.fallbackAssetCardsByType?.[type] ?? [])
-            .filter(item => item.id !== normalizedAssetId),
-          this.toAssetDetailDto(this.assignedFallbackAssetSnapshot(normalizedSubEventId, source))
-        ]
-      };
-    }
 
     const savedState = await this.activityResourcesService.replaceSubEventResourceState(nextState);
-    const resolvedState = ActivityResourceBuilder.normalizeState(savedState, nextState) ?? nextState;
-    if (version === this.subEventResourceOpenVersion) {
-      this.applyPersistedPopupState(resolvedState);
+    if (!savedState || !this.matchesResourceScope(savedState, context, nextState.assetOwnerUserId)) {
+      throw new Error('Unable to save route changes.');
+    }
+    if (this.isCurrentResourceView(version, viewer)) {
+      this.resourcePopupStore.applyPersistedPopupState(savedState, 'resource');
       this.syncPopupSubEventMetrics({
         persistAssetRequests: true,
-        persistedState: resolvedState,
+        persistedState: savedState,
         assignmentQuantityUpdates: [{
           assetId: normalizedAssetId,
           type,
@@ -3161,9 +2889,9 @@ export class EventResourcePopupComponent {
         }]
       });
     }
-    const savedSettings = resolvedState.assetSettingsByType[type]?.[normalizedAssetId] ?? null;
+    const savedSettings = savedState.assetSettingsByType[type]?.[normalizedAssetId] ?? null;
     return {
-      quantity: this.normalizeAssignedRuntimeQuantity(savedSettings?.quantity ?? quantity, quantityMax),
+      quantity: AssetCardBuilder.runtimeQuantity(savedSettings?.quantity ?? quantity, quantityMax),
       routeEnabled: type === AppConstants.ASSET_TYPE_TRANSPORT && (savedSettings?.routeEnabled ?? state.routeEnabled === true),
       routes: type === AppConstants.ASSET_TYPE_TRANSPORT
         ? ActivityResourceBuilder.normalizeAssetRoutes(type, savedSettings?.routes ?? normalizedRoutes)
@@ -3177,7 +2905,7 @@ export class EventResourcePopupComponent {
   ): number {
     const remainingQuantity = Math.max(0, AssetCardBuilder.storedQuantityValue(card));
     const reservedQuantity = reservation.booking?.inventoryApplied === true
-      ? this.assignedRuntimeQuantityValue(reservation.booking.quantity)
+      ? AssetCardBuilder.positiveQuantity(reservation.booking.quantity)
       : 0;
     return Math.max(1, remainingQuantity + reservedQuantity);
   }
@@ -3207,6 +2935,7 @@ export class EventResourcePopupComponent {
       assetId: card.sourceAssetId,
       assetOwnerUserId: `${sourceCard.ownerUserId ?? card.assetOwnerUserId ?? ''}`.trim()
     };
+    const version = this.subEventResourceOpenVersion;
     this.dialogStore.open({
       title: this.i18n.translate('confirmation.remove.named.asset').replace('{name}', card.title),
       message: 'event.asset.remove.confirmation.title',
@@ -3215,7 +2944,7 @@ export class EventResourcePopupComponent {
       busyConfirmLabel: 'removing',
       confirmTone: 'danger',
       failureMessage: 'event.asset.remove.error',
-      onConfirm: () => this.removeResourceAssignment(pending)
+      onConfirm: () => this.removeResourceAssignment(pending, version)
     });
   }
 
@@ -3229,40 +2958,24 @@ export class EventResourcePopupComponent {
     return activeUserId.length > 0 && managerUserId === activeUserId;
   }
 
-  private async removeResourceAssignment(pending: AppDTOs.ActivitySubEventAssetRemovalRequestDTO): Promise<void> {
+  private async removeResourceAssignment(pending: AppDTOs.ActivitySubEventAssetRemovalRequestDTO, version: number): Promise<void> {
     const context = this.resourcePopupStore.popupContextRef();
     if (!context || context.viewOnly || !pending.ownerId || !pending.subEventId || !pending.assetOwnerUserId
       || pending.ownerId !== context.ownerId || pending.subEventId !== context.subEvent.id
-      || pending.userId !== this.activeUser().id) {
+      || !this.isCurrentResourceView(version, pending.userId)) {
       throw new Error('Unable to remove assignment.');
     }
-    const version = this.subEventResourceOpenVersion;
     const savedState = await this.activityResourcesService.removeSubEventResourceAssignment(pending);
-    if (version !== this.subEventResourceOpenVersion) {
+    if (!this.isCurrentResourceView(version, pending.userId)) {
       return;
     }
-    const resolvedState = ActivityResourceBuilder.normalizeState(savedState);
-    if (!resolvedState) {
+    if (!savedState || savedState.ownerId !== pending.ownerId || savedState.subEventId !== pending.subEventId
+      || !savedState.assetOwnerUserId) {
       throw new Error('Unable to remove assignment.');
     }
-    this.applyPersistedPopupState(resolvedState);
-    this.retireScopedAssetRequestsFromStore(pending.assetId, resolvedState.ownerId, resolvedState.subEventId);
-    this.syncPopupSubEventMetrics({ persistAssetRequests: false, persistedState: resolvedState });
-  }
-
-  private retireScopedAssetRequestsFromStore(assetId: string, ownerId: string, subEventId: string): void {
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedAssetId) {
-      return;
-    }
-    const nextCards = this.ownedAssetCards().map(card => card.id === normalizedAssetId
-      ? {
-          ...card,
-          requests: card.requests.filter(request =>
-            !ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId, ownerId))
-        }
-      : card);
-    this.assetStore.applyAssetCards(nextCards, { mutation: true, reloadList: false });
+    this.resourcePopupStore.applyPersistedPopupState(savedState, 'resource');
+    this.assetStore.retireScopedAssetRequests(pending.assetId, savedState.ownerId, savedState.subEventId);
+    this.syncPopupSubEventMetrics({ persistAssetRequests: false, persistedState: savedState });
   }
 
   private isAssignableAssetType(type: AppConstants.SubEventResourceFilter): type is AppConstants.AssetType {
@@ -3310,48 +3023,31 @@ export class EventResourcePopupComponent {
     };
   }
 
-  private subEventAssignedAssetCards(
+  private resolveStageAssignments(
     subEventId: string,
     type: AppConstants.AssetType,
-    options: { normalizeStore?: boolean } = {}
-  ): ResourceAssetDTO[] {
-    return this.resolveSubEventAssignedAssetIds(subEventId, type, options)
-      .map(id => this.resolveSubEventAssignedAssetCard(subEventId, type, id))
-      .filter((card): card is ResourceAssetDTO => card !== null);
-  }
-
-  private getSubEventAssignedAssetSettings(
-    subEventId: string,
-    type: AppConstants.AssetType,
-    options: { normalizeStore?: boolean } = {}
-  ): Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> {
-    const key = ActivityResourceBuilder.subEventAssetAssignmentKey(subEventId, type);
-    const normalizeStore = options.normalizeStore !== false;
-    const assignedIds = this.resolveSubEventAssignedAssetIds(subEventId, type, { normalizeStore });
+    options: {
+      normalizeStore?: boolean;
+      onResolved?: (asset: ResourceAssetDTO, source: ResourceAssetDTO, settings: AppDTOs.SubEventAssignedAssetSettingsDTO) => void;
+    } = {}
+  ) {
+    const key = this.resourcePopupStore.assetAssignmentKey(subEventId, type);
     const existing = this.resourcePopupStore.assignedAssetSettingsByKey[key] ?? {};
-    const next: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
-    for (const assetId of assignedIds) {
-      const source = this.resolveSubEventAssignedAssetCard(subEventId, type, assetId);
-      if (!source) {
-        continue;
+    const settings: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
+    const activeUserId = this.activeUser().id;
+    const ids = this.resourcePopupStore.resolveAssignedAssetIds(subEventId, type, this.assetStore, {
+      normalizeStore: options.normalizeStore,
+      onResolved: (id, asset) => {
+        // Stage settings prefer the scoped snapshot even if this asset is also owned.
+        const source = this.resourcePopupStore.visibleFallbackCard(type, id)
+          ?? this.resourcePopupStore.contextFallbackCard(subEventId, type, id)
+          ?? asset;
+        settings[id] = AssetCardBuilder.assignedAssetSettings(source, existing[id], activeUserId);
+        options.onResolved?.(asset, source, settings[id]);
       }
-      const previous = existing[assetId];
-      const capacityLimit = Math.max(0, source.capacityTotal);
-      const capacityMax = clampNumber(Math.trunc(previous?.capacityMax ?? capacityLimit), 0, capacityLimit);
-      const capacityMin = clampNumber(Math.trunc(previous?.capacityMin ?? 0), 0, capacityMax);
-      next[assetId] = {
-        capacityMin,
-        capacityMax,
-        quantity: this.assignedRuntimeQuantityValue(previous?.quantity),
-        addedByUserId: previous?.addedByUserId ?? this.activeUser().id,
-        routeEnabled: previous?.routeEnabled ?? ActivityResourceBuilder.normalizeAssetRoutes(type, previous?.routes).length > 0,
-        routes: ActivityResourceBuilder.normalizeAssetRoutes(type, previous?.routes)
-      };
-    }
-    if (normalizeStore) {
-      this.resourcePopupStore.assignedAssetSettingsByKey[key] = next;
-    }
-    return next;
+    });
+    if (options.normalizeStore !== false) this.resourcePopupStore.assignedAssetSettingsByKey[key] = settings;
+    return { ids, settings };
   }
 
   private resolveSubEventAssignedAssetIds(
@@ -3359,25 +3055,7 @@ export class EventResourcePopupComponent {
     type: AppConstants.AssetType,
     options: { normalizeStore?: boolean } = {}
   ): string[] {
-    const key = ActivityResourceBuilder.subEventAssetAssignmentKey(subEventId, type);
-    const normalizeStore = options.normalizeStore !== false;
-    const eligibleIds = [
-      ...this.ownedAssetCards().filter(card => card.type === type).map(card => card.id),
-      ...this.subEventFallbackAssetCards(subEventId, type).map(card => card.id)
-    ];
-    const eligible = new Set(eligibleIds);
-    const stored = this.resourcePopupStore.assignedAssetIdsByKey[key];
-    if (!stored) {
-      if (normalizeStore) {
-        this.resourcePopupStore.assignedAssetIdsByKey[key] = [];
-      }
-      return [];
-    }
-    const normalized = stored.filter(id => eligible.has(id));
-    if (normalizeStore && normalized.length !== stored.length) {
-      this.resourcePopupStore.assignedAssetIdsByKey[key] = [...normalized];
-    }
-    return normalized;
+    return this.resourcePopupStore.resolveAssignedAssetIds(subEventId, type, this.assetStore, options);
   }
 
   private resolveSubEventAssignedAssetCard(
@@ -3385,23 +3063,9 @@ export class EventResourcePopupComponent {
     type: AppConstants.AssetType,
     assetId: string
   ): ResourceAssetDTO | null {
-    return this.resourcePopupStore.visibleResourceStates()
-        .flatMap(state => state.fallbackAssetCardsByType?.[type] ?? [])
-        .find(card => card.id === assetId && card.type === type)
-      ?? this.subEventFallbackAssetCards(subEventId, type).find(card => card.id === assetId && card.type === type)
-      ?? this.ownedAssetCards().find(card => card.id === assetId && card.type === type)
-      ?? null;
-  }
-
-  private subEventFallbackAssetCards(
-    subEventId: string,
-    type: AppConstants.AssetType
-  ): ResourceAssetDTO[] {
-    const context = this.resourcePopupStore.popupContextRef();
-    if (context?.subEvent.id !== subEventId) {
-      return [];
-    }
-    return context.fallbackCardsByType[type] ?? [];
+    return this.resourcePopupStore.visibleFallbackCard(type, assetId)
+      ?? this.resourcePopupStore.contextFallbackCard(subEventId, type, assetId)
+      ?? this.assetStore.findAsset(assetId, type);
   }
 
   private seedAssignmentsFromRequest(
@@ -3417,16 +3081,17 @@ export class EventResourcePopupComponent {
       if (!Array.isArray(raw)) {
         continue;
       }
-      const allowedIds = new Set([
-        ...this.ownedAssetCards().filter(card => card.type === type).map(card => card.id),
-        ...(fallbackCardsByType[type] ?? []).map(card => card.id)
-      ]);
-      const normalized = raw.filter((id, index, arr): id is string =>
-        typeof id === 'string' && arr.indexOf(id) === index && allowedIds.has(id)
-      );
+      const fallback = new Set((fallbackCardsByType[type] ?? []).map(card => card.id));
+      const normalized = [...new Set(raw)].filter(id => typeof id === 'string'
+        && (fallback.has(id) || this.assetStore.hasAsset(id, type)));
       this.resourcePopupStore.assignedAssetIdsByKey[ActivityResourceBuilder.subEventAssetAssignmentKey(subEventId, type)] = [...normalized];
     }
   }
+
+  private readonly resourceTotals = new WeakMap<readonly AppDTOs.SubEventResourceCardDTO[], {
+    members: ReturnType<ActivityStore['memberChanges']>;
+    totals: { joined: number; capacityMin: number; capacityMax: number; pending: number };
+  }>();
 
   private subEventAssetCapacityMetrics(
     subEvent: ContractTypes.SubEventDTO,
@@ -3434,111 +3099,86 @@ export class EventResourcePopupComponent {
     options: { normalizeStore?: boolean } = {}
   ): { joined: number; capacityMin: number; capacityMax: number; pending: number } {
     const context = this.resourcePopupStore.popupContextRef();
-    const visibleCards = context?.subEvent.id === subEvent.id
-      ? this.resourceCardsForType(context, type)
-      : [];
-    if (visibleCards.length > 0) {
-      const memberCount = (
-        card: AppDTOs.SubEventResourceCardDTO,
-        status: 'accepted' | 'pending'
-      ): number => {
-        const memberSync = type === AppConstants.ASSET_TYPE_SUPPLIES || !card.sourceAssetId || card.sourceRequestId
-          ? null
-          : this.assignedAssetMembersSync(card.sourceAssetId, context);
-        if (memberSync) {
-          return status === 'accepted'
-            ? memberSync.acceptedMembers
-            : memberSync.pendingMembers;
+    const resources = context?.subEvent.id === subEvent.id ? this.resourcesByType[type]() : null;
+    if (resources?.cards.length) {
+      const { cards: visibleCards, byAssetId } = resources;
+      const members = this.activityStore.memberChanges();
+      const cached = this.resourceTotals.get(visibleCards);
+      if (cached && cached.members.revision >= members.since) {
+        if (cached.members.revision === members.revision) return cached.totals;
+        const card = byAssetId.get(members.id);
+        const previous = cached.members;
+        cached.members = members;
+        if (card && !card.sourceRequestId && type !== AppConstants.ASSET_TYPE_SUPPLIES) {
+          const before = this.assignedAssetMembersSync(members.id, context, previous.byOwner);
+          const after = this.assignedAssetMembersSync(members.id, context, members.byOwner);
+          cached.totals = {
+            ...cached.totals,
+            joined: cached.totals.joined + (after?.acceptedMembers ?? card.accepted) - (before?.acceptedMembers ?? card.accepted),
+            pending: cached.totals.pending + (after?.pendingMembers ?? card.pending) - (before?.pendingMembers ?? card.pending)
+          };
         }
-        return status === 'accepted' ? card.accepted : card.pending;
-      };
-      const capacityMin = visibleCards.reduce((sum, card) => (
-        sum + Math.max(0, Math.trunc(Number(
-          card.sourceAssetId
-            ? this.visibleAssignedAssetSettings(
-                subEvent.id,
-                type,
-                card.sourceAssetId,
-                card.assetOwnerUserId
-              )?.capacityMin
-            : 0
-        ) || 0))
-      ), 0);
-      const capacityMax = visibleCards.reduce((sum, card) => (
-        sum + Math.max(0, Math.trunc(Number(card.capacityTotal) || 0))
-      ), 0);
-      return {
-        joined: visibleCards.reduce((sum, card) => sum + memberCount(card, 'accepted'), 0),
-        capacityMin,
-        capacityMax,
-        pending: visibleCards.reduce((sum, card) => sum + memberCount(card, 'pending'), 0)
-      };
+        return cached.totals;
+      }
+      // A replacement snapshot or changes to several owners need a fresh aggregate.
+      let fallback: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> | undefined;
+      const totals = { joined: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
+      visibleCards.forEach(card => {
+        const id = card.sourceAssetId;
+        const settings = this.resourcePopupStore.visibleAssignmentSettings(subEvent.id, type, id, card.assetOwnerUserId)
+          ?? (fallback ??= this.resolveStageAssignments(subEvent.id, type).settings)[id];
+        totals.capacityMin += Math.max(0, Math.trunc(Number(settings?.capacityMin) || 0));
+        totals.capacityMax += Math.max(0, Math.trunc(Number(card.capacityTotal) || 0));
+        const sync = type === AppConstants.ASSET_TYPE_SUPPLIES || card.sourceRequestId
+          ? null
+          : this.assignedAssetMembersSync(id, context, members.byOwner);
+        totals.joined += sync?.acceptedMembers ?? card.accepted;
+        totals.pending += sync?.pendingMembers ?? card.pending;
+      });
+      this.resourceTotals.set(visibleCards, { members, totals });
+      return totals;
     }
 
-    const cards = this.subEventAssignedAssetCards(subEvent.id, type, options);
-    const settings = this.getSubEventAssignedAssetSettings(subEvent.id, type, options);
-    const memberCount = (
-      card: ResourceAssetDTO,
-      status: 'accepted' | 'pending'
-    ): number => {
-      const memberSync = type === AppConstants.ASSET_TYPE_SUPPLIES
-        ? null
-        : this.assignedAssetMembersSync(card.id);
-      if (memberSync) {
-        return status === 'accepted'
-          ? memberSync.acceptedMembers
-          : memberSync.pendingMembers;
+    const totals = { joined: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
+    const supplies = type === AppConstants.ASSET_TYPE_SUPPLIES;
+    this.resolveStageAssignments(subEvent.id, type, {
+      ...options,
+      onResolved: (_asset, card, assignment) => {
+        totals.capacityMax += assignment.capacityMax;
+        totals.capacityMin += assignment.capacityMin;
+        const sync = supplies ? null : this.assignedAssetMembersSync(card.id);
+        if (sync) {
+          totals.joined += sync.acceptedMembers;
+          totals.pending += sync.pendingMembers;
+          return;
+        }
+        const counts = this.assetMemberCounts(card, subEvent.id, assignment.addedByUserId);
+        totals.pending += counts.pending;
+        totals.joined += supplies ? this.resourcePopupStore.supplyProvidedCount(subEvent.id, card.id) : counts.accepted;
       }
-      const managerUserId = `${settings[card.id]?.addedByUserId ?? ''}`.trim() || null;
-      return status === 'accepted'
-        ? this.assetAcceptedCount(card, subEvent.id, managerUserId)
-        : this.assetPendingCount(card, subEvent.id, managerUserId);
-    };
-    const capacityMax = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMax ?? Math.max(0, card.capacityTotal)), 0);
-    const capacityMin = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMin ?? 0), 0);
-    const pending = cards.reduce((sum, card) => sum + memberCount(card, 'pending'), 0);
-    if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return {
-        joined: cards.reduce((sum, card) => sum + this.subEventSupplyProvidedCount(card.id, subEvent.id), 0),
-        capacityMin,
-        capacityMax,
-        pending
-      };
-    }
-    return {
-      joined: cards.reduce((sum, card) => sum + memberCount(card, 'accepted'), 0),
-      capacityMin,
-      capacityMax,
-      pending
-    };
+    });
+    return totals;
   }
 
-  private syncPopupSubEventMetrics(options: boolean | {
-    persistResourceState?: boolean;
+  private syncPopupSubEventMetrics(options: {
     persistAssetRequests?: boolean;
     syncManualAssetRequests?: boolean;
     persistedState?: AppDTOs.ActivitySubEventResourceStateDTO | null;
     activityDelta?: number;
     assignmentQuantityUpdates?: readonly SubEventResourceAssignmentQuantityUpdate[];
-  } = false): void {
+  } = {}): void {
     const context = this.resourcePopupStore.popupContextRef();
     if (!context) {
       return;
     }
-    const persistResourceState = typeof options === 'boolean' ? options : options.persistResourceState === true;
-    const persistAssetRequests = typeof options === 'boolean' ? options : options.persistAssetRequests === true;
-    const syncManualAssetRequests = typeof options === 'boolean' || options.syncManualAssetRequests !== false;
-    const persistedState = typeof options === 'boolean' ? null : options.persistedState ?? null;
-    const activityDelta = typeof options === 'boolean' || options.activityDelta === undefined
+    const { persistedState = null, assignmentQuantityUpdates = [] } = options;
+    const activityDelta = options.activityDelta === undefined
       ? undefined
       : Math.trunc(Number(options.activityDelta) || 0);
-    const assignmentQuantityUpdates = typeof options === 'boolean' ? [] : [...(options.assignmentQuantityUpdates ?? [])];
-    let nextSubEvent = this.cloneSubEvent(context.subEvent);
-    const cars = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_TRANSPORT, { normalizeStore: false });
-    const accommodation = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_ACCOMMODATION, { normalizeStore: false });
-    const supplies = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_SUPPLIES, { normalizeStore: false });
-    ActivityResourceBuilder.assignCapacityMetrics(nextSubEvent, { cars: cars, accommodation: accommodation, supplies: supplies });
-    nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(nextSubEvent, persistedState);
+    const nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(
+      this.cloneSubEvent(context.subEvent), persistedState,
+      type => this.subEventAssetCapacityMetrics(context.subEvent, type, { normalizeStore: false })
+    );
     const metricsChanged = ActivityResourceBuilder.capacityMetricsChanged(context.subEvent, nextSubEvent);
     const nextContext = metricsChanged
       ? {
@@ -3555,11 +3195,8 @@ export class EventResourcePopupComponent {
         assignmentQuantityUpdates
       });
     }
-    if (syncManualAssetRequests) {
-      this.syncSubEventManualAssetRequests(nextContext.subEvent, persistAssetRequests);
-    }
-    if (persistResourceState) {
-      this.persistPopupResourceState(nextContext);
+    if (options.syncManualAssetRequests !== false) {
+      this.syncSubEventManualAssetRequests(nextContext.subEvent, options.persistAssetRequests);
     }
   }
 
@@ -3576,10 +3213,8 @@ export class EventResourcePopupComponent {
     ) {
       return;
     }
-    const card = this.resourceCards().find(item => (
-      item.sourceAssetId === change.assetId && item.type === assetType
-    )) ?? null;
-    if (!card) {
+    const card = this.activeResources()?.byAssetId.get(change.assetId);
+    if (card?.type !== assetType) {
       return;
     }
     const memberSync = this.activityStore.cacheActivityMemberStatusChange(change, {
@@ -3603,12 +3238,9 @@ export class EventResourcePopupComponent {
     const pendingMemberDelta = resourceAssignmentRemoved
       ? -Math.max(0, Math.trunc(Number(card.pending) || 0))
       : change.pendingMemberDelta;
-    const assignmentSettings = this.visibleAssignedAssetSettings(
-      context.subEvent.id,
-      assetType,
-      change.assetId,
-      card.assetOwnerUserId
-    );
+    const assignmentSettings = resourceAssignmentRemoved
+      ? this.visibleAssignedAssetSettings(context.subEvent.id, assetType, change.assetId, card.assetOwnerUserId)
+      : undefined;
     this.activityStore.emitActivityResourceMemberDeltaSync({
       ownerId: context.ownerId,
       subEventId: context.subEvent.id,
@@ -3657,11 +3289,12 @@ export class EventResourcePopupComponent {
 
   private assignedAssetMembersSync(
     assetId: string,
-    context = this.resourcePopupStore.popupContextRef()
+    context = this.resourcePopupStore.popupContextRef(),
+    members = this.activityStore.activityMembersSyncByOwnerId()
   ): ActivityMembersSyncState | null {
     const normalizedAssetId = assetId.trim();
     const sync = normalizedAssetId
-      ? this.activityStore.activityMembersSyncByOwnerId()[normalizedAssetId] ?? null
+      ? members[normalizedAssetId] ?? null
       : null;
     if (!context || !sync) {
       return null;
@@ -3673,158 +3306,32 @@ export class EventResourcePopupComponent {
       : null;
   }
 
-  private assetRequestBookingForSubEvent(
-    subEvent: ContractTypes.SubEventDTO,
-    quantity: number,
-    ownerId: string,
-    parentTitle: string
-  ): AppDTOs.AssetHireRequestBookingDTO | null {
-    const startAtIso = `${subEvent.startAt ?? ''}`.trim();
-    const endAtIso = `${subEvent.endAt ?? ''}`.trim();
-    return this.assetRequestBookingForRange(subEvent, ownerId, parentTitle, startAtIso, endAtIso, quantity);
-  }
-
-  private assetRequestBookingForRange(
-    subEvent: ContractTypes.SubEventDTO,
-    ownerId: string,
-    parentTitle: string,
-    startAtIso: string,
-    endAtIso: string,
-    quantity: number,
-    options: {
-      totalAmount?: number | null;
-      currency?: string | null;
-      acceptedPolicyIds?: string[];
-      paymentSessionId?: string | null;
-      inventoryApplied?: boolean | null;
-    } = {}
-  ): AppDTOs.AssetHireRequestBookingDTO | null {
-    return {
-      eventId: ownerId,
-      eventTitle: parentTitle,
-      subEventId: subEvent.id,
-      subEventTitle: subEvent.name,
-      slotKey: subEvent.id,
-      slotLabel: subEvent.name,
-      timeframe: ActivityResourceBuilder.assetRequestTimeframeLabel(startAtIso, endAtIso),
-      startAtIso: startAtIso || undefined,
-      endAtIso: endAtIso || undefined,
-      quantity,
-      totalAmount: options.totalAmount ?? null,
-      currency: options.currency ?? null,
-      acceptedPolicyIds: [...(options.acceptedPolicyIds ?? [])],
-      paymentSessionId: options.paymentSessionId ?? null,
-      inventoryApplied: options.inventoryApplied === true ? true : null
-    };
-  }
-
   private syncSubEventManualAssetRequests(subEvent: ContractTypes.SubEventDTO, persist = false): void {
     const context = this.resourcePopupStore.popupContextRef();
     if (!context) {
       return;
     }
     const activeUser = this.activeUser();
-    let changed = false;
-    const dirtyCards: ResourceAssetDTO[] = [];
-    const nextCards = this.ownedAssetCards().map(card => {
-      const nextManualRequest = this.buildManualAssignmentRequest(card, subEvent, context.ownerId, context.parentTitle, activeUser);
-      const preservedRequests: AppDTOs.AssetMemberRequestDTO[] = card.requests
-        .filter(request => !ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEvent.id))
-        .map(request => ({
-          ...request,
-          booking: request.booking
-            ? {
-                ...request.booking,
-                acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-              }
-            : null
-        }));
-      if (nextManualRequest) {
-        preservedRequests.unshift(nextManualRequest);
+    const manualRequest = ActivityResourceBuilder.manualAssetRequests(subEvent, context, activeUser);
+    this.assetStore.syncManualAssetRequests(
+      subEvent.id,
+      type => this.resolveStageAssignments(subEvent.id, type).settings,
+      (card, settings, previous) => {
+        const supplied = card.type === AppConstants.ASSET_TYPE_SUPPLIES
+          ? this.resourcePopupStore.supplyProvidedCount(subEvent.id, card.id)
+          : 0;
+        const quantity = supplied || AssetCardBuilder.runtimeQuantity(
+          settings.quantity, this.assignedRuntimeQuantityMax(card)
+        );
+        return manualRequest(
+          previous?.id ?? this.newManualAssignmentRequestId(subEvent.id, card.id), previous?.requestedAtIso, quantity
+        );
+      },
+      {
+        mutation: persist,
+        persist: persist ? { ownerUserId: activeUser.id, service: this.assetsService } : undefined
       }
-      const sameRequests = preservedRequests.length === card.requests.length
-        && preservedRequests.every((request, index) => ActivityResourceBuilder.assetRequestSyncSignature(request) === ActivityResourceBuilder.assetRequestSyncSignature(card.requests[index]));
-      if (sameRequests) {
-        return card;
-      }
-      changed = true;
-      const nextCard = {
-        ...card,
-        requests: preservedRequests
-      };
-      dirtyCards.push(nextCard);
-      return nextCard;
-    });
-    if (changed) {
-      this.assetStore.applyAssetCards(nextCards, { mutation: persist });
-      if (persist) {
-        for (const dirtyCard of dirtyCards) {
-          void this.persistSubEventManualAssetRequests(activeUser.id, dirtyCard);
-        }
-      }
-    }
-  }
-
-  private async persistSubEventManualAssetRequests(
-    ownerUserId: string,
-    card: ResourceAssetDTO
-  ): Promise<void> {
-    const detail = await this.assetsService.loadOwnedAssetDetailById(ownerUserId, card.id);
-    if (!detail) {
-      throw new Error('The assigned asset details could not be loaded.');
-    }
-    await this.assetsService.saveOwnedAsset(ownerUserId, {
-      ...detail,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      }))
-    });
-  }
-
-  private buildManualAssignmentRequest(
-    card: ResourceAssetDTO,
-    subEvent: ContractTypes.SubEventDTO,
-    ownerId: string,
-    parentTitle: string,
-    activeUser: UserDto
-  ): AppDTOs.AssetMemberRequestDTO | null {
-    if (card.type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      const assignedSupplyIds = new Set(this.resolveSubEventAssignedAssetIds(subEvent.id, AppConstants.ASSET_TYPE_SUPPLIES));
-      if (!assignedSupplyIds.has(card.id)) {
-        return null;
-      }
-      const settings = this.getSubEventAssignedAssetSettings(subEvent.id, AppConstants.ASSET_TYPE_SUPPLIES)[card.id];
-      const quantityMax = this.assignedRuntimeQuantityMax(card);
-      const quantity = this.subEventSupplyProvidedCount(card.id, subEvent.id)
-        || this.normalizeAssignedRuntimeQuantity(settings?.quantity, quantityMax);
-      if (quantity <= 0) {
-        return null;
-      }
-      const existing = card.requests.find(request =>
-        ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEvent.id)) ?? null;
-      return this.manualAssignmentRequest(card, subEvent, ownerId, parentTitle, activeUser, existing, quantity);
-    }
-    if (card.type !== AppConstants.ASSET_TYPE_TRANSPORT && card.type !== AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return null;
-    }
-    const assignedIds = new Set(this.resolveSubEventAssignedAssetIds(subEvent.id, card.type));
-    if (!assignedIds.has(card.id)) {
-      return null;
-    }
-    const settings = this.getSubEventAssignedAssetSettings(subEvent.id, card.type)[card.id];
-    const quantity = this.normalizeAssignedRuntimeQuantity(
-      settings?.quantity,
-      this.assignedRuntimeQuantityMax(card)
     );
-    const existing = card.requests.find(request =>
-      ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEvent.id)) ?? null;
-    return this.manualAssignmentRequest(card, subEvent, ownerId, parentTitle, activeUser, existing, quantity);
   }
 
   private newManualAssignmentRequestId(subEventId: string, assetId: string): string {
@@ -3842,57 +3349,53 @@ export class EventResourcePopupComponent {
     assetRequestId?: string
   ): ActivityContracts.ActivityMemberDTO[] {
     const seedBaseDate = new Date('2026-02-24T12:00:00');
-    const scopedRequests = subEventId
-      ? this.assetRequestsForView(card, subEventId, ownerUserId, eventId)
-      : [...card.requests];
-    const requests = assetRequestId
-      ? scopedRequests.filter(request => request.id === assetRequestId)
-      : scopedRequests;
-    void this.usersService.warmCachedUsers(requests
-      .map(request => ActivityUtils.resolveAssetRequestUserId(request, this.users))
-      .filter(userId => `${userId}`.trim().length > 0));
+    const requests = subEventId
+      ? this.assetRequestsForView(card, subEventId, ownerUserId, eventId, assetRequestId)
+      : card.requests;
+    if (!requests.length) return [];
+    const users = this.requestUsers();
+    const requestedIds: string[] = [];
     const entries = requests.map(request => {
-        const requestUserId = ActivityUtils.resolveAssetRequestUserId(request, this.users);
-        const matchedUser =
-          this.users.find(user => user.id === requestUserId)
-          ?? this.users.find(user => user.name === request.name && user.initials === request.initials)
-          ?? this.users.find(user => user.name === request.name)
-          ?? null;
-        const userId = matchedUser?.id ?? requestUserId;
-        const note = `${request.note ?? ''}`.toLowerCase();
-        const pendingRequiresAdminApproval = request.status === 'pending'
-          && !note.includes('owner approval')
-          && !note.includes('join request');
-        const pendingSource: AppConstants.ActivityPendingSource = request.status === 'pending'
-          ? (pendingRequiresAdminApproval ? 'admin' : 'member')
-          : null;
-        const requestKind: AppConstants.ActivityMemberRequestKind = request.status === 'pending'
-          ? (pendingRequiresAdminApproval ? 'invite' : 'join')
-          : null;
-        const seed = ActivityUtils.hashText(`asset-members:${card.id}:${request.id}:${userId}`);
-        const actionAtIso = UiDateUtils.toIsoDateTime(UiDateUtils.addDays(seedBaseDate, -((seed % 90) + 1)));
-        return {
-          id: request.id,
-          userId,
-          name: request.name,
-          initials: request.initials,
-          gender: request.gender,
-          city: matchedUser?.city ?? card.city,
-          statusText: request.note,
-          role: ownerUserId && userId === ownerUserId ? ('Manager' as const) : ('Member' as const),
-          status: request.status === 'pending' ? 'pending' as const : 'accepted' as const,
-          pendingSource,
-          requestKind,
-          invitedByUserId: pendingRequiresAdminApproval ? ownerUserId : null,
-          invitedByActiveUser: pendingRequiresAdminApproval
-            && ownerUserId === this.activeUser().id,
-          metAtIso: actionAtIso,
-          actionAtIso,
-          metWhere: card.title,
-          avatarUrl: ActivityUtils.firstImageUrl(matchedUser?.images),
-          profile: matchedUser ?? null
-        };
-      });
+      const named = users.named(request);
+      const requestUserId = request.userId || named?.id || request.id;
+      if (requestUserId.trim()) requestedIds.push(requestUserId);
+      const matchedUser = users.byId.get(requestUserId) ?? named;
+      const userId = matchedUser?.id ?? requestUserId;
+      const note = `${request.note ?? ''}`.toLowerCase();
+      const pendingRequiresAdminApproval = request.status === 'pending'
+        && !note.includes('owner approval')
+        && !note.includes('join request');
+      const pendingSource: AppConstants.ActivityPendingSource = request.status === 'pending'
+        ? (pendingRequiresAdminApproval ? 'admin' : 'member')
+        : null;
+      const requestKind: AppConstants.ActivityMemberRequestKind = request.status === 'pending'
+        ? (pendingRequiresAdminApproval ? 'invite' : 'join')
+        : null;
+      const seed = ActivityUtils.hashText(`asset-members:${card.id}:${request.id}:${userId}`);
+      const actionAtIso = UiDateUtils.toIsoDateTime(UiDateUtils.addDays(seedBaseDate, -((seed % 90) + 1)));
+      return {
+        id: request.id,
+        userId,
+        name: request.name,
+        initials: request.initials,
+        gender: request.gender,
+        city: matchedUser?.city ?? card.city,
+        statusText: request.note,
+        role: ownerUserId && userId === ownerUserId ? ('Manager' as const) : ('Member' as const),
+        status: request.status === 'pending' ? 'pending' as const : 'accepted' as const,
+        pendingSource,
+        requestKind,
+        invitedByUserId: pendingRequiresAdminApproval ? ownerUserId : null,
+        invitedByActiveUser: pendingRequiresAdminApproval
+          && ownerUserId === this.activeUser().id,
+        metAtIso: actionAtIso,
+        actionAtIso,
+        metWhere: card.title,
+        avatarUrl: ActivityUtils.firstImageUrl(matchedUser?.images),
+        profile: matchedUser ?? null
+      };
+    });
+    void this.usersService.warmCachedUsers(requestedIds);
     return entries;
   }
 
@@ -3907,67 +3410,10 @@ export class EventResourcePopupComponent {
 
   private cloneAsset(card: ResourceAssetDTO): ResourceAssetDTO { return AssetCardBuilder.cloneResourceCard(card); }
 
-  private assetRouteValues(card: ResourceAssetDTO | AppDTOs.AssetDTO | null | undefined): string[] | undefined {
-    return 'routes' in (card ?? {}) && Array.isArray((card as ResourceAssetDTO).routes)
-      ? [...((card as ResourceAssetDTO).routes ?? [])]
-      : undefined;
-  }
-
-  private toAssetDetailDto(card: ResourceAssetDTO): AppDTOs.AssetDetailDTO { return AssetCardBuilder.resourceDetail(card); }
-
   private cloneFallbackCards(
     fallbackCardsByType?: Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>>
   ): Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>> {
     return AssetCardBuilder.cloneFallbackCards(fallbackCardsByType);
-  }
-
-  private mergePersistedFallbackCards(
-    current: Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>> | undefined,
-    persisted: Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>> | undefined,
-    subEventId: string
-  ): Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>> {
-    const next = this.cloneFallbackCards(current);
-    for (const type of AppConstants.ASSET_TYPES) {
-      const cards = persisted?.[type];
-      if (!Array.isArray(cards) || cards.length === 0) {
-        continue;
-      }
-      const nextById = new Map((next[type] ?? []).map(card => [card.id, this.cloneAsset(card)] as const));
-      for (const card of cards) {
-        nextById.set(card.id, this.assignedFallbackAssetSnapshot(subEventId, card));
-      }
-      next[type] = [...nextById.values()];
-    }
-    return next;
-  }
-
-  private persistedAssignedFallbackCards(
-    context: ResourcePopupContext,
-    type: AppConstants.AssetType
-  ): AppDTOs.AssetDetailDTO[] {
-    const assignedIds = new Set(this.resolveSubEventAssignedAssetIds(context.subEvent.id, type));
-    const ownedIds = new Set(this.ownedAssetCards().filter(card => card.type === type).map(card => card.id));
-    return (context.fallbackCardsByType[type] ?? [])
-      .filter(card => assignedIds.has(card.id) && !ownedIds.has(card.id))
-      .map(card => this.toAssetDetailDto(this.assignedFallbackAssetSnapshot(context.subEvent.id, card)));
-  }
-
-  private assignedFallbackAssetSnapshot(
-    subEventId: string,
-    card: ResourceAssetDTO,
-    options: { clearRequests?: boolean } = {}
-  ): ResourceAssetDTO {
-    const nextCard = this.cloneAsset(card);
-    if (options.clearRequests) {
-      return {
-        ...nextCard,
-        requests: []
-      };
-    }
-    return {
-      ...nextCard,
-      requests: nextCard.requests.filter(request => this.isSubEventScopedAssetRequest(request, subEventId))
-    };
   }
 
   private applyGroupScopedAssetSnapshot(
@@ -4002,39 +3448,14 @@ export class EventResourcePopupComponent {
     };
   }
 
-  private assetPendingCount(
-    card: ResourceAssetDTO,
-    subEventId?: string,
-    managerUserId: string | null = null
-  ): number {
-    const requests = subEventId
-      ? this.assetRequestsForView(card, subEventId, managerUserId)
-      : card.requests;
-    return requests
-      .filter(request => request.status === 'pending')
-      .length;
-  }
-
-  private assetAcceptedCount(
-    card: ResourceAssetDTO,
-    subEventId?: string,
-    managerUserId: string | null = null
-  ): number {
-    const requests = subEventId
-      ? this.assetRequestsForView(card, subEventId, managerUserId)
-      : card.requests;
-    return requests
-      .filter(request => request.status === 'accepted')
-      .length;
-  }
-
-  private subEventSupplyContributionEntries(subEventId: string, cardId: string): AppDTOs.SubEventSupplyContributionEntryDTO[] {
-    return this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[ActivityResourceBuilder.subEventSupplyAssignmentKey(subEventId, cardId)] ?? [];
-  }
-
-  private subEventSupplyProvidedCount(cardId: string, subEventId: string): number {
-    return this.subEventSupplyContributionEntries(subEventId, cardId)
-      .reduce((sum, entry) => sum + clampNumber(Math.trunc(entry.quantity), 0, Number.MAX_SAFE_INTEGER), 0);
+  private assetMemberCounts(card: ResourceAssetDTO, subEventId: string, managerUserId: string | null) {
+    const counts = { accepted: 0, pending: 0 };
+    const requests = subEventId ? this.assetRequestsForView(card, subEventId, managerUserId) : card.requests;
+    requests.forEach(request => {
+      if (request.status === 'accepted') counts.accepted++;
+      if (request.status === 'pending') counts.pending++;
+    });
+    return counts;
   }
 
   private subEventDisplayName(subEvent: ContractTypes.SubEventDTO | null | undefined): string {

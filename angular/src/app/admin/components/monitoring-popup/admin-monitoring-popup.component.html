@@ -6,7 +6,7 @@
           <app-indicator
             kind="load-ring"
             state="loading"
-            [durationMs]="monitoringService.monitoringLoadProgressWindowMs()"
+            [durationMs]="progressWindowMs()"
           ></app-indicator>
           <span>{{ 'admin.monitoring.loading' | i18n }}</span>
         </div>

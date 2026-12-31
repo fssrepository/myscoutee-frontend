@@ -31,13 +31,12 @@ export class SeedUserRatesBuilder {
       .sort((a, b) => a.id.localeCompare(b.id));
     const seededUsers = this.selectSeedUsers(otherUsers, activeUserId, options.userCoverageRatio);
     const seededUserIds = new Set(seededUsers.map(user => user.id));
+    // Both seed sorts are stable. Equal seeds retain the ID order of otherUsers.
     const extraTargetUsers = otherUsers
       .filter(user => !seededUserIds.has(user.id))
-      .sort((left, right) =>
-        AppUtils.hashText(`rate-extra-seed:${activeUserId}:${left.id}`)
-        - AppUtils.hashText(`rate-extra-seed:${activeUserId}:${right.id}`)
-        || left.id.localeCompare(right.id)
-      );
+      .map(user => ({ user, seed: AppUtils.hashText(`rate-extra-seed:${activeUserId}:${user.id}`) }))
+      .sort((a, b) => a.seed - b.seed)
+      .map(entry => entry.user);
     const extraUsers = extraTargetUsers.length > 0 ? extraTargetUsers : seededUsers;
     const filterLanes: Array<{ mode: 'individual' | 'pair'; direction: ActivityRateDTO['direction'] }> = [
       { mode: 'individual', direction: 'given' },
@@ -48,6 +47,15 @@ export class SeedUserRatesBuilder {
       { mode: 'pair', direction: 'received' }
     ];
     const generated: ActivityRateDTO[] = [];
+    const byGender = new Map<string, TUser[]>();
+    if (seededUsers.length >= 5) {
+      otherUsers.forEach(user => {
+        if (!user.gender) return;
+        const group = byGender.get(user.gender) ?? [];
+        group.push(user);
+        byGender.set(user.gender, group);
+      });
+    }
     seededUsers.forEach((user, userIndex) => {
       const laneIndex = userIndex % filterLanes.length;
       const lane = filterLanes[laneIndex];
@@ -55,7 +63,7 @@ export class SeedUserRatesBuilder {
       if (lane.mode === 'pair') {
         secondaryUserId = lane.direction === 'received'
           ? activeUserId
-          : this.selectPairSecondaryUserId(otherUsers, user.id, userIndex, laneIndex);
+          : this.selectPairSecondaryUserId(otherUsers, byGender, user, userIndex, laneIndex);
       }
       generated.push(
         this.buildGeneratedRateItemForLane(
@@ -94,13 +102,12 @@ export class SeedUserRatesBuilder {
         )
       );
     }
-    const socialTargetUsers = extraUsers.length > 0 ? extraUsers : seededUsers;
     const socialLanes: Array<{ direction: Extract<ActivityRateDTO['direction'], 'given' | 'met'>; variantIndex: number }> = [
       { direction: 'given', variantIndex: 701 },
       { direction: 'met', variantIndex: 702 }
     ];
     for (const lane of socialLanes) {
-      const targetUser = socialTargetUsers[(lane.variantIndex + socialTargetUsers.length) % socialTargetUsers.length];
+      const targetUser = extraUsers[(lane.variantIndex + extraUsers.length) % extraUsers.length];
       if (!targetUser) {
         continue;
       }
@@ -170,9 +177,6 @@ export class SeedUserRatesBuilder {
     } else if (direction === 'mutual') {
       scoreGiven = 4 + (seed % 7);
       scoreReceived = 4 + ((seed + 5) % 7);
-    } else if (direction === 'met') {
-      scoreGiven = 0;
-      scoreReceived = 0;
     }
     const distanceMetersExact = ((2 + ((seed + laneIndex + userIndex) % 33)) * 1000)
       + Math.abs(seed % 1000);
@@ -195,9 +199,7 @@ export class SeedUserRatesBuilder {
       ...(Number.isFinite(bridgeCount) ? { bridgeCount: Math.max(1, Math.trunc(Number(bridgeCount))) } : {}),
       scoreGiven,
       scoreReceived,
-      eventName: variantIndex > 0
-        ? `${mode === 'pair' ? 'Pair' : 'Single'} ${direction} ${variantIndex + 1}`
-        : `${mode === 'pair' ? 'Pair' : 'Single'} ${direction}`,
+      eventName: `${mode === 'pair' ? 'Pair' : 'Single'} ${direction}${variantIndex > 0 ? ' ' + (variantIndex + 1) : ''}`,
       happenedAt,
       distanceMetersExact,
       met: direction === 'met'
@@ -233,20 +235,15 @@ export class SeedUserRatesBuilder {
 
   private static selectPairSecondaryUserId<TUser extends RateUserRef>(
     users: readonly TUser[],
-    primaryUserId: string,
+    byGender: ReadonlyMap<string, TUser[]>,
+    primary: TUser,
     userIndex: number,
     laneIndex: number
   ): string | undefined {
-    const primaryUser = users.find(user => user.id === primaryUserId) ?? null;
-    const preferredCandidates = users.filter(user =>
-      user.id !== primaryUserId
-      && (!!primaryUser?.gender ? user.gender === this.oppositeGender(primaryUser.gender) : true)
-    );
-    const fallbackCandidates = users.filter(user => user.id !== primaryUserId);
-    const pool = preferredCandidates.length > 0 ? preferredCandidates : fallbackCandidates;
-    if (pool.length === 0) {
-      return undefined;
-    }
+    const opposite = primary.gender && this.oppositeGender(primary.gender);
+    const candidates = opposite && byGender.get(opposite);
+    // The pair-given lane starts at the fifth distinct seed user.
+    const pool = candidates ?? users.filter(user => user.id !== primary.id);
     const index = (userIndex + laneIndex + 1) % pool.length;
     return pool[index]?.id;
   }
@@ -256,14 +253,18 @@ export class SeedUserRatesBuilder {
     targetUserId: string,
     variantIndex: number
   ): string | undefined {
-    const candidates = users
-      .filter(user => user.id !== targetUserId)
-      .sort((left, right) =>
-        AppUtils.hashText(`rate-social-bridge:${targetUserId}:${variantIndex}:${left.id}`)
-        - AppUtils.hashText(`rate-social-bridge:${targetUserId}:${variantIndex}:${right.id}`)
-        || left.id.localeCompare(right.id)
-      );
-    return candidates[0]?.id;
+    // Users are already in ID order, so the first minimum also wins ties.
+    let bestId: string | undefined;
+    let bestSeed = Infinity;
+    users.forEach(user => {
+      if (user.id === targetUserId) return;
+      const seed = AppUtils.hashText(`rate-social-bridge:${targetUserId}:${variantIndex}:${user.id}`);
+      if (seed < bestSeed) {
+        bestId = user.id;
+        bestSeed = seed;
+      }
+    });
+    return bestId;
   }
 
   private static oppositeGender(gender: 'woman' | 'man'): 'woman' | 'man' {
@@ -279,16 +280,16 @@ export class SeedUserRatesBuilder {
     if (coverageRatio >= 1 || users.length <= 1) {
       return [...users];
     }
-    if (coverageRatio <= 0 || users.length === 0) {
+    if (coverageRatio <= 0) {
       return [];
     }
     const targetCount = Math.max(1, Math.round(users.length * coverageRatio));
-    return [...users]
+    return users
       .map(user => ({
         user,
         seed: AppUtils.hashText(`rate-seed-coverage:${activeUserId}:${user.id}`)
       }))
-      .sort((left, right) => left.seed - right.seed || left.user.id.localeCompare(right.user.id))
+      .sort((left, right) => left.seed - right.seed)
       .slice(0, targetCount)
       .map(entry => entry.user)
       .sort((left, right) => left.id.localeCompare(right.id));

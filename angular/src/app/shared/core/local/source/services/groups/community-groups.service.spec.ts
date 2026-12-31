@@ -4,10 +4,15 @@ import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 import { LocalCommunityGroupsService } from './community-groups.service';
 import { LocalActivityMembersRepository } from '../../repositories/events/activity-members.repository';
+import { WorkspaceRoleNotificationsService } from '../notifications/workspace-role-notifications.service';
+import { LocalCommunityGroupsRepository } from '../../repositories/groups/community-groups.repository';
+import { groupPriorityEnabled, COMMUNITY_BASE_GROUP_ID } from '../../../../contracts/groups/group-type';
 import { WorkspaceNotificationsService } from '../notifications/workspace-notifications.service';
 import { WorkspaceLocalUsersService } from '../accounts/workspace-users.service';
 import { WorkspaceNotificationsRepository } from '../../repositories/notifications/workspace-notifications.repository';
 import { WorkspaceUsersRepository } from '../../repositories/accounts/workspace-users.repository';
+import { LocalCommunityCasesRepository } from '../../repositories/community/community-cases.repository';
+import { LocalCommunityAnnouncementsRepository } from '../../repositories/community/community-announcements.repository';
 import { LocalAdminModerationRepository } from '../../repositories/content/admin-moderation.repository';
 import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { NOTIFICATIONS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/notifications/notification.entity';
@@ -33,13 +38,27 @@ describe('Community membership writes and recipient attention', () => {
     expect((await service.detail('guest', 'group')).menuCounters).toMatchObject({ groups_pending: 1 });
   });
 
-  it('excludes disabled group types from local lists, saves, invites and joins', async () => {
-    const existing = await service.detail('guest', 'group');
-    TestBed.inject(GroupWorkspaceContextService).enabledTypes.set(['work']);
+  it('scopes pages, sync and totals to the signed-in product and preserves the original type on edit', async () => {
+    const existing = await service.detail('admin', 'group');
+    const context = TestBed.inject(GroupWorkspaceContextService);
+    context.active.set({ groupType: 'work' } as NonNullable<ReturnType<typeof context.active>>);
     expect((await service.page('guest', { page: 0, pageSize: 10, filters: { bucket: 'explore' } })).total).toBe(0);
-    await expect(service.join('guest', 'group')).rejects.toThrow('Group not found');
-    await expect(service.invite('admin', 'group', ['guest'])).rejects.toThrow('Group not found');
-    await expect(service.save({ ...existing, id: undefined, userId: 'admin', groupType: 'community' })).rejects.toThrow('Forbidden');
+    expect((await service.save({ ...existing, userId: 'admin', groupType: 'work' })).groupType).toBe('dating');
+    const create = { ...existing, id: undefined, userId: 'admin', groupType: undefined };
+    const first = await service.save({ ...create, name: 'Design' });
+    const second = await service.save({ ...create, name: 'Sales' });
+    const query = { page: 0, pageSize: 1, filters: { bucket: 'hosting' as const } };
+    const page = await service.page('admin', query);
+    expect(page.context).toEqual(await service.workspaces('admin'));
+    expect(page.context?.hosting).toBe(2);
+    expect(page.context?.workspaces.map(w => w.groupId)).toEqual([first.id, second.id]);
+    expect(page.total).toBe(2);
+    const next = await service.page('admin', { ...query, cursor: page.nextCursor });
+    expect(next.context).toBeUndefined();
+    expect(next.items[0].id).not.toBe(page.items[0].id);
+    const delta = await service.sync('admin', { bucket: 'hosting', knownItems: [], tailId: null, limit: 1 });
+    expect(delta.context).toEqual(page.context);
+    expect(delta.upserts).toEqual(page.items);
   });
 
   beforeEach(() => {
@@ -66,6 +85,8 @@ describe('Community membership writes and recipient attention', () => {
       } },
       { provide: WorkspaceLocalUsersService, useValue: { syncRealtimeNotificationCount: vi.fn() } },
       { provide: WorkspaceUsersRepository, useValue: {
+        whenReady: async () => undefined,
+        queryAvailableDemoUsers: (role: string) => [{ id: role }],
         isHiddenPeer: WorkspaceUsersRepository.prototype.isHiddenPeer,
         queryUserById: (id: string) => state[USERS_TABLE_NAME].byId[id] ?? null,
         upsertUser: (user: WorkspaceUserRecord) => {
@@ -74,7 +95,9 @@ describe('Community membership writes and recipient attention', () => {
         },
         selectWorkspace: async (id: string, groupId: string | null) => { state[USERS_TABLE_NAME].byId[id].activeWorkspaceGroupId = groupId; }
       } },
-      { provide: LocalAdminModerationRepository, useValue: {} },
+      { provide: LocalAdminModerationRepository, useValue: { insertReportIfAbsent: vi.fn() } },
+      { provide: LocalCommunityCasesRepository, useValue: { groupAdminsChanged: vi.fn() } },
+      { provide: LocalCommunityAnnouncementsRepository, useValue: { membersChanged: vi.fn() } },
       { provide: RouteDelayService, useValue: { waitForRouteDelay: async () => undefined } }
     ] });
     service = TestBed.inject(LocalCommunityGroupsService);
@@ -161,7 +184,7 @@ describe('Community membership writes and recipient attention', () => {
     expect((await page('member', 'trash')).items.map(g => g.id)).toEqual(['group']);
     expect((await page('member', 'participation')).items).toEqual([]);
     expect((await page('member', 'explore')).items).toEqual([]);
-    expect((await service.workspaces('member'))).toEqual([]);
+    expect((await service.workspaces('member')).workspaces).toEqual([]);
     const restored = await service.action('member', 'group', 'member', 'restore');
     expect(restored.group).toMatchObject({ membershipStatus: 'accepted', requestKind: null, acceptedMembers: 2 });
     expect((await page('member', 'trash')).items).toEqual([]);
@@ -181,7 +204,7 @@ describe('Community membership writes and recipient attention', () => {
     const restored = await service.action('member', 'group', 'member', 'restore');
     expect(restored.group).toMatchObject({ membershipStatus: 'pending', requestKind: 'join', acceptedMembers: 1 });
     expect((await page('member', 'pending')).items).toHaveLength(1);
-    expect((await service.workspaces('member')).filter(w => w.membershipStatus === 'accepted')).toEqual([]);
+    expect((await service.workspaces('member')).workspaces.filter(w => w.membershipStatus === 'accepted')).toEqual([]);
     await expect(service.action('member', 'group', 'member', 'accept')).rejects.toThrow('Forbidden');
     await service.action('member', 'group', 'member', 'restore');
     expect(member('member').status).toBe('pending');
@@ -294,7 +317,7 @@ describe('Community membership writes and recipient attention', () => {
     expect(left.group?.ownerUserId).toBe('admin');
     expect(left.group?.lifecycleStatus).not.toBe('under-review');
     expect(left.group?.acceptedMembers).toBe(1);
-    expect(await service.workspaces('member')).toEqual([]);
+    expect((await service.workspaces('member')).workspaces).toEqual([]);
     expect(notices().filter(n => n.kind === 'community-owner-left')).toHaveLength(0);
     const count = notices().length;
     await service.action('member', 'group', 'member', 'remove');
@@ -316,7 +339,7 @@ describe('Community membership writes and recipient attention', () => {
     await service.action('member', 'group', 'member', 'remove');
     const result = await service.action('admin', 'group', 'admin', 'remove');
     expect(result.group?.lifecycleStatus).toBe('deleted');
-    expect(await service.workspaces('admin')).toEqual([]);
+    expect((await service.workspaces('admin')).workspaces).toEqual([]);
     await expect(service.detail('admin', 'group')).rejects.toThrow('Group not found');
     expect((await service.page('guest', { page: 0, pageSize: 20, filters: { bucket: 'explore' } })).items).toEqual([]);
     const count = notices().length;
@@ -465,7 +488,7 @@ describe('Community membership writes and recipient attention', () => {
     expect((await service.detail('guest', 'group')).activity).toBe(0);
     await service.invite('admin', 'group', ['guest']);
     await service.invite('admin', 'group', ['guest']);
-    const rows = await service.workspaces('guest');
+    const rows = (await service.workspaces('guest')).workspaces;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ membershipStatus: 'pending', membersActivity: 1, activity: 1 });
     expect(await service.detail('guest', 'group')).toMatchObject({ pendingMembers: 1, membersActivity: 1 });
@@ -481,7 +504,10 @@ describe('Community membership writes and recipient attention', () => {
       page: 0, pageSize: 10, filters: { bucket }
     });
     expect((await page('invitations')).items.map(row => row.id)).toEqual(['group']);
-    expect((await page('invitations')).context).toEqual({ hosting: 0, participation: 0, pending: 0, invitations: 1, trash: 0 });
+    expect((await page('invitations')).context).toEqual({
+      hosting: 0, participation: 0, pending: 0, invitations: 1, trash: 0,
+      workspaces: [expect.objectContaining({ groupId: 'group', membershipStatus: 'pending', requestKind: 'invite' })]
+    });
     expect((await page('participation')).items).toEqual([]);
     expect((await page('hosting')).items).toEqual([]);
     expect((await page('explore')).items).toEqual([]);
@@ -492,7 +518,7 @@ describe('Community membership writes and recipient attention', () => {
     expect((await page('participation')).context?.invitations).toBe(0);
     expect((await service.sync('guest', { bucket: 'invitations', limit: 10,
       knownItems: [{ id: 'group', revision: 'before-acceptance' }], tailId: 'group' })).removedIds).toEqual(['group']);
-    expect((await service.workspaces('guest'))[0].requestKind).toBeNull();
+    expect((await service.workspaces('guest')).workspaces[0].requestKind).toBeNull();
   });
   it('moves a join request Explore → Pending → Active with matching sync removals', async () => {
     const page = (bucket: 'explore' | 'pending' | 'participation') => service.page('guest', {
@@ -510,4 +536,330 @@ describe('Community membership writes and recipient attention', () => {
       knownItems: [{ id: 'group', revision: 'before' }], tailId: 'group' })).removedIds).toEqual(['group']);
   });
 
+
+  it('projects only the sync window and known revisions, even after a reorder or missing tail', async () => {
+    const table = state.communityGroups;
+    for (const id of ['a', 'b', 'c']) {
+      table.ids.push(id);
+      table.byId[id] = { ...table.byId['group'], id };
+    }
+    const repo = TestBed.inject(LocalActivityMembersRepository);
+    const roster = vi.spyOn(repo, 'peekRecordsByOwner');
+    const counts = vi.spyOn(repo, 'communityMemberCounts');
+    const { items } = await service.page('guest', { page: 0, pageSize: 1 });
+    expect(items[0].id).toBe('a');
+    expect(counts).toHaveBeenCalledTimes(1);
+    counts.mockClear();
+    const knownItems = [
+      { id: 'a', revision: JSON.stringify(items[0]) },
+      { id: 'group', revision: 'outdated' },
+      { id: 'gone', revision: '' }
+    ];
+    const query = { bucket: 'explore' as const, knownItems, tailId: 'b', limit: 1 };
+    const delta = await service.sync('guest', query);
+    expect(delta.upserts.map(row => row.id)).toEqual(['b', 'group']);
+    expect(delta.removedIds).toEqual(['gone']);
+    expect(delta.total).toBe(4);
+    expect(counts).toHaveBeenCalledTimes(3);
+    const fallback = await service.sync('guest', { ...query, tailId: 'gone', knownItems: [] });
+    expect(fallback.upserts).toEqual(items);
+    expect(roster).not.toHaveBeenCalled();
+    const workspace = await service.save({ ...table.byId['group'], id: undefined, userId: 'admin' });
+    expect((await service.workspaces('admin')).workspaces.map(w => w.groupId))
+      .toEqual(['group', workspace.id].sort((a, b) => a.localeCompare(b)));
+  });
+
+  it('rejects invalid cursors and cancelled reads', async () => {
+    for (const cursor of ['-1', 'x']) {
+      await expect(service.page('guest', { page: 0, pageSize: 1, cursor })).rejects.toThrow('Invalid cursor');
+    }
+    await expect(service.page('guest', { page: 0, pageSize: 1 }, AbortSignal.abort())).rejects.toThrow();
+  });
+
+  it('restores a missing workspace to the account only on a restore request', async () => {
+    const account = await service.resolveWorkspace('member', null);
+    expect(account).toMatchObject({ profile: { id: 'member' }, accountProfile: null, workspace: null });
+    expect(await service.resolveWorkspace('member', 'missing', true)).toEqual(account);
+    await expect(service.resolveWorkspace('member', 'missing')).rejects.toThrow('Forbidden');
+    await expect(service.resolveWorkspace('unknown', null)).rejects.toThrow('Profile not found');
+    await expect(service.resolveWorkspace('guest', 'group')).rejects.toThrow('Forbidden');
+    await expect(service.resolveWorkspace('member', 'group')).rejects.toThrow('Forbidden');
+    eventInviter();
+    state.communityGroups.byId['group'].policy.workspace = false;
+    await expect(service.resolveWorkspace('member', 'group')).rejects.toThrow('Forbidden');
+    state.communityGroups.byId['group'].policy.workspace = true;
+    member('member').status = 'pending';
+    await expect(service.resolveWorkspace('member', 'group', true)).rejects.toThrow('Forbidden');
+    state.communityGroups.byId['group'].lifecycleStatus = 'deleted';
+    await expect(service.resolveWorkspace('member', 'group', true)).rejects.toThrow('Forbidden');
+  });
+
+  it('copies profile data for admission and applies the group privacy policy only to the copy', async () => {
+    const existing = eventInviter();
+    const user = state.users.byId['admin'];
+    user.locationCoordinates = { latitude: 47, longitude: 19 };
+    user.profileDetails = [{ title: 'Details', rows: ['city', 'height'].map(labelKey => ({
+      labelKey, value: 'sample', privacy: 'Private', options: []
+    })) }];
+    Object.assign(user, { images: undefined, gameSettings: { age: 30 } });
+    const request = { ...state.communityGroups.byId['group'], userId: 'admin',
+      policy: { enabled: true, requiredFields: ['city'], workspace: true } };
+    await service.save(request);
+    const profile = state.users.byId['group:group:admin'];
+    expect(profile.images).toEqual([]);
+    expect(profile.locationCoordinates).toEqual(user.locationCoordinates);
+    expect(profile.locationCoordinates).not.toBe(user.locationCoordinates);
+    expect(profile.gameSettings).not.toBe(user.gameSettings);
+    expect(profile.profileDetails?.[0].rows.map(r => r.privacy)).toEqual(['Public', 'Private']);
+    expect(user.profileDetails[0].rows[0].privacy).toBe('Private');
+    expect(state.users.byId[existing].profileDetails).toBeUndefined();
+  });
+
+  it('rejects missing accounts on admission and join', async () => {
+    const group = state.communityGroups.byId['group'];
+    delete state.users.byId['member'];
+    await expect(service.save({ ...group, userId: 'admin', policy: { ...group.policy, workspace: true } }))
+      .rejects.toThrow('Profile not found');
+    expect(state.communityGroups.byId['group'].policy.workspace).toBe(false);
+    expect(state.users.byId['group:group:admin']).toBeUndefined();
+    await expect(service.join('unknown', 'group')).rejects.toThrow('User not found');
+    await expect(service.save({ ...group, userId: 'unknown', id: undefined })).rejects.toThrow('User not found');
+    expect(state.communityGroups.ids).toEqual(['group']);
+    const created = await service.save({ ...group, id: undefined, userId: 'admin', policy: { ...group.policy, workspace: true } });
+    expect((await service.resolveWorkspace('admin', created.id)).profile.id).toBe(`group:${created.id}:admin`);
+  });
+
+  it('validates input, permissions and revision before saving changes', async () => {
+    const group = state.communityGroups.byId['group'];
+    const valid = { ...group, userId: 'admin' };
+    for (const patch of [{ name: ' ' }, { name: 'ü'.repeat(21) }, { description: 'x'.repeat(4001) },
+      { groupType: 'invalid' }, { category: 'invalid' }, { visibility: 'invalid' }]) {
+      await expect(service.save({ ...valid, ...patch } as typeof valid)).rejects.toThrow('Invalid group');
+    }
+    await expect(service.save({ ...valid, version: group.version - 1 })).rejects.toThrow('Group changed');
+    await expect(service.save({ ...valid, userId: 'member' })).rejects.toThrow('Forbidden');
+    group.lifecycleStatus = 'under-review';
+    await expect(service.save(valid)).rejects.toThrow('Forbidden');
+    expect(state.communityGroups.byId['group']).toEqual(group);
+  });
+
+  it('validates and normalizes reports, including the reporter photo and deduplication key', async () => {
+    const insert = TestBed.inject(LocalAdminModerationRepository).insertReportIfAbsent;
+    for (const id of ['missing', 'admin']) await expect(service.report(id, 'group', 'report content')).rejects.toThrow('Forbidden');
+    for (const text of ['  short  ', 'a'.repeat(2001)]) {
+      await expect(service.report('member', 'group', text)).rejects.toThrow('groups.report.details');
+    }
+    expect(insert).not.toHaveBeenCalled();
+    await service.report('member', 'group', '  test / report  ');
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'community-report:member:group:test%20%2F%20report', details: 'test / report',
+      reporterImageUrl: null, targetUserId: 'admin', sourceId: 'group', sourceType: 'community'
+    }));
+    state.users.byId['guest'].images = ['guest.jpg'];
+    await service.report('guest', 'group', 'another report');
+    expect(insert).toHaveBeenLastCalledWith(expect.objectContaining({ reporterImageUrl: 'guest.jpg' }));
+  });
+
+
+  it('keeps moderated groups out of discovery and blocks joins and invitations under review', async () => {
+    const group = state.communityGroups.byId['group'];
+    group.moderationStatus = 'rejected';
+    await expect(service.detail('guest', 'group')).rejects.toThrow('Group not found');
+    await expect(service.join('member', 'group')).rejects.toThrow('Forbidden');
+    expect((await service.page('guest', { page: 0, pageSize: 1 })).total).toBe(0);
+    group.moderationStatus = 'accepted';
+    group.lifecycleStatus = 'under-review';
+    expect((await service.page('guest', { page: 0, pageSize: 1 })).total).toBe(0);
+    await expect(service.join('admin', 'group')).rejects.toThrow('Forbidden');
+    await expect(service.invite('admin', 'group', ['guest'])).rejects.toThrow('Forbidden');
+    await expect(service.action('admin', 'group', 'member', 'grant-vote')).rejects.toThrow('Forbidden');
+  });
+
+  it('reuses pending and active membership on repeated joins without duplicating notifications', async () => {
+    state.users.byId['guest'].initials = '';
+    await service.joinWorkspaceBase('member', 'group');
+    await service.join('member', 'group');
+    await service.join('guest', 'group');
+    expect(member('guest').initials).toBeTruthy();
+    await service.join('guest', 'group');
+    expect(notices()).toHaveLength(1);
+    expect((await service.invite('admin', 'group', ['guest'])).invitedUserIds).toEqual([]);
+    expect(member('guest').requestKind).toBe('join');
+  });
+
+  it('keeps hidden membership private when summarizing and listing pending invitations', async () => {
+    state.communityGroups.byId['group'].hideMembers = true;
+    await expect(service.invite('member', 'group', ['guest'])).rejects.toThrow('Forbidden');
+    await expect(service.invite('admin', 'group', Array(201).fill('guest'))).rejects.toThrow('Forbidden');
+    const first = await service.invite('admin', 'group', ['admin', 'unknown', 'guest', 'guest']);
+    expect(first.invitedUserIds).toEqual(['guest']);
+    const write = vi.spyOn(TestBed.inject(LocalActivityMembersRepository), 'replaceRecordsByOwner');
+    expect((await service.invite('admin', 'group', ['guest'])).invitedUserIds).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
+    expect(service.roster('admin', 'group', true).map(m => m.userId)).toEqual(['guest']);
+    expect(service.summary('admin', 'group')).toMatchObject({
+      acceptedMembers: 2, acceptedMemberUserIds: ['admin', 'member'], pendingMemberUserIds: ['guest']
+    });
+    expect(service.summary('member', 'group')).toMatchObject({
+      acceptedMemberUserIds: ['admin', 'member'], pendingMemberUserIds: []
+    });
+    expect(service.summary('guest', 'group')).toMatchObject({
+      acceptedMemberUserIds: ['admin'], pendingMemberUserIds: ['guest']
+    });
+    expect((await service.join('guest', 'group')).requestKind).toBe('invite');
+  });
+
+  it('rejects invalid event-link identities or unavailable groups before changing membership', async () => {
+    const inviter = eventInviter();
+    const group = state.communityGroups.byId['group'];
+    const claim = () => service.claimEventInvite('group', inviter, 'guest');
+    for (const [id, from, to] of [['missing', inviter, 'guest'], ['group', inviter, 'missing'],
+      ['group', inviter, inviter], ['group', 'missing', 'guest'], ['group', 'member', 'guest']]) {
+      await expect(service.claimEventInvite(id, from, to)).rejects.toThrow('Forbidden');
+    }
+    group.policy.workspace = false;
+    await expect(claim()).rejects.toThrow('Forbidden');
+    group.policy.workspace = true;
+    for (const status of ['deleted', 'under-review'] as const) {
+      group.lifecycleStatus = status;
+      await expect(claim()).rejects.toThrow('Forbidden');
+    }
+    group.lifecycleStatus = 'active';
+    group.moderationStatus = 'blocked';
+    await expect(claim()).rejects.toThrow('Forbidden');
+    group.moderationStatus = 'accepted';
+    member('member').status = 'deleted';
+    await expect(claim()).rejects.toThrow('Forbidden');
+    expect(member('guest')).toBeUndefined();
+  });
+
+  it('distinguishes missing targets from invalid or unauthorized actions', async () => {
+    await expect(service.action('admin', 'unknown', 'member', 'remove')).rejects.toThrow('Group not found');
+    await expect(service.action('admin', 'group', 'guest', 'remove')).rejects.toThrow('Member not found');
+    await expect(service.action('admin', 'group', 'member', 'unknown')).rejects.toThrow('Invalid action');
+    for (const [actor, target, action] of [
+      ['admin', 'member', 'restore'], ['member', 'member', 'restore'], ['member', 'member', 'step-down-admin'],
+      ['member', 'member', 'set-participant'], ['member', 'admin', 'set-organizer-only'],
+      ['member', 'admin', 'step-down-admin'], ['member', 'admin', 'remove'], ['member', 'member', 'grant-vote']
+    ]) await expect(service.action(actor, 'group', target, action)).rejects.toThrow('Forbidden');
+    await service.action('admin', 'group', 'member', 'promote-admin');
+    await expect(service.action('member', 'group', 'admin', 'remove')).rejects.toThrow('Forbidden');
+    await expect(service.action('admin', 'group', 'member', 'remove')).rejects.toThrow('Forbidden');
+  });
+
+  it('distinguishes organizers from participants and refreshes the counts after a removal', async () => {
+    const repository = TestBed.inject(LocalActivityMembersRepository);
+    expect(repository.communityMemberCounts('group')).toMatchObject({ rosterSize: 2, hasAdmin: true });
+    const organizer = await service.action('admin', 'group', 'admin', 'set-organizer-only');
+    expect(organizer.group).toMatchObject({ organizerOnly: true, acceptedMembers: 2 });
+    expect(repository.peekCountsByOwner(owner)?.acceptedMembers).toBe(1);
+    expect(repository.communityMemberCounts('group')).toMatchObject({ rosterSize: 2, hasAdmin: true });
+    await service.action('admin', 'group', 'admin', 'set-participant');
+    expect(repository.peekCountsByOwner(owner)?.acceptedMembers).toBe(2);
+    state.users.byId['member'].activeWorkspaceGroupId = 'group';
+    await service.action('admin', 'group', 'member', 'remove');
+    expect(state.users.byId['member'].activeWorkspaceGroupId).toBeNull();
+    expect(repository.communityMemberCounts('group').rosterSize).toBe(1);
+  });
+
+  it('refreshes community permissions on vote changes and retries without writing twice', async () => {
+    state.communityGroups.byId['group'].groupType = 'community';
+    await service.action('admin', 'group', 'member', 'grant-vote');
+    expect(member('member').votingEligible).toBe(true);
+    const version = state.communityGroups.byId['group'].version;
+    await service.action('admin', 'group', 'member', 'grant-vote');
+    expect(state.communityGroups.byId['group'].version).toBe(version);
+    await service.action('admin', 'group', 'member', 'revoke-vote');
+    expect(member('member').votingEligible).toBe(false);
+    expect(TestBed.inject(LocalCommunityCasesRepository).groupAdminsChanged).toHaveBeenCalledTimes(3);
+    expect(TestBed.inject(LocalCommunityAnnouncementsRepository).membersChanged).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the existing review when another member leaves after the owner steps down', async () => {
+    await service.invite('admin', 'group', ['guest']);
+    await service.action('admin', 'group', 'admin', 'step-down-admin');
+    await service.action('admin', 'group', 'admin', 'step-down-admin');
+    expect(notices().filter(n => n.kind === 'community-owner-left')).toHaveLength(1);
+    const released = state.communityGroups.byId['group'].ownerReleasedAtIso;
+    await service.action('guest', 'group', 'guest', 'remove');
+    expect(state.communityGroups.byId['group'].ownerReleasedAtIso).toBe(released);
+  });
+
+
+  it('sums only admin attention on an admin profile, ignoring negative counts', async () => {
+    const profile = state.users.byId[eventInviter()];
+    profile.admin = true;
+    Object.assign(profile.activities, { game: 2, feedback: -1, adminJobs: 3, adminMetrics: 4, paymentRefundsPending: 5 });
+    expect((await service.workspaces('member')).workspaces[0].activity).toBe(9);
+    Object.assign(profile.activities, { chat: { supportCases: { pending: 2, warned: 3, picked: 1, blocked: 4 } } });
+    expect((await service.detail('member', 'group')).activity).toBe(19);
+  });
+
+  it('reads legacy groups with no pending counter or missing owner profile', async () => {
+    delete state.communityGroups.byId['group'].pendingMembers;
+    delete state.users.byId['admin'];
+    expect(await service.detail('admin', 'group')).toMatchObject({
+      pendingMembers: 0, ownerName: '', ownerAvatarUrl: null, menuCounters: {}
+    });
+  });
+
+
+  it('joins a base group without creating a workspace when its policy is off', async () => {
+    const id = 'myscoutee-community';
+    state.communityGroups.byId[id] = { ...state.communityGroups.byId['group'], groupType: 'community', id };
+    state.communityGroups.ids.push(id);
+    expect((await service.join('guest', id)).membershipStatus).toBe('accepted');
+    expect(state.users.byId[`group:${id}:guest`]).toBeUndefined();
+  });
+
+
+  it('updates just the addressed group membership across multiple notices, even after a group disappears', () => {
+    const profile = 'workspace';
+    state.users.byId[profile] = { ...state.users.byId['member'], id: profile, accountUserId: 'member', workspaceGroupId: 'gone' };
+    const notice = {
+      id: 'one', kind: 'community-member-joined', category: 'user' as const, recipientUserId: profile,
+      title: 'Group', message: 'New member', createdAtIso: '2026-09-27T00:00:00Z',
+      sourceType: 'community' as const, sourceId: 'group', payload: { communityAttention: 'members' }
+    };
+    const before = member('member');
+    const admin = member('admin');
+    const [first] = notifications.append([notice, { ...notice, id: 'two' }]);
+    expect(first.payload).toMatchObject({ workspaceGroupName: 'gone' });
+    expect(member('member').communityUpdates).toBe(2);
+    expect(before.communityUpdates ?? 0).toBe(0);
+    expect(member('admin')).toBe(admin);
+    const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
+    notifications.append([{ ...notice, id: 'gone', sourceId: 'gone' }, { ...notice, id: 'empty', sourceId: null }]);
+    expect(state[ACTIVITY_MEMBERS_TABLE_NAME]).toBe(table);
+  });
+
+  it('notifies node roles only for newly active non-workspace accounts', async () => {
+    const publisher = TestBed.inject(WorkspaceRoleNotificationsService);
+    const join = publisher.memberJoined.bind(publisher);
+    const guest = { ...state.users.byId['guest'], profileStatus: 'public' as const };
+    await join({ profileStatus: 'public' }, guest);
+    await join(null, { ...guest, profileStatus: 'onboarding' });
+    await join(null, { ...guest, admin: true });
+    await join(null, { ...guest, operator: true });
+    state.users.byId['guest'] = { ...guest, workspaceGroupId: 'group' };
+    await join(null, guest);
+    state.users.byId['guest'] = { ...guest, accountUserId: 'member' };
+    await join(null, guest);
+    expect(notices()).toEqual([]);
+    state.users.byId['guest'] = guest;
+    await join({ profileStatus: 'onboarding' }, guest);
+    expect(notices().map(row => row.recipientUserId).sort()).toEqual(['admin', 'operator']);
+  });
+
+  it('recognizes the base community and inserts a new group exactly once', () => {
+    const groups = TestBed.inject(LocalCommunityGroupsRepository);
+    expect(groups.find('new')).toBeNull();
+    const record = { ...groups.find('group')!, id: 'new', groupType: 'community' as const };
+    groups.save(record);
+    groups.save({ ...record, name: 'Updated' });
+    expect(groups.records().map(group => group.name)).toEqual(['Group', 'Updated']);
+    expect(groupPriorityEnabled(record)).toBe(false);
+    expect(groupPriorityEnabled({ ...record, id: COMMUNITY_BASE_GROUP_ID })).toBe(true);
+    expect(groupPriorityEnabled(null)).toBe(true);
+  });
 });

@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core';
+import { ProfileExperiencesMapper } from '../../mappers/accounts/profile-experiences.mapper';
 
 import type {
   ExperienceImportProgressCallback,
@@ -15,7 +16,6 @@ type PdfFontMap = {
 
 type PdfObjectStream = {
   objectId: number;
-  dictionary: string;
   content: string;
 };
 
@@ -122,7 +122,7 @@ export class ExperienceDocumentImportService {
   }
 
   private resolveExtension(fileName: string): string {
-    const normalized = `${fileName ?? ''}`.trim().toLowerCase();
+    const normalized = fileName.trim().toLowerCase();
     const index = normalized.lastIndexOf('.');
     return index >= 0 ? normalized.slice(index + 1) : '';
   }
@@ -231,13 +231,12 @@ export class ExperienceDocumentImportService {
   private async extractPdfText(buffer: ArrayBuffer): Promise<string> {
     const bytes = new Uint8Array(buffer);
     const raw = this.decodeBinaryBuffer(buffer);
-    const streams = await this.extractPdfObjectStreams(raw, bytes);
-    const fontMaps = this.extractPdfFontMaps(raw, streams);
-    const textParts = streams.flatMap(stream => this.extractPdfTextFragments(stream.content, fontMaps));
-    return [...new Set(textParts)]
-      .map(item => item.trim())
-      .filter(item => item.length > 0)
-      .join('\n');
+    const objects = this.extractPdfObjects(raw);
+    const streams = await this.extractPdfObjectStreams(raw, bytes, objects);
+    const fontMaps = this.extractPdfFontMaps(raw, streams, objects);
+    // Dates, employers and titles can repeat across otherwise distinct jobs.
+    // Deduplicate only once complete entries have been assembled.
+    return streams.flatMap(stream => this.extractPdfTextFragments(stream.content, fontMaps)).join('\n');
   }
 
   private async inflatePdfStream(streamBytes: Uint8Array): Promise<ArrayBuffer | null> {
@@ -256,57 +255,35 @@ export class ExperienceDocumentImportService {
     return null;
   }
 
-  private async extractPdfObjectStreams(raw: string, bytes: Uint8Array): Promise<PdfObjectStream[]> {
-    const objects = this.extractPdfObjects(raw);
-    if (objects.length > 0) {
-      const streams: PdfObjectStream[] = [];
+  private async extractPdfObjectStreams(
+    raw: string,
+    bytes: Uint8Array,
+    objects: readonly PdfObjectDefinition[]
+  ): Promise<PdfObjectStream[]> {
+    const streams: PdfObjectStream[] = [];
+    const readStream = async (objectId: number, dictionary: string, start: number, limit: number) => {
+      const length = this.resolvePdfStreamLength(dictionary, raw);
+      const end = length > 0 && start + length <= limit ? start + length : raw.indexOf('endstream', start);
+      if (end < 0 || end > limit) return -1;
 
-      for (const object of objects) {
-        if (!object.dictionary || !object.source.includes('stream')) {
-          continue;
-        }
-
-        const streamStart = this.resolvePdfStreamStart(object);
-        if (streamStart < 0) {
-          continue;
-        }
-
-        const declaredLength = this.resolvePdfStreamLength(object.dictionary, raw);
-        const localEndStreamIndex = object.source.indexOf('endstream', streamStart - object.offset);
-        const fallbackEnd = localEndStreamIndex >= 0 ? object.offset + localEndStreamIndex : -1;
-        const end = declaredLength > 0 && streamStart + declaredLength <= object.nextOffset
-          ? streamStart + declaredLength
-          : fallbackEnd;
-        if (end < 0 || end > bytes.length) {
-          continue;
-        }
-
-        const streamBytes = bytes.slice(streamStart, end);
-        let content = '';
-        if (object.dictionary.includes('/FlateDecode')) {
-          const inflated = await this.inflatePdfStream(streamBytes);
-          if (!inflated) {
-            continue;
-          }
-          content = this.decodeBinaryBuffer(inflated);
-        } else {
-          content = this.decodeBinaryBuffer(streamBytes.buffer.slice(
-            streamBytes.byteOffset,
-            streamBytes.byteOffset + streamBytes.byteLength
-          ));
-        }
-
-        streams.push({
-          objectId: object.objectId,
-          dictionary: object.dictionary,
-          content
-        });
+      if (dictionary.includes('/FlateDecode')) {
+        const inflated = await this.inflatePdfStream(bytes.subarray(start, end));
+        if (inflated) streams.push({ objectId, content: this.decodeBinaryBuffer(inflated) });
+      } else {
+        streams.push({ objectId, content: raw.slice(start, end) });
       }
+      return end;
+    };
 
+    if (objects.length > 0) {
+      for (const object of objects) {
+        if (!object.dictionary) continue;
+        const start = this.resolvePdfStreamStart(object);
+        if (start >= 0) await readStream(object.objectId, object.dictionary, start, object.nextOffset);
+      }
       return streams;
     }
 
-    const streams: PdfObjectStream[] = [];
     const streamPattern = /(?:^|[\r\n])(\d+)\s+0\s+obj\b\s*<<([\s\S]*?)>>\s*stream\r?\n/g;
     let match: RegExpExecArray | null;
 
@@ -314,38 +291,9 @@ export class ExperienceDocumentImportService {
       const objectId = Number.parseInt(match[1], 10);
       const dictionary = match[2];
       const start = streamPattern.lastIndex;
-      const declaredLength = this.resolvePdfStreamLength(dictionary, raw);
-      const fallbackEnd = raw.indexOf('endstream', start);
-      const end = declaredLength > 0 && start + declaredLength <= bytes.length
-        ? start + declaredLength
-        : fallbackEnd;
-      if (end < 0 || end > bytes.length) {
-        streamPattern.lastIndex = fallbackEnd >= 0 ? fallbackEnd + 'endstream'.length : start + 1;
-        continue;
-      }
-
-      const streamBytes = bytes.slice(start, end);
+      const end = await readStream(objectId, dictionary, start, bytes.length);
+      if (end < 0) break;
       const endStreamIndex = raw.indexOf('endstream', end);
-      let content = '';
-      if (dictionary.includes('/FlateDecode')) {
-        const inflated = await this.inflatePdfStream(streamBytes);
-        if (!inflated) {
-          streamPattern.lastIndex = endStreamIndex >= 0 ? endStreamIndex + 'endstream'.length : end;
-          continue;
-        }
-        content = this.decodeBinaryBuffer(inflated);
-      } else {
-        content = this.decodeBinaryBuffer(streamBytes.buffer.slice(
-          streamBytes.byteOffset,
-          streamBytes.byteOffset + streamBytes.byteLength
-        ));
-      }
-
-      streams.push({
-        objectId,
-        dictionary,
-        content
-      });
       streamPattern.lastIndex = endStreamIndex >= 0 ? endStreamIndex + 'endstream'.length : end;
     }
 
@@ -423,11 +371,11 @@ export class ExperienceDocumentImportService {
     return source.length;
   }
 
-  private extractPdfFontMaps(raw: string, streams: readonly PdfObjectStream[]): Map<string, PdfFontMap> {
+  private extractPdfFontMaps(raw: string, streams: readonly PdfObjectStream[], objects: readonly PdfObjectDefinition[]): Map<string, PdfFontMap> {
     const streamByObjectId = new Map<number, string>(
       streams.map(stream => [stream.objectId, stream.content] as [number, string])
     );
-    const dictionaryByObjectId = this.extractPdfObjectDictionaries(raw);
+    const dictionaryByObjectId = this.extractPdfObjectDictionaries(raw, objects);
     const fontObjectByName = new Map<string, number>();
 
     for (const match of raw.matchAll(/\/(F\d+)\s+(\d+)\s+0\s+R/g)) {
@@ -457,8 +405,7 @@ export class ExperienceDocumentImportService {
     return fontMaps;
   }
 
-  private extractPdfObjectDictionaries(raw: string): Map<number, string> {
-    const objects = this.extractPdfObjects(raw);
+  private extractPdfObjectDictionaries(raw: string, objects: readonly PdfObjectDefinition[]): Map<number, string> {
     if (objects.length > 0) {
       return new Map(objects.map(object => [object.objectId, object.dictionary] as [number, string]));
     }
@@ -485,7 +432,7 @@ export class ExperienceDocumentImportService {
     for (let index = 0; index < orderedOffsets.length; index += 1) {
       const [objectId, offset] = orderedOffsets[index];
       const nextOffset = orderedOffsets[index + 1]?.[1] ?? raw.length;
-      if (offset < 0 || nextOffset <= offset || nextOffset > raw.length) {
+      if (nextOffset <= offset || nextOffset > raw.length) {
         continue;
       }
 
@@ -515,17 +462,14 @@ export class ExperienceDocumentImportService {
     }
 
     let cursor = Number.parseInt(lastStartXrefMatch[1], 10);
-    if (Number.isNaN(cursor) || raw.slice(cursor, cursor + 4) !== 'xref') {
+    if (raw.slice(cursor, cursor + 4) !== 'xref') {
       return new Map();
     }
     cursor += 4;
 
     const offsets = new Map<number, number>();
     while (cursor < raw.length) {
-      const lineResult = this.readPdfLine(raw, cursor);
-      if (!lineResult) {
-        break;
-      }
+      const lineResult = this.readPdfLine(raw, cursor)!;
       cursor = lineResult.nextIndex;
       const line = lineResult.line.trim();
       if (!line) {
@@ -542,7 +486,7 @@ export class ExperienceDocumentImportService {
 
       const objectStart = Number.parseInt(subsectionMatch[1], 10);
       const objectCount = Number.parseInt(subsectionMatch[2], 10);
-      if (Number.isNaN(objectStart) || Number.isNaN(objectCount)) {
+      if (!Number.isSafeInteger(objectStart + objectCount)) {
         return new Map();
       }
 
@@ -635,13 +579,14 @@ export class ExperienceDocumentImportService {
         const startCode = Number.parseInt(range[1], 16);
         const endCode = Number.parseInt(range[2], 16);
         const codeLength = range[1].length;
-        if (Number.isNaN(startCode) || Number.isNaN(endCode) || endCode < startCode) {
+        // A single range must not expand beyond a full 16-bit glyph table.
+        if (!Number.isSafeInteger(endCode) || endCode < startCode || endCode - startCode > 0xffff) {
           continue;
         }
 
         if (range[4]) {
           const unicodeStart = Number.parseInt(range[4], 16);
-          if (Number.isNaN(unicodeStart)) {
+          if (!Number.isSafeInteger(unicodeStart)) {
             continue;
           }
           for (let offset = 0; offset <= endCode - startCode; offset += 1) {
@@ -653,7 +598,7 @@ export class ExperienceDocumentImportService {
           continue;
         }
 
-        const array = range[5] ?? '';
+        const array = range[5];
         const destinations: string[] = [];
         let cursor = 0;
         for (const destination of array.matchAll(/<([\dA-Fa-f]+)>/g)) {
@@ -730,13 +675,13 @@ export class ExperienceDocumentImportService {
     }
 
     const fontMap = fontMaps.get(fontName);
-    if (!fontMap || fontMap.codeLengths.length === 0) {
+    if (!fontMap) {
       return this.decodePdfUnicodeHex(normalized);
     }
 
     let cursor = 0;
     let decoded = '';
-    const fallbackLength = fontMap.codeLengths[fontMap.codeLengths.length - 1] ?? 2;
+    const fallbackLength = fontMap.codeLengths[fontMap.codeLengths.length - 1];
 
     while (cursor < normalized.length) {
       let matched = false;
@@ -768,28 +713,21 @@ export class ExperienceDocumentImportService {
   }
 
   private decodePdfUnicodeHex(value: string): string {
-    const normalized = value.replace(/\s+/g, '').toUpperCase();
-    if (!normalized) {
-      return '';
-    }
-
-    if (normalized.length % 4 === 0) {
+    if (value.length % 4 === 0) {
       let decoded = '';
-      for (let index = 0; index < normalized.length; index += 4) {
-        const codePoint = Number.parseInt(normalized.slice(index, index + 4), 16);
+      for (let index = 0; index < value.length; index += 4) {
+        const codePoint = Number.parseInt(value.slice(index, index + 4), 16);
         if (Number.isNaN(codePoint)) {
           return '';
         }
         decoded += codePoint === 0xF0B7 ? '•' : String.fromCodePoint(codePoint);
       }
-      if (decoded.trim()) {
-        return decoded;
-      }
+      return decoded;
     }
 
     let decoded = '';
-    for (let index = 0; index + 1 < normalized.length; index += 2) {
-      const code = Number.parseInt(normalized.slice(index, index + 2), 16);
+    for (let index = 0; index + 1 < value.length; index += 2) {
+      const code = Number.parseInt(value.slice(index, index + 2), 16);
       if (!Number.isNaN(code)) {
         decoded += String.fromCharCode(code);
       }
@@ -911,25 +849,21 @@ export class ExperienceDocumentImportService {
     const entries: ParsedExperienceImportEntry[] = [];
     const seenSignatures = new Set<string>();
     let currentSection: ExperienceSectionType = 'Workspace';
-    let usedFallbackDate = false;
 
     for (const paragraph of paragraphs) {
       const lines = paragraph
         .split('\n')
         .map(line => line.trim())
         .filter(line => line.length > 0);
-      if (lines.length === 0) {
-        continue;
-      }
       if (this.isSkippableParagraph(lines)) {
         continue;
       }
 
       let currentLines = lines;
-      const leadingHeaderType = this.resolveSectionHeaderType(lines[0] ?? '');
+      const leadingHeaderType = this.resolveSectionHeaderType(lines[0]);
       if (leadingHeaderType) {
         currentSection = leadingHeaderType;
-        currentLines = lines.slice(1).filter(line => line.length > 0);
+        currentLines = lines.slice(1);
         if (currentLines.length === 0 || currentSection === 'Ignore') {
           continue;
         }
@@ -944,7 +878,7 @@ export class ExperienceDocumentImportService {
         continue;
       }
 
-      if (currentSection !== 'Workspace' && this.isStandaloneDateRangeLine(currentLines[0] ?? '')) {
+      if (currentSection !== 'Workspace' && this.isStandaloneDateRangeLine(currentLines[0])) {
         currentSection = 'Workspace';
         continue;
       }
@@ -965,7 +899,7 @@ export class ExperienceDocumentImportService {
         continue;
       }
 
-      const signature = this.entrySignature(parsedBlock);
+      const signature = ProfileExperiencesMapper.signature(parsedBlock);
       if (seenSignatures.has(signature)) {
         continue;
       }
@@ -973,9 +907,6 @@ export class ExperienceDocumentImportService {
       entries.push(parsedBlock);
     }
 
-    if (usedFallbackDate) {
-      warnings.push('Some imported cards did not have a clear date range, so a fallback date was assigned. Review the orange cards.');
-    }
     const fallbackEntries = this.extractTimelineFallbackEntries(normalizedText, seenSignatures);
     entries.push(...fallbackEntries);
     if (entries.length === 0) {
@@ -1025,9 +956,6 @@ export class ExperienceDocumentImportService {
 
   private resolveSectionHeaderType(value: string): ExperienceSectionType | null {
     const normalized = value.trim().toLowerCase();
-    if (!normalized) {
-      return null;
-    }
     if (/^(work experience|professional experience|employment|career history|work history|experience)$/.test(normalized)) {
       return 'Workspace';
     }
@@ -1055,11 +983,8 @@ export class ExperienceDocumentImportService {
       && !this.containsDateRange(lines.join(' '));
   }
 
-  private resolveEntryType(lines: readonly string[], sectionType: ExperienceSectionType): ExperienceEntry['type'] {
+  private resolveEntryType(lines: readonly string[]): ExperienceEntry['type'] {
     const normalized = lines.join(' ').toLowerCase();
-    if (sectionType === 'School' || sectionType === 'Online Session' || sectionType === 'Additional Project') {
-      return sectionType;
-    }
     if (/(university|college|academy|school|bsc|msc|phd|degree|diploma)/.test(normalized)) {
       return 'School';
     }
@@ -1087,7 +1012,7 @@ export class ExperienceDocumentImportService {
     for (let index = 0; index < lines.length;) {
       const line = lines[index];
       const headerType = this.resolveSectionHeaderType(line);
-      if (headerType && this.isSectionHeaderParagraph([line])) {
+      if (headerType) {
         currentSection = headerType;
         index += 1;
         continue;
@@ -1101,7 +1026,7 @@ export class ExperienceDocumentImportService {
         const collected = this.collectTimelineBlock(lines, index, currentSection);
         const parsed = this.parseSectionBlock(collected.blockLines, currentSection);
         if (parsed) {
-          const signature = this.entrySignature(parsed);
+          const signature = ProfileExperiencesMapper.signature(parsed);
           if (!seenSignatures.has(signature)) {
             seenSignatures.add(signature);
             entries.push(parsed);
@@ -1111,11 +1036,12 @@ export class ExperienceDocumentImportService {
         continue;
       }
 
-      if (this.containsDateRange(line)) {
+      const dateRange = this.extractDateRange(line);
+      if (dateRange) {
         const collected = this.collectTimelineBlock(lines, index, 'Workspace');
-        const parsed = this.parseTimelineBlock(collected.blockLines, currentSection);
+        const parsed = this.parseTimelineBlock(collected.blockLines, dateRange);
         if (parsed) {
-          const signature = this.entrySignature(parsed);
+          const signature = ProfileExperiencesMapper.signature(parsed);
           if (!seenSignatures.has(signature)) {
             seenSignatures.add(signature);
             entries.push(parsed);
@@ -1145,7 +1071,7 @@ export class ExperienceDocumentImportService {
         blockLines.length > 0
         && (
           (currentSection === 'Workspace' ? this.containsDateRange(line) : this.isStandaloneDateRangeLine(line))
-          || Boolean(this.resolveSectionHeaderType(line) && this.isSectionHeaderParagraph([line]))
+          || this.resolveSectionHeaderType(line) !== null
         )
       ) {
         break;
@@ -1166,22 +1092,13 @@ export class ExperienceDocumentImportService {
 
   private parseTimelineBlock(
     lines: readonly string[],
-    currentSection: ExperienceSectionType
+    dateRange: { dateFrom: string; dateTo: string }
   ): ParsedExperienceImportEntry | null {
     if (lines.length < 2) {
       return null;
     }
 
-    const dateRange = this.extractDateRange(lines[0]);
-    if (!dateRange) {
-      return null;
-    }
-
-    const remainder = lines.slice(1).filter(line => line.length > 0);
-    if (remainder.length === 0) {
-      return null;
-    }
-
+    const remainder = lines.slice(1);
     const org = remainder[0];
     let cursor = 1;
     let city = '';
@@ -1226,12 +1143,7 @@ export class ExperienceDocumentImportService {
       .filter(line => !this.looksLikeLocationLine(line));
     const description = [...technologyLines, ...descriptionLines].join(' ').slice(0, 280);
     const title = titleLines.join(' / ').trim() || org;
-    const type = this.resolveEntryType(
-      [title, org, ...technologyLines, ...descriptionLines],
-      currentSection === 'School' || currentSection === 'Online Session' || currentSection === 'Additional Project'
-        ? currentSection
-        : 'Workspace'
-    );
+    const type = this.resolveEntryType([title, org, ...technologyLines, ...descriptionLines]);
 
     return {
       type,
@@ -1264,7 +1176,7 @@ export class ExperienceDocumentImportService {
       cursor += 1;
     }
 
-    if (!title || this.resolveSectionHeaderType(title) === 'Ignore') {
+    if (this.resolveSectionHeaderType(title) === 'Ignore') {
       return null;
     }
 
@@ -1345,9 +1257,6 @@ export class ExperienceDocumentImportService {
   }
 
   private shouldMergeWrappedHeading(current: string, next: string): boolean {
-    if (!next) {
-      return false;
-    }
     const normalizedCurrent = current.trim().toLowerCase();
     const continuesCurrent = /(in|of|for|and|to|with|on)$/.test(normalizedCurrent);
     if (
@@ -1371,10 +1280,7 @@ export class ExperienceDocumentImportService {
     if (type === 'Online Session') {
       return 'Online Program';
     }
-    if (type === 'Additional Project') {
-      return 'Independent Project';
-    }
-    return 'Professional Experience';
+    return 'Independent Project';
   }
 
   private extractDateRange(value: string): { dateFrom: string; dateTo: string; matchedText: string } | null {
@@ -1390,12 +1296,9 @@ export class ExperienceDocumentImportService {
       }
       const dateFrom = this.normalizeDateToken(match[1]);
       const dateTo = this.normalizeDateToken(match[2]);
-      if (!dateFrom) {
-        continue;
-      }
       return {
         dateFrom,
-        dateTo: dateTo || 'Present',
+        dateTo,
         matchedText: match[0]
       };
     }
@@ -1422,7 +1325,7 @@ export class ExperienceDocumentImportService {
 
   private normalizeDateToken(value: string): string {
     const normalized = value.trim().toLowerCase();
-    if (!normalized || normalized === 'present' || normalized === 'current' || normalized === 'now') {
+    if (normalized === 'present' || normalized === 'current' || normalized === 'now') {
       return 'Present';
     }
 
@@ -1444,32 +1347,14 @@ export class ExperienceDocumentImportService {
     if (monthWordMatch) {
       const monthIndex = ExperienceDocumentImportService.MONTH_INDEX_BY_TOKEN[monthWordMatch[1]];
       const year = Number.parseInt(monthWordMatch[2], 10);
-      if (monthIndex) {
-        return `${year}-${`${monthIndex}`.padStart(2, '0')}`;
-      }
+      return `${year}-${String(monthIndex).padStart(2, '0')}`;
     }
 
-    const yearMatch = normalized.match(/^(\d{4})$/);
-    if (yearMatch) {
-      return `${yearMatch[1]}-01`;
-    }
-
-    return '';
+    return normalized + '-01';
   }
 
   private currentYearMonth(): string {
     const now = new Date();
     return `${now.getFullYear()}-${`${now.getMonth() + 1}`.padStart(2, '0')}`;
   }
-
-  private entrySignature(entry: ParsedExperienceImportEntry): string {
-    return [
-      entry.type,
-      entry.title.trim().toLowerCase(),
-      entry.org.trim().toLowerCase(),
-      entry.dateFrom.trim(),
-      entry.dateTo.trim()
-    ].join('|');
-  }
-
 }

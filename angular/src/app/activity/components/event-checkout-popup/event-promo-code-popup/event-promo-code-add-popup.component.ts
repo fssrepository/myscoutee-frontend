@@ -1,4 +1,4 @@
-import { computed, input, signal, ChangeDetectionStrategy, Component, OnChanges, SimpleChanges, inject } from '@angular/core';
+import { computed, input, signal, ChangeDetectionStrategy, Component, OnChanges, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import {
@@ -42,16 +42,14 @@ export class EventPromoCodeAddPopupComponent implements OnChanges {
   private readonly popupStore = inject(EventPromoCodePopupStore);
   private activeOwnerId = '';
 
-  ngOnChanges(changes: SimpleChanges): void {
+  ngOnChanges(): void {
     const popup = this.popup();
-    if (!changes['popup'] || !popup) {
+    if (!popup) {
       return;
     }
     if (popup.ownerId !== this.activeOwnerId) {
       this.activeOwnerId = popup.ownerId;
       this.draftValue.set(this.emptyDraft());
-      this.errorMessageKey = '';
-      this.errorMessage = '';
     }
     this.errorMessageKey = popup.validationErrorKey;
     this.errorMessage = popup.validationError;
@@ -129,7 +127,7 @@ export class EventPromoCodeAddPopupComponent implements OnChanges {
         icon: 'done',
         kind: 'action',
         palette: 'green',
-        disabled: popup.busy || !this.normalizeCode(this.draftValue().code),
+        disabled: popup.busy || !this.draftValue().code.trim(),
         closeOnSelect: false,
         ariaLabel: 'event.checkout.promo.add.verify.aria',
         progress: {
@@ -155,7 +153,7 @@ export class EventPromoCodeAddPopupComponent implements OnChanges {
     }
     this.errorMessageKey = '';
     this.errorMessage = '';
-    this.popupStore.requestAddPopupVerification(popup.ownerId, code, event.itemSelect.sourceEvent);
+    this.popupStore.requestAddPopupVerification(popup.ownerId, code);
   }
 
   private close(popup: EventPromoCodeAddPopupState, event?: Event): void {
@@ -168,13 +166,13 @@ export class EventPromoCodeAddPopupComponent implements OnChanges {
   }
 
   private validateDraft(popup: EventPromoCodeAddPopupState): string {
-    const code = this.normalizeCode(this.draftValue().code);
+    const code = this.draftValue().code.trim();
     if (!code) {
       this.errorMessageKey = 'event.checkout.promo.required';
       this.errorMessage = '';
       return '';
     }
-    if (this.normalizedAppliedCodes(popup).includes(code)) {
+    if (popup.appliedPromoCodes.includes(code)) {
       this.errorMessageKey = 'event.checkout.promo.duplicate';
       this.errorMessage = '';
       return '';
@@ -182,17 +180,8 @@ export class EventPromoCodeAddPopupComponent implements OnChanges {
     return code;
   }
 
-  private normalizedAppliedCodes(popup: EventPromoCodeAddPopupState): string[] {
-    return [...new Set((popup.appliedPromoCodes ?? [])
-      .map(code => this.normalizeCode(code))
-      .filter(Boolean))];
-  }
-
   private emptyDraft(): PromoCodeDraftValue {
     return { code: '' };
   }
 
-  private normalizeCode(value: string | null | undefined): string {
-    return `${value ?? ''}`.trim().toUpperCase();
-  }
 }

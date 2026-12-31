@@ -1,12 +1,10 @@
-import type { UserDto } from '../../shared/core/contracts/accounts/workspace-user.interface';
-export type { GameUserFacet } from '../../shared/core/common/game-user-facet';
-export { resolvePersonalityTraitId, getGameUserFacet, getGameUserInterests, getGameUserValues } from '../../shared/core/common/game-user-facet';
+import type { ActivityMemberDTO, UserGameFilterPreferencesDto } from '../../shared/core/contracts/common/activity.interface';
+
+import { GAME_FILTER_HEIGHT_MIN_CM, GAME_FILTER_HEIGHT_MAX_CM } from '../../shared/core/common/game-user-facet';
+export { GAME_FILTER_HEIGHT_MIN_CM, GAME_FILTER_HEIGHT_MAX_CM };
 
 export const GAME_FILTER_AGE_MIN = 18;
 export const GAME_FILTER_AGE_MAX = 120;
-export const GAME_FILTER_HEIGHT_MIN_CM = 40;
-export const GAME_FILTER_HEIGHT_MAX_CM = 250;
-
 export type GameFilterMenuKind =
   | 'interests'
   | 'values'
@@ -26,7 +24,7 @@ export type GameFilterMenuKind =
   | 'sexualOrientations'
   | 'religions';
 
-export interface GameFilterForm {
+export interface GameFilterForm extends Pick<UserGameFilterPreferencesDto, 'campaignKind' | 'campaignCategory'> {
   ageMin: number;
   ageMax: number;
   heightMinCm: number;
@@ -50,27 +48,32 @@ export interface GameFilterForm {
   religions: string[];
 }
 
-export interface GameFilterOptionGroup {
-  title: string;
-  icon: string;
-  toneClass: string;
-  options: string[];
+export function homeFilterItem(count: number, disabled = false) {
+  return {
+    id: 'home-filter', label: 'home.filters', layout: 'pill', counterTone: 'alert',
+    icon: 'filter_alt', kind: 'action', palette: 'filter', disabled,
+    counter: count > 0 ? { value: count, max: 99 } : null,
+    ariaLabel: 'home.filters', context: { action: 'filter' }
+  } as const;
 }
+
+export interface GameType {
+  pair: boolean;
+  friends: boolean;
+  people: readonly ActivityMemberDTO[];
+}
+
+export const DEFAULT_GAME_TYPE: GameType = { pair: false, friends: false, people: [] };
+
+export type GameFilterResult = GameFilterForm & { gameType?: GameType };
 
 export interface HomeGameFilterPopupContext {
-  activeUser: UserDto;
+  gameType?: GameType;
+  work?: boolean;
   filter: GameFilterForm;
-  users: readonly UserDto[];
-  interestOptionGroups: readonly GameFilterOptionGroup[];
-  valueOptionGroups: readonly GameFilterOptionGroup[];
 }
 
-export function parseGameHeightCm(height: string): number | null {
-  const parsed = Number.parseInt(height, 10);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-export function createInitialGameFilter(_activeUser?: Pick<UserDto, 'age' | 'height'> | null): GameFilterForm {
+export function createInitialGameFilter(): GameFilterForm {
   return {
     ageMin: GAME_FILTER_AGE_MIN,
     ageMax: GAME_FILTER_AGE_MAX,
@@ -98,6 +101,8 @@ export function createInitialGameFilter(_activeUser?: Pick<UserDto, 'age' | 'hei
 
 export function cloneGameFilter(filter: GameFilterForm): GameFilterForm {
   return {
+    ...(filter.campaignKind && { campaignKind: filter.campaignKind }),
+    ...(filter.campaignCategory && { campaignCategory: filter.campaignCategory }),
     ageMin: filter.ageMin,
     ageMax: filter.ageMax,
     heightMinCm: filter.heightMinCm,
@@ -134,13 +139,6 @@ export function normalizeGameFilter(filter: GameFilterForm): GameFilterForm {
     heightMinCm: minHeight,
     heightMaxCm: maxHeight
   };
-}
-
-export function isGameFilterActive(
-  filter: GameFilterForm,
-  activeUser?: Pick<UserDto, 'age' | 'height'> | null
-): boolean {
-  return countGameFilterSelections(filter) > 0;
 }
 
 /** Each selected option counts once; each narrowed range counts as one filter. */

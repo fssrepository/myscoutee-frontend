@@ -1,6 +1,6 @@
 import { PricingBuilder } from '../../../../shared/core/base/builders/payments/pricing.builder';
 import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output, computed, input, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, EventEmitter, Input, Output, computed, input, inject } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { WorkspaceDeploymentConfigurationService } from '../../../../shared/core/base/services/platform/workspace-deployment-configuration.service';
 import type { SavedPaymentMethodDto } from '../../../../shared/core/contracts/payments/payment-method.interface';
@@ -32,6 +32,7 @@ export interface EventPaymentInputConfig {
 })
 export class EventPaymentInputComponent {
   private readonly paymentMethodsPopupStore = inject(PaymentMethodsPopupStore);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly deploymentConfiguration = inject(WorkspaceDeploymentConfigurationService);
 
   readonly config = input<EventPaymentInputConfig>({});
@@ -63,7 +64,7 @@ export class EventPaymentInputComponent {
       artworkUrl: method.artworkUrl,
       selected: false,
       disabled: this.paymentMethodReadOnly(),
-      updateNeeded: this.paymentMethodUpdateNeeded()
+      updateNeeded: this.paymentMethodUpdateNeeded(method)
     } : null;
   });
 
@@ -73,7 +74,10 @@ export class EventPaymentInputComponent {
     if (this.paymentMethodReadOnly() || this.paymentMethodSelectionDisabled) return;
     void this.paymentMethodsPopupStore.openPicker({
       selectedPaymentMethodId: this.paymentMethod()?.id ?? null,
-      onSelect: paymentMethod => this.paymentMethodChange.emit(paymentMethod)
+      onSelect: paymentMethod => {
+        if (this.destroyRef.destroyed || this.paymentMethodReadOnly() || this.paymentMethodSelectionDisabled) return;
+        this.paymentMethodChange.emit(paymentMethod);
+      }
     });
   }
 
@@ -117,9 +121,8 @@ export class EventPaymentInputComponent {
     return provider === 'stripe' || provider === 'barion' ? provider : null;
   });
 
-  private paymentMethodUpdateNeeded(): boolean {
-    const method = this.paymentMethod();
-    if (!method || this.paymentMethodReadOnly()) {
+  private paymentMethodUpdateNeeded(method: SavedPaymentMethodDto): boolean {
+    if (this.paymentMethodReadOnly()) {
       return false;
     }
     const tokenProvider = `${method.provider ?? ''}`.trim().toLowerCase();

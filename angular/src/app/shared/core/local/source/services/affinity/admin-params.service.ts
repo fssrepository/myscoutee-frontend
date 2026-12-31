@@ -1,10 +1,10 @@
+import { AdminConfigurationBuilder } from '../../../../base/builders/administration/admin-configuration.builder';
 import { Injectable, inject } from '@angular/core';
 
 import type {
   AdminParamFieldDto,
   AdminParamsDemoStore,
   AdminParamsHistoryDto,
-  AdminParamsHistoryItemDto,
   AdminParamsStateDto
 } from '../../../../contracts/administration/admin.interface';
 import { LocalAdminParamsRepository } from '../../repositories/affinity/admin-params.repository';
@@ -26,7 +26,7 @@ export class LocalAdminParamsService extends LocalRouteDelayService {
   private readonly repository = inject(LocalAdminParamsRepository);
 
   async loadParamsState(options?: LocalAdminParamsDelayOptions, adminUserId?: string | null): Promise<AdminParamsStateDto> {
-    return await this.withAdminParamsDelay(this.readParamsStore(adminUserId), ADMIN_PARAMS_LOAD_ROUTE, options);
+    return await this.withAdminParamsDelay(this.repository.readStore(adminUserId), ADMIN_PARAMS_LOAD_ROUTE, options);
   }
 
   async saveParamsSection(
@@ -37,7 +37,8 @@ export class LocalAdminParamsService extends LocalRouteDelayService {
     options?: LocalAdminParamsDelayOptions
   ): Promise<AdminParamsStateDto> {
     return await this.withAdminParamsDelay(
-      this.saveParamsSectionSnapshot(sectionKey, fields, summary, adminUserId),
+      this.repository.updateStore(adminUserId, store =>
+        this.saveParamsSectionSnapshot(store, sectionKey.trim(), fields, summary, adminUserId)),
       ADMIN_PARAMS_SAVE_ROUTE,
       options
     );
@@ -61,99 +62,61 @@ export class LocalAdminParamsService extends LocalRouteDelayService {
     adminUserId?: string | null
   ): Promise<AdminParamsStateDto> {
     return await this.withAdminParamsDelay(
-      this.revertParamsSectionSnapshot(sectionKey, version, adminUserId),
+      this.repository.updateStore(adminUserId, store => {
+        const key = sectionKey.trim();
+        const target = Math.max(1, Math.trunc(Number(version) || 0));
+        const selected = store.historyBySection[key]?.find(item => item.version === target);
+        if (!selected) return store;
+        return this.saveParamsSectionSnapshot(store, key, selected.fields, '', adminUserId, target);
+      }),
       ADMIN_PARAMS_REVERT_ROUTE
     );
   }
 
-  private async saveParamsSectionSnapshot(
-    sectionKey: string,
+  private saveParamsSectionSnapshot(
+    store: AdminParamsDemoStore,
+    key: string,
     fields: readonly AdminParamFieldDto[],
     summary: string,
-    adminUserId?: string | null
-  ): Promise<AdminParamsStateDto> {
-    const normalizedSectionKey = `${sectionKey ?? ''}`.trim();
-    const store = await this.readParamsStore(adminUserId);
-    const nowIso = new Date().toISOString();
+    adminUserId?: string | null,
+    revertedVersion?: number
+  ): AdminParamsDemoStore {
+    const index = store.sections.findIndex(section => section.key === key);
+    if (index < 0) return store;
+    const section = store.sections[index];
+    const changedDate = new Date().toISOString();
     const version = this.nextParamsVersion(store);
-    const changedBy = `${adminUserId ?? ''}`.trim() || 'demo-admin';
-    const nextSections = store.sections.map(section => section.key === normalizedSectionKey
-      ? {
-          ...section,
-          version,
-          changedDate: nowIso,
-          changedBy,
-          summary: summary.trim() || `Updated ${section.label} parameters.`,
-          summaryKey: this.paramSummaryKey(summary.trim() || `Updated ${section.label} parameters.`, section.key),
-          fields: fields.map(field => ({ ...field }))
-        }
-      : section
-    );
-    const updatedSection = nextSections.find(section => section.key === normalizedSectionKey);
-    const nextStore: AdminParamsDemoStore = {
-      sections: nextSections,
-      updatedDate: nowIso,
+    const description = revertedVersion
+      ? `Reverted ${section.label} parameters to version ${revertedVersion}.`
+      : summary.trim() || `Updated ${section.label} parameters.`;
+    const change = {
+      version, changedDate, changedBy: adminUserId?.trim() || 'demo-admin',
+      summary: description, summaryKey: AdminConfigurationBuilder.paramSummaryKey(description, key)
+    };
+    const sections = store.sections.slice();
+    sections[index] = { ...section, ...change, fields: fields.map(field => ({ ...field })) };
+    const previous = store.historyBySection[key] ?? [];
+    const entry = {
+      ...change, configId: `demo-params-v${version}`, active: true, fields: fields.map(field => ({ ...field }))
+    };
+    return {
+      sections, updatedDate: changedDate,
       historyBySection: {
         ...store.historyBySection,
-        [normalizedSectionKey]: updatedSection
-          ? [{
-              configId: `demo-params-v${version}`,
-              version,
-              changedDate: nowIso,
-              changedBy,
-              summary: updatedSection.summary,
-              summaryKey: updatedSection.summaryKey,
-              active: true,
-              fields: updatedSection.fields.map(field => ({ ...field }))
-            }, ...(store.historyBySection[normalizedSectionKey] ?? []).map(item => ({ ...item, active: false }))]
-          : store.historyBySection[normalizedSectionKey] ?? []
+        [key]: [entry, ...previous.map(item => item.active ? { ...item, active: false } : item)]
       }
     };
-    await this.repository.writeStore(nextStore, adminUserId);
-    return nextStore;
   }
 
   private async loadParamsHistorySnapshot(sectionKey: string, adminUserId?: string | null): Promise<AdminParamsHistoryDto> {
-    const normalizedSectionKey = `${sectionKey ?? ''}`.trim();
-    const store = await this.readParamsStore(adminUserId);
+    const normalizedSectionKey = sectionKey.trim();
+    const store = await this.repository.readStore(adminUserId);
     const section = store.sections.find(item => item.key === normalizedSectionKey);
     return {
       sectionKey: normalizedSectionKey,
       label: section?.label ?? normalizedSectionKey,
-      labelKey: section?.labelKey ?? this.paramSectionLabelKey(normalizedSectionKey),
+      labelKey: section?.labelKey ?? AdminConfigurationBuilder.paramSectionLabelKey(normalizedSectionKey),
       versions: store.historyBySection[normalizedSectionKey] ?? []
-    };
-  }
-
-  private async revertParamsSectionSnapshot(
-    sectionKey: string,
-    version: number,
-    adminUserId?: string | null
-  ): Promise<AdminParamsStateDto> {
-    const normalizedSectionKey = `${sectionKey ?? ''}`.trim();
-    const normalizedVersion = Math.max(1, Math.trunc(Number(version) || 0));
-    const history = await this.loadParamsHistorySnapshot(normalizedSectionKey, adminUserId);
-    const selected = history.versions.find(item => item.version === normalizedVersion);
-    if (!selected) {
-      return await this.readParamsStore(adminUserId);
-    }
-    return await this.saveParamsSectionSnapshot(
-      normalizedSectionKey,
-      selected.fields,
-      `Reverted ${history.label} parameters to version ${normalizedVersion}.`,
-      adminUserId
-    );
-  }
-
-  private async readParamsStore(adminUserId?: string | null): Promise<AdminParamsDemoStore> {
-    await this.repository.whenReady();
-    const existing = await this.repository.readStore<AdminParamsDemoStore>(adminUserId);
-    if (!existing?.sections?.length) {
-      throw new Error('Demo params store is not bootstrapped.');
-    }
-    return {
-      ...existing,
-      historyBySection: existing.historyBySection ?? {}
     };
   }
 
@@ -176,27 +139,7 @@ export class LocalAdminParamsService extends LocalRouteDelayService {
   }
 
   private nextParamsVersion(store: AdminParamsDemoStore): number {
-    return Math.max(
-      1,
-      ...store.sections.map(section => section.version),
-      ...Object.values(store.historyBySection ?? {}).flat().map((item: AdminParamsHistoryItemDto) => item.version)
-    ) + 1;
-  }
-
-  private paramSectionLabelKey(sectionKey: string | null | undefined): string {
-    const normalized = `${sectionKey ?? ''}`.trim();
-    return normalized ? `admin.params.section.${normalized}` : 'admin.params.platform';
-  }
-
-  private paramSummaryKey(summary: string | null | undefined, sectionKey: string | null | undefined): string {
-    const normalizedSummary = `${summary ?? ''}`.trim();
-    const normalizedSection = `${sectionKey ?? ''}`.trim();
-    if (!normalizedSummary || !normalizedSection) {
-      return '';
-    }
-    if (/^Updated .+ parameters\.$/i.test(normalizedSummary.replace(/\s+/g, ' '))) {
-      return `admin.params.summary.updated.${normalizedSection}`;
-    }
-    return '';
+    // Both the seed and a revert put the newest version on the section itself.
+    return store.sections.reduce((latest, section) => Math.max(latest, section.version), 1) + 1;
   }
 }

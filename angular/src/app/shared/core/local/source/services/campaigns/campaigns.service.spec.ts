@@ -13,6 +13,8 @@ import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core
 import { SeedUsersRepository } from '../../../seed/repositories/accounts/users-seed.repository';
 import { SeedCommunityGroupsRepository } from '../../../seed/repositories/groups/community-groups-seed.repository';
 import { SeedCampaignsRepository } from '../../../seed/repositories/campaigns/campaigns-seed.repository';
+import { LocalCampaignsRepository } from '../../repositories/campaigns/campaigns.repository';
+import { LocalCampaignMapper } from '../../mappers/campaigns/campaign.mapper';
 import { LocalCampaignsService } from './campaigns.service';
 import type { SaveCampaign } from '../../../../contracts/campaigns/campaign.interface';
 
@@ -106,6 +108,11 @@ describe('Independent Work campaigns', () => {
     expect(selected.items[0]).toMatchObject({ userId: owner, scoreGiven: 6, scoreReceived: 8, campaignId: first });
     expect((await service.detail(member, first)).viewerRating).toBe(6);
     const history = await service.history(member, owner, { page: 0, pageSize: 10 });
+    const firstPage = await service.history(owner, member, { page: 0, pageSize: 1 });
+    expect(firstPage).toMatchObject({ total: 2, nextCursor: '1' });
+    const secondPage = await service.history(owner, member, { page: 1, pageSize: 1, cursor: firstPage.nextCursor });
+    expect(secondPage.items[0].campaign.id).not.toBe(firstPage.items[0].campaign.id);
+    expect(secondPage.nextCursor).toBeNull();
     expect(history.items.find(item => item.campaign.id === first)?.campaign.viewerRating).toBe(6);
     expect(history.items.find(item => item.campaign.id === second)?.campaign.viewerRating).toBe(10);
     expect(BaseUserRatesMapper.toSyncPayload(writes[0])?.campaignId).toBe(first);
@@ -115,6 +122,18 @@ describe('Independent Work campaigns', () => {
     expect(db.read().userRates.ids.length).toBe(3);
     expect(rates.upsertGameCardRatings([record(member, owner, 'work-campaign-alex-draft', 9)])).toEqual([]);
     expect(db.read().userRates.ids.length).toBe(3);
+  });
+
+  it('rejects dating criteria on a campaign even when the owner is the second endpoint', () => {
+    TestBed.inject(SeedCampaignsRepository).seedDefaults();
+    const rates = TestBed.inject(LocalRatesRepository);
+    const vote = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: member, ratedUserId: owner,
+      campaignId: 'work-campaign-product-team', rating: 7 })!;
+    const incoming = { ...vote, fromUserId: owner, toUserId: member };
+    expect(rates.upsertGameCardRatings([{ ...incoming, ratingSnapshot: {
+      version: 1, profileType: 'dating', average: 7, criteria: { attraction: 7, personality: 7, interests: 7, values: 7 }
+    } }])).toEqual([]);
+    expect(rates.upsertGameCardRatings([incoming])).toEqual([vote.id]);
   });
 
   it('notifies only the other person after a saved campaign rating, preserving its context and suppressing identical retries', async () => {
@@ -148,6 +167,18 @@ describe('Independent Work campaigns', () => {
     expect(chat.channelType).toBe('campaign');
     await chats.sendChatMessage(chat, 'Can we discuss the idea?', 'question-1');
     await chats.sendChatMessage(chat, 'Can we discuss the idea?', 'question-1');
+    const repository = TestBed.inject(LocalCampaignsRepository);
+    const campaign = repository.find(input.campaignId)!;
+    expect(repository.interactionDates(owner, member, [campaign]).has(input.campaignId)).toBe(true);
+    const original = db.read();
+    const dated = Object.fromEntries(Object.entries(original.chats.byId).map(([id, room]) => [id, { ...room, dateIso: '2035-02-01T10:00:00Z' }]));
+    vi.spyOn(db, 'read').mockReturnValueOnce({ ...original, chats: { ...original.chats, byId: dated } });
+    expect(repository.interactionDates(owner, member, [campaign]).get(campaign.id)).toBe('2035-02-01T10:00:00.000Z');
+    const undated = Object.fromEntries(Object.entries(original.chats.byId).map(([id, room]) => [id, { ...room, dateIso: undefined }]));
+    vi.spyOn(db, 'read').mockReturnValueOnce({ ...original, chats: { ...original.chats, byId: undated } });
+    expect(repository.interactionDates(member, owner, [campaign]).get(input.campaignId))
+      .toBe(repository.interactionDates(member, owner, []).get(input.campaignId));
+    expect(repository.interactionDates(member, owner, [campaign]).has(input.campaignId)).toBe(true);
     const notices = Object.values(db.read().notifications.byId).filter(n => n.kind === 'chat-message');
     expect(notices).toHaveLength(1); expect(notices[0].recipientUserId).toBe(db.read().users.byId[owner].accountUserId);
     expect(db.read().users.byId[owner].activities.chat?.campaign).toBe(1);
@@ -161,6 +192,25 @@ describe('Independent Work campaigns', () => {
     expect(db.read().notifications.byId[notices[0].id].readAtIso).toBeTruthy();
   });
 
+  it('skips missing campaigns and incomplete rosters and retains the complete campaign', () => {
+    const seed = TestBed.inject(SeedWorkActivityRepository);
+    seed.seedDefaults();
+    expect(db.read().events.ids).toEqual([]);
+    expect(db.read().userRates.ids).toEqual([]);
+    TestBed.inject(SeedCampaignsRepository).seedDefaults();
+    const peer = Object.values(db.read().users.byId).find(u =>
+      u.workspaceGroupId === 'myscoutee-work' && u.name === 'Kiss Balázs')!;
+    db.write(state => ({ ...state, users: { ...state.users, byId: {
+      ...state.users.byId, [peer.id]: { ...peer, name: 'Updated name' },
+      [member]: { ...state.users.byId[member], images: [] }
+    } } }));
+    seed.seedDefaults();
+    expect(Object.values(db.read().events.byId).map(event => event.id)).toEqual(['work-event-company-introductions']);
+    expect(db.read().userRates.ids).toHaveLength(3);
+    const entry = db.read().activityMembers.byId['event:work-event-company-introductions:' + member];
+    expect(entry.avatarUrl).toBe('');
+  });
+
   it('seeds campaign events with a matching roster and preserves subsequent edits', () => {
     TestBed.inject(SeedCampaignsRepository).seedDefaults();
     const seed = TestBed.inject(SeedWorkActivityRepository); seed.seedDefaults();
@@ -171,7 +221,8 @@ describe('Independent Work campaigns', () => {
     const events = Object.values(state.events.byId);
     expect(events).toHaveLength(3);
     const eventRepository = TestBed.inject(LocalEventsRepository);
-    expect(eventRepository.queryEventItemsByUser(member)).toHaveLength(3);
+    expect(eventRepository.queryItemsByUser(member).map(item => item.id).sort())
+      .toEqual(events.map(item => item.id).sort());
     expect(state.users.byId[member].activities?.event).toEqual(eventRepository.queryUserEventCounterSnapshot(member).event);
     expect(state.users.byId[owner].activities?.hosting).toBe(eventRepository.queryUserEventCounterSnapshot(owner).hosting);
     for (const event of events) {
@@ -195,13 +246,16 @@ describe('Independent Work campaigns', () => {
     const source = Object.values(db.read().events.byId).find(e => e.creatorUserId === owner)!;
     const payload = LocalActivityEventDetailsMapper.toDto(source);
     payload.id = 'new-campaign-event'; payload.userId = member; payload.creatorUserId = member;
-    await expect(events.syncEventSnapshot(payload)).rejects.toThrow('Forbidden');
+    await expect(events.saveActivityEvent(payload)).rejects.toThrow('Forbidden');
+    expect(Object.values(db.read().events.byId).some(record => record.id === payload.id)).toBe(false);
     payload.userId = owner; payload.creatorUserId = owner;
-    expect((await events.syncEventSnapshot(payload))?.campaignId).toBe(source.campaignId);
+    expect((await events.saveActivityEvent(payload))?.campaignId).toBe(source.campaignId);
     const campaign = await service.detail(owner, source.campaignId!);
     await service.action(owner, campaign.id, 'unpublish', campaign.version);
     // An already linked event keeps its own lifecycle when the campaign is unpublished.
-    expect((await events.syncEventSnapshot(payload))?.campaignId).toBe(source.campaignId);
+    expect((await events.saveActivityEvent(payload))?.campaignId).toBe(source.campaignId);
+    payload.id = 'late-campaign-event';
+    await expect(events.saveActivityEvent(payload)).rejects.toThrow('Forbidden');
   });
 
   it('filters opportunity kind and category before paging and keeps seed edits on reseeding', async () => {
@@ -217,5 +271,118 @@ describe('Independent Work campaigns', () => {
     await service.save({ ...own, userId: owner, title: 'My saved title' });
     expect(seed.seedDefaults()).toBe(false);
     expect((await service.detail(owner, own.id)).title).toBe('My saved title');
+  });
+
+  it('only converts the requested page, keeping owner scope, search and distance order', async () => {
+    TestBed.inject(SeedCampaignsRepository).seedDefaults();
+    const mine = await service.page(owner, { page: 0, pageSize: 50 });
+    expect(mine.items.length).toBeGreaterThan(0);
+    expect(mine.items.every(c => c.ownerUserId === owner && c.status === 'published')).toBe(true);
+    const result = await service.page(member, { page: 0, pageSize: 50, filters: {
+      scope: 'discover', search: ' ' + mine.items[0].title.toUpperCase() + ' '
+    } });
+    expect(result.items.map(item => item.id)).toContain(mine.items[0].id);
+    const toDto = vi.spyOn(LocalCampaignMapper, 'toDto');
+    try {
+      const first = await service.page(member, { page: 0, pageSize: 1, sort: 'distance', filters: { scope: 'all' } });
+      expect(first.total).toBeGreaterThan(1);
+      expect(toDto).toHaveBeenCalledOnce();
+      const next = await service.page(member, { page: 1, pageSize: 1, sort: 'distance', cursor: first.nextCursor, filters: { scope: 'all' } });
+      expect(next.items[0].id).not.toBe(first.items[0].id);
+      expect(next.items[0].distanceKm ?? Infinity).toBeGreaterThanOrEqual(first.items[0].distanceKm ?? Infinity);
+    } finally { toDto.mockRestore(); }
+  });
+
+  it('rejects invalid pages and hidden owner or history profiles', async () => {
+    const saved = await service.save(draft());
+    await service.action(owner, saved.id, 'publish', saved.version);
+    for (const cursor of ['-2', '1.1']) {
+      const invalid = { page: 0, pageSize: 1, cursor };
+      await expect(service.page(member, invalid)).rejects.toThrow('Invalid cursor');
+      await expect(service.history(member, owner, invalid)).rejects.toThrow('Invalid cursor');
+    }
+    await expect(service.history(member, 'missing', { page: 0, pageSize: 1 })).rejects.toThrow('Profile not found');
+    db.write(state => ({ ...state, users: { ...state.users, byId: { ...state.users.byId,
+      [owner]: { ...state.users.byId[owner], workspaceGroupId: 'other' }
+    } } }));
+    await expect(service.detail(member, saved.id)).rejects.toThrow('Campaign not found');
+    await expect(service.history(member, owner, { page: 0, pageSize: 1 })).rejects.toThrow('Profile not found');
+    expect((await service.page(member, { page: 0, pageSize: 1, filters: { scope: 'discover' } })).total).toBe(0);
+  });
+
+  it('rejects malformed or oversized attachments before saving and isolates the returned files', async () => {
+    const file = { name: 'note.txt', sizeBytes: 1, url: 'data:text/plain;base64,QQ==', mimeType: 'text/plain' };
+    const asset = { ...file, url: '/assets/note.txt' };
+    for (const invalid of [{ name: '' }, { name: 'x'.repeat(251) }, { sizeBytes: 0 }, { sizeBytes: 10485761 },
+      { mimeType: '' }, { url: 'data:image/png;base64,QQ==' }]) {
+      await expect(service.save({ ...draft(), attachments: [{ ...file, ...invalid }] })).rejects.toThrow('Invalid campaign');
+    }
+    await expect(service.save({ ...draft(), title: '' })).rejects.toThrow('Invalid campaign');
+    const saved = await service.save({ ...draft(), attachments: [file, asset] });
+    expect(saved.attachments).toEqual([file, asset]);
+    saved.attachments[0].name = 'changed';
+    expect((await service.detail(owner, saved.id)).attachments[0].name).toBe('note.txt');
+  });
+
+  it('orders missing coordinates after known distances and reads old attachments and ratings', async () => {
+    TestBed.inject(SeedCampaignsRepository).seedDefaults();
+    const profile = db.read().users.byId[owner];
+    const record = db.read().campaigns.byId['work-campaign-product-team'];
+    const point = { latitude: 48, longitude: 17 };
+    const nearby = { ...profile, locationCoordinates: point };
+    const other = { ...db.read().users.byId[member], locationCoordinates: { ...point, latitude: 49 }, images: [] };
+    const rating = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: member, ratedUserId: owner,
+      campaignId: record.id, rating: 7 })!;
+    const dto = LocalCampaignMapper.toDto({ ...record, attachments: undefined! }, other, nearby,
+      { ...rating, scoreGiven: undefined, rate: 7 });
+    expect(dto).toMatchObject({ ownerAvatarUrl: null, attachments: [], distanceKm: 111.2, viewerRating: 7 });
+    db.write(state => ({ ...state, users: { ...state.users, byId: {
+      ...state.users.byId, [owner]: nearby, [member]: other
+    } } }));
+    const page = await service.page(member, { page: 0, pageSize: 50, filters: { scope: 'all' }, sort: 'distance' });
+    const distances = page.items.map(c => c.distanceKm ?? Infinity);
+    expect(distances).toContain(111.2);
+    expect(distances).toEqual([...distances].sort((a, b) => a - b));
+    db.write(state => ({ ...state, users: { ...state.users, byId: {
+      ...state.users.byId, [member]: { ...other, locationCoordinates: null! }
+    } } }));
+    const unknown = await service.page(member, { page: 0, pageSize: 50, filters: { scope: 'all' }, sort: 'distance' });
+    expect(unknown.items.every(c => c.distanceKm === null)).toBe(true);
+    expect(unknown.items.map(c => c.id)).toEqual(page.items.map(c => c.id).sort((a, b) => a.localeCompare(b)));
+  });
+
+  it('keeps counters scoped when ownership changes or cached versions arrive late', () => {
+    TestBed.inject(SeedCampaignsRepository).seedDefaults();
+    const repository = TestBed.inject(LocalCampaignsRepository);
+    const campaign = repository.find('work-campaign-product-team')!;
+    expect(repository.find('missing')).toBeNull();
+    expect(repository.counts(undefined, 'missing')).toEqual({ published: 0, draft: 0, trash: 0 });
+    expect(repository.counts('other', owner)).toEqual({ published: 0, draft: 0, trash: 0 });
+    expect(() => repository.save(campaign, -1)).toThrow('Campaign changed');
+    expect(() => repository.save({ ...campaign, id: 'foreign', workspaceGroupId: 'other' })).toThrow('Campaign owner');
+    expect(() => repository.save({ ...campaign, id: 'missing', ownerUserId: 'missing' })).toThrow('Campaign owner');
+    const user = db.read().users.byId[campaign.ownerUserId];
+    const state = db.read();
+    const next = LocalCampaignsRepository.withCounterWrite({
+      ...state, users: { ...state.users, byId: { [user.id]: { ...user, menuCounters: {} } } },
+      campaigns: { ...state.campaigns, byId: { [campaign.id]: { ...campaign, status: 'published', counterApplied: true } } }
+    }, { ...campaign, status: 'draft' });
+    expect(next.users.byId[user.id].menuCounters).toMatchObject({ campaignsPublished: 0, campaignsDrafts: 1 });
+    expect(repository.ratingEvidenceByCampaign('missing').size).toBe(0);
+    expect(repository.interactionDates('missing', member, []).size).toBe(0);
+  });
+
+  it('uses the latest interaction for the pair and ignores unrelated or undated ratings', () => {
+    const repository = TestBed.inject(LocalCampaignsRepository);
+    const rate = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: member, ratedUserId: owner,
+      campaignId: 'first', rating: 7 })!;
+    const newer = { ...rate, id: 'newer', updatedAtIso: '2026-03-01T00:00:00Z' };
+    const older = { ...rate, id: 'older', updatedAtIso: '', createdAtIso: '2026-01-01T00:00:00Z' };
+    const rows = [newer, older, { ...rate, id: 'bad', campaignId: 'bad', updatedAtIso: 'invalid' },
+      { ...rate, id: 'personal', campaignId: null }, { ...rate, id: 'other', toUserId: 'other', campaignId: 'other' }];
+    db.write(state => ({ ...state, userRates: { ...state.userRates, ids: rows.map(row => row.id),
+      byId: Object.fromEntries(rows.map(row => [row.id, row])) } }));
+    expect(repository.interactionDates(member, owner, [])).toEqual(new Map([['first', '2026-03-01T00:00:00.000Z']]));
+    expect(repository.ratingEvidenceByCampaign(member).get('first')?.id).toBe('newer');
   });
 });

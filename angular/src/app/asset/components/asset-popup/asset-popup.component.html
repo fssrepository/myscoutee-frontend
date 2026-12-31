@@ -13,12 +13,13 @@
         }
         @if (assetStore.ticketPopup() && !isBasketMode()) {
           <app-smart-list
+            #ticketSmartList
             data-guide-field="ticket-list"
             [config]="ticketSmartListConfig"
             [loadPage]="ticketSmartListLoadPage"
             [itemTemplate]="ticketItemTemplate"
             [query]="ticketSmartListQuery"
-            (stateChange)="onTicketSmartListStateChange($event)"
+            (stateChange)="onTicketSmartListStateChange($event, ticketSmartList)"
           ></app-smart-list>
         } @else {
           <app-smart-list

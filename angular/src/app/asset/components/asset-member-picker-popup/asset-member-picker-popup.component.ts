@@ -18,7 +18,6 @@ import {
   type PopupControl,
   type PopupModel,
   type SmartListConfig,
-  type SmartListItemTemplateContext,
   type SmartListLoadPage,
   DialogStore
 } from '@fssrepository/myscoutee-components';
@@ -28,11 +27,8 @@ import {
   signal,
   computed,
   ChangeDetectionStrategy,
-  ChangeDetectorRef,
   Component,
   HostListener,
-  TemplateRef,
-  ViewChild,
   effect,
   untracked,
   inject
@@ -40,10 +36,6 @@ import {
 import {
   from
 } from 'rxjs';
-
-import {
-  AppUtils
-} from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 
 import {
   ActivityInviteCandidatesService,
@@ -92,7 +84,6 @@ type AssetMemberPickerMenuContext =
 })
 export class AssetMemberPickerPopupComponent {
   private readonly guide = inject(ExplanationGuideService);
-  private readonly cdr = inject(ChangeDetectorRef);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly activityInviteStore = inject(ActivityInvitePopupStore);
@@ -103,47 +94,22 @@ export class AssetMemberPickerPopupComponent {
   private readonly assetStore = inject(AssetStore);
   private readonly profileStore = inject(WorkspaceProfileStore);
 
-  protected isOpen = false;
-  protected readonly title = signal('invite.members');
-  protected readonly headerTitle = signal('invite.members');
-  protected ownerId = '';
-  protected readonly ownerType = signal<AppConstants.ActivityMemberOwnerType>('event');
-  private parentOwner: ActivityContracts.ActivityMemberOwnerRef | null = null;
+  protected readonly popup = this.activityInviteStore.activityInvitePopup;
   protected readonly inviteSort = signal<AppConstants.ActivityInviteSort>('recent');
-  protected readonly selectedUserIds = signal<string[]>([]);
-  protected inviteSmartListQuery: Partial<ListQuery<ActivityInviteFilters>> = {};
   protected readonly confirmErrorMessage = signal('');
   protected readonly isConfirmPending = signal(false);
+  protected readonly inviteSmartListQuery = computed<Partial<ListQuery<ActivityInviteFilters>>>(() => ({
+    filters: { ownerId: this.popup()?.ownerId, sort: this.inviteSort(), fallbackTitle: this.popup()?.title ?? 'invite.members' }
+  }));
 
-  private sortedLocalCandidates: ActivityContracts.ActivityMemberDTO[] = [];
-  private readonly persistedSelectedUserIds = signal(new Set<string>());
-  private readonly candidatesByUserId = signal<ReadonlyMap<string, ActivityContracts.ActivityMemberDTO>>(new Map());
-  private candidateQueryKey = '';
-  private existingInviteMemberUserIds: string[] = [];
-  private pendingInviteUserIds: string[] = [];
-  private readonly candidatePagesByKey = new Map<string, ActivityContracts.ActivityInviteCandidatesPage>();
-  private readonly localCandidates = signal<ActivityContracts.ActivityMemberDTO[]>([]);
-  private readonly isLocalCandidateSource = signal(false);
-  private purpose:'payment'|undefined;
-  private inviteSelectionHydrated = false;
-  private initialSelectedMembers: ActivityContracts.ActivityMemberDTO[] | null = null;
-  private inviteApplyHandler: ((
-    selectedCandidates: readonly ActivityContracts.ActivityMemberDTO[]
-  ) => ActivityContracts.ActivityMembersInviteResultDTO | void | Promise<ActivityContracts.ActivityMembersInviteResultDTO | void>) | null = null;
-  private closeOwnerPopupOnClose = false;
-
-  @ViewChild('inviteSmartList')
-  private inviteSmartList?: SmartListComponent<ActivityContracts.ActivityMemberDTO, ActivityInviteFilters>;
-
-  protected inviteItemTemplateRef?: TemplateRef<SmartListItemTemplateContext<ActivityContracts.ActivityMemberDTO, ActivityInviteFilters>>;
-
-  @ViewChild('inviteItemTemplate', { read: TemplateRef })
-  protected set inviteItemTemplate(
-    value: TemplateRef<SmartListItemTemplateContext<ActivityContracts.ActivityMemberDTO, ActivityInviteFilters>> | undefined
-  ) {
-    this.inviteItemTemplateRef = value;
-    this.cdr.markForCheck();
-  }
+  private readonly selected = signal<ReadonlyMap<string, ActivityContracts.ActivityMemberDTO>>(new Map());
+  private readonly persistedSelectedUserIds = signal<ReadonlySet<string>>(new Set());
+  private memberIds: { existing: string[]; pending: string[] } | null = null;
+  private readonly sortedLocalCandidates = computed(() => {
+    const rows = this.popup()?.initialCandidates;
+    if (!rows || this.inviteSort() === 'relevant') return rows;
+    return [...rows].sort((a, b) => UiDateUtils.toSortableDate(b.actionAtIso) - UiDateUtils.toSortableDate(a.actionAtIso));
+  });
 
   protected readonly inviteSmartListConfig: SmartListConfig<ActivityContracts.ActivityMemberDTO, ActivityInviteFilters> = {
     pageSize: 16,
@@ -168,14 +134,16 @@ export class AssetMemberPickerPopupComponent {
   };
 
   protected readonly inviteSmartListLoadPage: SmartListLoadPage<ActivityContracts.ActivityMemberDTO, ActivityInviteFilters> =
-    query => from(this.loadInviteCandidatesPage(query));
+    (query, context) => from(this.loadInviteCandidatesPage(query, context?.signal));
 
   protected readonly invitePopupModel = computed<PopupModel<AssetMemberPickerMenuContext>>(() => {
+    const title = this.popup()?.headerTitle ?? 'invite.members';
+    const subtitle = this.popup()?.title;
     return {
-      title: this.headerTitle(),
-      subtitle: this.title() !== 'invite.members' ? this.title() : null,
+      title,
+      subtitle: subtitle && subtitle !== 'invite.members' ? subtitle : null,
       translateSubtitle: false,
-      ariaLabel: this.headerTitle(),
+      ariaLabel: title,
       closeAriaLabel: 'close',
       size: 'wide',
       height: 'full',
@@ -213,56 +181,35 @@ export class AssetMemberPickerPopupComponent {
 
   constructor() {
     effect(onCleanup => {
-      if (this.activityInviteStore.activityInvitePopup()) onCleanup(untracked(() => this.guide.registerContext('members.select')));
+      const context = this.popup();
+      if (context) onCleanup(untracked(() => this.guide.registerContext('members.select')));
+      this.inviteSort.set('recent');
+      this.memberIds = null;
+      this.setInitialSelection(context?.initialSelection ?? []);
+      this.confirmErrorMessage.set('');
+      this.isConfirmPending.set(false);
     });
-    effect(() => {
-      const context = this.activityInviteStore.activityInvitePopup();
-      untracked(() => {
-        if (!context?.ownerId?.trim()) {
-          this.resetState();
-          return;
-        }
-        this.isOpen = true;
-        this.ownerId = context.ownerId.trim();
-        this.ownerType.set(context.ownerType ?? 'event');
-        this.purpose=context.purpose;
-        this.parentOwner = context.parentOwner?.ownerId?.trim()
-          ? {
-              ownerId: context.parentOwner.ownerId.trim(),
-              ownerType: context.parentOwner.ownerType
-            }
-          : null;
-        this.title.set(context.title?.trim() || 'invite.members');
-        this.headerTitle.set(context.headerTitle?.trim() || 'invite.members');
-        this.inviteSort.set('recent');
-        this.initialSelectedMembers = Array.isArray(context.initialSelection) ? context.initialSelection.map(m=>({...m})) : null;
-        this.selectedUserIds.set([...new Set((context.initialSelection ?? []).map(member => member.userId.trim()).filter(Boolean))]);
-        this.persistedSelectedUserIds.set(new Set(this.selectedUserIds()));
-        this.confirmErrorMessage.set('');
-        this.isConfirmPending.set(false);
-        this.sortedLocalCandidates = [];
-        this.candidatesByUserId.set(new Map());
-        this.candidateQueryKey = '';
-        this.existingInviteMemberUserIds = [];
-        this.pendingInviteUserIds = [];
-        this.candidatePagesByKey.clear();
-        this.localCandidates.set(Array.isArray(context.initialCandidates)
-          ? context.initialCandidates.map(candidate => ({ ...candidate }))
-          : []);
-        this.isLocalCandidateSource.set(Array.isArray(context.initialCandidates));
-        this.inviteSelectionHydrated = Array.isArray(context.initialSelection);
-        this.inviteApplyHandler = context.onApply ?? null;
-        this.closeOwnerPopupOnClose = context.closeOwnerPopupOnClose === true;
-        this.syncInviteSmartListQuery();
-        this.cdr.markForCheck();
-      });
+  }
+
+  private setInitialSelection(members: readonly ActivityContracts.ActivityMemberDTO[]): void {
+    const selected = this.selectionById(members);
+    this.selected.set(selected);
+    this.persistedSelectedUserIds.set(new Set(selected.keys()));
+  }
+
+  private selectionById(members: readonly ActivityContracts.ActivityMemberDTO[]) {
+    const selected = new Map<string, ActivityContracts.ActivityMemberDTO>();
+    members.forEach(member => {
+      const id = member.userId.trim();
+      if (id) selected.set(id, member);
     });
+    return selected;
   }
 
   @HostListener('window:keydown.escape', ['$event'])
   protected onEscapePressed(event: Event): void {
     const keyboardEvent = event as KeyboardEvent;
-    if (!this.isOpen || keyboardEvent.defaultPrevented) {
+    if (!this.popup() || keyboardEvent.defaultPrevented) {
       return;
     }
     keyboardEvent.preventDefault();
@@ -270,23 +217,13 @@ export class AssetMemberPickerPopupComponent {
     this.closeInvitePopup();
   }
 
-  private indexCandidates(members: readonly ActivityContracts.ActivityMemberDTO[]): void {
-    if (!members.length) return;
-    this.candidatesByUserId.update(current => {
-      const next = new Map(current);
-      for (const member of members) next.set(member.userId, member);
-      return next;
-    });
-  }
-
   protected closeInvitePopup(event?: Event): void {
     event?.stopPropagation();
     if (this.isConfirmPending()) {
       return;
     }
-    const shouldCloseOwnerPopup = this.closeOwnerPopupOnClose;
+    const shouldCloseOwnerPopup = this.popup()?.closeOwnerPopupOnClose;
     this.activityInviteStore.closeActivityInvitePopup();
-    this.resetState();
     if (shouldCloseOwnerPopup) {
       this.assetStore.closeAssetPopup();
       this.assetPopupStore.resetTicketState();
@@ -333,11 +270,11 @@ export class AssetMemberPickerPopupComponent {
   protected inviteConfirmMenuItems(): readonly AppMenuItem<string, AssetMemberPickerMenuContext>[] {
     const hasError = !this.isConfirmPending() && !!this.confirmErrorMessage();
     const items: AppMenuItem<string, AssetMemberPickerMenuContext>[] = [];
-    const count = this.selectedInviteCount();
+    const count = this.selected().size;
     if (this.canSelectAll()) items.push({
       id: 'invite-all', label: 'all', icon: 'groups', kind: 'toggle', layout: 'pill',
       palette: 'teal', surface: 'tinted', showToggleIndicator: true, checked: this.allCandidatesSelected(),
-      active: this.allCandidatesSelected(), disabled: this.isConfirmPending() || this.localCandidates().length === 0,
+      active: this.allCandidatesSelected(), disabled: this.isConfirmPending() || !this.popup()?.initialCandidates?.length,
       closeOnSelect: false, context: { menu: 'select-all' }
     });
     if (count > 0) {
@@ -394,16 +331,13 @@ export class AssetMemberPickerPopupComponent {
     }
     if (context.menu === 'select-all') {
       if (!this.isConfirmPending() && this.canSelectAll()) {
-        const selected = this.allCandidatesSelected();
-        this.indexCandidates(this.localCandidates());
-        this.selectedUserIds.set(selected ? [] : [...new Set(this.localCandidates().map(candidate => candidate.userId))]);
-        this.cdr.markForCheck();
+        this.selected.set(this.allCandidatesSelected() ? new Map() : this.selectionById(this.popup()!.initialCandidates!));
       }
       return;
     }
     if (context.menu === 'invite-basket') {
       if (event.action === 'remove') {
-        this.toggleInviteCandidate(context.candidate.userId, event.sourceEvent);
+        this.toggleInviteCandidate(context.candidate, event.sourceEvent);
       }
       return;
     }
@@ -418,18 +352,7 @@ export class AssetMemberPickerPopupComponent {
     if (this.isConfirmPending()) {
       return;
     }
-    if (this.inviteSort() === sort) {
-      this.cdr.markForCheck();
-      return;
-    }
     this.inviteSort.set(sort);
-    this.sortedLocalCandidates = [];
-    this.candidatesByUserId.set(new Map());
-    this.candidateQueryKey = '';
-    this.candidatePagesByKey.clear();
-    this.syncInviteSmartListQuery();
-    this.inviteSmartList?.reload();
-    this.cdr.markForCheck();
   }
 
   protected canConfirmSelection(): boolean {
@@ -438,81 +361,65 @@ export class AssetMemberPickerPopupComponent {
 
   protected async confirmSelection(event?: Event): Promise<void> {
     event?.stopPropagation();
-    if (!this.canConfirmSelection()) {
-      return;
-    }
+    const context = this.popup();
+    if (!context || !this.canConfirmSelection()) return;
     const selected = this.selectedInviteChips();
     this.isConfirmPending.set(true);
     this.confirmErrorMessage.set('');
-    this.cdr.markForCheck();
     try {
-      const result = await this.applySelection(selected);
+      const result = await (context.onApply
+        ? context.onApply(selected)
+        : this.activityInviteCandidatesService.applyInvites(context.ownerId, selected, context.ownerType));
+      if (context !== this.popup()) return;
       this.isConfirmPending.set(false);
-      this.cdr.markForCheck();
       this.closeInvitePopup();
       this.openInviteRejectionNotice(result);
     } catch {
+      if (context !== this.popup()) return;
       this.isConfirmPending.set(false);
       this.confirmErrorMessage.set('event.members.invite.not.sent.message');
-      this.cdr.markForCheck();
     }
   }
 
-  protected toggleInviteCandidate(userId: string, event?: Event): void {
+  private toggleInviteCandidate(candidate: ActivityContracts.ActivityMemberDTO, event?: Event): void {
     event?.stopPropagation();
-    if (this.isConfirmPending()) {
-      return;
+    const id = candidate.userId.trim();
+    if (!id || this.isConfirmPending()) return;
+    const current = this.selected();
+    if (current.has(id)) {
+      const next = new Map(current);
+      next.delete(id);
+      this.selected.set(next);
+    } else if (!this.selectionFull()) {
+      const next = this.popup()?.selectionLimit === 1 ? new Map<string, ActivityContracts.ActivityMemberDTO>() : new Map(current);
+      this.selected.set(next.set(id, candidate));
     }
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
-    if (this.selectedIds().has(normalizedUserId)) {
-      this.selectedUserIds.set(this.selectedUserIds().filter(id => id !== normalizedUserId));
-      this.cdr.markForCheck();
-      return;
-    }
-    const limit = this.activityInviteStore.activityInvitePopup()?.selectionLimit;
-    this.selectedUserIds.set(limit === 1 ? [normalizedUserId] : [...this.selectedUserIds(), normalizedUserId]);
-    this.cdr.markForCheck();
   }
 
-  private readonly selectedIds = computed(() => new Set(this.selectedUserIds()));
-
-  protected isInviteCandidateSelected(userId: string): boolean {
-    return this.selectedIds().has(userId.trim());
-  }
+  private readonly selectionFull = computed(() => {
+    const limit = this.popup()?.selectionLimit;
+    return limit !== undefined && limit > 1 && this.selected().size >= limit;
+  });
 
   private canSelectAll(): boolean {
-    const context = this.activityInviteStore.activityInvitePopup();
-    return context?.allowSelectAll === true && !context.selectionLimit && this.isLocalCandidateSource();
+    const context = this.popup();
+    return context?.allowSelectAll === true && !context.selectionLimit && !!context.initialCandidates;
   }
 
-  private allCandidatesSelected(): boolean {
-    const selected = this.selectedIds();
-    return this.localCandidates().length > 0 && this.localCandidates().every(candidate => selected.has(candidate.userId));
-  }
-
-  protected isInviteCandidatePersisted(userId: string): boolean {
-    return this.persistedSelectedUserIds().has(userId);
-  }
-
-  protected selectedInviteCount(): number {
-    return this.selectedUserIds().length;
-  }
-
-  protected readonly selectedInviteChips = computed<ActivityContracts.ActivityMemberDTO[]>(() => {
-    return this.selectedUserIds()
-      .map(userId => this.candidatesByUserId().get(userId))
-      .filter((entry): entry is ActivityContracts.ActivityMemberDTO => Boolean(entry));
+  private readonly allCandidatesSelected = computed(() => {
+    const rows = this.popup()!.initialCandidates!;
+    const selected = this.selected();
+    return rows.length > 0 && rows.every(candidate => selected.has(candidate.userId.trim()));
   });
+
+  protected readonly selectedInviteChips = computed(() => [...this.selected().values()]);
 
   protected inviteMetLabel(entry: ActivityContracts.ActivityMemberDTO): string {
     const parsed = new Date(entry.metAtIso);
     const dateLabel = Number.isNaN(parsed.getTime())
       ? ''
       : parsed.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-    const placeLabel = this.ownerType() === 'community' ? '' : entry.metWhere;
+    const placeLabel = this.popup()?.ownerType === 'community' ? '' : entry.metWhere;
     return [placeLabel, dateLabel].filter(Boolean).join(' · ');
   }
 
@@ -521,7 +428,7 @@ export class AssetMemberPickerPopupComponent {
   };
 
   private inviteCandidateMediaActions(candidate: ActivityContracts.ActivityMemberDTO): readonly ImageCardMediaAction[] {
-    const selected = this.isInviteCandidateSelected(candidate.userId);
+    const selected = this.selected().has(candidate.userId.trim());
     return [
       {
         id: 'toggle',
@@ -531,8 +438,8 @@ export class AssetMemberPickerPopupComponent {
         position: 'top-right',
         tone: selected ? 'success' : 'default',
         selected,
-        disabled: this.isConfirmPending(),
-        className: this.isInviteCandidatePersisted(candidate.userId) ? 'is-persisted' : null
+        disabled: this.isConfirmPending() || (!selected && this.selectionFull()),
+        className: this.persistedSelectedUserIds().has(candidate.userId.trim()) ? 'is-persisted' : null
       },
       {
         id: 'view',
@@ -551,7 +458,7 @@ export class AssetMemberPickerPopupComponent {
   ): void {
     switch (event.action.id) {
       case 'toggle':
-        this.toggleInviteCandidate(candidate.userId, event.sourceEvent);
+        this.toggleInviteCandidate(candidate, event.sourceEvent);
         return;
       case 'view':
         this.viewCandidateProfile(candidate, event.sourceEvent);
@@ -573,158 +480,54 @@ export class AssetMemberPickerPopupComponent {
     });
   }
 
-  private resetState(): void {
-    this.isOpen = false;
-    this.title.set('invite.members');
-    this.headerTitle.set('invite.members');
-    this.ownerId = '';
-    this.ownerType.set('event');
-    this.purpose=undefined;
-    this.parentOwner = null;
-    this.inviteSort.set('recent');
-    this.selectedUserIds.set([]);
-    this.initialSelectedMembers = null;
-    this.inviteSmartListQuery = {};
-    this.confirmErrorMessage.set('');
-    this.isConfirmPending.set(false);
-    this.sortedLocalCandidates = [];
-    this.persistedSelectedUserIds.set(new Set<string>());
-    this.candidatesByUserId.set(new Map());
-    this.candidateQueryKey = '';
-    this.existingInviteMemberUserIds = [];
-    this.pendingInviteUserIds = [];
-    this.candidatePagesByKey.clear();
-    this.localCandidates.set([]);
-    this.isLocalCandidateSource.set(false);
-    this.inviteSelectionHydrated = false;
-    this.inviteApplyHandler = null;
-    this.closeOwnerPopupOnClose = false;
-    this.cdr.markForCheck();
-  }
-
-  private syncInviteSmartListQuery(): void {
-    this.inviteSmartListQuery = {
-      filters: {
-        ownerId: this.ownerId,
-        sort: this.inviteSort(),
-        fallbackTitle: this.title()
-      }
-    };
-  }
-
-  private sortLocalCandidates(sort: AppConstants.ActivityInviteSort): ActivityContracts.ActivityMemberDTO[] {
-    const candidates = this.localCandidates().map(candidate => ({ ...candidate }));
-    if (sort === 'relevant') {
-      return candidates;
-    }
-    return candidates.sort((left, right) => {
-      return UiDateUtils.toSortableDate(right.actionAtIso) - UiDateUtils.toSortableDate(left.actionAtIso);
-    });
-  }
-
   private async loadInviteCandidatesPage(
-    query: ListQuery<ActivityInviteFilters>
+    query: ListQuery<ActivityInviteFilters>,
+    signal?: AbortSignal
   ): Promise<PageResult<ActivityContracts.ActivityMemberDTO>> {
-    const ownerId = query.filters?.ownerId?.trim() ?? '';
-    if (!ownerId) {
-      return {
-        items: [],
-        total: 0
-      };
-    }
-    const inviteSort = query.filters?.sort === 'relevant' ? 'relevant' : 'recent';
-    const queryKey = `${ownerId}:${this.ownerType()}:${this.purpose??'invite'}:${inviteSort}:${query.filters?.fallbackTitle ?? ''}:${this.isLocalCandidateSource() ? 'local' : 'shared'}`;
-    if (queryKey !== this.candidateQueryKey) {
-      this.sortedLocalCandidates = [];
-      this.candidatesByUserId.set(new Map((this.initialSelectedMembers ?? []).map(member => [member.userId, member])));
-      this.candidatePagesByKey.clear();
-      const activeUserId = this.userProfileStore.activeUserId().trim();
-      if (this.isLocalCandidateSource()) {
-        this.sortedLocalCandidates = this.sortLocalCandidates(inviteSort);
-        this.indexCandidates(this.sortedLocalCandidates);
-      } else {
-        const ownerRef: ActivityContracts.ActivityMemberOwnerRef = {
-          ownerType: this.ownerType(),
-          ownerId
-        };
-        const cachedMembers = this.activityMembersService.peekMembersByOwner(ownerRef);
-        const hasCachedMemberState = cachedMembers.length > 0 || !!this.activityMembersService.peekSummaryByOwner(ownerRef);
-        const currentMembers = this.purpose === 'payment' || ownerRef.ownerType === 'chat' ? [] : hasCachedMemberState
-          ? cachedMembers
-          : await this.activityMembersService.queryMembersByOwner(ownerRef);
-
-        const persistedMembers = currentMembers.filter(member =>
-          member.userId !== activeUserId
-          && member.status === 'pending'
-          && member.requestKind === 'invite'
-        );
-        if (this.initialSelectedMembers === null) this.persistedSelectedUserIds.set(new Set(persistedMembers.map(member => member.userId)));
-        this.pendingInviteUserIds = persistedMembers.map(member => member.userId);
-        this.existingInviteMemberUserIds = [
-          ...new Set([
-            ...currentMembers.map(member => member.userId),
-            ...this.persistedSelectedUserIds()
-          ])
-        ];
-        if (!this.inviteSelectionHydrated) {
-          this.selectedUserIds.set([...this.persistedSelectedUserIds()]);
-          this.inviteSelectionHydrated = true;
-        } else {
-          this.selectedUserIds.set(this.selectedUserIds().filter(userId => this.persistedSelectedUserIds().has(userId) || userId.length > 0));
-        }
-        this.indexCandidates(persistedMembers);
-      }
-      this.candidateQueryKey = queryKey;
-      this.cdr.markForCheck();
-    }
-
+    const context = this.popup();
+    const empty = { items: [], total: 0 };
+    if (!context || signal?.aborted || context.ownerId !== query.filters?.ownerId) return empty;
     const pageSize = Math.max(1, Number(query.pageSize) || 16);
     const page = Math.max(0, Number(query.page) || 0);
-    if (this.isLocalCandidateSource()) {
-      const startIndex = page * pageSize;
-      return {
-        items: this.sortedLocalCandidates.slice(startIndex, startIndex + pageSize),
-        total: this.sortedLocalCandidates.length
-      };
+    const local = this.sortedLocalCandidates();
+    if (local) {
+      const start = page * pageSize;
+      return { items: local.slice(start, start + pageSize), total: local.length };
     }
 
-    const pageKey = `${queryKey}:${page}:${pageSize}`;
-    let candidatePage = this.candidatePagesByKey.get(pageKey);
-    if (!candidatePage) {
-      candidatePage = await this.activityInviteCandidatesService.queryCandidatesByOwner(
-        ownerId,
-        inviteSort,
-        query.filters?.fallbackTitle,
-        this.ownerType(),
-        this.existingInviteMemberUserIds,
-        this.pendingInviteUserIds,
-        this.parentOwner,
-        page,
-        pageSize, this.purpose
-      );
-      this.candidatePagesByKey.set(pageKey, candidatePage);
+    const viewer = this.userProfileStore.activeUserId().trim();
+    const sort = this.inviteSort();
+    const stale = () => signal?.aborted || context !== this.popup() || sort !== this.inviteSort()
+      || viewer !== this.userProfileStore.activeUserId().trim();
+    const owner = { ownerId: context.ownerId, ownerType: context.ownerType };
+    if (!this.memberIds) {
+      let members: readonly ActivityContracts.ActivityMemberDTO[] = [];
+      if (context.purpose !== 'payment' && owner.ownerType !== 'chat') {
+        const cached = this.activityMembersService.peekMembersByOwner(owner);
+        members = cached.length || this.activityMembersService.peekSummaryByOwner(owner)
+          ? cached : await this.activityMembersService.queryMembersByOwner(owner);
+        if (stale()) return empty;
+      }
+      const pending = members.filter(member =>
+        member.userId !== viewer && member.status === 'pending' && member.requestKind === 'invite');
+      if (!context.initialSelection) this.setInitialSelection(pending);
+      this.memberIds = {
+        existing: [...new Set([...members.map(member => member.userId), ...this.persistedSelectedUserIds()])],
+        pending: pending.map(member => member.userId)
+      };
     }
-    this.indexCandidates(candidatePage.items);
-    return {
-      items: candidatePage.items.map(candidate => ({ ...candidate })),
-      total: candidatePage.total
-    };
+    const result = await this.activityInviteCandidatesService.queryCandidatesByOwner(
+      owner.ownerId, sort, query.filters.fallbackTitle, owner.ownerType,
+      this.memberIds.existing, this.memberIds.pending, context.parentOwner,
+      page, pageSize, context.purpose
+    );
+    return stale() ? empty : { items: result.items, total: result.total };
   }
 
   private hasSelectionChanges(): boolean {
-    if (this.selectedUserIds().length !== this.persistedSelectedUserIds().size) {
-      return true;
-    }
-    return this.selectedUserIds().some(userId => !this.persistedSelectedUserIds().has(userId));
-  }
-
-  private async applySelection(
-    selected: readonly ActivityContracts.ActivityMemberDTO[]
-  ): Promise<ActivityContracts.ActivityMembersInviteResultDTO | void> {
-    if (this.inviteApplyHandler) {
-      return Promise.resolve(this.inviteApplyHandler(selected));
-    }
-    return this.activityInviteCandidatesService.applyInvites(this.ownerId, selected, this.ownerType());
+    const selected = this.selected();
+    const saved = this.persistedSelectedUserIds();
+    return selected.size !== saved.size || this.selectedInviteChips().some(entry => !saved.has(entry.userId.trim()));
   }
 
   private openInviteRejectionNotice(

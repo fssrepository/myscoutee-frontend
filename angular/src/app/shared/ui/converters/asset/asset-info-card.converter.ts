@@ -9,6 +9,7 @@ import { contentModerationBadge } from '../content/content-moderation-badge';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { AssetCardBuilder } from '../../../core/base/builders/assets/asset-card.builder';
 import { AssetDefaultsBuilder } from '../../../core/base/builders/assets/asset-defaults.builder';
+import { AssetDto } from '../../../core/contracts/assets/asset.interface';
 import type * as AppDTOs from '../../../core/contracts';
 import * as AppConstants from '../../../core/common/workspace-constants';
 
@@ -27,7 +28,6 @@ export interface AssetOwnedInfoCardConverterOptions {
 export interface AssetExploreInfoCardConverterOptions {
   variant: 'explore';
   groupLabel?: string | null;
-  ownerAvatarUrl?: string | null;
   availabilityLabel: string;
   canBorrow: boolean;
   canReportOwner: boolean;
@@ -60,6 +60,8 @@ export class AssetInfoCardConverter {
   ): AssetInfoCardModel {
     const selectMode = options.selectMode === true;
     const selected = options.selected === true;
+    const status = this.statusBadge(AssetCardBuilder.normalizeAssetStatus(card.status));
+    const moderation = contentModerationBadge(card.moderationStatus);
     return {
       id: `asset:${card.id}`,
       status: `${card.status ?? ''}`.trim() || null,
@@ -69,7 +71,7 @@ export class AssetInfoCardConverter {
       imageUrl: AssetCardBuilder.normalizeAssetLink(card.imageUrl, options.fallbackImageUrl ?? ''),
       metaRows: [this.ownedAssetMetaLine(card, options.fallbackSubtitle ?? '')],
       description: card.description,
-      surfaceTone: this.assetStatusSurfaceTone(card),
+      surfaceTone: status?.tone === 'blocked' && moderation ? 'default' : status?.tone ?? 'default',
       leadingIcon: {
         icon: AssetDefaultsBuilder.assetTypeIcon(card.type)
       },
@@ -87,7 +89,7 @@ export class AssetInfoCardConverter {
             disabled: options.selectDisabled === true,
             ariaLabel: selected ? 'asset.basket.remove.aria' : 'asset.basket.add.aria'
           }
-        : this.ownedAssetMediaEnd(card),
+        : moderation ?? status ?? this.ownedAssetMediaEnd(card),
       menuActions: selectMode ? [] : this.ownedAssetMenuActions(card),
       clickable: false
     };
@@ -246,126 +248,35 @@ export class AssetInfoCardConverter {
   }
 
   private static ownedAssetMediaEnd(card: AppDTOs.AssetDTO): NonNullable<InfoCardData['mediaEnd']> | null {
-    const moderation = contentModerationBadge(card.moderationStatus);
-    if (moderation) return moderation;
-    const statusLabel = this.assetStatusBadgeLabel(card);
-    if (statusLabel) {
-      return {
-        variant: 'badge',
-        tone: this.assetStatusOverlayTone(card),
-        label: statusLabel,
-        interactive: false,
-        ariaLabel: statusLabel
-      };
-    }
-    const metrics = this.assetRequestMetrics(card);
+    const metrics = AssetDto.cloneMetrics(card.metrics);
+    const active = metrics?.activeItems ?? 0;
+    const pending = metrics?.pendingItems ?? 0;
     return {
       variant: 'badge',
       shape: 'circle',
       actionId: 'assetAvailability',
       tone: card.type === AppConstants.ASSET_TYPE_SUPPLIES ? 'warm' : 'default',
-      label: `${metrics.activeItems}`,
+      label: `${active}`,
       detailLabel: AssetCardBuilder.capacityLabel(card),
       interactive: true,
-      pendingCount: metrics.pendingItems,
-      ariaLabel: `${metrics.activeItems} active items, ${metrics.pendingItems} pending items`
+      pendingCount: pending,
+      ariaLabel: `${active} active items, ${pending} pending items`
     };
   }
 
-  private static assetRequestMetrics(card: AppDTOs.AssetDTO): AppDTOs.AssetRequestMetricsDTO {
-    if (card.metrics) {
-      return {
-        allItems: this.normalizeCount(card.metrics.allItems),
-        activeItems: this.normalizeCount(card.metrics.activeItems),
-        assignedItems: this.normalizeCount(card.metrics.assignedItems),
-        borrowedItems: this.normalizeCount(card.metrics.borrowedItems),
-        pendingItems: this.normalizeCount(card.metrics.pendingItems)
-      };
-    }
-    return {
-      allItems: 0,
-      activeItems: 0,
-      assignedItems: 0,
-      borrowedItems: 0,
-      pendingItems: 0
-    };
-  }
-
-  private static normalizeCount(value: unknown): number {
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? Math.max(0, Math.trunc(numeric)) : 0;
-  }
-
-  private static assetStatusCode(card: AppDTOs.AssetDTO): string {
-    const status = `${card.status ?? ''}`.trim();
-    switch (status) {
-      case 'active':
-        return 'A';
-      case 'under-review':
-      case 'under review':
-        return 'UR';
-      case 'blocked':
-        return 'B';
-      case 'deleted':
-        return 'D';
-      case 'inactive':
-        return 'I';
-      case 'trashed':
-      case 'trash':
-        return 'T';
-      default:
-        return status || 'A';
+  private static statusBadge(code: string) {
+    switch (code) {
+      case 'UR': return this.badge('Under Review', 'review');
+      case 'B': return this.badge('Blocked User', 'blocked');
+      case 'D': return this.badge('Deleted User', 'deleted');
+      case 'T': return this.badge('Deleted', 'deleted');
+      case 'I': return this.badge('Inactive User', 'inactive');
+      default: return null;
     }
   }
 
-  private static assetStatusBadgeLabel(card: AppDTOs.AssetDTO): string | null {
-    switch (this.assetStatusCode(card)) {
-      case 'UR':
-        return 'Under Review';
-      case 'B':
-        return 'Blocked User';
-      case 'D':
-        return 'Deleted User';
-      case 'T':
-        return 'Deleted';
-      case 'I':
-        return 'Inactive User';
-      default:
-        return null;
-    }
-  }
-
-  private static assetStatusSurfaceTone(card: AppDTOs.AssetDTO): InfoCardData['surfaceTone'] {
-    if (this.assetStatusCode(card) === 'B' && contentModerationBadge(card.moderationStatus)) return 'default';
-    switch (this.assetStatusCode(card)) {
-      case 'UR':
-        return 'review';
-      case 'B':
-        return 'blocked';
-      case 'D':
-      case 'T':
-        return 'deleted';
-      case 'I':
-        return 'inactive';
-      default:
-        return 'default';
-    }
-  }
-
-  private static assetStatusOverlayTone(card: AppDTOs.AssetDTO): NonNullable<InfoCardData['mediaEnd']>['tone'] {
-    switch (this.assetStatusCode(card)) {
-      case 'UR':
-        return 'review';
-      case 'B':
-        return 'blocked';
-      case 'D':
-      case 'T':
-        return 'deleted';
-      case 'I':
-        return 'inactive';
-      default:
-        return 'default';
-    }
+  private static badge(label: string, tone: 'review' | 'blocked' | 'deleted' | 'inactive') {
+    return { variant: 'badge', tone, label, interactive: false, ariaLabel: label } as const;
   }
 }
 

@@ -10,7 +10,7 @@ export { EventsService } from './services/events/events.service';
 export { GameService } from './services/accounts/game.service';
 export { HelpCenterService, HELP_CENTER_LOAD_CONTEXT_KEY } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/help-center.service';
 export { PrivacyPolicyService, type PrivacyPolicyOpenOptions } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/privacy-policy.service';
-export { TermsPolicyService, type TermsPolicyOpenOptions } from './services/help/terms-policy.service';
+export { TermsPolicyService } from './services/help/terms-policy.service';
 export { IdeaPostsService } from './services/content/idea-posts.service';
 export { LandingContentService } from './services/content/landing-content.service';
 export { WorkspaceDeploymentConfigurationService } from './services/platform/workspace-deployment-configuration.service';

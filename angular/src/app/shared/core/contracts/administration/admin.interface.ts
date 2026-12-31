@@ -341,16 +341,6 @@ export interface AdminHelpTargetDto {
 
 export type AdminHelpTarget = AdminHelpTargetDto;
 
-export type AdminBootstrapProcessStage = 'selector' | 'indexedDb' | 'records' | 'affinityGraph' | 'profile' | 'ready';
-
-export interface AdminBootstrapProcessStateDto {
-  percent: number;
-  label: string;
-  stage: AdminBootstrapProcessStage;
-}
-
-export type AdminBootstrapProcessState = AdminBootstrapProcessStateDto;
-
 export type AdminNotificationTriggerKind = 'action' | 'timed' | 'scheduled_process';
 export type AdminNotificationTimingMode = 'immediate' | 'delay' | 'interval' | 'yearly' | 'manual';
 export type AdminNotificationProcessFilter = 'all' | 'active' | 'suspended' | 'running' | 'failed';
@@ -595,21 +585,6 @@ export interface AdminAffinityGraphDto {
   nodes: AdminAffinityGraphNodeDto[];
   edges: AdminAffinityGraphEdgeDto[];
   forests?: AdminAffinityGraphForestDto[] | null;
-}
-
-export interface AdminAffinityGraphMetaDto {
-  generatedAtIso: string;
-  source: 'demo' | 'http' | string;
-  layoutVersion?: string | null;
-  memberCount: number;
-  linkCount: number;
-  componentCount: number;
-  isolatedCount: number;
-  maxZoom: number;
-  tileSize: number;
-  nodeRenderBudget: number;
-  edgeRenderBudget: number;
-  materialized: boolean;
 }
 
 export interface AdminAffinityGraphNeighborhoodDto extends AdminAffinityGraphDto {

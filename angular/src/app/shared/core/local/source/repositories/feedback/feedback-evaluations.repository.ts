@@ -7,7 +7,19 @@ import { FEEDBACK_EVALUATIONS_TABLE_NAME, type FeedbackEvaluationBatch } from '.
 @Injectable({ providedIn: 'root' })
 export class LocalFeedbackEvaluationsRepository {
   private readonly db = inject(WorkspaceLocalMemoryDb);
-  rows() { const table = this.db.read()[FEEDBACK_EVALUATIONS_TABLE_NAME]; return table.ids.flatMap(id => table.byId[id].feedback); }
+  forCase(caseId: string): Readonly<FeedbackEvaluationBatch['feedback']> {
+    return this.db.read()[FEEDBACK_EVALUATIONS_TABLE_NAME].byId[caseId]?.feedback ?? [];
+  }
+
+  rows(accountId: string) {
+    const table = this.db.read()[FEEDBACK_EVALUATIONS_TABLE_NAME];
+    return table.ids.flatMap(id => {
+      const batch = table.byId[id];
+      // Legacy batches predate per-account buckets.
+      return !batch.feedbackCounterBuckets || batch.feedbackCounterBuckets[accountId] ? batch.feedback : [];
+    });
+  }
+
   save(id: string, feedback: FeedbackEvaluationBatch['feedback']): void {
     this.db.write(state => LocalFeedbackEvaluationsRepository.withCounterWrite(state, { id, feedback }));
   }
@@ -20,7 +32,10 @@ export class LocalFeedbackEvaluationsRepository {
       const values = feedbackBuckets[accountId] ??= {};
       values[bucket] = (values[bucket] ?? 0) + 1;
     };
-    for (const feedback of record.feedback ?? []) {
+    for (const feedback of record.feedback) {
+      if (feedback.status === 'pending') {
+        feedbackOwners[feedback.viewerAccountId] = (feedbackOwners[feedback.viewerAccountId] ?? 0) + 1;
+      }
       contribute(feedback.viewerAccountId, feedback.status);
       if (feedback.status === 'feedbacked') contribute(feedback.providerAccountId, 'received');
     }
@@ -34,12 +49,11 @@ export class LocalFeedbackEvaluationsRepository {
       }
       byId[id] = { ...user, menuCounters: values };
     }
-    for (const feedback of record.feedback ?? []) if (feedback.status === 'pending')
-      feedbackOwners[feedback.viewerAccountId] = (feedbackOwners[feedback.viewerAccountId] ?? 0) + 1;
     for (const id of new Set([...Object.keys(old?.feedbackCounterOwners ?? {}), ...Object.keys(feedbackOwners)])) {
       const profileId = `group:${COMMUNITY_BASE_GROUP_ID}:${id}`, user = byId[profileId];
-      const delta = (feedbackOwners[id] ?? 0) - (old?.feedbackCounterOwners?.[id] ?? 0);
-      const menuDelta = (feedbackOwners[id] ?? 0) - (old?.feedbackCounterBuckets ? old.feedbackCounterOwners?.[id] ?? 0 : 0);
+      const pending = feedbackOwners[id] ?? 0;
+      const delta = pending - (old?.feedbackCounterOwners?.[id] ?? 0);
+      const menuDelta = old?.feedbackCounterBuckets ? delta : pending;
       if (user && (delta || menuDelta)) byId[profileId] = { ...user, menuCounters: { ...user.menuCounters, feedback: (user.menuCounters?.['feedback'] ?? 0) + menuDelta },
         activities: { ...user.activities, feedback: (user.activities.feedback ?? 0) + delta } };
     }

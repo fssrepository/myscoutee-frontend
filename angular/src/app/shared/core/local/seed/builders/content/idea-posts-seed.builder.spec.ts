@@ -24,4 +24,10 @@ describe('SeedIdeaPostsBuilder', () => {
       expect(post.contentHtml).toContain(post.imageUrl);
     }
   });
+
+  it('retains the original date when it cannot be shifted and embeds an existing cover only once', () => {
+    const existing = '<p>Intro</p><img src="assets/articles/cover.webp">';
+    expect(SeedIdeaPostsBuilder['withPrimaryImage'](existing, 'assets/articles/cover.webp', 'Cover')).toBe(existing);
+    expect(SeedIdeaPostsBuilder['rebaseSeedDateTime']('not a date')).toBe('not a date');
+  });
 });

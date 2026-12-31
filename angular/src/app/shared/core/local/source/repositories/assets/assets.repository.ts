@@ -1,8 +1,5 @@
-import { copyIdCollection } from '../../../common/record-collection';
-import { appendOwnerIds } from '../../../common/record-collection';
-import { copyOwnerIdIndex } from '../../../common/record-collection';
+import { pageBounds } from '../../../common/record-collection';
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
-import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { Injectable, inject } from '@angular/core';
 
 import { ActivityUtils } from '../../../../base/activity-utils';
@@ -10,6 +7,7 @@ import { AssetCardBuilder, PricingBuilder } from '../../../../base/builders';
 import { UserProfileState } from '../../../../common/user-profile-state';
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
+import { WorkspaceUsersMapper } from '../../mappers/accounts/workspace-user.mapper';
 import { LocalAssetsMapper } from '../../mappers/assets/asset.mapper';
 import { WorkspaceUsersRepository } from '../accounts/workspace-users.repository';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
@@ -17,6 +15,7 @@ import { type UsersRecordCollection } from '../../entity/accounts/workspace-user
 import {
   ASSET_REQUESTS_TABLE_NAME,
   ASSETS_TABLE_NAME,
+  assetRequestOwnerKey,
   type AssetMemberRequestRecord,
   type AssetRequestRecord,
   type AssetRequestsRecordCollection,
@@ -31,6 +30,24 @@ import {
 
 import type * as AppDTOs from '../../../../contracts';
 import type * as AppConstants from '../../../../common/workspace-constants';
+
+interface AssetMemberIndex {
+  firstByUser: Map<string, ActivityMemberRecord>;
+  managers: Map<string, ActivityMemberRecord>;
+  duplicates: Map<string, ActivityMemberRecord[]>;
+}
+
+interface BookingScope {
+  positions: number[];
+  active: Map<string, number>;
+  departed: Map<string, AssetMemberRequestRecord>;
+}
+
+interface AssetRequestIndex {
+  byId: Map<string, number[]>;
+  scopes: Map<string, Map<string, BookingScope>>;
+  accepted: Set<string>;
+}
 
 interface AssetExploreRecordProjection {
   record: AssetRecord;
@@ -55,14 +72,14 @@ export class LocalAssetsRepository {
       return null;
     }
     const state = this.memoryDb.read();
-    const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-    const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+    const table = state[ASSETS_TABLE_NAME];
+    const requestTable = state[ASSET_REQUESTS_TABLE_NAME];
     const record = table.byId[normalizedAssetId];
     const status = LocalAssetsMapper.normalizeAssetStatus(record?.status);
-    if (!record || status === 'B' || status === 'D' || status === 'I' || status === 'T') {
+    if (!record || record.id !== normalizedAssetId || status === 'B' || status === 'D' || status === 'I' || status === 'T') {
       return null;
     }
-    return { record, metrics: this.assetRequestMetricsByAssetId(requestTable, [record]).get(record.id) };
+    return { record, metrics: this.assetRequestMetrics(requestTable, record) };
   }
 
   private static readonly VISIBLE_EXPLORE_OWNER_LIMIT = 12;
@@ -79,11 +96,13 @@ export class LocalAssetsRepository {
   }
 
   peekOwnedAssetById(userId: string, assetId: string): AppDTOs.AssetDTO | null {
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedAssetId) {
-      return null;
-    }
-    return this.peekOwnedAssetsByUser(userId).find(card => card.id === normalizedAssetId) ?? null;
+    const owner = this.usersRepository.accountId(userId);
+    const id = assetId.trim();
+    if (!owner || !id) return null;
+    const state = this.memoryDb.read();
+    const record = state[ASSETS_TABLE_NAME].byId[id];
+    if (!record || record.id !== id || !this.inOwnerList(record, owner)) return null;
+    return this.toAssetDto(record, owner, this.assetRequestMetrics(state[ASSET_REQUESTS_TABLE_NAME], record));
   }
 
   peekAssetById(assetId: string): AppDTOs.AssetDTO | null {
@@ -92,14 +111,14 @@ export class LocalAssetsRepository {
       return null;
     }
     const state = this.memoryDb.read();
-    const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-    const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+    const table = state[ASSETS_TABLE_NAME];
+    const requestTable = state[ASSET_REQUESTS_TABLE_NAME];
     const record = table.byId[normalizedAssetId];
-    return record && !this.isSuppressedAssetStatus(record.status)
+    return record?.id === normalizedAssetId && !this.isSuppressedAssetStatus(record.status)
       ? this.toAssetDto(
           record,
           record.ownerUserId,
-          this.assetRequestMetricsByAssetId(requestTable, [record]).get(record.id)
+          this.assetRequestMetrics(requestTable, record)
         )
       : null;
   }
@@ -127,17 +146,15 @@ export class LocalAssetsRepository {
       return assetsByUserId;
     }
     const state = this.memoryDb.read();
-    const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-    const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+    const table = state[ASSETS_TABLE_NAME];
+    const requestTable = state[ASSET_REQUESTS_TABLE_NAME];
     for (const userId of normalizedUserIds) {
       const accountId = this.usersRepository.accountId(userId);
       const records = (table.idsByOwnerUserId[accountId] ?? [])
         .map(id => table.byId[id])
-        .filter((record): record is AssetRecord => Boolean(record))
-        .filter(record => !this.isSuppressedAssetStatus(record.status))
+        .filter((record): record is AssetRecord => record?.ownerUserId === accountId && !this.isSuppressedAssetStatus(record.status))
         .sort((left, right) => right.updatedMs - left.updatedMs);
-      const metricsByAssetId = this.assetRequestMetricsByAssetId(requestTable, records);
-      const assets = records.map(record => this.toAssetDto(record, accountId, metricsByAssetId.get(record.id)));
+      const assets = records.map(record => this.toAssetDto(record, accountId, this.assetRequestMetrics(requestTable, record)));
       assetsByUserId.set(userId, assets);
     }
     return assetsByUserId;
@@ -162,18 +179,17 @@ export class LocalAssetsRepository {
       return null;
     }
     const state = this.memoryDb.read();
-    const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-    const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
-    const record = table.byId[normalizedAssetId];
-    const visible = record
-      && (record.ownerUserId === normalizedUserId
-        || this.readVisibleAssetRecords(normalizedUserId, state).some(item => item.id === normalizedAssetId));
-    return record && visible && (!this.isSuppressedAssetStatus(record.status)
+    const record = state[ASSETS_TABLE_NAME].byId[normalizedAssetId];
+    if (!record || record.id !== normalizedAssetId) return null;
+    const requestTable = state[ASSET_REQUESTS_TABLE_NAME];
+    const visible = record.ownerUserId === normalizedUserId
+      || this.visibleToViewer(record, normalizedUserId, this.visibleOwnerIds(normalizedUserId));
+    return visible && (!this.isSuppressedAssetStatus(record.status)
       || (record.ownerUserId === normalizedUserId && this.isContentModerated(record)))
       ? this.toAssetDetailDto(
           record,
           normalizedUserId,
-          this.assetRequestMetricsByAssetId(requestTable, [record]).get(record.id)
+          this.assetRequestMetrics(requestTable, record)
         )
       : null;
   }
@@ -184,9 +200,11 @@ export class LocalAssetsRepository {
       return [];
     }
     const normalizedCategory = `${query.category ?? ''}`.trim();
-    return this.readVisibleAssets(normalizedUserId)
-      .filter(card => card.type === query.type)
-      .filter(card => !normalizedCategory || card.category === normalizedCategory);
+    const state = this.memoryDb.read();
+    const records = this.readVisibleAssetRecords(normalizedUserId, query.type, normalizedCategory, state);
+    const viewerAffinity = this.queryUserAffinity(normalizedUserId);
+    return records.sort((left, right) => this.compareVisibleAssetRecords(left, right, viewerAffinity))
+      .map(record => this.toAssetDto(record, normalizedUserId, this.assetRequestMetrics(state[ASSET_REQUESTS_TABLE_NAME], record)));
   }
 
   queryVisibleAssetRecordsPage(query: AppDTOs.AssetExplorePageQueryDTO): AssetExploreRecordPageResult {
@@ -200,21 +218,15 @@ export class LocalAssetsRepository {
     }
     const normalizedCategory = `${query.category ?? ''}`.trim();
     const normalizedOrder = this.normalizeAssetExploreOrder(query.order);
-    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
-    const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const startAtIso = `${query.startAtIso ?? ''}`.trim();
     const endAtIso = `${query.endAtIso ?? ''}`.trim();
 
-    const records = this.readVisibleAssetRecords(normalizedUserId)
-      .filter(record => record.type === query.type)
-      .filter(record => !normalizedCategory || record.category === normalizedCategory)
+    const records = this.readVisibleAssetRecords(normalizedUserId, query.type, normalizedCategory)
       .map(record => this.toAssetExploreProjection(record, startAtIso, endAtIso))
       .filter(item => item.availability > 0)
       .sort((left, right) => this.compareAssetExploreProjections(left, right, normalizedOrder));
     const total = records.length;
-    const cursorOffset = this.parseAssetExploreCursor(query.cursor);
-    const startIndex = Math.min(total, cursorOffset ?? (page * pageSize));
-    const endIndex = Math.min(total, startIndex + pageSize);
+    const { start: startIndex, end: endIndex, nextCursor } = pageBounds(total, query, 10);
     const items = records
       .slice(startIndex, endIndex)
       .map(item => LocalAssetsMapper.cloneRecord(item.record));
@@ -222,7 +234,7 @@ export class LocalAssetsRepository {
     return {
       items,
       total,
-      nextCursor: endIndex < total ? `${endIndex}` : null
+      nextCursor
     };
   }
 
@@ -236,10 +248,9 @@ export class LocalAssetsRepository {
         nextCursor: result.nextCursor ?? null
       };
     }
-    const requestTable = this.normalizeAssetRequestsCollection(this.memoryDb.read()[ASSET_REQUESTS_TABLE_NAME]);
-    const metricsByAssetId = this.assetRequestMetricsByAssetId(requestTable, result.items);
+    const requestTable = this.memoryDb.read()[ASSET_REQUESTS_TABLE_NAME];
     return {
-      items: result.items.map(record => this.toAssetDto(record, normalizedUserId, metricsByAssetId.get(record.id))),
+      items: result.items.map(record => this.toAssetDto(record, normalizedUserId, this.assetRequestMetrics(requestTable, record))),
       total: result.total,
       nextCursor: result.nextCursor ?? null
     };
@@ -251,32 +262,28 @@ export class LocalAssetsRepository {
     if (!normalizedUserId || !normalizedAssetId) {
       return null;
     }
-    return this.readVisibleAssets(normalizedUserId)
-      .find(card => card.type === type && card.id === normalizedAssetId) ?? null;
+    const state = this.memoryDb.read();
+    const record = state[ASSETS_TABLE_NAME].byId[normalizedAssetId];
+    if (!record || record.id !== normalizedAssetId || record.type !== type
+      || !this.visibleToViewer(record, normalizedUserId, this.visibleOwnerIds(normalizedUserId))) return null;
+    return this.toAssetDto(record, normalizedUserId, this.assetRequestMetrics(state[ASSET_REQUESTS_TABLE_NAME], record));
   }
 
   async saveOwnedAsset(userId: string, asset: AppDTOs.AssetDetailDTO): Promise<AppDTOs.AssetDTO> {
     const normalizedUserId = this.usersRepository.accountId(userId);
-    const normalizedDetail = LocalAssetsMapper.normalizeDetail(asset);
-    const incomingRecord = normalizedDetail
-      ? LocalAssetsMapper.toAssetRecord(normalizedDetail, normalizedUserId)
-      : null;
-    if (!normalizedUserId || !normalizedDetail || !incomingRecord) {
+    const incomingRecord = normalizedUserId ? LocalAssetsMapper.toAssetRecord(asset, normalizedUserId) : null;
+    if (!incomingRecord) {
       return LocalAssetsMapper.fallbackAssetDto(asset);
     }
-    const now = new Date();
-    const nowMs = now.getTime();
-    let saved: AssetRecord | null = null;
+    const nowMs = Date.now();
 
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-      const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+      const table = state[ASSETS_TABLE_NAME];
       const existing = table.byId[incomingRecord.id];
       incomingRecord.ownerUserId = existing?.ownerUserId ?? normalizedUserId;
       incomingRecord.ownerName = state[USERS_TABLE_NAME].byId[incomingRecord.ownerUserId]?.name ?? existing?.ownerName;
-      const nextRecord = this.withResolvedAssetRelevance(this.mergeAssetRecord(existing, incomingRecord, nowMs, 'detail'));
-      const nextTable = this.upsertRecordCollection(table, nextRecord);
-      saved = nextRecord;
+      const nextRecord = this.withResolvedAssetRelevance(this.mergeAssetRecord(existing, incomingRecord, nowMs));
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [nextRecord]);
       return {
         ...state,
         [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
@@ -285,23 +292,18 @@ export class LocalAssetsRepository {
           [normalizedUserId]
         ),
         [ASSETS_TABLE_NAME]: nextTable,
-        [ASSET_REQUESTS_TABLE_NAME]: this.synchronizeAssetRequestCollection(
-          requestTable,
-          nextRecord,
-          existing?.requests ?? []
-        )
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable
       };
     });
 
-    const savedRecord = this.normalizeCollection(this.memoryDb.read()[ASSETS_TABLE_NAME]).byId[incomingRecord.id] ?? saved;
-    if (!savedRecord) {
-      return LocalAssetsMapper.normalizeCard(normalizedDetail)!;
-    }
-    const requestTable = this.normalizeAssetRequestsCollection(this.memoryDb.read()[ASSET_REQUESTS_TABLE_NAME]);
+    const saved = this.memoryDb.read();
+    const savedRecord = saved[ASSETS_TABLE_NAME].byId[incomingRecord.id];
+    if (!savedRecord) return LocalAssetsMapper.fallbackAssetDto(asset);
+    const requestTable = saved[ASSET_REQUESTS_TABLE_NAME];
     return this.toAssetDto(
       savedRecord,
       normalizedUserId,
-      this.assetRequestMetricsByAssetId(requestTable, [savedRecord]).get(savedRecord.id)
+      this.assetRequestMetrics(requestTable, savedRecord)
     );
   }
 
@@ -341,45 +343,39 @@ export class LocalAssetsRepository {
 
     let changed = false;
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-      const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+      const table = state[ASSETS_TABLE_NAME];
       const current = table.byId[normalizedAssetId];
       if (!current) {
         return state;
       }
-      const users = this.queryUsers();
-      const isTargetRequest = (request: AssetMemberRequestRecord): boolean => {
-        const requestUserId = ActivityUtils.resolveAssetRequestUserId(request, users).trim();
-        const bookingEventId = `${request.booking?.eventId ?? ''}`.trim();
-        const bookingSubEventId = `${request.booking?.subEventId ?? ''}`.trim();
+      let index: ReturnType<typeof ActivityUtils.indexAssetRequestUsers> | undefined;
+      const users = () => index ??= ActivityUtils.indexAssetRequestUsers(this.queryUsers());
+      const candidates = this.requestIndex(current).byId.get(normalizedTargetRequestId);
+      const positions = candidates?.filter(position => {
+        const request = current.requests[position];
         return request.recordStatus !== 'D'
-          && request.id === normalizedTargetRequestId
-          && requestUserId === normalizedTargetUserId
-          && acceptedEventIds.has(bookingEventId)
-          && bookingSubEventId === normalizedSubEventId;
-      };
-      const targetRequest = current.requests.find(isTargetRequest) ?? null;
-      if (!targetRequest || (action === 'accept' && targetRequest.status !== 'pending')) {
+          && acceptedEventIds.has(request.booking?.eventId?.trim() ?? '')
+          && request.booking?.subEventId?.trim() === normalizedSubEventId
+          && ActivityUtils.resolveAssetRequestUserId(request, users).trim() === normalizedTargetUserId;
+      });
+      if (!positions?.length || (action === 'accept' && current.requests[positions[0]].status !== 'pending')) {
         return state;
       }
       const now = new Date();
-      const nextRequests = action === 'remove'
-        ? current.requests.filter(request => !isTargetRequest(request)).map(request => LocalAssetsMapper.cloneRequest(request))
-        : current.requests.map(request => isTargetRequest(request)
-          ? {
-              ...LocalAssetsMapper.cloneRequest(request),
-              status: 'accepted' as const,
-              note: 'Borrow request approved by the owner.',
-              menuActions: []
-            }
-          : LocalAssetsMapper.cloneRequest(request));
+      const nextRequests = current.requests.slice();
+      positions.reverse().forEach(position => {
+        if (action === 'remove') nextRequests.splice(position, 1);
+        else nextRequests[position] = {
+          ...current.requests[position], status: 'accepted', note: 'Borrow request approved by the owner.', menuActions: []
+        };
+      });
       const nextRecord = this.withResolvedAssetRelevance({
         ...current,
         requests: nextRequests,
         updatedMs: now.getTime(),
         updatedAtIso: now.toISOString()
       });
-      const nextTable = this.upsertRecordCollection(table, nextRecord);
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [nextRecord]);
       changed = true;
       return {
         ...state,
@@ -389,11 +385,7 @@ export class LocalAssetsRepository {
           [current.ownerUserId]
         ),
         [ASSETS_TABLE_NAME]: nextTable,
-        [ASSET_REQUESTS_TABLE_NAME]: this.synchronizeAssetRequestCollection(
-          requestTable,
-          nextRecord,
-          current.requests
-        )
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable
       };
     });
     return changed;
@@ -417,50 +409,35 @@ export class LocalAssetsRepository {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     this.memoryDb.write(state => {
-      let table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-      let requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
-      for (const assetId of normalizedAssetIds) {
-        const current = table.byId[assetId];
-        if (!current || current.ownerUserId !== normalizedAssetOwnerUserId) {
-          continue;
-        }
-        let changed = false;
-        const requests = current.requests.map(request => {
-          const bookingEventId = `${request.booking?.eventId ?? ''}`.trim();
-          const inScope = `${request.booking?.subEventId ?? ''}`.trim() === normalizedSubEventId
-            && (bookingEventId === normalizedOwnerId
-              || (normalizedAuthorizationEventId.length > 0 && bookingEventId === normalizedAuthorizationEventId));
-          if (!inScope || request.recordStatus === 'D') {
-            return LocalAssetsMapper.cloneRequest(request);
-          }
-          changed = true;
-          return {
-            ...LocalAssetsMapper.cloneRequest(request),
-            recordStatus: 'D' as const,
-            menuActions: []
-          };
-        });
-        if (!changed) {
-          continue;
-        }
-        const next: AssetRecord = {
-          ...current,
-          requests,
-          updatedMs: nowMs,
-          updatedAtIso: nowIso
+      const changes: AssetRecord[] = [];
+      normalizedAssetIds.forEach(assetId => {
+        const current = state[ASSETS_TABLE_NAME].byId[assetId];
+        if (!current || current.ownerUserId !== normalizedAssetOwnerUserId) return;
+        const { scopes } = this.requestIndex(current);
+        const positions = scopes.get(normalizedOwnerId)?.get(normalizedSubEventId)?.positions ?? [];
+        const aliases = normalizedAuthorizationEventId !== normalizedOwnerId
+          ? scopes.get(normalizedAuthorizationEventId)?.get(normalizedSubEventId)?.positions ?? []
+          : [];
+        if (!positions.length && !aliases.length) return;
+        const requests = current.requests.slice();
+        const remove = (position: number) => {
+          requests[position] = { ...requests[position], recordStatus: 'D', menuActions: [] };
         };
-        table = this.upsertRecordCollection(table, next);
-        requestTable = this.synchronizeAssetRequestCollection(requestTable, next, current.requests);
-      }
+        positions.forEach(remove);
+        aliases.forEach(remove);
+        changes.push({ ...current, requests, updatedMs: nowMs, updatedAtIso: nowIso });
+      });
+      if (!changes.length) return state;
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, changes);
       return {
         ...state,
         [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
           state[USERS_TABLE_NAME],
-          table,
+          nextTable,
           [normalizedAssetOwnerUserId]
         ),
-        [ASSETS_TABLE_NAME]: table,
-        [ASSET_REQUESTS_TABLE_NAME]: requestTable
+        [ASSETS_TABLE_NAME]: nextTable,
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable
       };
     });
   }
@@ -476,47 +453,25 @@ export class LocalAssetsRepository {
       || (request.action !== 'join' && request.action !== 'leave' && request.action !== 'take-over')) {
       return null;
     }
-    const record = this.normalizeCollection(this.memoryDb.read()[ASSETS_TABLE_NAME]).byId[assetId];
+    const record = this.memoryDb.read()[ASSETS_TABLE_NAME].byId[assetId];
     if (!record || this.isSuppressedAssetStatus(record.status)) {
       return null;
     }
     if (request.action === 'join' && this.usersRepository.isHiddenPeer(this.usersRepository.accountId(actorUserId), record.ownerUserId)) {
       return null;
     }
-    const inScope = (entry: AssetMemberRequestRecord): boolean =>
-      entry.recordStatus !== 'D'
-      && entry.requestKind !== 'manual'
-      && `${entry.userId ?? ''}`.trim() === actorUserId
-      && `${entry.booking?.eventId ?? ''}`.trim() === eventId
-      && `${entry.booking?.subEventId ?? ''}`.trim() === subEventId;
-    const previous = record.requests.find(inScope) ?? null;
-    const previousStatus: AppConstants.ActivityMemberStatus | null = previous?.status === 'accepted'
-      || previous?.status === 'pending'
-      ? previous.status
-      : null;
-    const hasAcceptedRequiredPolicies = (acceptedPolicyIds: string[] | undefined): boolean => {
-      if (record.policiesEnabled !== true) {
-        return true;
-      }
-      const accepted = new Set((acceptedPolicyIds ?? []).map(item => item.trim()).filter(Boolean));
-      return (record.policies ?? [])
-        .filter(policy => policy.required !== false)
-        .every(policy => Boolean(policy.id.trim()) && accepted.has(policy.id.trim()));
-    };
-    if (request.action === 'leave' && !previous) {
-      return null;
-    }
+    const index = this.requestIndex(record);
+    const scope = index.scopes.get(eventId)?.get(subEventId);
+    const position = scope?.active.get(actorUserId);
+    const previous = position === undefined ? undefined : record.requests[position];
+    const previousStatus = previous?.status ?? null;
+    const hasAcceptedRequiredPolicies = (ids?: string[]) =>
+      record.policiesEnabled !== true || AssetCardBuilder.hasRequiredAssetPolicies(record, ids ?? []);
     if (request.action === 'take-over') {
       const previousManagerUserId = `${request.previousManagerUserId ?? ''}`.trim();
-      const predecessor = record.requests.find(entry =>
-        entry.recordStatus === 'D'
-        && entry.requestKind === 'borrow'
-        && `${entry.userId ?? ''}`.trim() === previousManagerUserId
-        && `${entry.booking?.eventId ?? ''}`.trim() === eventId
-        && `${entry.booking?.subEventId ?? ''}`.trim() === subEventId
-      ) ?? null;
-      if (!previous
-        || previous.status !== 'accepted'
+      const predecessor = scope?.departed.get(previousManagerUserId);
+      if (position === undefined
+        || previous?.status !== 'accepted'
         || previous.requestKind !== 'borrow'
         || !hasAcceptedRequiredPolicies(request.acceptedPolicyIds)
         || !previousManagerUserId
@@ -528,30 +483,16 @@ export class LocalAssetsRepository {
         0,
         Number(previous.booking?.previousTotalAmount ?? predecessor.booking?.totalAmount) || 0
       );
-      const nextRequests = record.requests
-        .filter(entry => entry.recordStatus !== 'D')
-        .map(entry => entry === previous
-          ? {
-              ...LocalAssetsMapper.cloneRequest(entry),
-              status: 'accepted' as const,
-              booking: entry.booking
-                ? {
-                    ...entry.booking,
-                    totalAmount: replacementTotal,
-                    previousTotalAmount: null,
-                    paymentSessionId: `${request.paymentSessionId ?? ''}`.trim() || null,
-                    acceptedPolicyIds: [...new Set(request.acceptedPolicyIds ?? [])]
-                      .map(item => item.trim())
-                      .filter(Boolean)
-                  }
-                : null
-            }
-          : LocalAssetsMapper.cloneRequest(entry));
-      const detail = this.toAssetDetailDto(record, actorUserId);
-      await this.saveOwnedAsset(record.ownerUserId, {
-        ...detail,
-        requests: nextRequests
-      });
+      const acceptedPolicyIds = [...new Set((request.acceptedPolicyIds ?? []).map(id => id.trim()).filter(Boolean))];
+      const nextRequests = record.requests.slice();
+      nextRequests[position] = {
+        ...previous,
+        booking: {
+          ...previous.booking, totalAmount: replacementTotal, previousTotalAmount: null,
+          paymentSessionId: request.paymentSessionId?.trim() || null, acceptedPolicyIds
+        }
+      };
+      await this.saveOwnedAsset(record.ownerUserId, { ...record, requests: nextRequests });
       return {
         assetId,
         eventId,
@@ -570,56 +511,31 @@ export class LocalAssetsRepository {
         subEventId,
         userId: actorUserId,
         previousStatus,
-        status: previousStatus ?? 'pending',
+        status: previous.status,
         acceptedMemberDelta: 0,
         pendingMemberDelta: 0
       };
     }
-    const joinedRequest = request.action === 'join' ? request.request : null;
-    if (
-      request.action === 'join'
-      && (
-        !joinedRequest
-        || `${joinedRequest.userId ?? ''}`.trim() !== actorUserId
-        || joinedRequest.requestKind !== 'borrow'
-        || joinedRequest.status !== 'pending'
-        || `${joinedRequest.booking?.eventId ?? ''}`.trim() !== eventId
-        || `${joinedRequest.booking?.subEventId ?? ''}`.trim() !== subEventId
-        || !hasAcceptedRequiredPolicies(joinedRequest.booking?.acceptedPolicyIds)
-      )
-    ) {
-      return null;
+    let nextRequests: AssetMemberRequestRecord[];
+    if (request.action === 'join') {
+      const joined = request.request;
+      if (!joined?.id?.trim()
+        || index.byId.has(joined.id.trim())
+        || joined.userId?.trim() !== actorUserId
+        || joined.requestKind !== 'borrow'
+        || joined.status !== 'pending'
+        || joined.booking?.eventId?.trim() !== eventId
+        || joined.booking.subEventId?.trim() !== subEventId
+        || !hasAcceptedRequiredPolicies(joined.booking.acceptedPolicyIds)) {
+        return null;
+      }
+      nextRequests = [joined, ...record.requests];
+    } else {
+      if (position === undefined) return null;
+      nextRequests = record.requests.slice();
+      nextRequests.splice(position, 1);
     }
-    const nextRequests: AppDTOs.AssetMemberRequestDTO[] = [
-      ...(joinedRequest
-        ? [{
-            ...joinedRequest,
-            booking: joinedRequest.booking
-              ? {
-                  ...joinedRequest.booking,
-                  acceptedPolicyIds: [...(joinedRequest.booking.acceptedPolicyIds ?? [])]
-                }
-              : null
-          }]
-        : []),
-      ...record.requests
-        .filter(entry => entry.recordStatus !== 'D' && entry !== previous)
-        .map(entry => ({
-          ...entry,
-          status: entry.status === 'accepted' ? 'accepted' as const : 'pending' as const,
-          booking: entry.booking
-            ? {
-                ...entry.booking,
-                acceptedPolicyIds: [...(entry.booking.acceptedPolicyIds ?? [])]
-              }
-            : null
-        }))
-    ];
-    const detail = this.toAssetDetailDto(record, actorUserId);
-    await this.saveOwnedAsset(record.ownerUserId, {
-      ...detail,
-      requests: nextRequests
-    });
+    await this.saveOwnedAsset(record.ownerUserId, { ...record, requests: nextRequests });
     const status: AppConstants.ActivityMemberStatus = request.action === 'join' ? 'pending' : 'deleted';
     return {
       assetId,
@@ -647,61 +563,42 @@ export class LocalAssetsRepository {
       return;
     }
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-      const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+      const table = state[ASSETS_TABLE_NAME];
       const current = table.byId[normalizedAssetId];
       if (!current) {
         return state;
       }
-      const predecessor = current.requests.find(entry =>
-        entry.recordStatus === 'D'
-        && entry.requestKind === 'borrow'
-        && `${entry.userId ?? ''}`.trim() === normalizedDepartedManagerUserId
-        && `${entry.booking?.eventId ?? ''}`.trim() === normalizedEventId
-        && `${entry.booking?.subEventId ?? ''}`.trim() === normalizedSubEventId
-      );
+      const scope = this.requestIndex(current).scopes.get(normalizedEventId)?.get(normalizedSubEventId);
+      if (!scope) return state;
+      const predecessor = scope.departed.get(normalizedDepartedManagerUserId);
       const replacementTotal = Math.max(0, Number(predecessor?.booking?.totalAmount) || 0);
-      const replacementCurrency = `${predecessor?.booking?.currency ?? ''}`.trim();
-      let changed = false;
-      const requests = current.requests.map(entry => {
-        const eligible = entry.recordStatus !== 'D'
-          && entry.requestKind === 'borrow'
-          && entry.status === 'accepted'
-          && `${entry.userId ?? ''}`.trim() !== normalizedDepartedManagerUserId
-          && `${entry.booking?.eventId ?? ''}`.trim() === normalizedEventId
-          && `${entry.booking?.subEventId ?? ''}`.trim() === normalizedSubEventId;
-        if (!eligible || !entry.booking) {
-          return LocalAssetsMapper.cloneRequest(entry);
-        }
-        changed = true;
-        return {
-          ...LocalAssetsMapper.cloneRequest(entry),
+      const replacementCurrency = predecessor?.booking?.currency?.trim();
+      let requests: AssetMemberRequestRecord[] | undefined;
+      scope.positions.forEach(position => {
+        const entry = current.requests[position];
+        if (entry.requestKind !== 'borrow' || entry.status !== 'accepted'
+          || entry.userId?.trim() === normalizedDepartedManagerUserId) return;
+        requests ??= current.requests.slice();
+        requests[position] = {
+          ...entry,
           booking: {
-            ...entry.booking,
-            previousTotalAmount: replacementTotal,
-            currency: replacementCurrency || entry.booking.currency,
-            acceptedPolicyIds: [...(entry.booking.acceptedPolicyIds ?? [])]
+            ...entry.booking, previousTotalAmount: replacementTotal,
+            currency: replacementCurrency || entry.booking?.currency
           }
         };
       });
-      if (!changed) {
-        return state;
-      }
+      if (!requests) return state;
       const next: AssetRecord = {
         ...current,
         requests,
         updatedAtIso: new Date().toISOString(),
         updatedMs: Date.now()
       };
-      const nextTable = this.upsertRecordCollection(table, next);
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [next]);
       return {
         ...state,
         [ASSETS_TABLE_NAME]: nextTable,
-        [ASSET_REQUESTS_TABLE_NAME]: this.synchronizeAssetRequestCollection(
-          requestTable,
-          next,
-          current.requests
-        )
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable
       };
     });
   }
@@ -714,48 +611,19 @@ export class LocalAssetsRepository {
     return (status === countedStatus ? 1 : 0) - (previousStatus === countedStatus ? 1 : 0);
   }
 
-  async replaceOwnedAssets(
-    userId: string,
-    assets: readonly AppDTOs.AssetDTO[]
-  ): Promise<AppDTOs.AssetDTO[]> {
+  async deleteOwnedAsset(userId: string, assetId: string): Promise<void> {
     const normalizedUserId = this.usersRepository.accountId(userId);
-    if (!normalizedUserId) {
-      return [];
+    const normalizedAssetId = assetId.trim();
+    if (!normalizedUserId || !normalizedAssetId) {
+      return;
     }
-    const normalizedAssets = LocalAssetsMapper.normalizeCards(assets);
-    const currentTable = this.normalizeCollection(this.memoryDb.read()[ASSETS_TABLE_NAME]);
-    const ownerIds = [...(currentTable.idsByOwnerUserId[normalizedUserId] ?? [])];
-    const seenIds = new Set<string>();
-    const nextRecords: AssetRecord[] = [];
-    let timestampMs = Date.now();
-
-    for (const asset of normalizedAssets) {
-      const existing = currentTable.byId[asset.id];
-      const incomingRecord = LocalAssetsMapper.toAssetRecord(asset, normalizedUserId);
-      if (!incomingRecord) {
-        continue;
-      }
-      const nowMs = timestampMs;
-      timestampMs += 1;
-      nextRecords.push(this.withResolvedAssetRelevance(this.mergeAssetRecord(existing, incomingRecord, nowMs, 'summary')));
-      seenIds.add(asset.id);
-    }
-
     this.memoryDb.write(state => {
-      let nextTable = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-      let nextRequestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
-      for (const assetId of ownerIds) {
-        if (seenIds.has(assetId)) {
-          continue;
-        }
-        nextTable = this.deleteRecordCollection(nextTable, assetId);
-        nextRequestTable = this.deleteAssetRequestCollection(nextRequestTable, assetId);
+      const table = state[ASSETS_TABLE_NAME];
+      const current = table.byId[normalizedAssetId];
+      if (!current || current.ownerUserId !== normalizedUserId) {
+        return state;
       }
-      for (const record of nextRecords) {
-        const previousRequests = nextTable.byId[record.id]?.requests ?? [];
-        nextTable = this.upsertRecordCollection(nextTable, record);
-        nextRequestTable = this.synchronizeAssetRequestCollection(nextRequestTable, record, previousRequests);
-      }
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [], [normalizedAssetId]);
       return {
         ...state,
         [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
@@ -765,35 +633,6 @@ export class LocalAssetsRepository {
         ),
         [ASSETS_TABLE_NAME]: nextTable,
         [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable
-      };
-    });
-
-    return nextRecords.map(record => this.toAssetDto(record, normalizedUserId));
-  }
-
-  async deleteOwnedAsset(userId: string, assetId: string): Promise<void> {
-    const normalizedUserId = this.usersRepository.accountId(userId);
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedUserId || !normalizedAssetId) {
-      return;
-    }
-    this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-      const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
-      const current = table.byId[normalizedAssetId];
-      if (!current || current.ownerUserId !== normalizedUserId) {
-        return state;
-      }
-      const nextTable = this.deleteRecordCollection(table, normalizedAssetId);
-      return {
-        ...state,
-        [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
-          state[USERS_TABLE_NAME],
-          nextTable,
-          [normalizedUserId]
-        ),
-        [ASSETS_TABLE_NAME]: nextTable,
-        [ASSET_REQUESTS_TABLE_NAME]: this.deleteAssetRequestCollection(requestTable, normalizedAssetId)
       };
     });
   }
@@ -806,8 +645,7 @@ export class LocalAssetsRepository {
     }
     let saved: AssetRecord | null = null;
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-      const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+      const table = state[ASSETS_TABLE_NAME];
       const current = table.byId[normalizedAssetId];
       if (
         !current
@@ -829,18 +667,15 @@ export class LocalAssetsRepository {
         updatedMs: Date.now(),
         updatedAtIso: nowIso
       };
-      const membersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
+      const membersTable = state[ACTIVITY_MEMBERS_TABLE_NAME];
       const ownerKey = `asset:${normalizedAssetId}`;
-      const releasedMemberIds = new Set((membersTable.idsByOwnerKey[ownerKey] ?? [])
-        .filter(memberId => membersTable.byId[memberId]?.userId === normalizedUserId));
+      const releasedMemberIds = new Set(this.assetMemberIds(normalizedAssetId, normalizedUserId));
       const nextMembersById = { ...membersTable.byId };
-      for (const memberId of releasedMemberIds) {
-        delete nextMembersById[memberId];
-      }
-      const nextIdsByOwnerKey = this.cloneActivityOwnerKeyIndex(membersTable.idsByOwnerKey);
+      releasedMemberIds.forEach(memberId => delete nextMembersById[memberId]);
+      const nextIdsByOwnerKey = { ...membersTable.idsByOwnerKey };
       nextIdsByOwnerKey[ownerKey] = (nextIdsByOwnerKey[ownerKey] ?? [])
         .filter(memberId => !releasedMemberIds.has(memberId));
-      const nextTable = this.upsertRecordCollection(table, saved);
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [saved]);
       return {
         ...state,
         [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
@@ -849,11 +684,7 @@ export class LocalAssetsRepository {
           [normalizedUserId]
         ),
         [ASSETS_TABLE_NAME]: nextTable,
-        [ASSET_REQUESTS_TABLE_NAME]: this.synchronizeAssetRequestCollection(
-          requestTable,
-          saved,
-          current.requests
-        ),
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable,
         [ACTIVITY_MEMBERS_TABLE_NAME]: {
           byId: nextMembersById,
           ids: membersTable.ids.filter(memberId => !releasedMemberIds.has(memberId)),
@@ -872,12 +703,12 @@ export class LocalAssetsRepository {
     }
     let saved: AssetRecord | null = null;
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
+      const table = state[ASSETS_TABLE_NAME];
       const current = table.byId[normalizedAssetId];
       if (!current || LocalAssetsMapper.normalizeAssetStatus(current.status) !== 'UR' || !this.canTakeOverAsset(current, normalizedUserId)) {
         return state;
       }
-      const actor = this.queryUsers().find(user => user.id === normalizedUserId) ?? null;
+      const actor = this.usersRepository.queryUserById(normalizedUserId);
       saved = this.withResolvedAssetRelevance({
         ...current,
         ownerUserId: normalizedUserId,
@@ -888,7 +719,7 @@ export class LocalAssetsRepository {
         updatedMs: Date.now(),
         updatedAtIso: new Date().toISOString()
       });
-      const nextTable = this.upsertRecordCollection(table, saved);
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [saved]);
       return {
         ...state,
         [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
@@ -896,7 +727,8 @@ export class LocalAssetsRepository {
           nextTable,
           [current.ownerUserId, normalizedUserId]
         ),
-        [ASSETS_TABLE_NAME]: nextTable
+        [ASSETS_TABLE_NAME]: nextTable,
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable
       };
     });
     return saved ? this.toAssetDto(saved, normalizedUserId) : null;
@@ -916,7 +748,7 @@ export class LocalAssetsRepository {
 
     let saved: AssetRecord | null = null;
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
+      const table = state[ASSETS_TABLE_NAME];
       const current = table.byId[normalizedAssetId];
       if (!current
         || current.ownerUserId === normalizedTargetUserId
@@ -926,15 +758,16 @@ export class LocalAssetsRepository {
         return state;
       }
       const now = new Date();
-      const nextRequests = this.promotedAssetRequests(current, normalizedTargetUserId);
+      const target = this.resolveAssetRoleDemoUser(normalizedTargetUserId, current);
+      const nextRequests = this.promotedAssetRequests(current, target);
       saved = this.withResolvedAssetRelevance({
         ...current,
         requests: nextRequests,
         updatedMs: now.getTime(),
         updatedAtIso: now.toISOString()
       });
-      const nextTable = this.upsertRecordCollection(table, saved);
-      const nextState = this.upsertDemoAssetManagerRecord(state, saved, normalizedUserId, normalizedTargetUserId, now);
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [saved]);
+      const nextState = this.upsertDemoAssetManagerRecord(state, saved, normalizedUserId, target, now);
       return {
         ...nextState,
         [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
@@ -942,7 +775,8 @@ export class LocalAssetsRepository {
           nextTable,
           [current.ownerUserId]
         ),
-        [ASSETS_TABLE_NAME]: nextTable
+        [ASSETS_TABLE_NAME]: nextTable,
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable
       };
     });
     return saved ? this.toAssetDto(saved, normalizedUserId) : null;
@@ -958,12 +792,9 @@ export class LocalAssetsRepository {
 
     let saved: AssetRecord | null = null;
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
+      const table = state[ASSETS_TABLE_NAME];
       const current = table.byId[normalizedAssetId];
-      const targetManager = this.assetMemberRecords(normalizedAssetId)
-        .find(record => record.userId === normalizedTargetUserId
-          && record.status === 'accepted'
-          && this.isAssetManagerRole(record.role)) ?? null;
+      const targetManager = this.assetMemberIndex(normalizedAssetId)?.managers.get(normalizedTargetUserId);
       if (!current
         || !this.canManageAssetMembers(current, normalizedUserId)
         || !targetManager
@@ -985,14 +816,10 @@ export class LocalAssetsRepository {
         updatedAtIso: now.toISOString()
       });
 
-      const membersTable = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
-      const ownerKey = `asset:${normalizedAssetId}`;
+      const membersTable = state[ACTIVITY_MEMBERS_TABLE_NAME];
       const nextMembersById = { ...membersTable.byId };
-      for (const memberId of membersTable.idsByOwnerKey[ownerKey] ?? []) {
+      this.assetMemberIds(normalizedAssetId, normalizedTargetUserId).forEach(memberId => {
         const member = nextMembersById[memberId];
-        if (member?.userId !== normalizedTargetUserId) {
-          continue;
-        }
         nextMembersById[memberId] = {
           ...member,
           role: 'Member',
@@ -1002,8 +829,8 @@ export class LocalAssetsRepository {
           updatedMs: now.getTime(),
           updatedAtIso: now.toISOString()
         };
-      }
-      const nextTable = this.upsertRecordCollection(table, saved);
+      });
+      const { nextTable, nextRequestTable } = this.updateAssetCollections(state, [saved]);
       return {
         ...state,
         [USERS_TABLE_NAME]: this.synchronizeOwnerAssetPendingCounters(
@@ -1012,10 +839,11 @@ export class LocalAssetsRepository {
           [current.ownerUserId]
         ),
         [ASSETS_TABLE_NAME]: nextTable,
+        [ASSET_REQUESTS_TABLE_NAME]: nextRequestTable,
         [ACTIVITY_MEMBERS_TABLE_NAME]: {
           byId: nextMembersById,
           ids: [...membersTable.ids],
-          idsByOwnerKey: this.cloneActivityOwnerKeyIndex(membersTable.idsByOwnerKey)
+          idsByOwnerKey: { ...membersTable.idsByOwnerKey }
         }
       };
     });
@@ -1026,46 +854,88 @@ export class LocalAssetsRepository {
     return this.usersRepository.queryAllUsers();
   }
 
-  private assetMemberRecords(assetId: string): ActivityMemberRecord[] {
-    const normalizedAssetId = assetId.trim();
-    if (!normalizedAssetId) {
-      return [];
-    }
-    const table = this.activityMembersCollection();
-    return (table.idsByOwnerKey[`asset:${normalizedAssetId}`] ?? [])
-      .map(id => table.byId[id])
-      .filter((record): record is ActivityMemberRecord => Boolean(record));
-  }
+  // A database write replaces the members table. Index only the requested
+  // asset, keeping the first row and first accepted manager for legacy duplicates.
+  private readonly memberAccess = new WeakMap<ActivityMembersRecordCollection, Map<string, AssetMemberIndex>>();
 
-  private activityMembersCollection(): ActivityMembersRecordCollection {
-    return this.normalizeActivityMembersCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-  }
+  // A local write replaces the request array. Build the lookup only for
+  // assets whose booking or takeover state is actually queried.
+  private readonly requestIndexes = new WeakMap<readonly AssetMemberRequestRecord[], AssetRequestIndex>();
 
-  private normalizeActivityMembersCollection(value: unknown): ActivityMembersRecordCollection {
-    const raw = value as Partial<ActivityMembersRecordCollection> | null | undefined;
-    return {
-      byId: raw?.byId && typeof raw.byId === 'object'
-        ? { ...(raw.byId as Record<string, ActivityMemberRecord>) }
-        : {},
-      ids: Array.isArray(raw?.ids) ? raw.ids.map(id => String(id)) : [],
-      idsByOwnerKey: this.cloneActivityOwnerKeyIndex(raw?.idsByOwnerKey)
-    };
-  }
-
-  private cloneActivityOwnerKeyIndex(index: Record<string, readonly string[] | string[] | undefined> | undefined): Record<string, string[]> {
-    const next: Record<string, string[]> = {};
-    for (const [ownerKey, ids] of Object.entries(index ?? {})) {
-      if (!ownerKey.trim() || !Array.isArray(ids)) {
-        continue;
+  private requestIndex(record: AssetRecord): AssetRequestIndex {
+    const cached = this.requestIndexes.get(record.requests);
+    if (cached) return cached;
+    const index: AssetRequestIndex = { byId: new Map(), scopes: new Map(), accepted: new Set() };
+    record.requests.forEach((request, position) => {
+      const id = request.id?.trim() ?? '';
+      const positions = index.byId.get(id);
+      if (positions) positions.push(position);
+      else index.byId.set(id, [position]);
+      const user = request.userId?.trim();
+      const deleted = request.recordStatus === 'D';
+      if (user && !deleted && request.status === 'accepted') index.accepted.add(user);
+      const event = request.booking?.eventId?.trim();
+      const stage = request.booking?.subEventId?.trim();
+      if (!event || !stage) return;
+      let stages = index.scopes.get(event);
+      if (!stages) index.scopes.set(event, stages = new Map());
+      let scope = stages.get(stage);
+      if (!scope) {
+        scope = { positions: [], active: new Map(), departed: new Map() };
+        stages.set(stage, scope);
       }
-      next[ownerKey] = ids.map(id => String(id)).filter(id => id.length > 0);
-    }
-    return next;
+      if (!deleted) scope.positions.push(position);
+      if (!user || request.requestKind === 'manual') return;
+      if (deleted) {
+        if (request.requestKind === 'borrow' && !scope.departed.has(user)) scope.departed.set(user, request);
+      } else if (!scope.active.has(user)) {
+        scope.active.set(user, position);
+      }
+    });
+    this.requestIndexes.set(record.requests, index);
+    return index;
   }
 
-  private promotedAssetRequests(record: AssetRecord, targetUserId: string): AppDTOs.AssetMemberRequestDTO[] {
-    const normalizedTargetUserId = targetUserId.trim();
-    const targetUser = this.resolveAssetRoleDemoUser(normalizedTargetUserId, record);
+  private assetMemberIndex(assetId: string): AssetMemberIndex | undefined {
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const key = `asset:${assetId.trim()}`;
+    const ids = table.idsByOwnerKey[key];
+    if (!ids?.length) return undefined;
+    let assets = this.memberAccess.get(table);
+    if (!assets) this.memberAccess.set(table, assets = new Map());
+    const cached = assets.get(key);
+    if (cached) return cached;
+    const index: AssetMemberIndex = { firstByUser: new Map(), managers: new Map(), duplicates: new Map() };
+    ids.forEach(id => {
+      const row = table.byId[id];
+      if (!row || row.ownerKey !== key) return;
+      const user = row.userId;
+      if (!index.firstByUser.has(user)) {
+        index.firstByUser.set(user, row);
+      } else {
+        const duplicates = index.duplicates.get(user);
+        if (duplicates) duplicates.push(row);
+        else index.duplicates.set(user, [row]);
+      }
+      if (row.status === 'accepted' && this.isAssetManagerRole(row.role) && !index.managers.has(user)) {
+        index.managers.set(user, row);
+      }
+    });
+    assets.set(key, index);
+    return index;
+  }
+
+  private assetMemberIds(assetId: string, userId: string): string[] {
+    const index = this.assetMemberIndex(assetId);
+    if (!index) return [];
+    const first = index.firstByUser.get(userId);
+    if (!first) return [];
+    const others = index.duplicates.get(userId);
+    return others ? [first.id, ...others.map(row => row.id)] : [first.id];
+  }
+
+  private promotedAssetRequests(record: AssetRecord, targetUser: UserDto): AppDTOs.AssetMemberRequestDTO[] {
+    const normalizedTargetUserId = targetUser.id;
     let promotedExistingRequest = false;
     const next = record.requests.map(request => {
       const cloned = LocalAssetsMapper.cloneRequest(request);
@@ -1084,9 +954,7 @@ export class LocalAssetsRepository {
       };
     });
     if (!promotedExistingRequest) {
-      const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `${Date.now()}-${secureRandomUuid()}`;
+      const requestId = secureRandomUuid();
       next.push({
         id: `${record.id}:manager:${normalizedTargetUserId}:${requestId}`,
         userId: normalizedTargetUserId,
@@ -1108,15 +976,13 @@ export class LocalAssetsRepository {
     state: ReturnType<WorkspaceLocalMemoryDb['read']>,
     asset: AssetRecord,
     actorUserId: string,
-    targetUserId: string,
+    targetUser: UserDto,
     now: Date
   ): ReturnType<WorkspaceLocalMemoryDb['read']> {
     const ownerKey = `asset:${asset.id}`;
-    const table = this.normalizeActivityMembersCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const existing = (table.idsByOwnerKey[ownerKey] ?? [])
-      .map(id => table.byId[id])
-      .find(record => record?.userId === targetUserId) ?? null;
-    const targetUser = this.resolveAssetRoleDemoUser(targetUserId, asset);
+    const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
+    const targetUserId = targetUser.id;
+    const existing = this.assetMemberIndex(asset.id)?.firstByUser.get(targetUserId);
     const recordId = existing?.id ?? `${asset.id}:manager:${targetUserId}`;
     const nowIso = now.toISOString();
     const record: ActivityMemberRecord = {
@@ -1149,10 +1015,10 @@ export class LocalAssetsRepository {
       managerGrantedByUserId: actorUserId,
       updatedUser: actorUserId
     } as ActivityMemberRecord;
-    const nextIds = table.ids.includes(recordId) ? [...table.ids] : [recordId, ...table.ids];
-    const nextIdsByOwnerKey = this.cloneActivityOwnerKeyIndex(table.idsByOwnerKey);
+    const nextIds = table.byId[recordId] ? table.ids : [recordId, ...table.ids];
+    const nextIdsByOwnerKey = { ...table.idsByOwnerKey };
     const bucket = nextIdsByOwnerKey[ownerKey] ?? [];
-    nextIdsByOwnerKey[ownerKey] = bucket.includes(recordId) ? [...bucket] : [recordId, ...bucket];
+    nextIdsByOwnerKey[ownerKey] = existing ? bucket : [recordId, ...bucket];
     return {
       ...state,
       [ACTIVITY_MEMBERS_TABLE_NAME]: {
@@ -1166,19 +1032,16 @@ export class LocalAssetsRepository {
     };
   }
 
-  private resolveAssetRoleDemoUser(userId: string, asset: AssetRecord): UserDto {
-    const normalizedUserId = this.usersRepository.accountId(userId);
+  private resolveAssetRoleDemoUser(normalizedUserId: string, asset: AssetRecord): UserDto {
+    const match = this.usersRepository.queryUserById(normalizedUserId);
+    if (match) return WorkspaceUsersMapper.toDto(match);
     const users = this.queryUsers();
-    const match = users.find(user => user.id === normalizedUserId);
-    if (match) {
-      return match;
-    }
     const template = users[ActivityUtils.hashText(`${asset.id}:${normalizedUserId}`) % Math.max(1, users.length)];
     return {
       ...(template ?? users[0]),
       id: normalizedUserId,
-      name: normalizedUserId || 'Asset member',
-      initials: ActivityUtils.initialsFromText(normalizedUserId || 'Asset member'),
+      name: normalizedUserId,
+      initials: ActivityUtils.initialsFromText(normalizedUserId),
       city: asset.city,
       gender: template?.gender ?? 'man'
     };
@@ -1219,22 +1082,14 @@ export class LocalAssetsRepository {
     ) {
       return false;
     }
-    const acceptedActiveMembers = this.assetMemberRecords(record.id)
-      .filter(member => member.status === 'accepted')
-      .filter(member => this.isActiveDemoUser(member.userId))
-      .filter(member => member.userId !== record.ownerUserId);
-    const acceptedActiveUserIds = new Set(record.requests
-      .filter(request => request.recordStatus !== 'D')
-      .filter(request => `${request.status ?? ''}`.trim().toLowerCase() === 'accepted')
-      .map(request => `${request.userId ?? ''}`.trim())
-      .filter(memberUserId => memberUserId.length > 0)
-      .filter(memberUserId => memberUserId !== record.ownerUserId)
-      .filter(memberUserId => this.isActiveDemoUser(memberUserId)));
-    acceptedActiveMembers.forEach(member => acceptedActiveUserIds.add(member.userId));
-    const hasActiveManager = acceptedActiveMembers.some(member => this.isAssetManagerRole(member.role));
-    const actorIsManager = acceptedActiveMembers.some(member => member.userId === normalizedUserId
-      && this.isAssetManagerRole(member.role));
-    return acceptedActiveUserIds.has(normalizedUserId) && (!hasActiveManager || actorIsManager);
+    if (normalizedUserId === record.ownerUserId) return false;
+    const index = this.assetMemberIndex(record.id);
+    if (index?.managers.has(normalizedUserId)) return true;
+    if (index?.managers.size && Array.from(index.managers.keys())
+      .some(id => id !== record.ownerUserId && this.isActiveDemoUser(id))) return false;
+    if (index?.firstByUser.get(normalizedUserId)?.status === 'accepted'
+      || index?.duplicates.get(normalizedUserId)?.some(row => row.status === 'accepted')) return true;
+    return this.requestIndex(record).accepted.has(normalizedUserId);
   }
 
   private canManageAssetMembers(record: AssetRecord, userId: string): boolean {
@@ -1269,10 +1124,7 @@ export class LocalAssetsRepository {
 
   private isAcceptedAssetManager(assetId: string, userId: string): boolean {
     const normalizedUserId = this.usersRepository.accountId(userId);
-    return this.assetMemberRecords(assetId)
-      .some(record => record.userId === normalizedUserId
-        && record.status === 'accepted'
-        && this.isAssetManagerRole(record.role));
+    return Boolean(this.assetMemberIndex(assetId)?.managers.has(normalizedUserId));
   }
 
   private isAssetManagerRole(role: string | null | undefined): boolean {
@@ -1289,7 +1141,7 @@ export class LocalAssetsRepository {
   }
 
   private isActiveDemoUser(userId: string): boolean {
-    const user = this.queryUsers().find(item => item.id === userId.trim()) as (UserDto & { status?: string; profileStatus?: string }) | undefined;
+    const user = this.usersRepository.queryUserById(userId.trim());
     const status = `${user?.status ?? ''}`.trim();
     const profileStatus = `${user?.profileStatus ?? ''}`.trim();
     return status !== 'B'
@@ -1300,74 +1152,58 @@ export class LocalAssetsRepository {
       && profileStatus !== 'inactive';
   }
 
+  private inOwnerList(record: AssetRecord, owner: string): boolean {
+    return (record.ownerUserId === owner && (!this.isSuppressedAssetStatus(record.status) || this.isContentModerated(record)))
+      || (LocalAssetsMapper.normalizeAssetStatus(record.status) === 'UR' && this.canTakeOverAsset(record, owner));
+  }
+
+  private visibleOwnerIds(viewer: string): Set<string> {
+    return new Set(this.queryVisibleExploreOwners(viewer).map(user => user.id));
+  }
+
+  private visibleToViewer(record: AssetRecord, viewer: string, owners: ReadonlySet<string>): boolean {
+    return !this.isSuppressedAssetStatus(record.status) && record.ownerUserId !== viewer
+      && owners.has(record.ownerUserId)
+      && (record.visibility === 'Public'
+        || (record.visibility === 'Friends only' && UserProfileState.isFriendOfActiveUser(record.ownerUserId, viewer)));
+  }
+
   private readOwnerAssets(ownerUserId: string): AppDTOs.AssetDTO[] {
     ownerUserId = this.usersRepository.accountId(ownerUserId);
     const state = this.memoryDb.read();
-    const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-    const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
+    const table = state[ASSETS_TABLE_NAME];
+    const requestTable = state[ASSET_REQUESTS_TABLE_NAME];
     const records = table.ids
       .map(id => table.byId[id])
       .filter((record): record is AssetRecord => Boolean(record))
-      .filter(record => (
-        record.ownerUserId === ownerUserId && (!this.isSuppressedAssetStatus(record.status) || this.isContentModerated(record))
-      ) || (
-        LocalAssetsMapper.normalizeAssetStatus(record.status) === 'UR'
-        && this.canTakeOverAsset(record, ownerUserId)
-      ))
+      .filter(record => this.inOwnerList(record, ownerUserId))
       .sort((left, right) => right.updatedMs - left.updatedMs);
-    const metricsByAssetId = this.assetRequestMetricsByAssetId(requestTable, records);
-    return records.map(record => this.toAssetDto(record, ownerUserId, metricsByAssetId.get(record.id)));
+    return records.map(record => this.toAssetDto(record, ownerUserId, this.assetRequestMetrics(requestTable, record)));
   }
 
-  private readVisibleAssets(activeUserId: string): AppDTOs.AssetDTO[] {
-    const state = this.memoryDb.read();
-    const requestTable = this.normalizeAssetRequestsCollection(state[ASSET_REQUESTS_TABLE_NAME]);
-    const records = this.readVisibleAssetRecords(activeUserId, state);
-    const metricsByAssetId = this.assetRequestMetricsByAssetId(requestTable, records);
-    return records.map(record => this.toAssetDto(record, activeUserId, metricsByAssetId.get(record.id)));
+  private readVisibleAssetRecords(
+    activeUserId: string,
+    type: AppConstants.AssetType,
+    category: string,
+    state = this.memoryDb.read()
+  ): AssetRecord[] {
+    const table = state[ASSETS_TABLE_NAME];
+    const owners = this.visibleOwnerIds(activeUserId);
+    const visible: AssetRecord[] = [];
+    owners.forEach(owner => {
+      const ids = table.idsByOwnerUserId[owner];
+      if (!ids) return;
+      new Set(ids).forEach(id => {
+        const record = table.byId[id];
+        if (record?.ownerUserId === owner && record.type === type && (!category || record.category === category)
+          && this.visibleToViewer(record, activeUserId, owners)) visible.push(record);
+      });
+    });
+    return visible;
   }
 
-  private readVisibleAssetRecords(activeUserId: string, state = this.memoryDb.read()): AssetRecord[] {
-    const table = this.normalizeCollection(state[ASSETS_TABLE_NAME]);
-    const visibleOwnerIds = new Set(this.queryVisibleExploreOwners(activeUserId).map(user => user.id));
-    const viewerAffinity = this.queryUserAffinity(activeUserId);
-    return table.ids
-      .map(id => table.byId[id])
-      .filter((record): record is AssetRecord => Boolean(record))
-      .filter(record => !this.isSuppressedAssetStatus(record.status))
-      .filter(record => record.ownerUserId !== activeUserId)
-      .filter(record => visibleOwnerIds.has(record.ownerUserId))
-      .filter(record => record.visibility === 'Public'
-        || (record.visibility === 'Friends only' && UserProfileState.isFriendOfActiveUser(record.ownerUserId, activeUserId)))
-      .sort((left, right) => this.compareVisibleAssetRecords(left, right, viewerAffinity));
-  }
-
-  private assetRequestMetricsByAssetId(
-    requestTable: AssetRequestsRecordCollection,
-    records: readonly AssetRecord[]
-  ): Map<string, AppDTOs.AssetRequestMetricsDTO> {
-    const metricsByAssetId = new Map<string, AppDTOs.AssetRequestMetricsDTO>();
-    for (const record of records) {
-      const requests = this.assetRequestRecordsForAsset(requestTable, record);
-      metricsByAssetId.set(
-        record.id,
-        LocalAssetsMapper.toAssetRequestMetrics(requests)
-      );
-    }
-    return metricsByAssetId;
-  }
-
-  private assetRequestRecordsForAsset(
-    requestTable: AssetRequestsRecordCollection,
-    record: AssetRecord
-  ): AssetRequestRecord[] {
-    return (requestTable.idsByOwnerKey[this.assetRequestOwnerKey(record.id)] ?? [])
-      .map(id => requestTable.byId[id])
-      .filter((request): request is AssetRequestRecord =>
-        Boolean(request)
-        && request.recordStatus !== 'D'
-        && request.assetId === record.id
-        && request.ownerUserId === record.ownerUserId);
+  private assetRequestMetrics(requestTable: AssetRequestsRecordCollection, record: AssetRecord) {
+    return LocalAssetsMapper.toAssetRequestMetrics(requestTable, record);
   }
 
   private compareVisibleAssetRecords(
@@ -1386,11 +1222,6 @@ export class LocalAssetsRepository {
     return order === 'lowest-price' || order === 'fewest-policies'
       ? order
       : 'availability';
-  }
-
-  private parseAssetExploreCursor(cursor: string | null | undefined): number | null {
-    const value = Math.trunc(Number(`${cursor ?? ''}`.trim()));
-    return Number.isFinite(value) && value >= 0 ? value : null;
   }
 
   private toAssetExploreProjection(
@@ -1436,33 +1267,10 @@ export class LocalAssetsRepository {
   }
 
   private availableQuantityForWindow(record: AssetRecord, startAtIso: string, endAtIso: string): number {
-    const totalQuantity = AssetCardBuilder.storedQuantityValue(record);
-    const overlappingCommitted = (record.requests ?? [])
-      .filter(request => request.recordStatus !== 'D')
-      .filter(request => request.status === 'accepted'
-        || request.requestKind === 'manual'
-        || (request.status === 'pending' && request.requestKind === 'borrow'))
-      .filter(request => request.booking?.inventoryApplied !== true)
-      .filter(request => this.isAssetRequestWindowOverlap(request, startAtIso, endAtIso))
-      .reduce((sum, request) => sum + this.assetRequestQuantity(request), 0);
-    return Math.max(0, totalQuantity - overlappingCommitted);
-  }
-
-  private assetRequestQuantity(request: AppDTOs.AssetMemberRequestDTO): number {
-    return Math.max(1, Math.trunc(Number(request.booking?.quantity) || 1));
-  }
-
-  private isAssetRequestWindowOverlap(
-    request: AppDTOs.AssetMemberRequestDTO,
-    startAtIso: string,
-    endAtIso: string
-  ): boolean {
-    return PricingBuilder.isPricingWindowOverlap(request, startAtIso, endAtIso, false);
-  }
-
-  private parseLocalDateMs(value: string | null | undefined): number | null {
-    const parsed = UiDateUtils.isoLocalDateTimeToDate(`${value ?? ''}`.trim());
-    return parsed ? parsed.getTime() : null;
+    return PricingBuilder.availableAssetQuantity(
+      AssetCardBuilder.storedQuantityValue(record), record.requests, startAtIso, endAtIso,
+      { allowUnspecifiedWindow: false, include: request => request.recordStatus !== 'D' }
+    );
   }
 
   private assetPriceAmount(record: AssetRecord): number {
@@ -1528,78 +1336,41 @@ export class LocalAssetsRepository {
   private mergeAssetRecord(
     existing: AssetRecord | undefined,
     incoming: AssetRecord,
-    timestampMs: number,
-    mode: 'summary' | 'detail'
+    timestampMs: number
   ): AssetRecord {
     const timestampIso = new Date(timestampMs).toISOString();
-    const preserveDetail = mode === 'summary';
+    const requests = [...incoming.requests];
+    if (existing?.requests.length) {
+      const currentIds = new Set(incoming.requests.map(request => request.id));
+      existing.requests.forEach(request => {
+        if (!currentIds.has(request.id)) {
+          requests.push({ ...request, recordStatus: 'D', menuActions: [] });
+        }
+      });
+    }
     return {
       ...incoming,
-      details: preserveDetail ? (existing?.details ?? incoming.details) : incoming.details,
-      sourceLink: preserveDetail ? (existing?.sourceLink ?? incoming.sourceLink) : incoming.sourceLink,
-      routes: preserveDetail
-        ? [...(existing?.routes ?? incoming.routes ?? [])]
-        : [...(incoming.routes ?? [])],
-      topics: preserveDetail
-        ? [...(existing?.topics ?? incoming.topics ?? [])]
-        : [...(incoming.topics ?? [])],
-      policies: preserveDetail
-        ? (existing?.policies ?? incoming.policies ?? []).map(item => ({ ...item }))
-        : (incoming.policies ?? []).map(item => ({ ...item })),
-      policiesEnabled: preserveDetail
-        ? (existing?.policiesEnabled ?? incoming.policiesEnabled ?? false)
-        : incoming.policiesEnabled === true,
-      pricing: preserveDetail
-        ? (existing?.pricing ? PricingBuilder.clonePricingConfig(existing.pricing) : incoming.pricing)
-        : (incoming.pricing ? PricingBuilder.clonePricingConfig(incoming.pricing) : incoming.pricing),
-      visibility: incoming.visibility ?? existing?.visibility ?? 'Public',
-      status: incoming.status ?? existing?.status ?? 'A',
       statusBeforeSuppression: existing?.statusBeforeSuppression ?? incoming.statusBeforeSuppression ?? null,
-      ownerReleasedAtIso: incoming.ownerReleasedAtIso !== undefined
-        ? incoming.ownerReleasedAtIso
-        : existing?.ownerReleasedAtIso ?? null,
       ownerName: incoming.ownerName ?? existing?.ownerName,
-      requests: [
-        ...incoming.requests.map(request => LocalAssetsMapper.cloneRequest(request)),
-        ...(existing?.requests ?? [])
-          .filter(request => !incoming.requests.some(incomingRequest => incomingRequest.id === request.id))
-          .map(request => ({
-            ...LocalAssetsMapper.cloneRequest(request),
-            recordStatus: 'D' as const,
-            menuActions: []
-          }))
-      ],
-      menuActions: [...(incoming.menuActions ?? existing?.menuActions ?? [])],
+      requests,
       createdAtIso: existing?.createdAtIso ?? timestampIso,
       updatedAtIso: timestampIso,
       createdMs: existing?.createdMs ?? timestampMs,
-      updatedMs: timestampMs,
-      affinity: existing?.affinity,
-      boost: existing?.boost
+      updatedMs: timestampMs
     };
   }
 
-  private withResolvedAssetRelevance(
-    record: AssetRecord,
-    userAffinityById?: ReadonlyMap<string, number>,
-    cloneNested = true
-  ): AssetRecord {
+  private withResolvedAssetRelevance(record: AssetRecord): AssetRecord {
+    // updateAssetCollections clones nested data at the storage boundary.
     return {
       ...record,
-      affinity: this.resolveAssetAffinity(record, userAffinityById),
-      boost: this.resolveAssetBoost(record),
-      routes: cloneNested ? [...(record.routes ?? [])] : (record.routes ?? []),
-      topics: cloneNested ? [...(record.topics ?? [])] : (record.topics ?? []),
-      policiesEnabled: record.policiesEnabled === true,
-      policies: cloneNested ? (record.policies ?? []).map(item => ({ ...item })) : (record.policies ?? []),
-      pricing: cloneNested && record.pricing ? PricingBuilder.clonePricingConfig(record.pricing) : record.pricing,
-      requests: cloneNested ? record.requests.map(request => LocalAssetsMapper.cloneRequest(request)) : record.requests,
-      menuActions: cloneNested ? [...(record.menuActions ?? [])] : (record.menuActions ?? [])
+      affinity: this.resolveAssetAffinity(record),
+      boost: this.resolveAssetBoost(record)
     };
   }
 
-  private resolveAssetAffinity(record: AssetRecord, userAffinityById?: ReadonlyMap<string, number>): number {
-    const ownerAffinity = userAffinityById?.get(record.ownerUserId) ?? this.queryUserAffinity(record.ownerUserId);
+  private resolveAssetAffinity(record: AssetRecord): number {
+    const ownerAffinity = this.queryUserAffinity(record.ownerUserId);
     const tokenScore = ActivityUtils.hashText([
       record.type,
       record.title,
@@ -1614,164 +1385,145 @@ export class LocalAssetsRepository {
   }
 
   private resolveAssetBoost(record: AssetRecord): number {
-    const activeRequests = record.requests.filter(request => request.recordStatus !== 'D');
-    const acceptedRequests = activeRequests.filter(request => request.status === 'accepted').length;
+    let requestCount = 0;
+    let acceptedRequests = 0;
+    record.requests.forEach(request => {
+      if (request.recordStatus === 'D') return;
+      requestCount++;
+      if (request.status === 'accepted') acceptedRequests++;
+    });
     const capacityAvailable = Math.max(0, Math.trunc(Number(record.capacityTotal) || 0) - acceptedRequests);
     const quantity = Math.max(0, Math.trunc(Number(record.quantity) || 0));
-    const requestCount = Math.max(0, activeRequests.length);
     return Math.max(0, (capacityAvailable * 7) + (quantity * 11) + (requestCount * 13));
   }
 
   private queryUserAffinity(userId: string): number {
-    const normalizedUserId = this.usersRepository.accountId(userId);
-    if (!normalizedUserId) {
-      return 0;
-    }
-    const user = this.usersRepository.queryUserById(normalizedUserId);
+    const user = this.usersRepository.queryUserById(this.usersRepository.accountId(userId));
     return Math.max(0, Math.trunc(Number(user?.affinity) || 0));
-  }
-
-  private normalizeAssetRequestsCollection(value: unknown): AssetRequestsRecordCollection {
-    const source = value as Partial<AssetRequestsRecordCollection> | null | undefined;
-    return {
-      byId: source?.byId && typeof source.byId === 'object'
-        ? { ...(source.byId as Record<string, AssetRequestRecord>) }
-        : {},
-      ids: Array.isArray(source?.ids)
-        ? source.ids.map(id => String(id)).filter(Boolean)
-        : [],
-      idsByOwnerKey: this.cloneAssetRequestOwnerKeyIndex(source?.idsByOwnerKey)
-    };
-  }
-
-  private cloneAssetRequestOwnerKeyIndex(
-    index: Record<string, readonly string[] | string[] | undefined> | undefined
-  ): Record<string, string[]> {
-    const next: Record<string, string[]> = {};
-    for (const [ownerKey, ids] of Object.entries(index ?? {})) {
-      if (!ownerKey.trim() || !Array.isArray(ids)) {
-        continue;
-      }
-      next[ownerKey] = ids.map(id => String(id)).filter(id => id.length > 0);
-    }
-    return next;
-  }
-
-  private assetRequestOwnerKey(assetId: string): string {
-    return `asset:${assetId.trim()}`;
   }
 
   private assetRequestProjectionId(assetId: string, requestId: string): string {
     return `${assetId.trim()}:request:${requestId.trim()}`;
   }
 
+  // A write can change hundreds of assets. Copy the two tables once and
+  // rebuild only the affected owner buckets, preserving the original order.
+  private updateAssetCollections(
+    state: ReturnType<WorkspaceLocalMemoryDb['read']>,
+    records: readonly AssetRecord[],
+    removed: readonly string[] = []
+  ) {
+    const table = state[ASSETS_TABLE_NAME];
+    const byId = { ...table.byId };
+    const idsByOwnerUserId = { ...table.idsByOwnerUserId };
+    const added: string[] = [];
+    const unlink = (owner: string, id: string) => {
+      idsByOwnerUserId[owner] = (idsByOwnerUserId[owner] ?? []).filter(key => key !== id);
+    };
+    removed.forEach(id => {
+      unlink(table.byId[id].ownerUserId, id);
+      delete byId[id];
+    });
+    // Multi-card request updates keep ownership. Only creation and takeover add an owner entry.
+    records.forEach(record => {
+      const current = byId[record.id];
+      if (!current) added.push(record.id);
+      if (current?.ownerUserId !== record.ownerUserId) {
+        const owner = record.ownerUserId;
+        if (current) {
+          unlink(current.ownerUserId, record.id);
+          unlink(owner, record.id);
+        }
+        idsByOwnerUserId[owner] = [record.id, ...(idsByOwnerUserId[owner] ?? [])];
+      }
+      byId[record.id] = LocalAssetsMapper.cloneRecord(record);
+    });
+    const kept = removed.length ? table.ids.filter(id => byId[id]) : table.ids;
+    const ids = added.length ? added.reverse().concat(kept) : kept;
+    const nextTable = { byId, ids, idsByOwnerUserId };
+    const nextRequestTable = this.synchronizeAssetRequestCollection(state[ASSET_REQUESTS_TABLE_NAME], table, records, removed);
+    return { nextTable, nextRequestTable };
+  }
+
   private synchronizeAssetRequestCollection(
-    table: AssetRequestsRecordCollection,
-    asset: AssetRecord,
-    previousRequests: readonly AssetMemberRequestRecord[] = []
+    table: AssetRequestsRecordCollection, previous: AssetsRecordCollection,
+    assets: readonly AssetRecord[], removed: readonly string[]
   ): AssetRequestsRecordCollection {
-    const ownerKey = this.assetRequestOwnerKey(asset.id);
-    const existingIds = table.idsByOwnerKey[ownerKey] ?? [];
-    const nextById = { ...table.byId };
-    const retainedIds = new Set<string>();
-
-    for (const request of asset.requests) {
-      const requestId = `${request.id ?? ''}`.trim();
-      if (!requestId) {
-        continue;
-      }
-      const projectionId = this.assetRequestProjectionId(asset.id, requestId);
-      retainedIds.add(projectionId);
-      const existing = nextById[projectionId];
-      const requestedAtIso = `${request.requestedAtIso ?? ''}`.trim();
-      const requestedAtMs = requestedAtIso ? Date.parse(requestedAtIso) : Number.NaN;
-      const createdMs = Number.isFinite(Number(existing?.createdMs))
-        ? Number(existing?.createdMs)
-        : Number.isFinite(requestedAtMs)
-          ? requestedAtMs
-          : asset.createdMs;
-      const createdAtIso = `${existing?.createdAtIso ?? ''}`.trim()
-        || requestedAtIso
-        || asset.createdAtIso;
-      const cloned = LocalAssetsMapper.cloneRequest(request);
-      nextById[projectionId] = {
-        ...cloned,
-        id: projectionId,
-        requestId,
-        assetId: asset.id,
-        ownerUserId: asset.ownerUserId,
-        ownerKey,
-        assetCapacity: Math.max(0, Math.trunc(Number(asset.capacityTotal) || 0)),
-        createdMs,
-        updatedMs: asset.updatedMs,
-        createdAtIso,
-        updatedAtIso: asset.updatedAtIso
-      };
-    }
-
-    const removedIds = new Set(
-      previousRequests
-        .map(request => `${request.id ?? ''}`.trim())
-        .filter(Boolean)
-        .map(requestId => this.assetRequestProjectionId(asset.id, requestId))
-        .filter(projectionId => !retainedIds.has(projectionId))
-    );
-    for (const removedId of removedIds) {
-      delete nextById[removedId];
-    }
-    const nextIds = table.ids.filter(id => !removedIds.has(id));
-    for (const projectionId of retainedIds) {
-      if (!nextIds.includes(projectionId)) {
-        nextIds.unshift(projectionId);
-      }
-    }
-    const nextIdsByOwnerKey = this.cloneAssetRequestOwnerKeyIndex(table.idsByOwnerKey);
-    nextIdsByOwnerKey[ownerKey] = [
-      ...existingIds.filter(id => !removedIds.has(id)),
-      ...[...retainedIds].filter(id => !existingIds.includes(id))
-    ];
-    return {
-      byId: nextById,
-      ids: nextIds,
-      idsByOwnerKey: nextIdsByOwnerKey
+    const byId = { ...table.byId };
+    const idsByOwnerKey = { ...table.idsByOwnerKey };
+    const added: string[] = [];
+    const deleted = new Set<string>();
+    const remove = (id: string) => {
+      deleted.add(id);
+      delete byId[id];
     };
+    removed.forEach(assetId => {
+      const key = assetRequestOwnerKey(assetId);
+      idsByOwnerKey[key]?.forEach(remove);
+      delete idsByOwnerKey[key];
+    });
+    assets.forEach(asset => {
+      const ownerKey = assetRequestOwnerKey(asset.id);
+      const bucket = new Set(idsByOwnerKey[ownerKey]);
+      const retained = new Set<string>();
+      asset.requests.forEach(request => {
+        const requestId = request.id?.trim();
+        if (!requestId) return;
+        const id = this.assetRequestProjectionId(asset.id, requestId);
+        const existing = byId[id];
+        if (!existing) added.push(id);
+        retained.add(id);
+        bucket.add(id);
+        byId[id] = this.projectRequest(asset, request, requestId, id, ownerKey, existing);
+      });
+      // Preserve separately imported rows that were never embedded in the card.
+      previous.byId[asset.id]?.requests.forEach(request => {
+        if (!request.id?.trim()) return;
+        const id = this.assetRequestProjectionId(asset.id, request.id);
+        if (!retained.has(id)) {
+          remove(id);
+          bucket.delete(id);
+        }
+      });
+      idsByOwnerKey[ownerKey] = [...bucket];
+    });
+    const kept = deleted.size ? table.ids.filter(id => !deleted.has(id)) : table.ids;
+    return { byId, ids: added.length ? added.reverse().concat(kept) : kept, idsByOwnerKey };
   }
 
-  private deleteAssetRequestCollection(
-    table: AssetRequestsRecordCollection,
-    assetId: string
-  ): AssetRequestsRecordCollection {
-    const ownerKey = this.assetRequestOwnerKey(assetId);
-    const deletedIds = new Set(table.idsByOwnerKey[ownerKey] ?? []);
-    if (deletedIds.size === 0) {
-      return table;
-    }
-    const nextById = { ...table.byId };
-    deletedIds.forEach(id => delete nextById[id]);
-    const nextIdsByOwnerKey = this.cloneAssetRequestOwnerKeyIndex(table.idsByOwnerKey);
-    delete nextIdsByOwnerKey[ownerKey];
+  private projectRequest(
+    asset: AssetRecord, request: AssetMemberRequestRecord, requestId: string,
+    id: string, ownerKey: string, existing?: AssetRequestRecord
+  ): AssetRequestRecord {
+    const requestedAtIso = request.requestedAtIso?.trim();
+    const requestedAtMs = requestedAtIso ? Date.parse(requestedAtIso) : Number.NaN;
+    const cloned = LocalAssetsMapper.cloneRequest(request);
+    if (request.note === 'Promoted to asset manager.') cloned.menuActions = ['revokeManager'];
     return {
-      byId: nextById,
-      ids: table.ids.filter(id => !deletedIds.has(id)),
-      idsByOwnerKey: nextIdsByOwnerKey
+      ...cloned,
+      id, requestId, ownerKey,
+      assetId: asset.id,
+      ownerUserId: asset.ownerUserId,
+      assetCapacity: Math.max(0, Math.trunc(Number(asset.capacityTotal) || 0)),
+      createdMs: existing?.createdMs ?? (Number.isFinite(requestedAtMs) ? requestedAtMs : asset.createdMs),
+      updatedMs: asset.updatedMs,
+      createdAtIso: existing?.createdAtIso?.trim() || requestedAtIso || asset.createdAtIso,
+      updatedAtIso: asset.updatedAtIso
     };
-  }
-
-  private normalizeCollection(value: unknown): AssetsRecordCollection {
-    const source = value as Partial<AssetsRecordCollection> | null | undefined;
-    const { byId, ids } = copyIdCollection(source, true);
-    const index = copyOwnerIdIndex(source?.idsByOwnerUserId, key => key.trim() || null, id => Boolean(byId[id]));
-    const idsByOwnerUserId = appendOwnerIds(byId, ids, index, record => `${record?.ownerUserId ?? ''}`.trim());
-    return { byId, ids, idsByOwnerUserId };
   }
 
   private queryVisibleExploreOwners(activeUserId: string): UserDto[] {
-    const allUsers = this.usersRepository.queryVisibleUsers(activeUserId)
-      .filter(user => !user.operator && user.profileStatus === 'public');
+    let activeUser: UserDto | undefined;
+    const allUsers = this.usersRepository.queryVisibleUsers(activeUserId).filter(user => {
+      if (user.operator || user.profileStatus !== 'public') return false;
+      if (user.id === activeUserId) activeUser = user;
+      return true;
+    });
     const prioritizedFriends = UserProfileState.friendUsersForActiveUser(
       allUsers,
       activeUserId,
-      Math.min(8, LocalAssetsRepository.VISIBLE_EXPLORE_OWNER_LIMIT)
+      Math.min(8, LocalAssetsRepository.VISIBLE_EXPLORE_OWNER_LIMIT),
+      activeUser
     );
     const prioritizedFriendIds = new Set(prioritizedFriends.map(user => user.id));
     const remainingUsers = allUsers
@@ -1784,29 +1536,16 @@ export class LocalAssetsRepository {
     ];
   }
 
-  private upsertRecordCollection(
-    table: AssetsRecordCollection,
-    record: AssetRecord
-  ): AssetsRecordCollection {
-    const nextById = {
-      ...table.byId,
-      [record.id]: this.cloneRecordForStorage(record)
-    };
-    const nextIds = table.ids.includes(record.id) ? [...table.ids] : [record.id, ...table.ids];
-    const nextIdsByOwnerUserId = { ...table.idsByOwnerUserId };
-    const previousOwnerUserId = table.byId[record.id]?.ownerUserId?.trim() ?? '';
-    if (previousOwnerUserId && previousOwnerUserId !== record.ownerUserId) {
-      nextIdsByOwnerUserId[previousOwnerUserId] = (nextIdsByOwnerUserId[previousOwnerUserId] ?? []).filter(id => id !== record.id);
-    }
-    const ownerBucket = nextIdsByOwnerUserId[record.ownerUserId] ?? [];
-    nextIdsByOwnerUserId[record.ownerUserId] = ownerBucket.includes(record.id)
-      ? [...ownerBucket]
-      : [record.id, ...ownerBucket];
-    return {
-      byId: nextById,
-      ids: nextIds,
-      idsByOwnerUserId: nextIdsByOwnerUserId
-    };
+  private readonly pendingByRequests = new WeakMap<readonly AssetMemberRequestRecord[], number>();
+
+  private pendingRequests(asset: AssetRecord): number {
+    const cached = this.pendingByRequests.get(asset.requests);
+    if (cached !== undefined) return cached;
+    const pending = asset.requests.reduce((count, request) => count + Number(
+      request.recordStatus !== 'D' && request.status === 'pending' && request.requestKind !== 'manual'
+    ), 0);
+    this.pendingByRequests.set(asset.requests, pending);
+    return pending;
   }
 
   private synchronizeOwnerAssetPendingCounters(
@@ -1815,24 +1554,16 @@ export class LocalAssetsRepository {
     ownerUserIds: readonly string[]
   ): UsersRecordCollection {
     const nextById = { ...users.byId };
-    for (const ownerUserId of new Set(ownerUserIds.map(id => id.trim()).filter(Boolean))) {
+    new Set(ownerUserIds.map(id => id.trim()).filter(Boolean)).forEach(ownerUserId => {
       const user = nextById[ownerUserId];
-      if (!user) {
-        continue;
-      }
+      if (!user) return;
       let carsPending = 0;
       let accommodationPending = 0;
       let suppliesPending = 0;
-      for (const assetId of assets.idsByOwnerUserId[ownerUserId] ?? []) {
+      assets.idsByOwnerUserId[ownerUserId]?.forEach(assetId => {
         const asset = assets.byId[assetId];
-        if (!asset || this.isSuppressedAssetStatus(asset.status)) {
-          continue;
-        }
-        const pending = asset.requests.filter(request => (
-          request.recordStatus !== 'D'
-          && request.status === 'pending'
-          && request.requestKind !== 'manual'
-        )).length;
+        if (!asset || asset.ownerUserId !== ownerUserId || this.isSuppressedAssetStatus(asset.status)) return;
+        const pending = this.pendingRequests(asset);
         switch (asset.type) {
           case 'Transport':
             carsPending += pending;
@@ -1844,7 +1575,7 @@ export class LocalAssetsRepository {
             suppliesPending += pending;
             break;
         }
-      }
+      });
       nextById[ownerUserId] = {
         ...user,
         activities: {
@@ -1857,43 +1588,10 @@ export class LocalAssetsRepository {
           }
         }
       };
-    }
+    });
     return {
       byId: nextById,
       ids: [...users.ids]
-    };
-  }
-
-  private cloneRecordForStorage(record: AssetRecord): AssetRecord {
-    return {
-      ...record,
-      routes: [...(record.routes ?? [])],
-      topics: [...(record.topics ?? [])],
-      policiesEnabled: record.policiesEnabled === true,
-      policies: (record.policies ?? []).map(item => ({ ...item })),
-      pricing: record.pricing ? PricingBuilder.clonePricingConfig(record.pricing) : undefined,
-      requests: record.requests.map(request => LocalAssetsMapper.cloneRequest(request)),
-      menuActions: [...(record.menuActions ?? [])]
-    };
-  }
-
-  private deleteRecordCollection(
-    table: AssetsRecordCollection,
-    assetId: string
-  ): AssetsRecordCollection {
-    const current = table.byId[assetId];
-    if (!current) {
-      return table;
-    }
-    const nextById = { ...table.byId };
-    delete nextById[assetId];
-    const nextIds = table.ids.filter(id => id !== assetId);
-    const nextIdsByOwnerUserId = { ...table.idsByOwnerUserId };
-    nextIdsByOwnerUserId[current.ownerUserId] = (nextIdsByOwnerUserId[current.ownerUserId] ?? []).filter(id => id !== assetId);
-    return {
-      byId: nextById,
-      ids: nextIds,
-      idsByOwnerUserId: nextIdsByOwnerUserId
     };
   }
 }

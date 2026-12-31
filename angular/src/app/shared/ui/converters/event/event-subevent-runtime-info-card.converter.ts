@@ -2,8 +2,7 @@ import {
   UiDateUtils,
   type InfoCardData,
   type InfoCardOverlayAction,
-  type InfoCardOverlayTone,
-  type UiListConverter
+  type InfoCardOverlayTone
 } from '@fssrepository/myscoutee-components';
 import { ActivityUtils } from '../../../core/base/activity-utils';
 import type { EventMode, MingleStateDTO, SubEventDTO, TournamentStageStatus } from '../../../core/contracts/events/event.interface';
@@ -30,8 +29,7 @@ export interface EventSubeventRuntimeInfoCardConverterOptions {
   ) => string;
 }
 
-export class EventSubeventRuntimeInfoCardConverter
-  implements UiListConverter<SubEventDTO, InfoCardData, EventSubeventRuntimeInfoCardConverterOptions> {
+export class EventSubeventRuntimeInfoCardConverter {
   static convert(
     item: SubEventDTO,
     options: EventSubeventRuntimeInfoCardConverterOptions = {}
@@ -53,10 +51,6 @@ export class EventSubeventRuntimeInfoCardConverter
           ? options.translateParams?.('event.editor.mingle.round.number', { number: sequenceNumber }, `Round ${sequenceNumber}`) ?? `Round ${sequenceNumber}`
           : `Sub Event ${sequenceNumber}`;
     const status = this.definitionStatus(item);
-    const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
-    const stageStatus = isTournament
-      ? this.stageStatusBadge(item, nowMs)
-      : null;
     const runtimeIcon = isMainEvent
       ? 'event'
       : isTournament
@@ -109,23 +103,7 @@ export class EventSubeventRuntimeInfoCardConverter
         icon: 'location_on',
         interactive: false
       },
-      mediaEnd: isTournament ? stageStatus : isMingle ? this.mingleStatusBadge(item, options) : isMainEvent ? {
-        variant: 'badge',
-        tone: 'public',
-        label: 'event',
-        icon: 'event',
-        interactive: false
-      } : {
-        variant: 'badge',
-        layout: 'badge-with-leading-accessory',
-        tone: status.overlayTone,
-        label: status.label,
-        interactive: false,
-        leadingAccessory: {
-          icon: status.icon,
-          tone: status.accessoryTone
-        }
-      },
+      mediaEnd: this.statusBadge(item, options, mode, status, isMainEvent),
       hasMenuOptions: options.hasMenuOptions === true,
       menuTitle: options.menuTitle ?? item.name,
       menuBadgeCount: menuBadgeCount > 0 ? menuBadgeCount : null,
@@ -133,25 +111,37 @@ export class EventSubeventRuntimeInfoCardConverter
     };
   }
 
-  static convertList(
-    items: readonly SubEventDTO[],
-    options: EventSubeventRuntimeInfoCardConverterOptions = {}
-  ): InfoCardData[] {
-    return items.map(item => this.convert(item, options));
-  }
-
-  convert(
-    input: SubEventDTO,
-    options?: EventSubeventRuntimeInfoCardConverterOptions
-  ): InfoCardData {
-    return EventSubeventRuntimeInfoCardConverter.convert(input, options);
-  }
-
-  convertList(
-    input: readonly SubEventDTO[],
-    options?: EventSubeventRuntimeInfoCardConverterOptions
-  ): InfoCardData[] {
-    return EventSubeventRuntimeInfoCardConverter.convertList(input, options);
+  static statusBadge(
+    item: SubEventDTO,
+    options: EventSubeventRuntimeInfoCardConverterOptions,
+    mode = this.resolveMode(item, options),
+    status = this.definitionStatus(item),
+    isMainEvent = this.isMainEventRuntime(item)
+  ): InfoCardOverlayAction | null {
+    if (mode === 'Tournament') {
+      const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+      return this.stageStatusBadge(item, nowMs);
+    }
+    if (mode === 'Mingle') {
+      return this.mingleStatusBadge(item, options);
+    }
+    return isMainEvent ? {
+      variant: 'badge',
+      tone: 'public',
+      label: 'event',
+      icon: 'event',
+      interactive: false
+    } : {
+      variant: 'badge',
+      layout: 'badge-with-leading-accessory',
+      tone: status.overlayTone,
+      label: status.label,
+      interactive: false,
+      leadingAccessory: {
+        icon: status.icon,
+        tone: status.accessoryTone
+      }
+    };
   }
 
   private static definitionStatus(item: SubEventDTO): {
@@ -195,16 +185,16 @@ export class EventSubeventRuntimeInfoCardConverter
       || item.tournamentLeaderboardType === 'Fifa'
       || this.nonNegativeInteger(item.tournamentGroupCapacityMin) > 0
       || this.nonNegativeInteger(item.tournamentGroupCapacityMax) > 0
-      || this.hasStageStatus(item.stageStatus);
+      || this.stageStatus(item.stageStatus) !== null;
   }
 
-  private static hasStageStatus(status: string | null | undefined): boolean {
+  private static stageStatus(status: string | null | undefined): TournamentStageStatus | null {
     const normalized = `${status ?? ''}`.trim().toUpperCase();
     return normalized === 'A'
       || normalized === 'RS'
       || normalized === 'SR'
       || normalized === 'F'
-      || normalized === 'S';
+      || normalized === 'S' ? normalized : null;
   }
 
   private static capacityDetailRow(
@@ -220,7 +210,7 @@ export class EventSubeventRuntimeInfoCardConverter
     }
     const accepted = Math.max(0, this.nonNegativeInteger(item.membersAccepted));
     const max = Math.max(accepted, this.nonNegativeInteger(item.capacityMax));
-    return max > 0 || accepted > 0 ? `Capacity ${max > 0 ? `${accepted} / ${max}` : `${accepted}`}` : null;
+    return max > 0 ? `Capacity ${accepted} / ${max}` : null;
   }
 
   private static tournamentGroupCapacitySummary(
@@ -251,7 +241,7 @@ export class EventSubeventRuntimeInfoCardConverter
     return Math.round(340 - (14 * ratio));
   }
 
-  private static isMainEventRuntime(item: SubEventDTO | null | undefined): boolean {
+  static isMainEventRuntime(item: SubEventDTO | null | undefined): boolean {
     return `${item?.runtimeKind ?? ''}`.trim().toUpperCase() === 'MAIN_EVENT';
   }
 
@@ -285,8 +275,8 @@ export class EventSubeventRuntimeInfoCardConverter
     item: SubEventDTO,
     nowMs: number
   ): InfoCardOverlayAction | null {
-    const rawStatus = this.rawStageStatus(item.stageStatus);
-    const status = this.resolveStageStatus(item.stageStatus);
+    const rawStatus = this.stageStatus(item.stageStatus);
+    if (!rawStatus) return null;
     if (this.isStageBlockedBySchedule(item, rawStatus, nowMs)) {
       return {
         variant: 'badge',
@@ -296,51 +286,9 @@ export class EventSubeventRuntimeInfoCardConverter
         interactive: false
       };
     }
-    if (this.isStageScheduledBySchedule(item, rawStatus, nowMs)) {
-      return {
-        variant: 'badge',
-        tone: 'stage-scheduled',
-        label: 'stage.status.scheduled',
-        icon: 'schedule',
-        interactive: false
-      };
-    }
-    if (status === 'A' && !this.isStageActiveBySchedule(item, rawStatus, nowMs)) {
-      return null;
-    }
-    const scoreReviewStatus = this.scoreReviewStatusBadge(item);
-    const map: Record<TournamentStageStatus, {
-      label: string;
-      icon: string;
-      tone: Extract<InfoCardOverlayTone, 'stage-active' | 'stage-scheduled' | 'stage-start' | 'stage-review' | 'stage-finalized' | 'stage-suspended'>;
-    }> = {
-      A: {
-        label: 'stage.status.started',
-        icon: 'play_circle',
-        tone: 'stage-active'
-      },
-      RS: {
-        label: 'stage.status.scheduled',
-        icon: 'schedule',
-        tone: 'stage-scheduled'
-      },
-      SR: {
-        label: scoreReviewStatus.label,
-        icon: scoreReviewStatus.icon,
-        tone: scoreReviewStatus.tone
-      },
-      F: {
-        label: 'stage.status.finalized',
-        icon: 'verified',
-        tone: 'stage-finalized'
-      },
-      S: {
-        label: 'stage.status.suspended',
-        icon: 'pause_circle',
-        tone: 'stage-suspended'
-      }
-    };
-    const config = map[status];
+    const config = rawStatus === 'SR' ? this.scoreReviewStatusBadge(item)
+      : this.isStageScheduledBySchedule(item, rawStatus, nowMs) ? this.stageBadges.RS
+      : this.stageBadges[rawStatus];
     return {
       variant: 'badge',
       tone: config.tone,
@@ -370,14 +318,6 @@ export class EventSubeventRuntimeInfoCardConverter
     };
   }
 
-  private static isStageActiveBySchedule(item: SubEventDTO, rawStatus: string, nowMs: number): boolean {
-    if (rawStatus !== 'A') {
-      return false;
-    }
-    const startMs = this.dateMs(item.startAt);
-    return !Number.isFinite(startMs) || startMs <= nowMs;
-  }
-
   private static isStageScheduledBySchedule(item: SubEventDTO, rawStatus: string, nowMs: number): boolean {
     if (rawStatus !== 'A' && rawStatus !== 'RS') {
       return false;
@@ -402,18 +342,10 @@ export class EventSubeventRuntimeInfoCardConverter
     return Date.parse(`${value ?? ''}`);
   }
 
-  private static rawStageStatus(status: string | null | undefined): string {
-    return `${status ?? ''}`.trim().toUpperCase();
-  }
-
-  private static resolveStageStatus(status: string | null | undefined): TournamentStageStatus {
-    const normalized = `${status ?? ''}`.trim().toUpperCase();
-    if (normalized === 'RS' || normalized === 'SR' || normalized === 'F' || normalized === 'S') {
-      return normalized;
-    }
-    return 'A';
-  }
-
+  private static readonly stageBadges = {
+    A: { label: 'stage.status.started', icon: 'play_circle', tone: 'stage-active' },
+    RS: { label: 'stage.status.scheduled', icon: 'schedule', tone: 'stage-scheduled' },
+    F: { label: 'stage.status.finalized', icon: 'verified', tone: 'stage-finalized' },
+    S: { label: 'stage.status.suspended', icon: 'pause_circle', tone: 'stage-suspended' }
+  } as const;
 }
-
-export const eventSubeventRuntimeInfoCardConverter = new EventSubeventRuntimeInfoCardConverter();

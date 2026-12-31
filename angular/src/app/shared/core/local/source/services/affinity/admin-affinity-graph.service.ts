@@ -13,31 +13,16 @@ export class LocalAdminAffinityGraphService {
   private readonly repository = inject(LocalAdminAffinityGraphRepository);
   private readonly routeDelay = inject(RouteDelayService);
 
-  async readGraphSnapshot(options?: { adminUserId?: string | null; waitForRouteDelay?: boolean; signal?: AbortSignal }): Promise<AdminAffinityGraphDto | null> {
-    if (options?.waitForRouteDelay !== true) {
-      this.throwIfAborted(options?.signal);
-      return await this.repository.readGraphSnapshot(options?.adminUserId);
-    }
-    const delay = this.routeDelay.waitForRouteDelay(ADMIN_AFFINITY_GRAPH_ROUTE, options.signal);
+  async readGraphSnapshot(adminUserId?: string | null, signal?: AbortSignal): Promise<AdminAffinityGraphDto | null> {
+    signal?.throwIfAborted();
+    const delay = this.routeDelay.waitForRouteDelay(ADMIN_AFFINITY_GRAPH_ROUTE, signal);
     try {
-      const [snapshot] = await Promise.all([
-        this.repository.readGraphSnapshot(options?.adminUserId),
-        delay
-      ]);
-      this.throwIfAborted(options.signal);
+      const [snapshot] = await Promise.all([this.repository.readGraphSnapshot(adminUserId), delay]);
+      signal?.throwIfAborted();
       return snapshot;
     } catch (error) {
       await delay.catch(() => undefined);
       throw error;
     }
   }
-
-  private throwIfAborted(signal?: AbortSignal): void {
-    if (signal?.aborted) {
-      const error = new Error('Request aborted.');
-      error.name = 'AbortError';
-      throw error;
-    }
-  }
-
 }

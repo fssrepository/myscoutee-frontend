@@ -35,7 +35,8 @@
     "test:ui": "npm run test:group -- --include=app/shared/ui",
     "test:core": "npm run test:group -- --include=app/shared/core --exclude=\"app/shared/core/local/**/*.spec.ts\"",
     "test:local": "npm run test:group -- --include=app/shared/core/local",
-    "test:coverage": "npm test -- --watch=false --coverage"
+    "test:coverage": "npm test -- --watch=false --coverage && npm run test:worker:coverage",
+    "test:worker:coverage": "mkdir -p coverage && node --test --experimental-test-coverage --test-coverage-include='**/src/app-sw.js' --test-reporter=lcov --test-reporter-destination=coverage/worker.lcov --test-reporter=spec --test-reporter-destination=stdout scripts/app-sw-*.test.mjs"
   },
   "prettier": {
     "printWidth": 100,

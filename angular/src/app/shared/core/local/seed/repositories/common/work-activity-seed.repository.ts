@@ -20,15 +20,24 @@ export class SeedWorkActivityRepository {
     const state = this.db.read();
     const users = new Map(Object.values(state.users.byId).filter(u => u.workspaceGroupId === WORK_BASE_GROUP_ID).map(u => [u.name, u]));
     const date = '2026-10-01T10:00:00.000Z';
-    const rates = source.ratings.map(r => BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: users.get(r.from)!.id,
-      ratedUserId: users.get(r.to)!.id, campaignId: r.campaignId, rating: r.rating })!)
-      .filter(r => !state.userRates.byId[r.id]).map(r => ({ ...r, createdAtIso: date, updatedAtIso: date, happenedAtIso: date }));
+    const rates = source.ratings.flatMap(r => {
+      const from = users.get(r.from);
+      const to = users.get(r.to);
+      if (!from || !to || !state.campaigns.byId[r.campaignId]) return [];
+      const record = BaseUserRatesMapper.toRecord({ kind: 'game-card', raterUserId: from.id,
+        ratedUserId: to.id, campaignId: r.campaignId, rating: r.rating })!;
+      if (state.userRates.byId[record.id]) return [];
+      return [{ ...record, createdAtIso: date, updatedAtIso: date, happenedAtIso: date }];
+    });
     this.rates.upsertGameCardRatings(rates);
     for (const template of source.events) {
-      if (Object.values(state.events.byId).some(e => e.id === template.id)) continue;
+      if (this.events.eventKeys(state.events, template.id).length) continue;
       const campaign = state.campaigns.byId[template.campaignId];
-      const owner = state.users.byId[campaign.ownerUserId];
-      const roster = [owner, ...template.participants.map(name => users.get(name)!)];
+      const owner = campaign && state.users.byId[campaign.ownerUserId];
+      if (!owner) continue;
+      const participants = template.participants.map(name => users.get(name)).filter(user => user !== undefined);
+      if (participants.length !== template.participants.length) continue;
+      const roster = [owner, ...participants];
       const event = new ActivityEventDetailDTO();
       Object.assign(event, template, { userId: owner.id, type: 'hosting', status: 'A', published: true,
         creatorUserId: owner.id, organizerUserId: owner.id, creatorName: owner.name, creatorInitials: owner.initials,

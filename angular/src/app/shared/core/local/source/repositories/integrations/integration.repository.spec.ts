@@ -38,7 +38,7 @@ describe('Local affiliate summary', () => {
     const profile = WorkspaceUsersMapper.toDto(record);
     expect(profile).not.toHaveProperty('integrationAccess');
     expect(profile).not.toHaveProperty('integrationTokens');
-    const copy = WorkspaceUsersMapper.cloneRecord(record);
+    const copy = structuredClone(record);
     expect(copy.integrationTokens).toEqual(record.integrationTokens);
     expect(copy.integrationTokens).not.toBe(record.integrationTokens);
     const users = runInInjectionContext(injector, () => new WorkspaceUsersRepository());
@@ -70,7 +70,7 @@ describe('Local affiliate summary', () => {
     expect(repo.settings('owner','/api/integrations/v1').affiliate.registered).toBe(1);
     const owner=state[USERS_TABLE_NAME].byId.owner as WorkspaceUserRecord;
     expect(WorkspaceUsersMapper.toDto(owner)).not.toHaveProperty('affiliateCode');
-    expect(WorkspaceUsersMapper.cloneRecord(owner).affiliateRegistrations).toEqual(owner.affiliateRegistrations);
+    expect(WorkspaceUsersMapper.toDto(owner)).not.toHaveProperty('affiliateRegistrations');
     injector.destroy();
   });
   it('persists reusable external links with the inviter and does not expose their tokens in profile DTOs', () => {
@@ -151,7 +151,7 @@ describe('Local affiliate summary', () => {
     expect(revenue.currencies['HUF'].net).toBe(5000);
     expect(WorkspaceUsersMapper.toDto(state[USERS_TABLE_NAME].byId.owner)).not.toHaveProperty('affiliateRevenue');
     expect(WorkspaceUsersMapper.toDto(state[USERS_TABLE_NAME].byId.member)).not.toHaveProperty('affiliatePayments');
-    expect(WorkspaceUsersMapper.cloneRecord(state[USERS_TABLE_NAME].byId.owner).affiliateRevenue).toEqual(revenue);
+    expect(state[USERS_TABLE_NAME].byId.owner.affiliateRevenue).toEqual(revenue);
     const token = repo.createToken('owner', 'Temporary', 90);
     repo.revokeToken('owner', token.token.id);
     expect(repo.settings('owner', '/api').affiliate.revenue).toEqual(revenue);
@@ -314,6 +314,99 @@ describe('Local MCP connections', () => {
     for (const redirectUri of ['http://remote.example/cb', 'https://a/cb#frag', 'https://user@a/cb', 'https://a/*']) {
       expect(() => restored.createMcpClient('other', {name:'Bad', redirectUri})).toThrow();
     }
+    injector.destroy();
+  });
+
+  it('ignores deleted invite owners and preserves a previously credited member during attribution repair', () => {
+    const code = '0212ccd1-f0d7-423a-bc4c-fda5fc647471';
+    const original = { userId: 'member', registeredAtIso: '2021-01-01' };
+    let state: any = { [USERS_TABLE_NAME]: { ids: ['removed', 'owner', 'member'], byId: {
+      removed: { id: 'removed', deletedAtIso: 'yesterday', affiliateCode: code, externalInvites: [{ token: 'old' }] },
+      owner: { id: 'owner', affiliateCode: code, affiliateRegistrations: [original] },
+      member: { id: 'member' }
+    } } };
+    const db = { read: () => state, write: (change: any) => { state = change(state); } };
+    const injector = createEnvironmentInjector([{ provide: WorkspaceLocalMemoryDb, useValue: db }], null as any);
+    const repo = runInInjectionContext(injector, () => new PartnerIntegrationRepository());
+    expect(repo.findExternalInvite('old')).toBeNull();
+    repo.recordRegistration('member', code);
+    expect(state[USERS_TABLE_NAME].byId.owner.affiliateRegistrations).toEqual([original]);
+    expect(state[USERS_TABLE_NAME].byId.member.affiliateReferrerUserId).toBe('owner');
+    injector.destroy();
+  });
+
+  it('keeps first-match payment ownership and ignores invalid and already settled operations', () => {
+    const payment = { gross: 10, refunded: 0, currency: 'EUR', sourceId: 'trip', ownerId: '', recipientUserId: 'host' };
+    let state: any = { [USERS_TABLE_NAME]: { ids: ['first', 'second', 'host'], byId: {
+      first: { id: 'first', affiliatePayments: { duplicate: payment, settled: { ...payment, refunded: 10 } } },
+      second: { id: 'second', affiliatePayments: { duplicate: { ...payment, gross: 20 } } },
+      host: { id: 'host', activities: {} }
+    } } };
+    const db = { read: () => state, write: (change: any) => { state = change(state); } };
+    const injector = createEnvironmentInjector([{ provide: WorkspaceLocalMemoryDb, useValue: db }], null as any);
+    const repo = runInInjectionContext(injector, () => new PartnerIntegrationRepository());
+    const before = state;
+    repo.refundPayment('unknown');
+    repo.recordPayment('first', '', 'EUR', 20);
+    repo.recordPayment('first', 'unpaid', 'EUR', NaN);
+    repo.recordPayment('first', 'duplicate', 'HUF', 10);
+    repo.recordPayment('first', 'duplicate', 'EUR', 12);
+    repo.recordPayment('foreign', 'unknown', 'EUR', 10);
+    expect(state).toBe(before);
+    expect(repo.markEventTermsChanged('trip')).toEqual(['first', 'second']);
+    expect(state[USERS_TABLE_NAME].byId.first.affiliatePayments.settled.eventRefundEligible).toBeUndefined();
+    repo.refundPayment('duplicate');
+    expect(state[USERS_TABLE_NAME].byId.first.affiliatePayments.duplicate.refunded).toBe(10);
+    expect(state[USERS_TABLE_NAME].byId.second.affiliatePayments.duplicate.refunded).toBe(0);
+    expect(repo.paymentHistory('host').filter(item => item.id === 'duplicate')).toHaveLength(2);
+    injector.destroy();
+  });
+
+  it('submits 300 changed-term requests in one write and sends no repeat notifications', () => {
+    const payments = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ['p' + i, {
+      sourceId: 'festival', currency: 'EUR', gross: 10, refunded: 0, recipientUserId: 'host', eventRefundEligible: true
+    }]));
+    let state: any = { [USERS_TABLE_NAME]: { ids: ['guest', 'host'], byId: {
+      guest: { id: 'guest', affiliatePayments: payments }, host: { id: 'host', activities: {} }
+    } } };
+    let writes = 0;
+    const db = { read: () => state, write: (change: any) => { writes++; state = change(state); } };
+    const injector = createEnvironmentInjector([{ provide: WorkspaceLocalMemoryDb, useValue: db }], null as any);
+    const repo = runInInjectionContext(injector, () => new PartnerIntegrationRepository());
+    const changes = repo.cancelEventPayments('festival', 'guest');
+    expect(writes).toBe(1);
+    expect(changes).toHaveLength(300);
+    expect(changes[299]).toMatchObject({ id: 'refund:p299:1000', recipientUserId: 'host' });
+    expect(repo.cancelEventPayments('festival', 'guest')).toEqual([]);
+    expect(state[USERS_TABLE_NAME].byId.host.activities.paymentRefundsPending).toBe(300);
+    injector.destroy();
+  });
+
+  it('keeps invalid refunds atomic and tolerates a legacy approval with no recipient counter', () => {
+    const payment = { gross: 10, refunded: 0, currency: 'EUR', sourceId: 'trip', eventRefundEligible: true };
+    const pending = { id: 'refund:legacy:1000', target: 10, amount: 10, status: 'pending', requestedAtIso: '2021-01-01' };
+    let state: any = { [USERS_TABLE_NAME]: { ids: ['guest', 'host'], byId: {
+      guest: { id: 'guest', affiliatePayments: {
+        valid: { ...payment, recipientUserId: 'host' }, missing: payment,
+        self: { ...payment, sourceId: 'self', recipientUserId: 'guest' },
+        legacy: { ...payment, refundRequest: pending },
+        settled: { ...payment, sourceId: 'closed', refunded: 10 },
+        prior: { ...payment, refundRequest: { ...pending, id: 'refund:prior:1000' }, recipientUserId: 'host' }
+      } }, host: { id: 'host', activities: {} }
+    } } };
+    const db = { read: () => state, write: (change: any) => { state = change(state); } };
+    const injector = createEnvironmentInjector([{ provide: WorkspaceLocalMemoryDb, useValue: db }], null as any);
+    const repo = runInInjectionContext(injector, () => new PartnerIntegrationRepository());
+    const before = state;
+    expect(() => repo.cancelEventPayments('trip', 'guest')).toThrow('separate recipient');
+    expect(() => repo.cancelEventPayments('self', 'guest')).toThrow('separate recipient');
+    expect(() => repo.cancelEventPayments('closed', 'guest')).toThrow('no longer');
+    expect(state).toBe(before);
+    expect(state[USERS_TABLE_NAME].byId.guest.affiliatePayments.valid.refundRequest).toBeUndefined();
+    repo.refundPayment('legacy');
+    expect(state[USERS_TABLE_NAME].byId.guest.affiliatePayments.legacy.refunded).toBe(10);
+    repo.refundPayment('prior');
+    expect(state[USERS_TABLE_NAME].byId.host.activities.paymentRefundsPending).toBe(0);
     injector.destroy();
   });
 });

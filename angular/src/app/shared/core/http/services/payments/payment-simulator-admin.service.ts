@@ -1,6 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 
+import { requestWithAbort } from '@fssrepository/myscoutee-base/app/shared/core/http/request-lifecycle';
 import { environment } from '../../../../../../environments/environment';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 
@@ -16,39 +17,29 @@ export class HttpPaymentSimulatorAdminService {
   private readonly http = inject(HttpClient);
   private readonly routeDelay = inject(RouteDelayService);
 
-  async createConfigurationAccess(): Promise<PaymentSimulatorConfigurationAccessDto> {
-    const endpoint = `${environment.paymentSimulatorConfigUrl ?? ''}`.trim();
-    if (!endpoint) {
-      throw new Error('admin.payment.simulator.unavailable');
-    }
-    const response = await this.routeDelay.withRequestTimeout(
-      HttpPaymentSimulatorAdminService.CONFIGURATION_ROUTE,
-      this.http.post<PaymentSimulatorConfigurationAccessDto | null>(endpoint, {}).toPromise(),
-      'admin.payment.simulator.timeout'
-    );
-    const url = `${response?.url ?? ''}`.trim();
-    const expiresAt = `${response?.expiresAt ?? ''}`.trim();
-    if (!url || !expiresAt || !this.isAllowedUrl(url)) {
-      throw new Error('admin.payment.simulator.unavailable');
-    }
-    return { url, expiresAt };
+  createConfigurationAccess(): Promise<PaymentSimulatorConfigurationAccessDto> {
+    return this.createAccess(HttpPaymentSimulatorAdminService.CONFIGURATION_ROUTE);
   }
 
-  async createAuthorizationAccess(): Promise<PaymentSimulatorConfigurationAccessDto> {
-    const configurationEndpoint = `${environment.paymentSimulatorConfigUrl ?? ''}`.trim();
-    if (!configurationEndpoint) {
-      throw new Error('admin.payment.simulator.authorization.unavailable');
-    }
-    const endpoint = `${environment.apiBaseUrl}${HttpPaymentSimulatorAdminService.AUTHORIZATION_ROUTE}`;
+  createAuthorizationAccess(): Promise<PaymentSimulatorConfigurationAccessDto> {
+    return this.createAccess(HttpPaymentSimulatorAdminService.AUTHORIZATION_ROUTE);
+  }
+
+  private async createAccess(route: string): Promise<PaymentSimulatorConfigurationAccessDto> {
+    const authorization = route === HttpPaymentSimulatorAdminService.AUTHORIZATION_ROUTE;
+    const unavailable = authorization ? 'admin.payment.simulator.authorization.unavailable' : 'admin.payment.simulator.unavailable';
+    const configurationEndpoint = environment.paymentSimulatorConfigUrl?.trim();
+    if (!configurationEndpoint) throw new Error(unavailable);
+    const endpoint = authorization ? `${environment.apiBaseUrl}${route}` : configurationEndpoint;
     const response = await this.routeDelay.withRequestTimeout(
-      HttpPaymentSimulatorAdminService.AUTHORIZATION_ROUTE,
-      this.http.post<PaymentSimulatorConfigurationAccessDto | null>(endpoint, {}).toPromise(),
-      'admin.payment.simulator.authorization.timeout'
+      route,
+      requestWithAbort(this.http.post<PaymentSimulatorConfigurationAccessDto | null>(endpoint, {})),
+      authorization ? 'admin.payment.simulator.authorization.timeout' : 'admin.payment.simulator.timeout'
     );
     const url = `${response?.url ?? ''}`.trim();
     const expiresAt = `${response?.expiresAt ?? ''}`.trim();
     if (!url || !expiresAt || !this.isAllowedUrl(url)) {
-      throw new Error('admin.payment.simulator.authorization.unavailable');
+      throw new Error(unavailable);
     }
     return { url, expiresAt };
   }

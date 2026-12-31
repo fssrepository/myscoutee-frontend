@@ -40,7 +40,7 @@ export const { appConfig, initializeApplication, loadAppConfig } = createApplica
       const router = inject(Router);
       const url = router.parseUrl(landingPagePath() + location.search);
       const mode = landingMode(router, url.root.children['primary']?.segments[1]?.path ?? null, url.queryParamMap);
-      void inject(LandingContentService).loadOnce(baseGroupId(mode)).then(state =>
+      void inject(LandingContentService).loadOnce(mode ? baseGroupId(mode) : undefined).then(state =>
         LazyBgImageDirective.preloadImageUrl(state.slides?.[0]?.imageUrl, { fetchPriority: 'high' })
       ).catch(() => {
         // The routed landing retries a failed request and displays its normal error.

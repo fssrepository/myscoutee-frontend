@@ -4,7 +4,6 @@ import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/share
 import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
 import {
-  clampNumber,
   UiDateUtils,
   type AppMenuItem,
   type AppMenuItemSelectEvent,
@@ -91,9 +90,6 @@ import {
 import {
   WorkspaceDeploymentConfigurationService
 } from '../../../../shared/core/base/services/platform/workspace-deployment-configuration.service';
-import {
-  GameService
-} from '../../../../shared/core/base/services/accounts/game.service';
 import {
   I18nService
 } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -201,7 +197,7 @@ export interface AssetExplorePopupViewState {
   subtitle: string;
   type: AppConstants.AssetType;
   category: AppConstants.AssetCategory;
-  categoryOptions: readonly AppConstants.AssetCategory[];
+  categoryOptionsByType: typeof AppConstants.ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE;
   dateRange: DateInputRangeValue;
   dateRangeModel: DateInputModel;
   startDate: Date | null;
@@ -246,6 +242,8 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     }
     const { startAtIso, endAtIso } = normalizedWindow;
     const availableQuantity = this.availableQuantityForWindow(card, startAtIso, endAtIso);
+    if (startAtIso === dialog.startAtIso && endAtIso === dialog.endAtIso
+      && availableQuantity === dialog.availableQuantity) return;
     const invalidated = this.invalidateBorrowCheckout(dialog);
     const quantity = EventResourceAssetExploreComponent.BORROW_QUANTITY;
     this.resourcePopupStore.assetExploreBorrowDialogRef.set({
@@ -255,7 +253,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       availableQuantity,
       quantity,
       acceptedPolicyIds: [...invalidated.acceptedPolicyIds],
-      error: this.borrowAvailabilityError(quantity, availableQuantity)
+      error: this.borrowAvailabilityError(availableQuantity)
     });
     this.persistChangedBorrowDraft();
   }
@@ -272,7 +270,6 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   private readonly eventsService = inject(EventsService);
   private readonly deploymentConfiguration = inject(WorkspaceDeploymentConfigurationService);
   private readonly paymentAuthorization = inject(PaymentAuthorizationService);
-  private readonly gameService = inject(GameService);
   private readonly usersService = inject(WorkspaceUsersService);
   private readonly assetStore = inject(AssetStore);
   private readonly assetPopupStore = inject(AssetPopupStore);
@@ -281,9 +278,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   private readonly profileStore = inject(WorkspaceProfileStore);
   private readonly i18n = inject(I18nService);
 
-  private lastCardsSignature = '';
+  private lastCards?: readonly ResourceAssetDTO[];
+  private indexedCards?: readonly ResourceAssetDTO[];
+  private readonly cardPositions = new Map<string, number>();
   private lastContextKey = '';
-  private lastCardCount = 0;
   private listReady = false;
   private listVisibleCount = 0;
   private listTotal = 0;
@@ -344,11 +342,11 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     const windowRange = this.defaultRange(context.subEvent);
     const dateRangeModel = this.assetExploreDateRangeModel(windowRange);
     return {
-      title: stageLabel ? `Explore - ${stageLabel}` : 'Explore',
+      title: `Explore - ${stageLabel}`,
       subtitle: this.popupSubtitle(),
       type: popup.type,
       category: popup.category,
-      categoryOptions: AppConstants.ASSET_TYPES.flatMap(type => AssetDefaultsBuilder.assetCategoryOptions(type)),
+      categoryOptionsByType: AppConstants.ASSET_DEFAULT_CATEGORY_OPTIONS_BY_TYPE,
       dateRange: {
         startAt: popup.startAtIso,
         endAt: popup.endAtIso,
@@ -413,7 +411,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       currency: pricing.currency,
       bookingStartAtIso: dialog.startAtIso,
       cancellationPolicy,
-      policies: (AssetCardBuilder.assetPoliciesEnabled(card) ? card.policies ?? [] : []).map(item => ({ ...item })),
+      policies: AssetCardBuilder.activeAssetPolicies(card).map(item => ({ ...item })),
       acceptedPolicyIds: [...dialog.acceptedPolicyIds],
       payable: pricing.amount > 0,
       paymentStep: dialog.paymentStep,
@@ -428,21 +426,23 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     };
   });
 
+  private readonly stageDrafts = computed(() => {
+    const context = this.resourcePopupStore.popupContextRef();
+    return context ? this.assetBorrowDraftStore.list(this.activeUser().id, context.subEvent.id) : [];
+  });
+
   readonly borrowDraftsViewState = computed<AssetExploreBorrowDraftViewState[]>(() => {
     const popup = this.resourcePopupStore.assetExplorePopupRef();
-    const context = this.resourcePopupStore.popupContextRef();
-    const activeUserId = this.activeUser().id.trim();
-    if (!popup || !context || !activeUserId) {
-      return [];
-    }
-    return this.listBorrowDrafts(activeUserId, context.subEvent.id)
+    if (!popup) return [];
+    return this.stageDrafts()
       .map(draft => {
-        const card = popup.cards.find(item => item.id === draft.cardId) ?? null;
+        const candidate = this.resolveCard(draft.cardId);
+        const card = candidate?.ownerUserId?.trim() === draft.ownerUserId ? candidate : null;
         return {
           cardId: draft.cardId,
           title: card?.title ?? draft.title,
           timeframe: this.timeframeLabel(draft.startAtIso || popup.startAtIso, draft.endAtIso || popup.endAtIso),
-          quantity: Math.max(1, Math.trunc(Number(draft.quantity) || 1)),
+          quantity: draft.quantity,
           availabilityLabel: card ? this.availabilityLabel(this.availableQuantity(card)) : 'Unavailable for this time'
         };
       })
@@ -481,6 +481,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     effect(() => {
       const dialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
       if (!dialog) {
+        return;
+      }
+      if (dialog.scopeKey !== this.exploreScopeKey()) {
+        untracked(() => this.dismissBorrowDialog(dialog));
         return;
       }
       untracked(() => this.syncBorrowCheckoutEditor(dialog));
@@ -588,18 +592,17 @@ export class EventResourceAssetExploreComponent implements DoCheck {
           this.queryKey()
         ].join(':')
       : '';
-    const signature = `${contextKey}:${cards.map(card => [
-      card.id,
-      card.quantity ?? '',
-      card.capacityTotal,
-      card.requests.length,
-      this.availabilityLabel(this.availableQuantity(card))
-    ].join(':')).join('|')}`;
+    // The popup publishes immutable pages. Scroll checks must not traverse requests.
+    const previousCardCount = this.lastCards?.length ?? 0;
+    const changed = this.lastCards !== explore?.cards;
+    this.lastCards = explore?.cards;
+    if (!explore && this.indexedCards) {
+      this.indexedCards = undefined;
+      this.cardPositions.clear();
+    }
 
     if (contextKey !== this.lastContextKey) {
       this.lastContextKey = contextKey;
-      this.lastCardsSignature = signature;
-      this.lastCardCount = cards.length;
       this.listReady = false;
       this.listVisibleCount = 0;
       this.listTotal = 0;
@@ -612,14 +615,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       return;
     }
 
-    if (signature === this.lastCardsSignature) {
-      return;
-    }
-
-    const previousCardCount = this.lastCardCount;
-    this.lastCardsSignature = signature;
-    this.lastCardCount = cards.length;
-    if (cards.length <= previousCardCount) {
+    if (changed && explore && cards.length <= previousCardCount) {
       this.syncVisibleCards(cards, previousCardCount);
     }
   }
@@ -666,15 +662,13 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     return { ...AssetInfoCardConverter.convert(this.toAssetDto(card), {
       variant: 'explore',
       groupLabel,
-      ownerAvatarUrl: this.ownerAvatarUrl(card),
       availabilityLabel: this.availabilityLabel(available),
       canBorrow: available > 0,
       canReportOwner: this.canReportOwner(card)
     }), selection: this.chatShare.selection(this.shareItem(card)) };
   };
 
-  protected shareItem(card: ResourceAssetDTO) {
-    const asset = this.toAssetDto(card);
+  protected shareItem(asset: ResourceAssetDTO) {
     return { kind: 'asset' as const, entityId: asset.id, title: asset.title, assetType: asset.type, ownerUserId: asset.ownerUserId };
   }
 
@@ -753,7 +747,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       ariaLabel: 'open.asset.explore.category',
       palette: wholeType
         ? AGGREGATE_PALETTES[explore.type]
-        : this.assetCategoryPalette(explore.category),
+        : RESOURCE_FILTER_PALETTES[explore.type],
       layout: 'pill'
     };
   }
@@ -762,7 +756,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     const selectedType = explore.type;
     const items: AppMenuItem<string, AssetExploreMenuContext>[] = [];
     for (const type of AppConstants.ASSET_TYPES) {
-      const options = explore.categoryOptions.filter(option => AssetDefaultsBuilder.assetCategoryType(option) === type);
+      const options = explore.categoryOptionsByType[type];
       if (options.length === 0) {
         continue;
       }
@@ -797,7 +791,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       active,
       checked: active,
       showCheck: true,
-      palette: this.assetCategoryPalette(option),
+      palette: RESOURCE_FILTER_PALETTES[type],
       surface: 'tinted',
       context: { menu: 'asset-explore-category', type, category: option }
     };
@@ -827,7 +821,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     event.stopPropagation();
     this.order.set(order);
     const cards = this.popupViewState()?.cards ?? [];
-    this.syncVisibleCards(cards, this.lastCardCount);
+    this.syncVisibleCards(cards, this.lastCards?.length ?? 0);
   }
 
   protected orderLabel(order: AssetExploreOrder = this.order()): string {
@@ -940,7 +934,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     if (!viewId || !context) {
       return null;
     }
-    const card = this.resourcePopupStore.assetExplorePopupRef()?.cards.find(item => item.id === viewId) ?? null;
+    const card = this.resolveCard(viewId);
     if (!card) {
       return null;
     }
@@ -979,7 +973,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       if (!this.assetStore.isCurrentAssetEditorLoad(generation, card.id)) {
         return;
       }
-      if (loadedCard) {
+      if (loadedCard && viewerUserId === this.activeUser().id.trim()) {
         this.assetStore.applyAssetEditorForm(
           loadedCard.id,
           AssetCardBuilder.visibilityFromCard(loadedCard),
@@ -1112,10 +1106,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     this.resourcePopupStore.assetExploreBorrowDialogRef.set({
       ...dialog,
       quantity: EventResourceAssetExploreComponent.BORROW_QUANTITY,
-      error: this.borrowAvailabilityError(
-        EventResourceAssetExploreComponent.BORROW_QUANTITY,
-        dialog.availableQuantity
-      )
+      error: this.borrowAvailabilityError(dialog.availableQuantity)
     });
   }
 
@@ -1128,26 +1119,14 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     if (!dialog || dialog.busy) {
       return;
     }
-    const normalizedPolicyId = `${policyId ?? ''}`.trim();
-    if (!normalizedPolicyId) {
-      return;
-    }
-    const card = this.resolveCard(dialog.cardId);
-    const policy = (card && AssetCardBuilder.assetPoliciesEnabled(card) ? card.policies ?? [] : [])
-      .find(item => `${item.id ?? ''}`.trim() === normalizedPolicyId);
-    if (!policy || policy.required !== false) {
-      return;
-    }
-    const nextAccepted = new Set(dialog.acceptedPolicyIds);
-    if (nextAccepted.has(normalizedPolicyId)) {
-      nextAccepted.delete(normalizedPolicyId);
-    } else {
-      nextAccepted.add(normalizedPolicyId);
-    }
+    const acceptedPolicyIds = AssetCardBuilder.toggleOptionalAssetPolicy(
+      this.resolveCard(dialog.cardId), policyId, dialog.acceptedPolicyIds
+    );
+    if (!acceptedPolicyIds) return;
     const invalidated = this.invalidateBorrowCheckout(dialog);
     this.resourcePopupStore.assetExploreBorrowDialogRef.set({
       ...invalidated,
-      acceptedPolicyIds: [...nextAccepted],
+      acceptedPolicyIds,
       error: null
     });
     this.persistChangedBorrowDraft();
@@ -1172,11 +1151,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     pricing: AssetExploreBorrowPricingPreview
   ): boolean {
     if (dialog.busy || dialog.availableQuantity <= 0) return false;
-    const acceptedPolicyIds = new Set(dialog.acceptedPolicyIds.map(item => item.trim()).filter(Boolean));
-    if ((AssetCardBuilder.assetPoliciesEnabled(card) ? card.policies ?? [] : [])
-      .some(policy => policy.required !== false && !acceptedPolicyIds.has(`${policy.id ?? ''}`.trim()))) {
-      return false;
-    }
+    if (!AssetCardBuilder.hasRequiredAssetPolicies(card, dialog.acceptedPolicyIds)) return false;
     if (
       dialog.paymentStep
       && !this.cashOnly()
@@ -1190,14 +1165,17 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       && this.isBorrowSelectionWithinWindow(dialog.startAtIso, dialog.endAtIso, borrowWindow);
   }
 
-  private isCurrentBorrow(dialog: AssetExploreBorrowDialogState, context: ResourcePopupContext, userId: string): boolean {
-    const current = this.resourcePopupStore.popupContextRef();
-    return this.resourcePopupStore.assetExploreBorrowDialogRef() === dialog
-      && current?.ownerId === context.ownerId
-      && current.groupId === context.groupId
-      && current.subEvent.id === context.subEvent.id
-      && this.resourcePopupStore.assetExplorePopupRef()?.subEventId === context.subEvent.id
-      && this.activeUser().id === userId;
+  private readonly exploreScopeKey = computed(() => {
+    const context = this.resourcePopupStore.popupContextRef();
+    const popup = this.resourcePopupStore.assetExplorePopupRef();
+    const userId = this.activeUser().id.trim();
+    return context && userId && popup?.subEventId === context.subEvent.id
+      ? JSON.stringify([userId, context.ownerId, context.groupId, context.subEvent.id])
+      : '';
+  });
+
+  private isCurrentBorrow(dialog: AssetExploreBorrowDialogState): boolean {
+    return this.resourcePopupStore.assetExploreBorrowDialogRef() === dialog && dialog.scopeKey === this.exploreScopeKey();
   }
 
   protected confirmBorrow(event?: Event): void {
@@ -1206,6 +1184,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     const popup = this.resourcePopupStore.assetExplorePopupRef();
     const context = this.resourcePopupStore.popupContextRef();
     if (!dialog || dialog.busy || !popup || !context) {
+      return;
+    }
+    if (!this.isCurrentBorrow(dialog)) {
+      this.dismissBorrowDialog(dialog);
       return;
     }
     const card = this.resolveCard(dialog.cardId);
@@ -1219,7 +1201,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     }
     const availableQuantity = this.availableQuantityForWindow(card, dialog.startAtIso, dialog.endAtIso);
     const quantity = EventResourceAssetExploreComponent.BORROW_QUANTITY;
-    const availabilityError = this.borrowAvailabilityError(quantity, availableQuantity);
+    const availabilityError = this.borrowAvailabilityError(availableQuantity);
     if (availabilityError) {
       const invalidated = this.invalidateBorrowCheckout(dialog);
       this.resourcePopupStore.assetExploreBorrowDialogRef.set({
@@ -1239,7 +1221,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     const activeUser = this.activeUser();
     let pending = { ...dialog, busy: true, error: null };
     const isCurrent = () => {
-      if (this.isCurrentBorrow(pending, context, activeUser.id)) return true;
+      if (this.isCurrentBorrow(pending)) return true;
       if (this.resourcePopupStore.assetExploreBorrowDialogRef() === pending) {
         this.dismissBorrowDialog(pending);
       }
@@ -1247,13 +1229,13 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     };
     const paymentRequired = pricing.amount > 0;
     const onlinePayment = paymentRequired && !this.cashOnly();
+    const timeframe = this.timeframeLabel(dialog.startAtIso, dialog.endAtIso);
     const lineItems: ActivityContracts.EventCheckoutLineItem[] = [
       {
         id: `resource:${card.id}`,
         kind: 'resource',
         label: card.title,
-        detail: this.timeframeLabel(dialog.startAtIso, dialog.endAtIso)
-          || this.i18n.translate('asset.borrow.request'),
+        detail: timeframe,
         amount: pricing.amount,
         currency: pricing.currency
       }
@@ -1334,7 +1316,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
             ...pending,
             checkoutSessionId: null,
             paymentStep: true,
-            confirmedSelectionSignature: this.borrowSelectionSignature(pending),
+            confirmedSelectionSignature: assetBorrowSelectionSignature(pending),
             expiresAtIso: savedBasket.expiresAtIso?.trim()
               || savedBasket.items.find(item => item.expiresAtIso?.trim())?.expiresAtIso?.trim()
               || expiresAtIso,
@@ -1409,7 +1391,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
               currency: pricing.currency,
               acceptedPolicyIds: dialog.acceptedPolicyIds,
               paymentSessionId: session?.id ?? dialog.checkoutSessionId ?? null,
-              inventoryApplied: false
+              timeframe
             }
           )
         };
@@ -1418,36 +1400,23 @@ export class EventResourceAssetExploreComponent implements DoCheck {
           quantity: AssetCardBuilder.storedQuantityValue(card),
           requests: [
             nextRequest,
-            ...card.requests
-              .filter(request => request.id !== nextRequest.id)
-              .map(request => ({
-                ...request,
-                booking: request.booking
-                  ? {
-                      ...request.booking,
-                      acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-                    }
-                  : null
-              }))
+            ...card.requests.filter(request => request.id !== nextRequest.id)
           ]
         };
         return this.assetsService.saveOwnedAsset(dialog.ownerUserId, this.toAssetDetailDto(nextCard));
       })
       .then(async savedCard => {
         if (!isCurrent()) return;
-        if (!savedCard) throw new Error(this.i18n.translate('asset.borrow.error.send'));
+        if (!savedCard || savedCard.id !== card.id || savedCard.type !== card.type
+          || savedCard.ownerUserId?.trim() !== dialog.ownerUserId) {
+          throw new Error(this.i18n.translate('asset.borrow.error.send'));
+        }
         const persistedState = await this.persistBorrowedAssetAssignment(context, savedCard);
         if (!isCurrent()) return;
         if (checkoutRequest) {
-          await this.eventsService.updateCheckoutBasketState({
-            userId: activeUser.id,
-            sourceId: card.id,
-            slotSourceId: null,
-            checkoutState: onlinePayment ? 'pay' : 'confirmed',
-            resultState: 'succeeded',
-            checkoutSessionId: pending.checkoutSessionId,
-            checkoutRequest
-          });
+          await this.resourcePopupStore.reportAssetCheckout(
+            this.eventsService, checkoutRequest, onlinePayment, pending.checkoutSessionId, 'succeeded'
+          );
           if (!isCurrent()) return;
         }
         const persistedPopup = this.resourcePopupStore.assetExplorePopupRef()!;
@@ -1464,27 +1433,15 @@ export class EventResourceAssetExploreComponent implements DoCheck {
           pending.startAtIso,
           pending.endAtIso
         );
-        const nextCards = remainingAvailability <= 0
-          ? persistedPopup.cards.filter(cardItem => cardItem.id !== savedCard.id)
-          : persistedPopup.cards.map(cardItem => cardItem.id === savedCard.id ? this.cloneAsset(savedCard) : cardItem);
-        this.resourcePopupStore.assetExplorePopupRef.set({
-          ...persistedPopup,
-          cards: nextCards
-        });
+        this.updateLoadedCard(persistedPopup, savedCard, remainingAvailability <= 0);
         this.dismissBorrowDialog(pending);
       })
       .catch(error => {
         if (!isCurrent()) return;
         if (checkoutRequest) {
-          void this.eventsService.updateCheckoutBasketState({
-            userId: activeUser.id,
-            sourceId: card.id,
-            slotSourceId: null,
-            checkoutState: onlinePayment ? 'pay' : 'confirmed',
-            resultState: 'failed',
-            checkoutSessionId: pending.checkoutSessionId,
-            checkoutRequest
-          });
+          void this.resourcePopupStore.reportAssetCheckout(
+            this.eventsService, checkoutRequest, onlinePayment, pending.checkoutSessionId, 'failed'
+          );
         }
         this.resourcePopupStore.assetExploreBorrowDialogRef.set({
           ...pending,
@@ -1527,7 +1484,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     const context = this.resourcePopupStore.popupContextRef();
     const activeUserId = this.activeUser().id.trim();
     const persistedDraft = context && activeUserId
-      ? this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId)
+      ? this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId, dialog.ownerUserId)
       : null;
     const lifecycleStarted = Boolean(
       dialog.confirmedSelectionSignature
@@ -1559,10 +1516,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     context: ResourcePopupContext | null,
     activeUserId: string
   ): Promise<void> {
-    if (!context || !activeUserId || !this.isCurrentBorrow(dialog, context, activeUserId)) {
+    if (!context || !activeUserId || !this.isCurrentBorrow(dialog)) {
       throw new Error('Unable to resolve the current borrow basket.');
     }
-    const cancelledDraft = this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId);
+    const cancelledDraft = this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId, dialog.ownerUserId);
     await this.eventsService.updateCheckoutBasketState({
       userId: activeUserId,
       sourceId: dialog.cardId,
@@ -1571,10 +1528,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       resultState: 'deleted',
       checkoutSessionId: dialog.checkoutSessionId
     });
-    if (cancelledDraft && this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId) === cancelledDraft) {
+    if (cancelledDraft && this.readBorrowDraft(activeUserId, context.subEvent.id, dialog.cardId, dialog.ownerUserId) === cancelledDraft) {
       this.clearBorrowDraftState(activeUserId, context.subEvent.id, dialog.cardId);
     }
-    if (this.isCurrentBorrow(dialog, context, activeUserId)) this.dismissBorrowDialog(dialog);
+    if (this.isCurrentBorrow(dialog)) this.dismissBorrowDialog(dialog);
   }
 
   protected resumeBorrowDraft(cardId: string, event?: Event): void {
@@ -1678,10 +1635,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     }
     const visibleCount = Math.max(this.listVisibleCount, this.smartList.itemsSnapshot().length);
     const allCardsWereVisible = visibleCount >= previousCardCount;
-    let nextVisibleCount = Math.min(cards.length, visibleCount);
-    if (cards.length > previousCardCount && allCardsWereVisible) {
-      nextVisibleCount = Math.min(cards.length, visibleCount + (cards.length - previousCardCount));
-    }
+    const nextVisibleCount = allCardsWereVisible ? cards.length : Math.min(cards.length, visibleCount);
     const orderedCards = this.cardsForView(cards);
     this.smartList.replaceVisibleItems(orderedCards.slice(0, nextVisibleCount), {
       total: Math.max(orderedCards.length, this.listTotal)
@@ -1694,37 +1648,79 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     query: AppDTOs.AssetExplorePageQueryDTO
   ): void {
     const replace = Math.max(0, Math.trunc(Number(query.page) || 0)) === 0 && !`${query.cursor ?? ''}`.trim();
-    const nextById = new Map<string, ResourceAssetDTO>();
-    const source = replace ? [] : popup.cards;
-    for (const card of source) {
-      nextById.set(card.id, this.cloneAsset(card));
-    }
-    for (const card of items) {
-      nextById.set(card.id, this.cloneAsset(card));
-    }
-    this.resourcePopupStore.assetExplorePopupRef.set({
-      ...popup,
-      loading: false,
-      error: null,
-      cards: [...nextById.values()]
+    const cards = replace ? [] : popup.cards.slice();
+    if (replace) this.cardPositions.clear();
+    else this.indexCards(popup.cards);
+    items.forEach(card => {
+      const index = this.cardPositions.get(card.id) ?? cards.length;
+      this.cardPositions.set(card.id, index);
+      cards[index] = this.cloneAsset(card);
     });
+    this.indexedCards = cards;
+    // SmartList already applies the page, including its cursor and server total.
+    this.lastCards = cards;
+    this.resourcePopupStore.assetExplorePopupRef.set({ ...popup, loading: false, error: null, cards });
+  }
+
+  private indexCards(cards: readonly ResourceAssetDTO[]): void {
+    if (this.indexedCards === cards) return;
+    this.cardPositions.clear();
+    cards.forEach((card, index) => this.cardPositions.set(card.id, index));
+    this.indexedCards = cards;
+  }
+
+  private updateLoadedCard(popup: AssetExplorePopupState, card: ResourceAssetDTO, remove = false): void {
+    this.indexCards(popup.cards);
+    const index = this.cardPositions.get(card.id);
+    if (index === undefined) return;
+    const cards = popup.cards.slice();
+    if (remove) {
+      cards.splice(index, 1);
+      this.indexedCards = undefined;
+      this.cardPositions.clear();
+    } else {
+      const next = this.cloneAsset(card);
+      cards[index] = next;
+      this.indexedCards = cards;
+      if (this.listReady && this.smartList && this.lastCards === popup.cards) {
+        const current = this.smartList.visibleItemByKey(card.id);
+        if (current && this.sameListPosition(current, next)
+          && this.smartList.patchVisibleItemByKey(card.id, () => next)) {
+          this.lastCards = cards;
+        }
+      }
+    }
+    this.resourcePopupStore.assetExplorePopupRef.set({ ...popup, cards });
+  }
+
+  private sameListPosition(current: ResourceAssetDTO, next: ResourceAssetDTO): boolean {
+    if (current.title !== next.title || current.ownerName !== next.ownerName) return false;
+    const order = this.order();
+    const before = this.rankCard(current, order);
+    const after = this.rankCard(next, order);
+    return !!before && !!after && before.primary === after.primary && before.secondary === after.secondary;
+  }
+
+  private rankCard(card: ResourceAssetDTO, order: AssetExploreOrder) {
+    const available = this.availableQuantity(card);
+    if (available <= 0) return null;
+    if (order === 'fewest-policies') {
+      const policies = AssetCardBuilder.assetPolicyCount(card);
+      return { card, primary: policies, secondary: -available };
+    }
+    const price = this.priceAmount(card);
+    return order === 'lowest-price'
+      ? { card, primary: price, secondary: -available }
+      : { card, primary: -available, secondary: price };
   }
 
   private cardsForView(source: readonly ResourceAssetDTO[]): ResourceAssetDTO[] {
     const order = this.order();
     const ranked: { card: ResourceAssetDTO; primary: number; secondary: number }[] = [];
-    for (const card of source) {
-      const available = this.availableQuantity(card);
-      if (available <= 0) continue;
-      if (order === 'fewest-policies') {
-        const policies = AssetCardBuilder.assetPoliciesEnabled(card) ? (card.policies ?? []).length : 0;
-        ranked.push({ card, primary: policies, secondary: -available });
-      } else if (order === 'lowest-price') {
-        ranked.push({ card, primary: this.priceAmount(card), secondary: -available });
-      } else {
-        ranked.push({ card, primary: -available, secondary: this.priceAmount(card) });
-      }
-    }
+    source.forEach(card => {
+      const rank = this.rankCard(card, order);
+      if (rank) ranked.push(rank);
+    });
     ranked.sort((left, right) => left.primary - right.primary
       || left.secondary - right.secondary
       || left.card.title.localeCompare(right.card.title)
@@ -1748,7 +1744,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       return '$40 and up';
     }
     if (this.order() === 'fewest-policies') {
-      const count = AssetCardBuilder.assetPoliciesEnabled(card) ? (card.policies ?? []).length : 0;
+      const count = AssetCardBuilder.assetPolicyCount(card);
       if (count <= 0) {
         return 'No policies';
       }
@@ -1843,17 +1839,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
   }
 
   private availableQuantityForWindow(card: ResourceAssetDTO, startAtIso: string, endAtIso: string): number {
-    let available = AssetCardBuilder.storedQuantityValue(card);
-    for (const request of card.requests) {
-      const committed = request.status === 'accepted'
-        || request.requestKind === 'manual'
-        || (request.status === 'pending' && request.requestKind === 'borrow');
-      if (committed && request.booking?.inventoryApplied !== true
-        && PricingBuilder.isPricingWindowOverlap(request, startAtIso, endAtIso)) {
-        available -= this.requestQuantity(request);
-      }
-    }
-    return Math.max(0, available);
+    return PricingBuilder.availableAssetQuantity(AssetCardBuilder.storedQuantityValue(card), card.requests, startAtIso, endAtIso);
   }
 
   private async openServiceChat(card: ResourceAssetDTO, event?: Event): Promise<void> {
@@ -1861,7 +1847,8 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     const context = this.resourcePopupStore.popupContextRef();
     const activeUserId = this.activeUser().id.trim();
     const ownerUserId = `${card.ownerUserId ?? ''}`.trim();
-    if (!context || !activeUserId || !ownerUserId || ownerUserId === activeUserId) {
+    const scope = this.exploreScopeKey();
+    if (!context || !scope || !ownerUserId || ownerUserId === activeUserId) {
       return;
     }
     const activeUser = this.activeUser();
@@ -1897,11 +1884,8 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       eventId,
       subEventId: context.subEvent.id
     };
-    await this.openStackedServiceChat(chat);
-  }
-
-  private async openStackedServiceChat(chat: ChatDTO): Promise<void> {
     await this.activitiesStore.ensureEventChatPopupLoaded();
+    if (this.exploreScopeKey() !== scope) return;
     this.activitiesStore.openStackedEventChat(
       {
         ...eventChatPopupRequestFromChat(chat),
@@ -1922,18 +1906,14 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     if (!ownerUserId) {
       return;
     }
+    const scopeKey = this.exploreScopeKey();
+    if (!scopeKey) return;
     const activeUserId = this.activeUser().id.trim();
-    const draft = this.readBorrowDraft(activeUserId, context.subEvent.id, card.id);
+    const draft = this.readBorrowDraft(activeUserId, context.subEvent.id, card.id, ownerUserId);
     const startAtIso = `${draft?.startAtIso ?? popup.startAtIso}`.trim() || popup.startAtIso;
     const endAtIso = `${draft?.endAtIso ?? popup.endAtIso}`.trim() || popup.endAtIso;
     const availableQuantity = this.availableQuantityForWindow(card, startAtIso, endAtIso);
     const requestedQuantity = EventResourceAssetExploreComponent.BORROW_QUANTITY;
-    const activePolicies = AssetCardBuilder.assetPoliciesEnabled(card) ? card.policies ?? [] : [];
-    const validPolicyIds = new Set(activePolicies.map(policy => `${policy.id ?? ''}`.trim()).filter(Boolean));
-    const requiredPolicyIds = activePolicies
-      .filter(policy => policy.required !== false)
-      .map(policy => `${policy.id ?? ''}`.trim())
-      .filter(Boolean);
     if (popup.error) {
       this.resourcePopupStore.assetExplorePopupRef.set({
         ...popup,
@@ -1941,6 +1921,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       });
     }
     const nextDialog: AssetExploreBorrowDialogState = {
+      scopeKey,
       cardId: card.id,
       ownerUserId,
       quantity: requestedQuantity,
@@ -1948,24 +1929,15 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       endAtIso,
       borrowWindow: null,
       availableQuantity,
-      acceptedPolicyIds: [...new Set([
-        ...requiredPolicyIds,
-        ...(draft?.acceptedPolicyIds ?? [])
-      ])]
-        .map(policyId => `${policyId ?? ''}`.trim())
-        .filter(policyId => validPolicyIds.has(policyId)),
-      checkoutSessionId: `${
-        draft?.checkoutSessionId
-        ?? ''
-      }`.trim() || null,
+      acceptedPolicyIds: AssetCardBuilder.initialAssetPolicyIds(card, draft?.acceptedPolicyIds),
+      checkoutSessionId: draft?.checkoutSessionId ?? null,
       paymentMethod: draft?.paymentMethod ? { ...draft.paymentMethod } : null,
-      paymentStep: Boolean(
-        draft?.confirmedSelectionSignature && !this.borrowDraftSelectionChanged(draft)
-      ),
+      paymentStep: !!draft?.confirmedSelectionSignature
+        && assetBorrowSelectionSignature(draft) === draft.confirmedSelectionSignature,
       confirmedSelectionSignature: draft?.confirmedSelectionSignature ?? null,
       expiresAtIso: draft?.expiresAtIso ?? null,
       busy: false,
-      error: this.borrowAvailabilityError(requestedQuantity, availableQuantity)
+      error: this.borrowAvailabilityError(availableQuantity)
     };
     this.resourcePopupStore.assetExploreBorrowDialogRef.set(nextDialog);
     void this.openBorrowCheckoutEditor(card, nextDialog);
@@ -1975,27 +1947,22 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     card: ResourceAssetDTO,
     dialog: AssetExploreBorrowDialogState
   ): Promise<void> {
-    const ownerUserId = `${card.ownerUserId ?? dialog.ownerUserId ?? ''}`.trim();
     const generation = this.assetStore.openAssetEditorEdit({
       cardId: card.id,
       form: AssetCardBuilder.buildAssetFormFromCard(card),
       visibility: AssetCardBuilder.visibilityFromCard(card),
-      loading: Boolean(ownerUserId),
+      loading: true,
       readOnly: true,
       parentZIndex: this.assetExplorePopupZIndex(),
       runtimeAssignment: this.borrowRuntimeAssignmentState(dialog),
       checkout: this.borrowCheckoutState(card, dialog)
     });
     void this.assetPopupStore.ensureAssetPopupLoaded();
-    if (!ownerUserId) {
-      this.assetStore.setAssetEditorLoading(false);
-      return;
-    }
+    const currentLoad = () => this.assetStore.isCurrentAssetEditorLoad(generation, card.id)
+      && this.resourcePopupStore.assetExploreBorrowDialogRef()?.cardId === card.id
+      && this.exploreScopeKey() === dialog.scopeKey;
     try {
-      const context = this.resourcePopupStore.popupContextRef();
-      if (!context) {
-        throw new Error(this.i18n.translate('asset.borrow.error.checkout'));
-      }
+      const context = this.resourcePopupStore.popupContextRef()!;
       const eventId = ActivityResourceBuilder.runtimeResourceScopeIdentity({
         ownerId: context.ownerId,
         subEventId: context.subEvent.id,
@@ -2007,9 +1974,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         eventId,
         subEventId: context.subEvent.id
       });
-      if (!this.assetStore.isCurrentAssetEditorLoad(generation, card.id)) {
-        return;
-      }
+      if (!currentLoad()) return;
       const loadedBorrowWindow = loadedCard?.borrowWindow;
       const borrowWindow = loadedBorrowWindow?.eventId.trim() === eventId
         && loadedBorrowWindow.subEventId.trim() === context.subEvent.id.trim()
@@ -2018,73 +1983,44 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       const normalizedSelection = borrowWindow
         ? this.normalizeBorrowSelectionToWindow(dialog.startAtIso, dialog.endAtIso, borrowWindow)
         : null;
-      if (loadedCard && borrowWindow && normalizedSelection) {
-        this.assetStore.applyAssetEditorForm(
-          loadedCard.id,
-          AssetCardBuilder.visibilityFromCard(loadedCard),
-          AssetCardBuilder.buildAssetFormFromCard(loadedCard)
-        );
-        const popup = this.resourcePopupStore.assetExplorePopupRef();
-        if (popup) {
-          this.resourcePopupStore.assetExplorePopupRef.set({
-            ...popup,
-            cards: popup.cards.map(item =>
-              item.id === loadedCard.id ? this.cloneAsset(loadedCard) : item
-            )
-          });
-        }
-        const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-        if (currentDialog?.cardId === loadedCard.id) {
-          const activePolicies = AssetCardBuilder.assetPoliciesEnabled(loadedCard) ? loadedCard.policies ?? [] : [];
-          const validPolicyIds = new Set(activePolicies.map(policy => `${policy.id ?? ''}`.trim()).filter(Boolean));
-          const requiredPolicyIds = activePolicies
-            .filter(policy => policy.required !== false)
-            .map(policy => `${policy.id ?? ''}`.trim())
-            .filter(Boolean);
-          const availableQuantity = this.availableQuantityForWindow(
-            loadedCard,
-            normalizedSelection.startAtIso,
-            normalizedSelection.endAtIso
-          );
-          const quantity = EventResourceAssetExploreComponent.BORROW_QUANTITY;
-          this.resourcePopupStore.assetExploreBorrowDialogRef.set({
-            ...currentDialog,
-            startAtIso: normalizedSelection.startAtIso,
-            endAtIso: normalizedSelection.endAtIso,
-            borrowWindow: { ...borrowWindow },
-            availableQuantity,
-            quantity,
-            acceptedPolicyIds: [...new Set([
-              ...requiredPolicyIds,
-              ...currentDialog.acceptedPolicyIds
-            ])].filter(policyId => validPolicyIds.has(policyId)),
-            error: this.borrowAvailabilityError(quantity, availableQuantity)
-          });
-        }
-      } else {
-        const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-        if (currentDialog?.cardId === card.id) {
-          this.resourcePopupStore.assetExploreBorrowDialogRef.set({
-            ...currentDialog,
-            borrowWindow: null,
-            error: this.i18n.translate('asset.borrow.error.checkout')
-          });
-        }
+      if (!loadedCard || loadedCard.id !== card.id || loadedCard.ownerUserId?.trim() !== dialog.ownerUserId
+        || !borrowWindow || !normalizedSelection) {
+        throw new Error('Invalid asset checkout response');
       }
-      this.assetStore.setAssetEditorLoading(false);
+      this.assetStore.applyAssetEditorForm(
+        loadedCard.id,
+        AssetCardBuilder.visibilityFromCard(loadedCard),
+        AssetCardBuilder.buildAssetFormFromCard(loadedCard)
+      );
+      // currentLoad verified the popup scope, including the viewer and stage.
+      this.updateLoadedCard(this.resourcePopupStore.assetExplorePopupRef()!, loadedCard);
+      const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef()!;
+      const availableQuantity = this.availableQuantityForWindow(
+        loadedCard,
+        normalizedSelection.startAtIso,
+        normalizedSelection.endAtIso
+      );
+      const next = {
+        ...currentDialog,
+        ...normalizedSelection,
+        borrowWindow: { ...borrowWindow },
+        availableQuantity,
+        quantity: EventResourceAssetExploreComponent.BORROW_QUANTITY,
+        acceptedPolicyIds: AssetCardBuilder.initialAssetPolicyIds(loadedCard, currentDialog.acceptedPolicyIds),
+        error: this.borrowAvailabilityError(availableQuantity)
+      };
+      const changed = this.borrowSelectionChanged(next);
+      this.resourcePopupStore.assetExploreBorrowDialogRef.set(changed ? this.invalidateBorrowCheckout(next) : next);
+      if (changed) this.persistChangedBorrowDraft();
     } catch {
-      if (this.assetStore.isCurrentAssetEditorLoad(generation, card.id)) {
-        const currentDialog = this.resourcePopupStore.assetExploreBorrowDialogRef();
-        if (currentDialog?.cardId === card.id) {
-          this.resourcePopupStore.assetExploreBorrowDialogRef.set({
-            ...currentDialog,
-            borrowWindow: null,
-            error: this.i18n.translate('asset.borrow.error.checkout')
-          });
-        }
-        this.assetStore.setAssetEditorLoading(false);
-      }
+      if (!currentLoad()) return;
+      this.resourcePopupStore.assetExploreBorrowDialogRef.set({
+        ...this.resourcePopupStore.assetExploreBorrowDialogRef()!,
+        borrowWindow: null,
+        error: this.i18n.translate('asset.borrow.error.checkout')
+      });
     }
+    this.assetStore.setAssetEditorLoading(false);
   }
 
   private syncBorrowCheckoutEditor(dialog: AssetExploreBorrowDialogState): void {
@@ -2167,7 +2103,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       pricingPreview: {
         rows: pricing.rows.map(row => ({ ...row })),
         totalAmount: pricing.amount,
-        currency: pricing.currency.trim() || 'USD'
+        currency: pricing.currency
       },
       acceptedPolicyIds: [...dialog.acceptedPolicyIds],
       paymentMethod: dialog.paymentMethod ? { ...dialog.paymentMethod } : null,
@@ -2322,20 +2258,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     return !dialog.paymentStep && Boolean(dialog.confirmedSelectionSignature?.trim());
   }
 
-  private borrowSelectionSignature(
-    dialog: Pick<AssetExploreBorrowDialogState, 'quantity' | 'startAtIso' | 'endAtIso' | 'acceptedPolicyIds'>
-  ): string {
-    return assetBorrowSelectionSignature(dialog);
-  }
-
   private borrowSelectionChanged(dialog: AssetExploreBorrowDialogState): boolean {
-    const baseline = dialog.confirmedSelectionSignature?.trim() ?? '';
-    return Boolean(baseline) && this.borrowSelectionSignature(dialog) !== baseline;
-  }
-
-  private borrowDraftSelectionChanged(draft: AssetBorrowDraft): boolean {
-    const baseline = draft.confirmedSelectionSignature?.trim() ?? '';
-    return Boolean(baseline) && assetBorrowSelectionSignature(draft) !== baseline;
+    const baseline = dialog.confirmedSelectionSignature?.trim();
+    return !!baseline && assetBorrowSelectionSignature(dialog) !== baseline;
   }
 
   private persistChangedBorrowDraft(): void {
@@ -2348,28 +2273,19 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     this.saveBorrowDraft(activeUserId, context.subEvent.id, dialog);
   }
 
-  private borrowAvailabilityError(requestedQuantity: number, availableQuantity: number): string | null {
-    if (availableQuantity <= 0) {
-      return 'This asset is no longer available for the selected date range.';
-    }
-    if (requestedQuantity > availableQuantity) {
-      return availableQuantity === 1
-        ? 'Only 1 item is still available for the selected date range.'
-        : `Only ${availableQuantity} items are still available for the selected date range.`;
-    }
-    return null;
+  private borrowAvailabilityError(availableQuantity: number): string | null {
+    return availableQuantity < EventResourceAssetExploreComponent.BORROW_QUANTITY
+      ? 'This asset is no longer available for the selected date range.'
+      : null;
   }
 
-  private listBorrowDrafts(userId: string, subEventId: string): AssetBorrowDraft[] {
-    return this.assetBorrowDraftStore.list(userId, subEventId);
-  }
-
-  private readBorrowDraft(userId: string, subEventId: string, cardId: string): AssetBorrowDraft | null {
-    return this.assetBorrowDraftStore.read(userId, subEventId, cardId);
+  private readBorrowDraft(userId: string, subEventId: string, cardId: string, ownerId: string | null | undefined): AssetBorrowDraft | null {
+    const draft = this.assetBorrowDraftStore.read(userId, subEventId, cardId);
+    return draft && draft.ownerUserId === ownerId?.trim() ? draft : null;
   }
 
   private saveBorrowDraft(userId: string, subEventId: string, dialog: AssetExploreBorrowDialogState): void {
-    if (!userId.trim() || !subEventId.trim() || !dialog.cardId.trim()) {
+    if (!this.isCurrentBorrow(dialog) || !userId.trim() || !subEventId.trim() || !dialog.cardId.trim()) {
       return;
     }
     const card = this.resolveCard(dialog.cardId);
@@ -2382,12 +2298,12 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       quantity: EventResourceAssetExploreComponent.BORROW_QUANTITY,
       startAtIso: dialog.startAtIso,
       endAtIso: dialog.endAtIso,
-      acceptedPolicyIds: [...new Set(dialog.acceptedPolicyIds)].map(item => item.trim()).filter(Boolean),
-      checkoutSessionId: dialog.checkoutSessionId?.trim() || null,
-      paymentMethod: dialog.paymentMethod ? { ...dialog.paymentMethod } : null,
+      acceptedPolicyIds: dialog.acceptedPolicyIds,
+      checkoutSessionId: dialog.checkoutSessionId,
+      paymentMethod: dialog.paymentMethod,
       paymentStep: dialog.paymentStep,
-      confirmedSelectionSignature: dialog.confirmedSelectionSignature?.trim() || null,
-      expiresAtIso: dialog.expiresAtIso?.trim() || null,
+      confirmedSelectionSignature: dialog.confirmedSelectionSignature,
+      expiresAtIso: dialog.expiresAtIso,
       updatedAtMs: Date.now()
     };
     this.assetBorrowDraftStore.save(next);
@@ -2402,7 +2318,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       dialog.checkoutSessionId
       || dialog.paymentStep
       || dialog.confirmedSelectionSignature
-      || this.readBorrowDraft(userId, subEventId, dialog.cardId)
+      || this.readBorrowDraft(userId, subEventId, dialog.cardId, dialog.ownerUserId)
     );
   }
 
@@ -2410,42 +2326,12 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     const activeUserId = this.userProfileStore.activeUserId().trim();
     return this.userProfileStore.activeUserProfile()
       ?? this.usersService.peekCachedUserById(activeUserId)
-      ?? this.users[0]
       ?? this.createFallbackUser(activeUserId);
   }
 
-  private ownerAvatarUrl(card: ResourceAssetDTO): string | null {
-    const projectedOwnerAvatarUrl = `${card.ownerAvatarUrl ?? ''}`.trim();
-    if (projectedOwnerAvatarUrl) {
-      return projectedOwnerAvatarUrl;
-    }
-    const ownerUserId = `${card.ownerUserId ?? ''}`.trim();
-    if (!ownerUserId) {
-      return null;
-    }
-    const owner = this.resolveOwnerUser(card);
-    return owner?.images?.map(image => image.trim()).find(Boolean) ?? null;
-  }
-
-  private resolveOwnerUser(card: ResourceAssetDTO): UserDto {
-    const ownerUserId = `${card.ownerUserId ?? ''}`.trim();
-    return this.userProfileStore.getUserProfile(ownerUserId)
-      ?? this.gameService.getGameCardsUsersSnapshot().find(user => user.id === ownerUserId)
-      ?? this.usersService.peekCachedUserById(ownerUserId)
-      ?? {
-        ...this.createFallbackUser(ownerUserId),
-        name: card.ownerName?.trim() || 'Asset owner',
-        initials: ActivityUtils.initialsFromText(card.ownerName?.trim() || 'Asset owner')
-      };
-  }
-
-  private get users(): UserDto[] {
-    return this.usersService.peekCachedUsers();
-  }
-
-  private ownedAssetCards(): ResourceAssetDTO[] {
-    return this.assetStore.assetCards();
-  }
+  private readonly requestUsers = computed(() =>
+    ActivityUtils.indexAssetRequestUsers(this.usersService.peekCachedUsers())
+  );
 
   private popupSubtitle(): string {
     const context = this.resourcePopupStore.popupContextRef();
@@ -2468,11 +2354,21 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     if (!normalizedCardId) {
       return null;
     }
-    return this.resourcePopupStore.assetExplorePopupRef()?.cards.find(card => card.id === normalizedCardId) ?? null;
+    const cards = this.resourcePopupStore.assetExplorePopupRef()?.cards;
+    if (!cards) return null;
+    this.indexCards(cards);
+    const index = this.cardPositions.get(normalizedCardId);
+    return index === undefined ? null : cards[index];
   }
 
   private assetCardToResourceCard(card: ResourceAssetDTO, subEventId: string): AppDTOs.SubEventResourceCardDTO {
-    const managerUserId = `${card.ownerUserId ?? ''}`.trim() || null;
+    let pending = 0;
+    let accepted = 0;
+    card.requests.forEach(request => {
+      if (subEventId && !this.isSubEventScopedAssetRequest(request, subEventId)) return;
+      if (request.status === 'pending') pending++;
+      if (request.status === 'accepted') accepted++;
+    });
     return {
       id: `asset-explore-view-${card.id}`,
       type: card.type,
@@ -2480,15 +2376,15 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       title: card.title,
       subtitle: card.subtitle,
       city: card.city,
-      details: this.assetDetailText(card),
+      details: ActivityResourceBuilder.assetDetailText(card),
       imageUrl: card.imageUrl,
-      sourceLink: this.assetSourceLink(card),
-      routes: this.normalizeRoutes(card.type, card.routes),
+      sourceLink: ActivityResourceBuilder.assetSourceLink(card),
+      routes: AssetCardBuilder.normalizeAssetRoutes(card.type, card.routes),
       capacityTotal: Math.max(0, card.capacityTotal),
       accepted: card.type === AppConstants.ASSET_TYPE_SUPPLIES
-        ? this.subEventSupplyProvidedCount(card.id, subEventId)
-        : this.assetAcceptedCount(card, subEventId),
-      pending: this.assetPendingCount(card, subEventId),
+        ? this.resourcePopupStore.supplyProvidedCount(subEventId, card.id)
+        : accepted,
+      pending,
       isMembers: false
     };
   }
@@ -2509,6 +2405,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     card: ResourceAssetDTO,
     persistedState: AppDTOs.ActivitySubEventResourceStateDTO
   ): void {
+    const activeContext = this.resourcePopupStore.popupContextRef();
+    if (activeContext?.subEvent.id !== context.subEvent.id || activeContext.ownerId !== context.ownerId
+      || activeContext.groupId !== context.groupId) return;
     const persistedCards = persistedState.fallbackAssetCardsByType?.[card.type] ?? [];
     const nextPersistedState: AppDTOs.ActivitySubEventResourceStateDTO = {
       ...persistedState,
@@ -2521,37 +2420,18 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       }
     };
     this.resourcePopupStore.upsertVisibleResourceState(nextPersistedState);
-    for (const type of AppConstants.ASSET_TYPES) {
-      const key = this.assignmentKey(context.subEvent.id, type);
-      this.resourcePopupStore.assignedAssetIdsByKey[key] = [...(nextPersistedState.assetAssignmentIds[type] ?? [])];
-      this.resourcePopupStore.assignedAssetSettingsByKey[key] = {
-        ...(nextPersistedState.assetSettingsByType[type] ?? {})
-      };
-    }
-    for (const key of Object.keys(this.resourcePopupStore.supplyContributionEntriesByAssignmentKey)) {
-      if (key.startsWith(`${context.subEvent.id}:`)) {
-        delete this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[key];
+    this.resourcePopupStore.replaceStageAssignments(nextPersistedState);
+    const existing = activeContext.fallbackCardsByType[card.type] ?? [];
+    this.resourcePopupStore.popupContextRef.set({
+      ...activeContext,
+      fallbackCardsByType: {
+        ...activeContext.fallbackCardsByType,
+        [card.type]: [
+          ...existing.filter(item => item.id !== card.id),
+          this.cloneAsset(this.assignedFallbackAssetSnapshot(context.subEvent.id, card))
+        ]
       }
-    }
-    for (const [assetId, entries] of Object.entries(nextPersistedState.supplyContributionEntriesByAssetId)) {
-      this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[
-        this.supplyAssignmentKey(context.subEvent.id, assetId)
-      ] = entries.map(entry => ({ ...entry }));
-    }
-    const activeContext = this.resourcePopupStore.popupContextRef();
-    if (activeContext?.subEvent.id === context.subEvent.id) {
-      const nextFallbackCards = this.cloneFallbackCards(activeContext.fallbackCardsByType);
-      const existingCards = nextFallbackCards[card.type] ?? [];
-      nextFallbackCards[card.type] = [
-        ...existingCards.filter(item => item.id !== card.id),
-        this.assignedFallbackAssetSnapshot(context.subEvent.id, card)
-      ];
-      const nextContext = {
-        ...activeContext,
-        fallbackCardsByType: nextFallbackCards
-      };
-      this.resourcePopupStore.popupContextRef.set(nextContext);
-    }
+    });
     this.syncMetrics(nextPersistedState);
   }
 
@@ -2604,7 +2484,7 @@ export class EventResourceAssetExploreComponent implements DoCheck {
 
   private subEventResourceMetrics(
     subEvent: ContractTypes.SubEventDTO,
-    type: AppConstants.AssetType
+    type: Exclude<AppConstants.AssetType, 'Supplies'>
   ): { capacityMin: number; capacityMax: number } {
     if (type === AppConstants.ASSET_TYPE_TRANSPORT) {
       return {
@@ -2612,15 +2492,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         capacityMax: Math.max(0, Math.trunc(Number(subEvent.carsCapacityMax) || 0))
       };
     }
-    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return {
-        capacityMin: Math.max(0, Math.trunc(Number(subEvent.accommodationCapacityMin) || 0)),
-        capacityMax: Math.max(0, Math.trunc(Number(subEvent.accommodationCapacityMax) || 0))
-      };
-    }
     return {
-      capacityMin: Math.max(0, Math.trunc(Number(subEvent.suppliesCapacityMin) || 0)),
-      capacityMax: Math.max(0, Math.trunc(Number(subEvent.suppliesCapacityMax) || 0))
+      capacityMin: Math.max(0, Math.trunc(Number(subEvent.accommodationCapacityMin) || 0)),
+      capacityMax: Math.max(0, Math.trunc(Number(subEvent.accommodationCapacityMax) || 0))
     };
   }
 
@@ -2628,80 +2502,14 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     context: ResourcePopupContext,
     card: ResourceAssetDTO
   ): Promise<AppDTOs.ActivitySubEventResourceStateDTO> {
-    const currentState = this.buildResourceState(context);
-    if (!currentState) {
-      throw new Error(this.i18n.translate('asset.borrow.error.send'));
-    }
-    const type = card.type;
-    const currentIds = currentState.assetAssignmentIds[type] ?? [];
-    const currentSettings = currentState.assetSettingsByType[type] ?? {};
-    const capacityLimit = Math.max(0, card.capacityTotal);
-    const activeUserId = this.activeUser().id;
-    const assignedItemCount = card.requests.filter(request =>
-      request.requestKind === 'borrow'
-      && (request.status === 'pending' || request.status === 'accepted')
-      && ActivityResourceBuilder.isSubEventScopedAssetRequest(
-        request,
-        context.subEvent.id,
-        context.ownerId
-      )
-      && ActivityUtils.resolveAssetRequestUserId(request, this.users) === activeUserId
-    ).length;
-    const currentAssignment = currentSettings[card.id];
-    const nextState: AppDTOs.ActivitySubEventResourceStateDTO = {
-      ...currentState,
-      assetAssignmentIds: {
-        ...currentState.assetAssignmentIds,
-        [type]: currentIds.includes(card.id) ? [...currentIds] : [...currentIds, card.id]
-      },
-      assetSettingsByType: {
-        ...currentState.assetSettingsByType,
-        [type]: {
-          ...currentSettings,
-          [card.id]: {
-            ...currentAssignment,
-            capacityMin: 0,
-            capacityMax: currentAssignment?.capacityMax ?? capacityLimit,
-            quantity: Math.max(
-              EventResourceAssetExploreComponent.BORROW_QUANTITY,
-              assignedItemCount
-            ),
-            addedByUserId: currentAssignment?.addedByUserId ?? activeUserId,
-            routeEnabled: currentAssignment?.routeEnabled ?? (
-              type === AppConstants.ASSET_TYPE_TRANSPORT
-              && this.normalizeRoutes(type, card.routes).length > 0
-            ),
-            routes: currentAssignment?.routes ?? this.normalizeRoutes(type, card.routes)
-          }
-        }
-      },
-      supplyContributionEntriesByAssetId: type === AppConstants.ASSET_TYPE_SUPPLIES
-        ? {
-            ...currentState.supplyContributionEntriesByAssetId,
-            [card.id]: [
-              {
-                id: `subevent-supply-row-${Date.now()}-${secureRandomUuid()}`,
-                userId: activeUserId,
-                quantity: EventResourceAssetExploreComponent.BORROW_QUANTITY,
-                addedAtIso: UiDateUtils.toIsoDateTime(new Date())
-              },
-              ...(currentState.supplyContributionEntriesByAssetId[card.id] ?? [])
-            ]
-          }
-        : { ...currentState.supplyContributionEntriesByAssetId },
-      fallbackAssetCardsByType: {
-        ...(currentState.fallbackAssetCardsByType ?? {}),
-        [type]: [
-          ...(currentState.fallbackAssetCardsByType?.[type] ?? [])
-            .filter(existing => existing.id !== card.id),
-          this.toAssetDetailDto(this.assignedFallbackAssetSnapshot(context.subEvent.id, card))
-        ]
-      }
-    };
+    const nextState = this.buildResourceState(context, card);
+    if (!nextState) throw new Error(this.i18n.translate('asset.borrow.error.send'));
     const savedState = await this.activityResourcesService.replaceSubEventResourceState(nextState, undefined, {
       emitActivityResourceSync: false
     });
-    if (!savedState?.assetAssignmentIds[type]?.includes(card.id)) {
+    if (!savedState || savedState.ownerId !== nextState.ownerId || savedState.subEventId !== nextState.subEventId
+      || savedState.assetOwnerUserId !== nextState.assetOwnerUserId
+      || !savedState.assetAssignmentIds[card.type]?.includes(card.id)) {
       throw new Error(this.i18n.translate('asset.borrow.error.send'));
     }
     return savedState;
@@ -2712,12 +2520,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     if (!context) {
       return;
     }
-    let nextSubEvent = this.cloneSubEvent(context.subEvent);
-    const cars = this.capacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_TRANSPORT);
-    const accommodation = this.capacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_ACCOMMODATION);
-    const supplies = this.capacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_SUPPLIES);
-    ActivityResourceBuilder.assignCapacityMetrics(nextSubEvent, { cars: cars, accommodation: accommodation, supplies: supplies });
-    nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(nextSubEvent, persistedState);
+    const nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(
+      this.cloneSubEvent(context.subEvent), persistedState,
+      type => this.capacityMetrics(context.subEvent, type)
+    );
     const nextContext = {
       ...context,
       subEvent: nextSubEvent
@@ -2725,39 +2531,71 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     this.resourcePopupStore.popupContextRef.set(nextContext);
   }
 
-  private buildResourceState(context: ResourcePopupContext): AppDTOs.ActivitySubEventResourceStateDTO | null {
+  private buildResourceState(context: ResourcePopupContext, borrowed: ResourceAssetDTO): AppDTOs.ActivitySubEventResourceStateDTO | null {
     const ownerId = context.ownerId.trim();
     const subEventId = context.subEvent.id.trim();
     const assetOwnerUserId = this.activeUser().id;
     if (!ownerId || !subEventId || !assetOwnerUserId) {
       return null;
     }
-    return {
-      ownerId,
-      subEventId,
-      assetOwnerUserId,
-      assetAssignmentIds: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: [...this.resolveAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_TRANSPORT)],
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: [...this.resolveAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_ACCOMMODATION)],
-        [AppConstants.ASSET_TYPE_SUPPLIES]: [...this.resolveAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_SUPPLIES)]
-      },
-      assetSettingsByType: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: { ...this.getAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_TRANSPORT) },
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: { ...this.getAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_ACCOMMODATION) },
-        [AppConstants.ASSET_TYPE_SUPPLIES]: { ...this.getAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_SUPPLIES) }
-      },
-      supplyContributionEntriesByAssetId: Object.fromEntries(
-        this.resolveAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_SUPPLIES).map(assetId => [
-          assetId,
-          this.supplyContributionEntries(subEventId, assetId).map(entry => ({ ...entry }))
-        ])
-      ),
-      fallbackAssetCardsByType: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: this.persistedFallbackCards(context, AppConstants.ASSET_TYPE_TRANSPORT),
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: this.persistedFallbackCards(context, AppConstants.ASSET_TYPE_ACCOMMODATION),
-        [AppConstants.ASSET_TYPE_SUPPLIES]: this.persistedFallbackCards(context, AppConstants.ASSET_TYPE_SUPPLIES)
+    const assetAssignmentIds: AppDTOs.ActivitySubEventAssetAssignmentIdsDTO = {};
+    const assetSettingsByType: AppDTOs.ActivitySubEventAssetSettingsByTypeDTO = {};
+    const fallbackAssetCardsByType: AppDTOs.ActivitySubEventResourceStateDTO['fallbackAssetCardsByType'] = {};
+    const supplyContributionEntriesByAssetId: AppDTOs.ActivitySubEventSupplyContributionsByAssetIdDTO = {};
+    AppConstants.ASSET_TYPES.forEach(type => {
+      const { ids, settings } = this.assignments(subEventId, type);
+      const nextSettings = { ...settings };
+      const fallback: AppDTOs.AssetDetailDTO[] = [];
+      const replacing = type === borrowed.type;
+      assetAssignmentIds[type] = ids;
+      assetSettingsByType[type] = nextSettings;
+      fallbackAssetCardsByType[type] = fallback;
+      if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
+        ids.forEach(id => {
+          supplyContributionEntriesByAssetId[id] = this.resourcePopupStore.supplyContributionEntries(subEventId, id).map(entry => ({ ...entry }));
+        });
       }
-    };
+      if (ids.length) {
+        context.fallbackCardsByType[type]?.forEach(card => {
+          if ((replacing && card.id === borrowed.id) || !Object.hasOwn(settings, card.id)
+            || this.assetStore.hasAsset(card.id, type)) return;
+          fallback.push(this.toAssetDetailDto(this.assignedFallbackAssetSnapshot(subEventId, card)));
+        });
+      }
+      if (!replacing) return;
+
+      // The store returns a fresh ID list. Keep the existing position when replacing a booking.
+      const current = Object.hasOwn(settings, borrowed.id) ? settings[borrowed.id] : undefined;
+      if (!current) ids.push(borrowed.id);
+      const snapshot = this.assignedFallbackAssetSnapshot(subEventId, borrowed);
+      fallback.push(this.toAssetDetailDto(snapshot));
+      const routes = current?.routes ?? AssetCardBuilder.normalizeAssetRoutes(type, borrowed.routes);
+      const count = snapshot.requests.reduce((total, request) => {
+        if (request.requestKind !== 'borrow' || (request.status !== 'pending' && request.status !== 'accepted')
+          || !ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId, ownerId)
+          || ActivityUtils.resolveAssetRequestUserId(request, this.requestUsers) !== assetOwnerUserId) return total;
+        return total + 1;
+      }, 0);
+      nextSettings[borrowed.id] = {
+        ...current,
+        capacityMin: 0,
+        capacityMax: current?.capacityMax ?? Math.max(0, borrowed.capacityTotal),
+        quantity: Math.max(EventResourceAssetExploreComponent.BORROW_QUANTITY, count),
+        addedByUserId: current?.addedByUserId ?? assetOwnerUserId,
+        routeEnabled: current?.routeEnabled ?? (type === AppConstants.ASSET_TYPE_TRANSPORT && routes.length > 0),
+        routes
+      };
+      if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
+        (supplyContributionEntriesByAssetId[borrowed.id] ??= []).unshift({
+          id: `subevent-supply-row-${Date.now()}-${secureRandomUuid()}`,
+          userId: assetOwnerUserId,
+          quantity: EventResourceAssetExploreComponent.BORROW_QUANTITY,
+          addedAtIso: UiDateUtils.toIsoDateTime(new Date())
+        });
+      }
+    });
+    return { ownerId, subEventId, assetOwnerUserId, assetAssignmentIds, assetSettingsByType,
+      supplyContributionEntriesByAssetId, fallbackAssetCardsByType };
   }
 
   private capacityMetrics(subEvent: ContractTypes.SubEventDTO, type: AppConstants.AssetType): {
@@ -2766,110 +2604,46 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     capacityMax: number;
     pending: number;
   } {
-    const cards = this.assignedAssetCards(subEvent.id, type);
-    const settings = this.getAssignedAssetSettings(subEvent.id, type);
-    const capacityMax = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMax ?? Math.max(0, card.capacityTotal)), 0);
-    const capacityMin = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMin ?? 0), 0);
-    const pending = type === AppConstants.ASSET_TYPE_SUPPLIES
-      ? 0
-      : cards.reduce((sum, card) => sum + ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'pending'), 0);
-    if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return {
-        joined: cards.reduce((sum, card) => sum + this.subEventSupplyProvidedCount(card.id, subEvent.id), 0),
-        capacityMin,
-        capacityMax,
-        pending
-      };
-    }
-    return {
-      joined: cards.reduce((sum, card) => sum + ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'accepted'), 0),
-      capacityMin,
-      capacityMax,
-      pending
-    };
-  }
-
-  private assignedAssetCards(subEventId: string, type: AppConstants.AssetType): ResourceAssetDTO[] {
-    return this.resolveAssignedAssetIds(subEventId, type)
-      .map(id => this.resolveAssignedAssetCard(subEventId, type, id))
-      .filter((card): card is ResourceAssetDTO => card !== null);
-  }
-
-  private getAssignedAssetSettings(subEventId: string, type: AppConstants.AssetType): Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> {
-    const key = this.assignmentKey(subEventId, type);
-    const assignedIds = this.resolveAssignedAssetIds(subEventId, type);
-    const existing = this.resourcePopupStore.assignedAssetSettingsByKey[key] ?? {};
-    const next: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
-    for (const assetId of assignedIds) {
-      const source = this.resolveAssignedAssetCard(subEventId, type, assetId);
-      if (!source) {
-        continue;
+    const { cards, settings } = this.assignments(subEvent.id, type);
+    const totals = { joined: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
+    cards.forEach(card => {
+      totals.capacityMin += settings[card.id].capacityMin;
+      totals.capacityMax += settings[card.id].capacityMax;
+      if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
+        totals.joined += this.resourcePopupStore.supplyProvidedCount(subEvent.id, card.id);
+        return;
       }
-      const previous = existing[assetId];
-      next[assetId] = {
-        ...AssetCardBuilder.assignedAssetCapacities(source, previous),
-        addedByUserId: previous?.addedByUserId ?? this.activeUser().id,
-        routeEnabled: previous?.routeEnabled ?? this.normalizeRoutes(type, previous?.routes).length > 0,
-        routes: this.normalizeRoutes(type, previous?.routes)
-      };
-    }
-    this.resourcePopupStore.assignedAssetSettingsByKey[key] = next;
-    return next;
+      card.requests.forEach(request => {
+        if (!this.isSubEventScopedAssetRequest(request, subEvent.id)
+          || ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEvent.id)) return;
+        if (request.status === 'accepted') totals.joined++;
+        if (request.status === 'pending') totals.pending++;
+      });
+    });
+    return totals;
   }
 
-  private resolveAssignedAssetIds(subEventId: string, type: AppConstants.AssetType): string[] {
-    const key = this.assignmentKey(subEventId, type);
-    const eligibleIds = [
-      ...this.ownedAssetCards().filter(card => card.type === type).map(card => card.id),
-      ...this.fallbackAssetCards(subEventId, type).map(card => card.id)
-    ];
-    const eligible = new Set(eligibleIds);
-    const stored = this.resourcePopupStore.assignedAssetIdsByKey[key];
-    if (!stored) {
-      this.resourcePopupStore.assignedAssetIdsByKey[key] = [];
-      return [];
-    }
-    const normalized = stored.filter(id => eligible.has(id));
-    if (normalized.length !== stored.length) {
-      this.resourcePopupStore.assignedAssetIdsByKey[key] = [...normalized];
-    }
-    return normalized;
-  }
-
-  private resolveAssignedAssetCard(subEventId: string, type: AppConstants.AssetType, assetId: string): ResourceAssetDTO | null {
-    return this.ownedAssetCards().find(card => card.id === assetId && card.type === type)
-      ?? this.fallbackAssetCards(subEventId, type).find(card => card.id === assetId && card.type === type)
-      ?? null;
-  }
-
-  private fallbackAssetCards(subEventId: string, type: AppConstants.AssetType): ResourceAssetDTO[] {
-    const context = this.resourcePopupStore.popupContextRef();
-    if (context?.subEvent.id !== subEventId) {
-      return [];
-    }
-    return context.fallbackCardsByType[type] ?? [];
-  }
-
-  private persistedFallbackCards(context: ResourcePopupContext, type: AppConstants.AssetType): AppDTOs.AssetDetailDTO[] {
-    const assignedIds = new Set(this.resolveAssignedAssetIds(context.subEvent.id, type));
-    const ownedIds = new Set(this.ownedAssetCards().filter(card => card.type === type).map(card => card.id));
-    return (context.fallbackCardsByType[type] ?? [])
-      .filter(card => assignedIds.has(card.id) && !ownedIds.has(card.id))
-      .map(card => this.toAssetDetailDto(this.assignedFallbackAssetSnapshot(context.subEvent.id, card)));
+  private assignments(subEventId: string, type: AppConstants.AssetType) {
+    const key = this.resourcePopupStore.assetAssignmentKey(subEventId, type);
+    const existing = this.resourcePopupStore.assignedAssetSettingsByKey[key] ?? {};
+    const settings: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
+    const cards: ResourceAssetDTO[] = [];
+    const activeUserId = this.activeUser().id;
+    const ids = this.resourcePopupStore.resolveAssignedAssetIds(subEventId, type, this.assetStore, {
+      onResolved: (id, card) => {
+        settings[id] = AssetCardBuilder.assignedAssetSettings(card, existing[id], activeUserId);
+        cards.push(card);
+      }
+    });
+    this.resourcePopupStore.assignedAssetSettingsByKey[key] = settings;
+    return { ids, settings, cards };
   }
 
   private assignedFallbackAssetSnapshot(subEventId: string, card: ResourceAssetDTO): ResourceAssetDTO {
-    const nextCard = this.cloneAsset(card);
     return {
-      ...nextCard,
-      requests: nextCard.requests.filter(request => this.isSubEventScopedAssetRequest(request, subEventId))
+      ...card,
+      requests: card.requests.filter(request => this.isSubEventScopedAssetRequest(request, subEventId))
     };
-  }
-
-  private cloneFallbackCards(
-    fallbackCardsByType?: Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>>
-  ): Partial<Record<AppConstants.AssetType, ResourceAssetDTO[]>> {
-    return AssetCardBuilder.cloneFallbackCards(fallbackCardsByType);
   }
 
   private bookingForRange(
@@ -2880,13 +2654,13 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     endAtIso: string,
     quantity: number,
     options: {
-      totalAmount?: number | null;
-      currency?: string | null;
-      acceptedPolicyIds?: string[];
-      paymentSessionId?: string | null;
-      inventoryApplied?: boolean | null;
-    } = {}
-  ): AppDTOs.AssetHireRequestBookingDTO | null {
+      totalAmount: number;
+      currency: string;
+      acceptedPolicyIds: readonly string[];
+      paymentSessionId: string | null;
+      timeframe: string;
+    }
+  ): AppDTOs.AssetHireRequestBookingDTO {
     const absoluteStartAtIso = UiDateUtils.isoLocalDateTimeToDate(startAtIso)?.toISOString();
     const absoluteEndAtIso = UiDateUtils.isoLocalDateTimeToDate(endAtIso)?.toISOString();
     return {
@@ -2896,15 +2670,15 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       subEventTitle: subEvent.name,
       slotKey: subEvent.id,
       slotLabel: subEvent.name,
-      timeframe: this.timeframeLabel(startAtIso, endAtIso),
+      timeframe: options.timeframe,
       startAtIso: absoluteStartAtIso,
       endAtIso: absoluteEndAtIso,
       quantity,
-      totalAmount: options.totalAmount ?? null,
-      currency: options.currency ?? null,
-      acceptedPolicyIds: [...(options.acceptedPolicyIds ?? [])],
-      paymentSessionId: options.paymentSessionId ?? null,
-      inventoryApplied: options.inventoryApplied === true ? true : null
+      totalAmount: options.totalAmount,
+      currency: options.currency,
+      acceptedPolicyIds: [...options.acceptedPolicyIds],
+      paymentSessionId: options.paymentSessionId,
+      inventoryApplied: null
     };
   }
 
@@ -2913,37 +2687,8 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     return `borrow:${userId}:${assetId}:${subEventId}:${generation}`;
   }
 
-  private requestQuantity(request: AppDTOs.AssetMemberRequestDTO): number {
-    return Math.max(1, Math.trunc(Number(request.booking?.quantity) || 0));
-  }
-
   private isSubEventScopedAssetRequest(request: AppDTOs.AssetMemberRequestDTO, subEventId: string): boolean {
     return ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId);
-  }
-
-  private assetRequestsForView(card: ResourceAssetDTO, subEventId: string): AppDTOs.AssetMemberRequestDTO[] {
-    const requests = card.requests
-      .filter(request => this.isSubEventScopedAssetRequest(request, subEventId))
-      .map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      }));
-    return requests;
-  }
-
-  private assetPendingCount(card: ResourceAssetDTO, subEventId?: string): number {
-    const requests = subEventId ? this.assetRequestsForView(card, subEventId) : card.requests;
-    return requests.filter(request => request.status === 'pending').length;
-  }
-
-  private assetAcceptedCount(card: ResourceAssetDTO, subEventId?: string): number {
-    const requests = subEventId ? this.assetRequestsForView(card, subEventId) : card.requests;
-    return requests.filter(request => request.status === 'accepted').length;
   }
 
   private isBorrowSelectionWithinWindow(
@@ -2990,12 +2735,10 @@ export class EventResourceAssetExploreComponent implements DoCheck {
         safeEndMs = upperMs;
       }
     }
-    return safeStartMs < safeEndMs
-      ? {
-          startAtIso: UiDateUtils.toIsoDateTimeLocal(new Date(safeStartMs)),
-          endAtIso: UiDateUtils.toIsoDateTimeLocal(new Date(safeEndMs))
-        }
-      : null;
+    return {
+      startAtIso: UiDateUtils.toIsoDateTimeLocal(new Date(safeStartMs)),
+      endAtIso: UiDateUtils.toIsoDateTimeLocal(new Date(safeEndMs))
+    };
   }
 
   private parseLocalDateMs(value: string | null | undefined): number | null {
@@ -3017,39 +2760,9 @@ export class EventResourceAssetExploreComponent implements DoCheck {
 
   private toAssetDto(card: ResourceAssetDTO): AppDTOs.AssetDTO {
     return {
-      id: card.id,
-      type: card.type,
-      title: card.title,
-      subtitle: card.subtitle,
-      category: card.category,
-      city: card.city,
-      capacityTotal: card.capacityTotal,
-      quantity: AssetCardBuilder.storedQuantityValue(card),
-      description: this.assetDetailText(card),
-      imageUrl: card.imageUrl,
-      locationLabel: card.locationLabel ?? (
-        card.type === AppConstants.ASSET_TYPE_ACCOMMODATION
-          ? this.normalizeRoutes(card.type, card.routes).find(Boolean)
-          : card.city
-      ),
-      priceLabel: AssetCardBuilder.assetPriceLabel(card) ?? 'Free borrow',
-      policiesEnabled: AssetCardBuilder.assetPoliciesEnabled(card),
-      policyCount: AssetCardBuilder.assetPoliciesEnabled(card) ? card.policyCount ?? (card.policies ?? []).length : 0,
-      visibility: card.visibility,
-      status: card.status,
-      ownerUserId: card.ownerUserId,
-      ownerName: card.ownerName,
-      ownerAvatarUrl: card.ownerAvatarUrl ?? null,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      })),
-      menuActions: card.menuActions ? [...card.menuActions] : undefined
+      ...card,
+      description: ActivityResourceBuilder.assetDetailText(card),
+      policyCount: AssetCardBuilder.assetPolicyCount(card)
     };
   }
 
@@ -3062,35 +2775,6 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       ...subEvent,
       pricing: subEvent.pricing ? PricingBuilder.clonePricingConfig(subEvent.pricing) : undefined
     };
-  }
-
-  private normalizeRoutes(type: AppConstants.AssetType, routes: string[] | undefined | null): string[] {
-    return AssetCardBuilder.normalizeAssetRoutes(type, routes);
-  }
-
-  private assetDetailText(card: ResourceAssetDTO): string {
-    return `${card.details ?? card.description ?? ''}`.trim();
-  }
-
-  private assetSourceLink(card: ResourceAssetDTO): string {
-    return `${card.sourceLink ?? ''}`.trim();
-  }
-
-  private supplyAssignmentKey(subEventId: string, cardId: string): string {
-    return `${subEventId}:${cardId}`;
-  }
-
-  private supplyContributionEntries(subEventId: string, cardId: string): AppDTOs.SubEventSupplyContributionEntryDTO[] {
-    return this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[this.supplyAssignmentKey(subEventId, cardId)] ?? [];
-  }
-
-  private subEventSupplyProvidedCount(cardId: string, subEventId: string): number {
-    return this.supplyContributionEntries(subEventId, cardId)
-      .reduce((sum, entry) => sum + clampNumber(Math.trunc(entry.quantity), 0, Number.MAX_SAFE_INTEGER), 0);
-  }
-
-  private assignmentKey(subEventId: string, type: AppConstants.AssetType): string {
-    return `${subEventId}:${type}`;
   }
 
   private timeframeLabel(startAtIso: string, endAtIso: string): string {
@@ -3147,19 +2831,19 @@ export class EventResourceAssetExploreComponent implements DoCheck {
     card: ResourceAssetDTO,
     request: CardMenuRequestEvent<InfoCardData>
   ): readonly AppMenuItem<string, AssetExploreMenuContext>[] {
-    const resumeLabel = request.actions?.includes('borrowAsset') && this.hasBorrowDraft(card.id)
+    const resumeLabel = request.actions?.includes('borrowAsset') && this.hasBorrowDraft(card)
       ? this.i18n.translate('asset.borrow.continue')
       : undefined;
     return resourceCardMenuItems('asset-explore-card', card, request, resumeLabel);
   }
 
-  private hasBorrowDraft(cardId: string): boolean {
+  private hasBorrowDraft(card: ResourceAssetDTO): boolean {
     const context = this.resourcePopupStore.popupContextRef();
     const activeUserId = this.activeUser().id.trim();
     return Boolean(
       context
       && activeUserId
-      && this.readBorrowDraft(activeUserId, context.subEvent.id, cardId)?.confirmedSelectionSignature
+      && this.readBorrowDraft(activeUserId, context.subEvent.id, card.id, card.ownerUserId)?.confirmedSelectionSignature
     );
   }
 
@@ -3171,10 +2855,6 @@ export class EventResourceAssetExploreComponent implements DoCheck {
       return 'violet';
     }
     return 'green';
-  }
-
-  private assetCategoryPalette(category: AppConstants.AssetCategory): AppMenuPalette {
-    return RESOURCE_FILTER_PALETTES[AssetDefaultsBuilder.assetCategoryType(category)];
   }
 
   private initialPageSize(basePageSize: number): number {

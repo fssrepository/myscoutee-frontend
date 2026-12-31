@@ -13,6 +13,7 @@ import {
   Component,
   HostListener,
   OnDestroy,
+  ViewChild,
   effect,
   inject
 } from '@angular/core';
@@ -22,6 +23,7 @@ import {
 import {
   MatIconModule
 } from '@angular/material/icon';
+import { type KeyedSmartList, patchVisibleRowById } from '../../../shared/ui/smart-list-row';
 import { of } from 'rxjs';
 
 import {
@@ -42,8 +44,6 @@ import {
   type SmartListLoadPage,
   type FormFlowControlModel,
   type FormFlowModel,
-  type UiAccordionItem,
-  type UiAccordionModel,
   type UiAccordionToggleEvent,
   DialogStore
 } from '@fssrepository/myscoutee-components';
@@ -58,13 +58,12 @@ import {
   EventTournamentGroupsPopupConverter,
   WorkspaceChatRowConverter,
   type EventTournamentGroupsActionContext,
-  type EventTournamentGroupsAccordionContext,
   type EventTournamentGroupsPopupModel,
   type EventTournamentGroupsStageMenuContext
 } from '../../../shared/ui/converters';
 
 import {
-  EventSubeventGroupFormPopupComponent
+  EventSubeventGroupFormPopupComponent, type GroupFormModel
 } from '../event-subevent-group-form-popup/event-subevent-group-form-popup.component';
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import {
@@ -79,11 +78,10 @@ import { MemberMenuStore } from '../../../shared/ui/context/stores/app/member-me
 type TournamentGroupsHeaderAction = 'add-group';
 type TournamentGroupsTab = 'standings' | 'history';
 type TournamentLeaderboardMode = 'Score' | 'Fifa';
-type TournamentGroupsAccordionItem = UiAccordionItem<
-  string,
-  EventTournamentGroupsAccordionContext,
-  EventTournamentGroupsActionContext
->;
+type TournamentGroupsAccordionItem = {
+  id: string;
+  accordion: EventTournamentGroupsPopupModel['accordion'];
+};
 type TournamentGroupsListFilters = { source: 'tournament-groups' };
 const TOURNAMENT_RESOURCE_TYPES: readonly AssetType[] = AppConstants.ASSET_TYPES;
 const TOURNAMENT_MEMBER_PALETTES: readonly AppMenuPalette[] = [
@@ -99,12 +97,6 @@ const TOURNAMENT_MEMBER_PALETTES: readonly AppMenuPalette[] = [
 
 interface TournamentGroupsHeaderActionContext {
   action: TournamentGroupsHeaderAction;
-}
-
-interface TournamentGroupFormModel {
-  name: string;
-  capacityMin: number;
-  capacityMax: number;
 }
 
 interface TournamentEntryFormModel {
@@ -202,11 +194,11 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
   protected showGroupForm = false;
   protected readonly groupFormStageId = signal<string | null>(null);
   protected readonly groupFormGroupId = signal<string | null>(null);
-  protected readonly groupForm = signal<TournamentGroupFormModel>(this.emptyGroupForm());
+  protected readonly groupForm = signal<GroupFormModel>(this.emptyGroupForm());
   protected showEntryForm = false;
   protected readonly entryForm = signal<TournamentEntryFormModel>(this.emptyEntryForm());
 
-  private handledRequestMs = 0;
+  private handledRequest: EventTournamentGroupsPopupRequest | null = null;
   private handledMembersSyncMs = 0;
   private handledResourceSyncMs = 0;
   private handledResourceMemberDeltaSyncMs = 0;
@@ -214,6 +206,9 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
   private readonly emittedStagePendingByKey = new Map<string, number>();
   private loadSequence = 0;
   private leaderboardSequence = 0;
+
+  @ViewChild(SmartListComponent)
+  private groupsList?: KeyedSmartList<TournamentGroupsAccordionItem, TournamentGroupsListFilters>;
 
   protected readonly groupsSmartListConfig: SmartListConfig<
     TournamentGroupsAccordionItem,
@@ -237,13 +232,14 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     TournamentGroupsAccordionItem,
     TournamentGroupsListFilters
   > = query => {
-    const items = this.viewModel().accordion.items;
+    const stage = this.viewModel().selectedStage;
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
     const start = page * pageSize;
     return of({
-      items: items.slice(start, start + pageSize),
-      total: items.length
+      items: stage ? stage.groups.slice(start, start + pageSize)
+        .map((group, index) => this.groupRow(stage, group, start + index)) : [],
+      total: stage?.groups.length ?? 0
     } satisfies PageResult<TournamentGroupsAccordionItem>);
   };
 
@@ -257,14 +253,10 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     });
     effect(() => {
       const request = this.eventSubeventsStore.eventTournamentGroupsPopup();
-      if (!request) {
-        this.resetState();
-        return;
-      }
-      if (request.updatedMs === this.handledRequestMs) {
-        return;
-      }
-      this.handledRequestMs = request.updatedMs;
+      if (request === this.handledRequest) return;
+      this.resetState();
+      this.handledRequest = request;
+      if (!request) return;
       this.selectedStageId.set(request.selectedStageId ?? null);
       this.selectedGroupId = request.selectedGroupId ?? null;
       this.openGroupIds.set(request.selectedGroupId ? [request.selectedGroupId] : []);
@@ -330,7 +322,6 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       if (!match) {
         return;
       }
-      const previousPending = EventTournamentGroupsPopupConverter.stagePendingTotal(match.stage);
       this.state.set(this.updateGroupResourceMetrics(
         this.state(),
         match.stage.subEventId,
@@ -356,9 +347,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
           }
         }
       ));
-      const updatedStage = this.state()?.stages.find(stage => stage.subEventId === match.stage.subEventId) ?? null;
-      const nextPending = EventTournamentGroupsPopupConverter.stagePendingTotal(updatedStage);
-      this.emitGroupsUpdate(match.stage.subEventId, nextPending - previousPending);
+      this.emitGroupsUpdate(match.stage.subEventId, match.group.id);
       this.cdr.markForCheck();
     });
 
@@ -392,11 +381,15 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       state: this.state(),
       mode: this.eventSubeventsStore.eventTournamentGroupsPopup()?.mode,
       selectedStageId: this.selectedStageId(),
-      openGroupIds: this.openGroupIds()
+      openGroupIds: [],
+      includeGroups: false
     });
   });
 
   ngOnDestroy(): void {
+    this.handledRequest = null;
+    this.loadSequence++;
+    this.leaderboardSequence++;
     this.clearExplanationContext();
   }
 
@@ -459,26 +452,48 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     }
   }
 
-  protected readonly accordions = computed(() => {
-    const { accordion } = this.viewModel();
-    return new Map(accordion.items.map(item => [item.id, { ...accordion, items: [item] }]));
-  });
+  private groupRow(
+    stage: ContractTypes.EventTournamentStageDTO,
+    group: ContractTypes.EventTournamentGroupDTO,
+    index: number
+  ): TournamentGroupsAccordionItem {
+    const vm = this.viewModel();
+    const item = EventTournamentGroupsPopupConverter.groupAccordionItem(
+      stage, group, index, this.openGroupIds()[0] === group.id, vm.canManage, vm.mode
+    );
+    return { id: group.id, accordion: { items: [item] } };
+  }
+
+  private patchGroupRow(groupId: string): void {
+    const stage = this.viewModel().selectedStage;
+    if (!stage || !this.groupsList) return;
+    const index = EventTournamentGroupsPopupConverter.groupPosition(stage, groupId);
+    if (index < 0) return;
+    patchVisibleRowById(this.groupsList, groupId,
+      () => this.groupRow(stage, stage.groups[index], index));
+  }
+
+  private setOpenGroup(groupId: string | null): void {
+    const previous = this.openGroupIds()[0];
+    this.openGroupIds.set(groupId ? [groupId] : []);
+    if (previous && previous !== groupId) this.patchGroupRow(previous);
+    if (groupId) this.patchGroupRow(groupId);
+  }
 
   protected readonly expandedGroup = computed(() => {
-    const item = this.viewModel().accordion.items.find(item => item.open);
-    const group = item && this.groupForItem(item);
+    const group = this.groupById(this.viewModel().selectedStage, this.openGroupIds()[0]);
     if (!group) return null;
     const board = this.leaderboardGroup(group.id);
     const members = this.membersForGroup(group);
     const names = new Map(members.map(member => [member.id, member.name]));
     const advancing = new Set((board?.advancingMemberIds ?? []).map(value => value.trim()).filter(Boolean));
     const palettes = new Map(members.map((member, index) => [
-      member.id, TOURNAMENT_MEMBER_PALETTES[index % TOURNAMENT_MEMBER_PALETTES.length] ?? 'blue'
+      member.id, this.memberPalette(index)
     ]));
     const standing = <T extends ScoreRow | FifaRow>(row: T) => ({
       ...row,
       advances: row.participantState === 'A' && advancing.has(row.memberId),
-      palette: palettes.get(row.memberId) ?? this.memberPalette(row.memberId, [])
+      palette: palettes.get(row.memberId) ?? this.fallbackMemberPalette(row.memberId)
     });
     const tab = this.groupTabs()[group.id] ?? 'standings';
     const memberId = this.detailMemberByGroupId()[group.id];
@@ -486,7 +501,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     const history = !mingle && tab === 'history';
     const scores = this.selectedStageMode() === 'Score';
     return {
-      itemId: item.id, group, tab, scores,
+      itemId: group.id, group, tab, scores,
       seats: mingle ? this.mingleSeats(group, members) : [],
       scoreRows: !mingle && !history && scores ? board?.scoreRows?.map(standing) ?? [] : [],
       fifaRows: !mingle && !history && !scores ? board?.fifaRows?.map(standing) ?? [] : [],
@@ -524,7 +539,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       return;
     }
     const stage = this.viewModel().selectedStage;
-    if (!stage || !this.canManageGroups()) {
+    if (!stage) {
       return;
     }
     this.openCreateGroupForm(stage, event.sourceEvent);
@@ -536,6 +551,9 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       return;
     }
     this.selectedStageId.set(stageId);
+    this.isMutating.set(false);
+    this.closeGroupForm();
+    this.closeEntryForm();
     this.selectedGroupId = null;
     this.openGroupIds.set([]);
     this.leaderboardState.set(null);
@@ -543,10 +561,10 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     this.cdr.markForCheck();
   }
 
-  protected onAccordionToggle(event: UiAccordionToggleEvent<string, EventTournamentGroupsAccordionContext>): void {
-    const groupId = event.item.context?.groupId ?? event.id;
+  protected onAccordionToggle(event: UiAccordionToggleEvent<string>): void {
+    const groupId = event.id;
     this.selectedGroupId = groupId;
-    this.openGroupIds.set(event.open ? [groupId] : []);
+    this.setOpenGroup(event.open ? groupId : null);
     this.cdr.markForCheck();
   }
 
@@ -612,7 +630,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
         name: isEmpty ? '' : name,
         initials: isEmpty ? '' : initials,
         avatarUrl: isEmpty ? null : `${member.avatarUrl ?? ''}`.trim() || null,
-        palette: TOURNAMENT_MEMBER_PALETTES[index % TOURNAMENT_MEMBER_PALETTES.length] ?? 'blue',
+        palette: this.memberPalette(index),
         isEmpty
       };
     });
@@ -673,14 +691,9 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     return !this.groupForm().name.trim();
   });
 
-  protected onGroupFormModelChange(model: TournamentGroupFormModel): void {
-    const capacityMin = Math.max(0, Math.trunc(Number(model.capacityMin) || 0));
-    const capacityMax = Math.max(capacityMin, Math.trunc(Number(model.capacityMax) || capacityMin));
-    this.groupForm.set({
-      name: `${model.name ?? ''}`,
-      capacityMin,
-      capacityMax
-    });
+  private currentStageRequest(request: EventTournamentGroupsPopupRequest | null, stageId: string): boolean {
+    return !!request && request === this.handledRequest && request === this.eventSubeventsStore.eventTournamentGroupsPopup()
+      && this.selectedStageId() === stageId;
   }
 
   protected async saveGroupForm(event: Event): Promise<void> {
@@ -689,6 +702,9 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!this.canSaveGroupForm() || !stageId) {
       return;
     }
+    const request = this.handledRequest;
+    const form = this.groupForm();
+    const groupId = this.groupFormGroupId();
     this.isMutating.set(true);
     try {
       const nextState = await this.eventsService.saveTournamentGroup({
@@ -696,34 +712,36 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
         eventId: this.requestEventId(),
         slotId: this.requestSlotId(),
         subEventId: stageId,
-        groupId: this.groupFormGroupId(),
-        name: this.groupForm().name,
-        capacityMin: this.groupForm().capacityMin,
-        capacityMax: this.groupForm().capacityMax
+        groupId,
+        name: form.name,
+        capacityMin: form.capacityMin,
+        capacityMax: form.capacityMax
       });
+      if (!this.currentStageRequest(request, stageId)) return;
       if (nextState) {
-        this.state.set(this.mergeGroupsState(this.state(), nextState));
-        this.selectedStageId.set(stageId);
-        const editedId = this.groupFormGroupId();
-        if (editedId) {
-          this.selectedGroupId = editedId;
-          this.openGroupIds.set([editedId]);
-        } else {
-          const added = nextState.stages.find(stage => stage.subEventId === stageId)?.groups
-            .find(group => group.name === this.groupForm().name.trim()) ?? null;
-          if (added) {
-            this.selectedGroupId = added.id;
-            this.openGroupIds.set([added.id]);
+        let selected = groupId;
+        const name = form.name.trim();
+        this.state.set(this.mergeGroupsState(this.state(), nextState, (previous, group) => {
+          if (!selected && previous.subEventId === stageId && group.name === name
+            && EventTournamentGroupsPopupConverter.groupPosition(previous, group.id) < 0) {
+            selected = group.id;
           }
+        }));
+        this.selectedStageId.set(stageId);
+        if (selected) {
+          this.selectedGroupId = selected;
+          this.openGroupIds.set([selected]);
         }
         this.leaderboardState.set(null);
         await this.loadGroupsForStage(stageId);
-        this.emitGroupsUpdate(stageId);
+        if (!this.currentStageRequest(request, stageId)) return;
       }
       this.closeGroupForm();
     } finally {
-      this.isMutating.set(false);
-      this.cdr.markForCheck();
+      if (this.currentStageRequest(request, stageId)) {
+        this.isMutating.set(false);
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -867,13 +885,11 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
 
   protected onEntryFormFlowChange(value: unknown): void {
     const record = this.recordValue(value);
-    const members = this.entryMembers();
-    const firstMemberId = members[0]?.id ?? '';
-    const secondMemberId = members.find(member => member.id !== firstMemberId)?.id ?? firstMemberId;
+    const { firstMemberId, secondMemberId } = this.entryMembers();
     const homeMemberId = this.entryMemberIdValue(record['homeMemberId'], firstMemberId);
     let awayMemberId = this.entryMemberIdValue(record['awayMemberId'], secondMemberId);
     if (homeMemberId && homeMemberId === awayMemberId) {
-      awayMemberId = members.find(member => member.id !== homeMemberId)?.id ?? '';
+      awayMemberId = homeMemberId === firstMemberId ? secondMemberId : firstMemberId;
     }
     this.entryForm.set({
       groupId: this.entryForm().groupId,
@@ -920,13 +936,12 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
 
   private entryMemberFlowItems(menu: 'score' | 'home' | 'away'): readonly AppMenuItem<string, { menu: 'score' | 'home' | 'away'; memberId: string }>[] {
     const selectedId = this.entrySelectedMemberId(menu);
-    const members = this.entryMembers();
-    return members.map(member => ({
+    return this.entryMembers().members.map((member, index) => ({
       id: member.id,
       label: member.name,
       icon: 'person',
       kind: 'radio',
-      palette: this.memberPalette(member.id, members),
+      palette: this.memberPalette(index),
       surface: 'tinted',
       active: member.id === selectedId,
       context: { menu, memberId: member.id }
@@ -940,15 +955,15 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!this.canAddScoreToStage(this.viewModel().selectedStage)) {
       return false;
     }
-    const members = this.entryMembers();
+    const { byId } = this.entryMembers();
     if (this.selectedStageMode() === 'Fifa') {
-      return members.some(member => member.id === this.entryForm().homeMemberId)
-        && members.some(member => member.id === this.entryForm().awayMemberId)
+      return byId.has(this.entryForm().homeMemberId)
+        && byId.has(this.entryForm().awayMemberId)
         && this.entryForm().homeMemberId !== this.entryForm().awayMemberId
         && this.entryForm().homeScore !== null
         && this.entryForm().awayScore !== null;
     }
-    return members.some(member => member.id === this.entryForm().memberId)
+    return byId.has(this.entryForm().memberId)
       && this.entryForm().scoreValue !== null;
   }
 
@@ -958,6 +973,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!stage || !this.canSubmitEntry()) {
       return;
     }
+    const request = this.handledRequest;
     this.isMutating.set(true);
     try {
       const nextLeaderboard = await this.eventsService.upsertSubEventLeaderboardEntry({
@@ -974,13 +990,16 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
         homeScore: this.entryForm().homeScore,
         awayScore: this.entryForm().awayScore
       });
+      if (!this.currentStageRequest(request, stage.subEventId)) return;
       if (nextLeaderboard) {
         this.leaderboardState.set(nextLeaderboard);
       }
       this.closeEntryForm();
     } finally {
-      this.isMutating.set(false);
-      this.cdr.markForCheck();
+      if (this.currentStageRequest(request, stage.subEventId)) {
+        this.isMutating.set(false);
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -990,12 +1009,8 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     this.entryForm.set(this.emptyEntryForm());
   }
 
-  protected trackByGroupId(_: number, item: { id: string } | { groupId: string }): string {
-    return 'id' in item ? item.id : item.groupId;
-  }
-
   private contextState(request: EventTournamentGroupsPopupRequest): ContractTypes.EventTournamentGroupsStateDTO {
-    const eventId = `${request.slotId ?? request.eventId ?? ''}`.trim();
+    const eventId = (request.slotId ?? request.eventId).trim();
     const stages = request.stages.map((stage, index) => ({
       ...stage,
       subEventId: `${stage.subEventId ?? ''}`.trim() || `stage-${index + 1}`,
@@ -1047,7 +1062,8 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
 
   private mergeGroupsState(
     base: ContractTypes.EventTournamentGroupsStateDTO | null,
-    loaded: ContractTypes.EventTournamentGroupsStateDTO | null
+    loaded: ContractTypes.EventTournamentGroupsStateDTO | null,
+    onGroup?: (previous: ContractTypes.EventTournamentStageDTO, group: ContractTypes.EventTournamentGroupDTO) => void
   ): ContractTypes.EventTournamentGroupsStateDTO | null {
     if (!base) {
       return loaded;
@@ -1061,7 +1077,10 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       canManage: base.canManage === true || loaded.canManage === true,
       stages: base.stages.map(stage => ({
         ...stage,
-        groups: loadedStagesById.get(stage.subEventId)?.groups.map(group => ({ ...group })) ?? stage.groups
+        groups: loadedStagesById.get(stage.subEventId)?.groups.map(group => {
+          onGroup?.(stage, group);
+          return { ...group };
+        }) ?? stage.groups
       }))
     };
   }
@@ -1071,17 +1090,21 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!stageId) {
       return;
     }
+    this.selectedStageId.set(stageId);
     await this.loadGroupsForStage(stageId);
   }
 
   private async loadGroupsForStage(stageId: string): Promise<void> {
     const request = this.eventSubeventsStore.eventTournamentGroupsPopup();
     const eventId = `${request?.eventId ?? ''}`.trim();
-    const normalizedStageId = `${stageId ?? ''}`.trim();
+    const normalizedStageId = stageId.trim();
     if (!eventId || !normalizedStageId) {
       return;
     }
     const sequence = ++this.loadSequence;
+    const current = () => sequence === this.loadSequence && this.currentStageRequest(request, normalizedStageId);
+    this.leaderboardSequence++;
+    this.leaderboardLoading = false;
     this.isLoading = true;
     this.loadError = '';
     this.leaderboardState.set(null);
@@ -1093,7 +1116,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
         slotId: request?.slotId ?? null,
         stageId: normalizedStageId
       });
-      if (sequence !== this.loadSequence) {
+      if (!current()) {
         return;
       }
       this.state.set(this.stateWithStageGroups(this.state(), normalizedStageId, snapshot.groups));
@@ -1101,16 +1124,16 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       this.leaderboardState.set(snapshot.leaderboard);
       this.emitGroupsUpdate(normalizedStageId);
       const selectedStage = this.stageById(normalizedStageId);
-      if (this.selectedGroupId && selectedStage?.groups.some(group => group.id === this.selectedGroupId)) {
+      if (this.selectedGroupId && this.groupById(selectedStage, this.selectedGroupId)) {
         this.openGroupIds.set([this.selectedGroupId]);
       } else {
         this.selectedGroupId = null;
         this.openGroupIds.set([]);
       }
     } catch {
-      this.loadError = 'Groups are not available right now.';
+      if (current()) this.loadError = 'Groups are not available right now.';
     } finally {
-      if (sequence === this.loadSequence) {
+      if (current()) {
         this.isLoading = false;
         this.cdr.markForCheck();
       }
@@ -1122,12 +1145,13 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!eventId || !stageId) {
       return;
     }
+    const request = this.handledRequest;
     const sequence = ++this.leaderboardSequence;
     this.leaderboardLoading = true;
     this.cdr.markForCheck();
     try {
       const state = await this.eventsService.querySubEventLeaderboard(eventId, stageId).catch(() => null);
-      if (sequence !== this.leaderboardSequence || this.selectedStageId() !== stageId) {
+      if (sequence !== this.leaderboardSequence || !this.currentStageRequest(request, stageId)) {
         return;
       }
       this.leaderboardState.set(state);
@@ -1181,7 +1205,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       groupId,
       state.resourceMetricsByType
     ));
-    this.emitGroupsUpdate(stageId);
+    this.emitGroupsUpdate(stageId, groupId);
     this.cdr.markForCheck();
   }
 
@@ -1231,24 +1255,25 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!stage || !id) {
       return null;
     }
-    return stage.groups.find(group => group.id === id) ?? null;
+    return stage.groups[EventTournamentGroupsPopupConverter.groupPosition(stage, id)] ?? null;
   }
 
-  private groupForItem(
-    item: UiAccordionItem<string, EventTournamentGroupsAccordionContext>
-  ): ContractTypes.EventTournamentGroupDTO | null {
-    const stage = this.stageById(item.context?.stageId ?? this.selectedStageId());
-    return this.groupById(stage, item.context?.groupId ?? item.id);
-  }
+  private readonly leaderboardByGroup = computed(() => {
+    const groups = new Map<string, ContractTypes.SubEventLeaderboardGroupState>();
+    this.leaderboardState()?.groups.forEach(group => {
+      if (!groups.has(group.groupId)) groups.set(group.groupId, group);
+    });
+    return groups;
+  });
 
   private leaderboardGroup(groupId: string): ContractTypes.SubEventLeaderboardGroupState | null {
-    return this.leaderboardState()?.groups.find(group => group.groupId === groupId) ?? null;
+    return this.leaderboardByGroup().get(groupId) ?? null;
   }
 
   private membersForGroup(group: ContractTypes.EventTournamentGroupDTO): ContractTypes.SubEventLeaderboardMember[] {
     const leaderboardGroup = this.leaderboardGroup(group.id);
     if (leaderboardGroup?.members?.length) {
-      return leaderboardGroup.members.map(member => ({ ...member }));
+      return leaderboardGroup.members;
     }
     const memberCount = Math.max(2, Math.trunc(Number(leaderboardGroup?.memberCount ?? group.capacityMax) || 2));
     return Array.from({ length: memberCount }, (_, index) => ({
@@ -1257,10 +1282,17 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     }));
   }
 
-  private entryMembers(): ContractTypes.SubEventLeaderboardMember[] {
-    const group = this.groupById(this.viewModel().selectedStage, this.entryForm().groupId);
-    return group ? this.membersForGroup(group) : [];
-  }
+  private readonly entryGroupId = computed(() => this.entryForm().groupId);
+  private readonly entryMembers = computed(() => {
+    const group = this.groupById(this.viewModel().selectedStage, this.entryGroupId());
+    const members = group ? this.membersForGroup(group) : [];
+    const byId = new Map<string, number>();
+    members.forEach((member, index) => {
+      if (!byId.has(member.id)) byId.set(member.id, index);
+    });
+    const [firstMemberId = '', secondMemberId = ''] = byId.keys();
+    return { members, byId, firstMemberId, secondMemberId };
+  });
 
   private entrySelectedMemberId(menu: 'score' | 'home' | 'away'): string {
     switch (menu) {
@@ -1275,28 +1307,28 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
   }
 
   private entryMemberPalette(menu: 'score' | 'home' | 'away'): AppMenuPalette {
-    const members = this.entryMembers();
-    return this.memberPalette(this.entrySelectedMemberId(menu), members);
+    const id = this.entrySelectedMemberId(menu);
+    const index = this.entryMembers().byId.get(id);
+    return index === undefined ? this.fallbackMemberPalette(id)
+      : this.memberPalette(index);
   }
 
-  private memberPalette(
-    memberId: string,
-    members: readonly ContractTypes.SubEventLeaderboardMember[]
-  ): AppMenuPalette {
-    const memberIndex = members.findIndex(member => member.id === memberId);
-    if (memberIndex >= 0) {
-      return TOURNAMENT_MEMBER_PALETTES[memberIndex % TOURNAMENT_MEMBER_PALETTES.length] ?? 'blue';
-    }
-    const stableIndex = Array.from(`${memberId ?? ''}`).reduce(
-      (total, character) => ((total * 31) + (character.codePointAt(0) ?? 0)) >>> 0,
+  private memberPalette(index: number): AppMenuPalette {
+    return TOURNAMENT_MEMBER_PALETTES[index % TOURNAMENT_MEMBER_PALETTES.length];
+  }
+
+  private fallbackMemberPalette(memberId: string): AppMenuPalette {
+    const hash = Array.from(memberId).reduce(
+      (total, character) => ((total * 31) + character.codePointAt(0)!) >>> 0,
       0
-    ) % TOURNAMENT_MEMBER_PALETTES.length;
-    return TOURNAMENT_MEMBER_PALETTES[stableIndex] ?? 'blue';
+    );
+    return this.memberPalette(hash);
   }
 
   private memberNameForEntry(menu: 'score' | 'home' | 'away'): string {
     const selectedId = this.entrySelectedMemberId(menu);
-    return this.entryMembers().find(member => member.id === selectedId)?.name ?? 'Select member';
+    const { members, byId } = this.entryMembers();
+    return members[byId.get(selectedId) ?? -1]?.name ?? 'Select member';
   }
 
   private recordValue(value: unknown): Record<string, unknown> {
@@ -1307,7 +1339,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
 
   private entryMemberIdValue(value: unknown, fallback: string): string {
     const memberId = `${value ?? ''}`.trim();
-    if (memberId && this.entryMembers().some(member => member.id === memberId)) {
+    if (memberId && this.entryMembers().byId.has(memberId)) {
       return memberId;
     }
     return fallback;
@@ -1370,6 +1402,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!this.canManageGroups()) {
       return;
     }
+    const request = this.handledRequest;
     this.dialogStore.open({
       title: 'confirmation.delete.tournament.group',
       message: `Delete ${group.name}?`,
@@ -1379,6 +1412,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       confirmTone: 'danger',
       failureMessage: 'event.tournament.group.delete.error',
       onConfirm: async () => {
+        if (!this.currentStageRequest(request, stage.subEventId)) return;
         this.isMutating.set(true);
         try {
           const nextState = await this.eventsService.deleteTournamentGroup({
@@ -1388,6 +1422,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
             subEventId: stage.subEventId,
             groupId: group.id
           });
+          if (!this.currentStageRequest(request, stage.subEventId)) return;
           if (nextState) {
             this.state.set(this.mergeGroupsState(this.state(), nextState));
             this.selectedStageId.set(stage.subEventId);
@@ -1396,20 +1431,23 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
             this.openGroupIds.set(nextGroup ? [nextGroup.id] : []);
             this.leaderboardState.set(null);
             await this.loadGroupsForStage(stage.subEventId);
-            this.emitGroupsUpdate(stage.subEventId);
           }
         } finally {
-          this.isMutating.set(false);
-          this.cdr.markForCheck();
+          if (this.currentStageRequest(request, stage.subEventId)) {
+            this.isMutating.set(false);
+            this.cdr.markForCheck();
+          }
         }
       }
     });
   }
 
-  private emitGroupsUpdate(stageId: string, explicitPendingDelta?: number): void {
-    const stage = this.state()?.stages.find(item => item.subEventId === stageId) ?? null;
-    const groupsCount = stage?.groups.length ?? 0;
-    const groupsPending = EventTournamentGroupsPopupConverter.stagePendingTotal(stage);
+  private emitGroupsUpdate(stageId: string, changedGroupId?: string): void {
+    const stage = this.stageById(stageId);
+    if (!stage) return;
+    const groupsCount = stage.groups.length;
+    if (changedGroupId && stageId === this.selectedStageId()) this.patchGroupRow(changedGroupId);
+    const groupsPending = EventTournamentGroupsPopupConverter.stagePendingTotal(stage, this.viewModel().mode);
     const stagePendingKey = [
       this.requestEventId(),
       this.requestSlotId() ?? '',
@@ -1423,9 +1461,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       stageId,
       groupsCount,
       groupsPending,
-      groupsPendingDelta: explicitPendingDelta ?? (previousGroupsPending == null
-        ? 0
-        : groupsPending - previousGroupsPending)
+      groupsPendingDelta: previousGroupsPending == null ? 0 : groupsPending - previousGroupsPending
     });
   }
 
@@ -1438,12 +1474,13 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     event?.stopPropagation();
     const isMembersPopup = type === 'Members';
     const parentTitle = `${this.state()?.title ?? ''}`.trim();
-    const stageTitle = `${stage.title ?? ''}`.trim();
+    const stageTitle = stage.title.trim();
     const groupLabel = `${group.name ?? ''}`.trim();
     if (isMembersPopup) {
       const memberOwnerType = group.memberOwnerType === 'event' ? 'event' : 'group';
       const memberOwnerId = `${group.memberOwnerId ?? ''}`.trim()
         || this.groupMemberOwnerId(stage.subEventId, group.id);
+      const request = this.handledRequest;
       void this.activitiesStore.ensureEventMembersPopupLoaded();
       this.memberMenuStore.requestActivitiesNavigation({
         type: 'members',
@@ -1464,26 +1501,23 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
           memberOwnerId,
           memberOwnerId
         ),
-        onMembersChanged: members => this.syncGroupMembersFromPopup(stage.subEventId, group.id, members)
+        onMembersChanged: members => {
+          if (this.currentStageRequest(request, stage.subEventId)) {
+            this.syncGroupMembersFromPopup(stage.subEventId, group.id, members);
+          }
+        }
       });
       return;
     }
     this.resourcePopupStore.requestSubEventResourcePopup({
       type,
       ownerId: this.groupMemberOwnerId(stage.subEventId, group.id),
-      parentTitle: this.state()?.title ?? '',
+      parentTitle,
       subEventId: stage.subEventId,
       viewOnly: group.viewerAccepted !== true,
       popupHeader: {
-        title: this.joinDistinctResourcePopupHeaderLabels([parentTitle, stageTitle, groupLabel])
-          || parentTitle
-          || stageTitle
-          || groupLabel
-          || 'event',
-        subtitle: ActivityResourceBuilder.assetRequestTimeframeLabel(
-          `${stage.startAt ?? ''}`.trim(),
-          `${stage.endAt ?? ''}`.trim()
-        ) || null
+        title: ActivityUtils.joinDistinctResourcePopupHeaderLabels([parentTitle, stageTitle, groupLabel]) || 'event',
+        subtitle: ActivityResourceBuilder.assetRequestTimeframeLabel(stage.startAt.trim(), stage.endAt.trim()) || null
       },
       subEventHeader: {
         name: stage.title,
@@ -1508,17 +1542,19 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     });
   }
 
-  private joinDistinctResourcePopupHeaderLabels(parts: readonly string[]): string { return ActivityUtils.joinDistinctResourcePopupHeaderLabels(parts); }
-
   private syncGroupMembersFromPopup(
     stageId: string,
     groupId: string,
     members: readonly ContractTypes.ActivityMemberDTO[]
   ): void {
-    const acceptedMembers = members.filter(member => member.status === 'accepted');
-    const pendingMembers = members.filter(member => member.status === 'pending');
-    this.state.set(this.updateGroupCounts(this.state(), stageId, groupId, acceptedMembers.length, pendingMembers.length));
-    this.emitGroupsUpdate(stageId);
+    let accepted = 0;
+    let pending = 0;
+    members.forEach(member => {
+      if (member.status === 'accepted') accepted++;
+      if (member.status === 'pending') pending++;
+    });
+    this.state.set(this.updateGroupCounts(this.state(), stageId, groupId, accepted, pending));
+    this.emitGroupsUpdate(stageId, groupId);
     void this.loadLeaderboardForStage(stageId);
     this.cdr.markForCheck();
   }
@@ -1528,23 +1564,18 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     accepted: number,
     pending: number
   ): void {
-    const match = this.state()?.stages.flatMap(stage => stage.groups.map(group => ({ stage, group })))
-      .find(({ stage, group }) => (
-        group.id === memberOwnerId
-        || `${group.memberOwnerId ?? ''}`.trim() === memberOwnerId
-        || this.groupMemberOwnerId(stage.subEventId, group.id) === memberOwnerId
-      )) ?? null;
-    if (!match) {
-      return;
-    }
+    const owner = this.eventId();
+    const stage = this.state()?.stages.find(item =>
+      EventTournamentGroupsPopupConverter.memberGroup(item, memberOwnerId, `${owner}:${item.subEventId}:`)
+    );
+    if (!stage) return;
+    const group = EventTournamentGroupsPopupConverter.memberGroup(stage, memberOwnerId, `${owner}:${stage.subEventId}:`)!;
     this.state.set(this.updateGroupCounts(
-      this.state(),
-      match.stage.subEventId,
-      match.group.id,
+      this.state(), stage.subEventId, group.id,
       Math.max(0, Math.trunc(Number(accepted) || 0)),
       Math.max(0, Math.trunc(Number(pending) || 0))
     ));
-    this.emitGroupsUpdate(match.stage.subEventId);
+    this.emitGroupsUpdate(stage.subEventId, group.id);
     this.cdr.markForCheck();
   }
 
@@ -1567,7 +1598,9 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       return null;
     }
     const stage = this.stageById(normalizedStageId);
-    const group = stage?.groups.find(item => this.groupMemberOwnerId(normalizedStageId, item.id) === normalizedOwnerId) ?? null;
+    const prefix = `${this.eventId()}:${normalizedStageId}:`;
+    const group = normalizedOwnerId.startsWith(prefix)
+      ? this.groupById(stage, normalizedOwnerId.slice(prefix.length)) : null;
     return stage && group ? { stage, group } : null;
   }
 
@@ -1604,7 +1637,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
       return;
     }
     this.state.set(nextState);
-    this.emitGroupsUpdate(match.stage.subEventId, pendingDelta);
+    this.emitGroupsUpdate(match.stage.subEventId, match.group.id);
     this.cdr.markForCheck();
   }
 
@@ -1615,24 +1648,9 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     accepted: number,
     pending: number
   ): ContractTypes.EventTournamentGroupsStateDTO | null {
-    if (!state) {
-      return null;
-    }
-    return {
-      ...state,
-      stages: state.stages.map(stage => stage.subEventId === stageId
-        ? {
-            ...stage,
-            groups: stage.groups.map(group => group.id === groupId
-              ? {
-                  ...group,
-                  membersAccepted: Math.max(0, accepted),
-                  membersPending: Math.max(0, pending)
-                }
-              : group)
-          }
-        : stage)
-    };
+    return EventTournamentGroupsPopupConverter.updateGroupMetrics(state, stageId, groupId, () => ({
+      membersAccepted: Math.max(0, accepted), membersPending: Math.max(0, pending)
+    }));
   }
 
   private updateGroupResourceMetrics(
@@ -1653,17 +1671,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
         capacityMax: Math.max(0, Math.trunc(Number(metric?.capacityMax) || 0))
       }];
     }));
-    return {
-      ...state,
-      stages: state.stages.map(stage => stage.subEventId === stageId
-        ? {
-            ...stage,
-            groups: stage.groups.map(group => group.id === groupId
-              ? { ...group, resourceMetricsByType }
-              : group)
-          }
-        : stage)
-    };
+    return EventTournamentGroupsPopupConverter.updateGroupMetrics(state, stageId, groupId, () => ({ resourceMetricsByType }));
   }
 
   private openEntryForm(
@@ -1675,20 +1683,22 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     if (!this.canManageGroups() || !this.canAddScoreToStage(stage)) {
       return;
     }
-    const members = this.membersForGroup(group);
+    // Real rosters are nonempty here. Before a roster arrives the group
+    // provides at least two placeholder seats.
+    const [first, second = first] = this.membersForGroup(group);
     this.entryForm.set({
       groupId: group.id,
-      memberId: members[0]?.id ?? '',
+      memberId: first.id,
       scoreValue: null,
-      homeMemberId: members[0]?.id ?? '',
-      awayMemberId: members[1]?.id ?? members[0]?.id ?? '',
+      homeMemberId: first.id,
+      awayMemberId: second.id,
       homeScore: null,
       awayScore: null,
       note: ''
     });
     this.selectedStageId.set(stage.subEventId);
     this.selectedGroupId = group.id;
-    this.openGroupIds.set([group.id]);
+    this.setOpenGroup(group.id);
     this.showEntryForm = true;
   }
 
@@ -1697,7 +1707,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     return `Group ${String.fromCharCode(65 + (index % 26))}`;
   }
 
-  private emptyGroupForm(): TournamentGroupFormModel {
+  private emptyGroupForm(): GroupFormModel {
     return {
       name: '',
       capacityMin: 4,
@@ -1733,7 +1743,7 @@ export class EventTournamentGroupsPopupComponent implements OnDestroy {
     this.groupTabs.set({});
     this.detailMemberByGroupId.set({});
     this.emittedStagePendingByKey.clear();
-    this.showGroupForm = false;
-    this.showEntryForm = false;
+    this.closeGroupForm();
+    this.closeEntryForm();
   }
 }

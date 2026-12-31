@@ -20,6 +20,7 @@ export interface PaymentAuthorizationWaitingSurface {
 interface PaymentAuthorizationAttempt {
   id: string;
   cancelled: boolean;
+  providerWindow: Window | null;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -77,7 +78,8 @@ export class PaymentAuthorizationService {
     }
     const attempt: PaymentAuthorizationAttempt = {
       id: continuation.id.trim(),
-      cancelled: false
+      cancelled: false,
+      providerWindow
     };
     if (this.activeAttempt) {
       this.activeAttempt.cancelled = true;
@@ -105,7 +107,8 @@ export class PaymentAuthorizationService {
   }
 
   closeProviderWindow(providerWindow: Window | null): void {
-    if (providerWindow && !providerWindow.closed) {
+    // A retry can reuse the named window before its predecessor finishes polling.
+    if (providerWindow && providerWindow !== this.activeAttempt?.providerWindow && !providerWindow.closed) {
       providerWindow.close();
     }
   }

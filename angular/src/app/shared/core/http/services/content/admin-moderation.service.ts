@@ -10,7 +10,7 @@ import type { AdminModerationActionResult } from '../../../base/services/content
 })
 export class HttpAdminModerationService {
   private readonly http = inject(HttpClient);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
   async warnUser(
     userId: string,
@@ -47,12 +47,13 @@ export class HttpAdminModerationService {
     if (!normalizedUserId) {
       return null;
     }
+    const normalizedReportId = reportId?.trim();
     const dashboard = await this.http.post<AdminDashboardDto>(
       `${this.apiBaseUrl}/admin/users/${encodeURIComponent(normalizedUserId)}/${action}`,
       {
         adminUserId,
         message,
-        ...(`${reportId ?? ''}`.trim() ? { reportId: `${reportId ?? ''}`.trim() } : {})
+        ...(normalizedReportId ? { reportId: normalizedReportId } : {})
       }
     ).toPromise() ?? null;
     return { dashboard };

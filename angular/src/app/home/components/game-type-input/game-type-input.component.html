@@ -1,0 +1,29 @@
+<h3>{{ 'game.type' | i18n }}</h3>
+@let game = value();
+<label class="interface-mode" [class.is-advanced]="game.pair">
+  <input #mode type="range" min="0" max="1" step="1" [value]="game.pair ? 1 : 0"
+    [disabled]="disabled()" [attr.aria-label]="'game.type' | i18n"
+    [attr.aria-valuetext]="(game.pair ? 'game.type.pair' : 'game.type.single') | i18n"
+    (change)="update({ pair: mode.valueAsNumber === 1 })">
+  <span>{{ 'game.type.single' | i18n }}</span><span>{{ 'game.type.pair' | i18n }}</span>
+</label>
+<section class="followed">
+  <label class="followed__switch">
+    <mat-icon aria-hidden="true">people</mat-icon>
+    {{ 'friends' | i18n }}
+    <input type="checkbox" role="switch" [checked]="game.friends" [disabled]="disabled()" (change)="update({ friends: !game.friends })">
+  </label>
+  @if (game.friends) {
+    <div class="followed__heading">
+      {{ 'game.type.met' | i18n }}
+      <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="choose()"></app-menu>
+    </div>
+    @if (people().length) {
+      <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
+        [items]="people()" (itemSelect)="profiles.openProfileView({userId: $event.id})"></app-menu>
+    } @else {
+      <span>{{ 'game.type.all' | i18n }}</span>
+    }
+    @if (failed()) { <p role="alert">{{ 'game.type.failed' | i18n }}</p> }
+  }
+</section>

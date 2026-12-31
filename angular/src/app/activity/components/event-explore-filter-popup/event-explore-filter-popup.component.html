@@ -1,10 +1,31 @@
 <app-popup [model]="model()" [zIndex]="10020">
   <div class="explore-filters">
-    <app-menu kind="inline" [items]="toggles()" (itemSelect)="toggle($event)"></app-menu>
-    <div class="explore-filters__toggle-row">
-      <app-menu kind="inline" [items]="followedToggle()" (itemSelect)="toggle($event)"></app-menu>
-      <app-menu kind="inline" [items]="memberItems()" (itemSelect)="membersOpened.emit()"></app-menu>
-    </div>
+    <app-menu kind="inline" [model]="{ actionSizing: 'fill' }" [items]="toggles()" (itemSelect)="toggle($event)"></app-menu>
+    <section class="followed">
+      <label class="followed__switch">
+        <mat-icon aria-hidden="true">rss_feed</mat-icon>
+        {{ 'event.following.only' | i18n }}
+        <input type="checkbox" role="switch" [checked]="draft().followedOnly" [disabled]="saving()" (change)="toggleFollowed()">
+      </label>
+      @if (draft().followedOnly) {
+        <div class="followed__heading">
+          {{ 'event.following.organizers' | i18n }}
+          <app-menu kind="inline" [model]="{ density: 'compact' }" [items]="chooseItems()" (itemSelect)="chooseOrganizers()"></app-menu>
+        </div>
+        @if (organizerItems().length) {
+          <app-menu class="followed__selection" kind="inline" [model]="{ density: 'compact' }"
+            [items]="organizerItems()" (itemSelect)="openOrganizer($event)"></app-menu>
+        } @else {
+          <button type="button" class="followed__all" [disabled]="saving() || preparing()" (click)="membersOpened.emit()">
+            @for (person of preview(); track person.id) {
+              <img [src]="person.url" alt="">
+            }
+            <span>{{ allLabel() }}</span>
+          </button>
+        }
+        @if (loadFailed()) { <p role="alert">{{ 'event.following.failed' | i18n }}</p> }
+      }
+    </section>
     <div class="explore-filters__field">
       <span>{{ 'event.mode' | i18n }}</span>
       <app-menu kind="select" [trigger]="modeTrigger()" [items]="modeItems()"

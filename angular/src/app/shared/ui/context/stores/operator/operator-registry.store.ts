@@ -17,8 +17,6 @@ import type {
   OperatorMeasurementReportFilters,
   OperatorMeasurementReportPageDto,
   OperatorMeasurementSyncDto,
-  OperatorRegistryInspectRequestDto,
-  OperatorRegistryInspectionDto,
   OperatorRegistryMutationResultDto,
   OperatorRegistryOptionDto,
   OperatorRegistryStatusDto
@@ -28,10 +26,7 @@ import { OperatorLeaderboardStore } from './operator-leaderboard.store';
 
 export type OperatorRegistryBusyAction =
   | 'load'
-  | 'inspect'
-  | 'confirm'
   | 'register'
-  | 'retry'
   | 'disconnect'
   | 'synchronize-measurements'
   | 'requeue-measurement-report'
@@ -45,7 +40,6 @@ export class OperatorRegistryStore {
   private readonly sessionService = inject(SessionService);
   private readonly leaderboard = inject(OperatorLeaderboardStore);
   private readonly statusRef = signal<OperatorRegistryStatusDto | null>(null);
-  private readonly inspectionRef = signal<OperatorRegistryInspectionDto | null>(null);
   private readonly measurementSyncRef =
     signal<OperatorMeasurementSyncDto | null>(null);
   private readonly busyActionRef = signal<OperatorRegistryBusyAction>(null);
@@ -58,7 +52,6 @@ export class OperatorRegistryStore {
   private boundContextKey = this.currentContextKey();
 
   readonly status = this.statusRef.asReadonly();
-  readonly inspection = this.inspectionRef.asReadonly();
   readonly measurementSync = this.measurementSyncRef.asReadonly();
   readonly busyAction = this.busyActionRef.asReadonly();
   readonly error = this.errorRef.asReadonly();
@@ -68,33 +61,29 @@ export class OperatorRegistryStore {
   readonly registryOptions = computed<readonly OperatorRegistryOptionDto[]>(
     () => this.statusRef()?.registryOptions ?? []
   );
-  readonly canInspect = computed(() => {
-    const status = this.statusRef();
-    return this.busyActionRef() === null
-      && Boolean(this.registryBaseUrlRef().trim())
-      && !(status?.enabled && status.lifecycle === 'REGISTERED');
-  });
-  readonly canRegister = computed(() => {
-    const baseUrl = this.registryBaseUrlRef().trim();
-    if (this.busyActionRef() !== null || !baseUrl) {
-      return false;
-    }
-    const status = this.statusRef();
-    const currentUrl = status?.selection?.baseUrl?.trim() ?? '';
-    const currentScope = (
-      status?.selection?.registryScope
-      ?? status?.selection?.registryIdentity?.registryScope
-      ?? ''
-    ).trim();
+  private readonly sameTarget = computed(() => {
+    const selection = this.statusRef()?.selection;
+    const currentUrl = selection?.baseUrl?.trim();
+    if (!currentUrl || !sameRegistryUrl(currentUrl, this.registryBaseUrlRef())) return false;
+    const currentScope = (selection?.registryScope ?? selection?.registryIdentity?.registryScope ?? '').trim();
     const targetScope = this.expectedRegistryScopeRef().trim();
-    const sameTarget = currentUrl
-      && sameRegistryUrl(currentUrl, baseUrl)
-      && !(currentScope && targetScope && currentScope !== targetScope);
-    return !(
-      status?.enabled
-      && status.lifecycle === 'REGISTERED'
-      && sameTarget
-    );
+    return !currentScope || !targetScope || currentScope === targetScope;
+  });
+
+  readonly canRegister = computed(() => {
+    const status = this.statusRef();
+    return this.busyActionRef() === null && Boolean(this.registryBaseUrlRef().trim())
+      && !(status?.enabled && status.lifecycle === 'REGISTERED' && this.sameTarget());
+  });
+
+  readonly replacingBinding = computed(() => {
+    const status = this.statusRef();
+    if (!status?.selection?.baseUrl?.trim() || this.sameTarget()) return false;
+    return status.enrollment !== null
+      || status.lifecycle === 'PENDING'
+      || status.lifecycle === 'REGISTERING'
+      || status.lifecycle === 'REGISTERED'
+      || status.lifecycle === 'ERROR';
   });
 
   constructor() {
@@ -103,36 +92,9 @@ export class OperatorRegistryStore {
     });
   }
 
-  async loadStatus(): Promise<OperatorRegistryStatusDto | null> {
+  async loadStatus(workspace = false): Promise<OperatorRegistryStatusDto | null> {
     this.ensureContextBound();
-    return await this.run('load', () => this.service.loadStatus());
-  }
-
-  async inspect(request: OperatorRegistryInspectRequestDto): Promise<OperatorRegistryInspectionDto | null> {
-    this.ensureContextBound();
-    this.inspectionRef.set(null);
-    const inspection = await this.run('inspect', () => this.service.inspect(request));
-    if (inspection) {
-      this.inspectionRef.set(inspection);
-      this.registryBaseUrlRef.set(inspection.baseUrl);
-      this.expectedRegistryScopeRef.set(inspection.registryIdentity.registryScope);
-      this.candidateInitialized = true;
-    }
-    return inspection;
-  }
-
-  async confirm(): Promise<OperatorRegistryStatusDto | null> {
-    this.ensureContextBound();
-    const inspectionToken = this.inspectionRef()?.inspectionToken.trim() ?? '';
-    if (!inspectionToken) {
-      this.errorRef.set('operator.registration.error.inspection.required');
-      return null;
-    }
-    const status = await this.run('confirm', () => this.service.confirm(inspectionToken));
-    if (status) {
-      this.inspectionRef.set(null);
-    }
-    return status;
+    return await this.run('load', () => this.service.loadStatus(workspace));
   }
 
   async register(): Promise<OperatorRegistryStatusDto | null> {
@@ -147,11 +109,8 @@ export class OperatorRegistryStore {
       registryBaseUrl,
       ...(expectedRegistryScope ? { expectedRegistryScope } : {})
     };
-    const replaceExistingBinding = this.requiresRegistrationReplacement(
-      this.statusRef(),
-      registryBaseUrl,
-      expectedRegistryScope
-    );
+    const replaceExistingBinding = this.replacingBinding();
+    let partial = false;
     const result = await this.run(
       'register',
       async () => {
@@ -160,8 +119,8 @@ export class OperatorRegistryStore {
         }
         const replacement = await this.service.replaceRegistration(request);
         if (!replacement.registered) {
-          this.applyDisconnectMutation(replacement.disconnected);
-          throw new Error('operator.registration.error.switch.partial');
+          partial = true;
+          return replacement.disconnected;
         }
         return this.registrationReplacementMutation(
           replacement.disconnected,
@@ -171,8 +130,12 @@ export class OperatorRegistryStore {
     );
     if (result) {
       const status = result.status;
-      this.inspectionRef.set(null);
       this.measurementSyncRef.set(null);
+      if (partial) {
+        this.leaderboard.applyMutation(result);
+        this.setError('operator.registration.error.switch.partial');
+        return null;
+      }
       this.registryBaseUrlRef.set(status.selection?.baseUrl ?? registryBaseUrl);
       this.expectedRegistryScopeRef.set(
         status.selection?.registryScope
@@ -184,15 +147,6 @@ export class OperatorRegistryStore {
       return status;
     }
     return null;
-  }
-
-  private applyDisconnectMutation(
-    result: OperatorRegistryMutationResultDto
-  ): void {
-    this.statusRef.set(result.status);
-    this.inspectionRef.set(null);
-    this.measurementSyncRef.set(null);
-    this.leaderboard.applyMutation(result);
   }
 
   private registrationReplacementMutation(
@@ -219,46 +173,10 @@ export class OperatorRegistryStore {
     };
   }
 
-  private requiresRegistrationReplacement(
-    status: OperatorRegistryStatusDto | null,
-    registryBaseUrl: string,
-    expectedRegistryScope: string
-  ): boolean {
-    const currentBaseUrl = status?.selection?.baseUrl?.trim() ?? '';
-    if (!status || !currentBaseUrl) {
-      return false;
-    }
-    const currentRegistryScope = (
-      status.selection?.registryScope
-      ?? status.selection?.registryIdentity?.registryScope
-      ?? ''
-    ).trim();
-    const targetDiffers = !sameRegistryUrl(currentBaseUrl, registryBaseUrl)
-      || Boolean(
-        expectedRegistryScope
-        && currentRegistryScope
-        && expectedRegistryScope !== currentRegistryScope
-      );
-    if (!targetDiffers) {
-      return false;
-    }
-    return status.enrollment !== null
-      || status.lifecycle === 'PENDING'
-      || status.lifecycle === 'REGISTERING'
-      || status.lifecycle === 'REGISTERED'
-      || status.lifecycle === 'ERROR';
-  }
-
-  async retry(): Promise<OperatorRegistryStatusDto | null> {
-    this.ensureContextBound();
-    return await this.run('retry', () => this.service.retry());
-  }
-
   async disconnect(): Promise<OperatorRegistryStatusDto | null> {
     this.ensureContextBound();
     const result = await this.run('disconnect', () => this.service.disconnect());
     if (result) {
-      this.inspectionRef.set(null);
       this.measurementSyncRef.set(null);
       this.leaderboard.applyMutation(result);
       return result.status;
@@ -321,10 +239,6 @@ export class OperatorRegistryStore {
     return result;
   }
 
-  clearInspection(): void {
-    this.inspectionRef.set(null);
-  }
-
   setError(message: string): void {
     this.errorRef.set(message.trim());
   }
@@ -344,7 +258,6 @@ export class OperatorRegistryStore {
       return;
     }
     this.registryBaseUrlRef.set(nextValue);
-    this.inspectionRef.set(null);
     this.candidateInitialized = true;
   }
 
@@ -354,14 +267,12 @@ export class OperatorRegistryStore {
       return;
     }
     this.expectedRegistryScopeRef.set(nextValue);
-    this.inspectionRef.set(null);
     this.candidateInitialized = true;
   }
 
   reset(): void {
     this.requestGeneration += 1;
     this.statusRef.set(null);
-    this.inspectionRef.set(null);
     this.measurementSyncRef.set(null);
     this.busyActionRef.set(null);
     this.registryBaseUrlRef.set('');
@@ -482,14 +393,8 @@ function defaultMessageForAction(action: Exclude<OperatorRegistryBusyAction, nul
   switch (action) {
     case 'load':
       return 'operator.registration.error.load';
-    case 'inspect':
-      return 'operator.registration.error.inspect';
-    case 'confirm':
-      return 'operator.registration.error.confirm';
     case 'register':
       return 'operator.registration.error.register';
-    case 'retry':
-      return 'operator.registration.error.retry';
     case 'disconnect':
       return 'operator.registration.error.disconnect';
     case 'synchronize-measurements':
@@ -499,7 +404,8 @@ function defaultMessageForAction(action: Exclude<OperatorRegistryBusyAction, nul
   }
 }
 
-function sameRegistryUrl(left: string, right: string): boolean {
+export function sameRegistryUrl(left: string, right: string): boolean {
+  if (!left.trim() || !right.trim()) return false;
   try {
     return normalizeOperatorRegistryBaseUrl(left, false)
       === normalizeOperatorRegistryBaseUrl(right, false);

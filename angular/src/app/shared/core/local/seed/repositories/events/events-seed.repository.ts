@@ -15,13 +15,13 @@ export class SeedEventsRepository {
 
   seedDefaults(): boolean {
     const state = this.memoryDb.read();
-    const seededRecords = this.buildSeededRecords();
     const currentTable = state[EVENTS_TABLE_NAME];
 
     if (this.initialized && currentTable.ids.length > 0) {
       return false;
     }
 
+    const seededRecords = this.buildSeededRecords();
     if (currentTable.ids.length === 0) {
       this.memoryDb.write(currentState => ({
         ...currentState,
@@ -43,49 +43,24 @@ export class SeedEventsRepository {
   }
 
   queryItemsByUser(userId: string): ActivityEventRecord[] {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    return table.ids
-      .map(id => table.byId[id])
-      .filter((record): record is ActivityEventRecord => Boolean(record))
-      .filter(record => record.userId === normalizedUserId)
-      .map(record => SeedEventsBuilder.cloneRecord(record));
+    const owner = `${userId ?? ''}`.trim();
+    return this.queryItemsByUsers([owner]).get(owner) ?? [];
   }
 
   queryItemsByUsers(userIds: readonly string[]): Map<string, ActivityEventRecord[]> {
-    const normalizedUserIds = [...new Set(
-      userIds
-        .map(userId => `${userId ?? ''}`.trim())
-        .filter(userId => userId.length > 0)
-    )];
-    const result = new Map<string, ActivityEventRecord[]>(
-      normalizedUserIds.map(userId => [userId, []])
-    );
-    if (normalizedUserIds.length > 0) {
-      const userIdSet = new Set(normalizedUserIds);
+    const result = new Map<string, ActivityEventRecord[]>();
+    for (const id of userIds) {
+      const owner = `${id ?? ''}`.trim();
+      if (owner) result.set(owner, []);
+    }
+    if (result.size) {
       const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-      for (const id of table.ids) {
-        const record = table.byId[id];
-        if (!record || !userIdSet.has(record.userId)) {
-          continue;
-        }
-        result.get(record.userId)?.push(SeedEventsBuilder.cloneRecord(record));
+      for (const key of table.ids) {
+        const record = table.byId[key];
+        if (record) result.get(record.userId)?.push(SeedEventsBuilder.cloneRecord(record));
       }
     }
     return result;
-  }
-
-  queryEventItemsByUsers(userIds: readonly string[]): Map<string, ActivityEventRecord[]> {
-    const recordsByUserId = this.queryItemsByUsers(userIds);
-    return new Map(
-      [...recordsByUserId.entries()].map(([userId, records]) => [
-        userId,
-        records.filter(record => record.type === 'events')
-      ])
-    );
   }
 
   private buildSeededRecords(): ActivityEventRecordCollection {
@@ -101,40 +76,29 @@ export class SeedEventsRepository {
     current: ActivityEventRecordCollection,
     seeded: ActivityEventRecordCollection
   ): { table: ActivityEventRecordCollection; changed: boolean } {
-    const nextById: Record<string, ActivityEventRecord> = { ...current.byId };
-    const nextIds = [...current.ids];
-    const existingIds = new Set(nextIds);
-    let changed = false;
-
-    for (const recordKey of seeded.ids) {
-      const seededRecord = seeded.byId[recordKey];
-      if (!seededRecord || existingIds.has(recordKey)) {
-        if (seededRecord) {
-          const currentRecord = current.byId[recordKey];
-          const nextRecord = SeedEventsBuilder.cloneRecord(seededRecord);
-          if (!currentRecord || !this.sameRecord(currentRecord, nextRecord)) {
-            nextById[recordKey] = nextRecord;
-            changed = true;
-          }
-        }
-        continue;
+    const existingIds = new Set(current.ids);
+    let next: ActivityEventRecordCollection | undefined;
+    for (const key of seeded.ids) {
+      const record = seeded.byId[key];
+      if (!record) continue;
+      const previous = current.byId[key];
+      const normalized = SeedEventsBuilder.cloneRecord(record);
+      const exists = existingIds.has(key);
+      if (exists && previous && this.sameRecord(previous, normalized)) continue;
+      next ??= { byId: { ...current.byId }, ids: [...current.ids] };
+      next.byId[key] = normalized;
+      if (!exists) {
+        next.ids.push(key);
+        existingIds.add(key);
       }
-      nextById[recordKey] = SeedEventsBuilder.cloneRecord(seededRecord);
-      nextIds.push(recordKey);
-      existingIds.add(recordKey);
-      changed = true;
     }
-
-    return {
-      table: {
-        byId: nextById,
-        ids: nextIds
-      },
-      changed
-    };
+    return { table: next ?? current, changed: !!next };
   }
 
   private sameRecord(left: ActivityEventRecord, right: ActivityEventRecord): boolean {
-    return JSON.stringify(SeedEventsBuilder.cloneRecord(left)) === JSON.stringify(SeedEventsBuilder.cloneRecord(right));
+    // The moderation write hook owns this decision, not the event fixture.
+    const stored = SeedEventsBuilder.cloneRecord(left);
+    delete stored.moderationStatus;
+    return JSON.stringify(stored) === JSON.stringify(right);
   }
 }

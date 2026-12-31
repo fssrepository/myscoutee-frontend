@@ -95,3 +95,46 @@ describe('privacy consent after profile hydration', () => {
     expect(component.openSettingsPopup).not.toHaveBeenCalled();
   });
 });
+
+describe('Privacy consent after entry', () => {
+  const revision = { id: 'privacy', version: 2 };
+
+  it('clears the missing state when the anonymous entry consent is synchronized', async () => {
+    const component = controller();
+    component.privacyPolicy.syncAnonymousEntryConsent.mockResolvedValue(true);
+    await component.ensureActivePrivacyConsent('member', revision, 'current');
+    expect(component.appSetupStore.privacyMissing.set).toHaveBeenCalledWith(false);
+    expect(component.profileStore.clearPrivacyConsentRequirement).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('ignores a stale anonymous synchronization, successful=%s', async success => {
+    const component = controller();
+    component.privacyPolicy.syncAnonymousEntryConsent.mockImplementation(async () => {
+      component.currentRoutePathRef = () => '/entry';
+      if (!success) throw new Error('offline');
+      return true;
+    });
+    await component.ensureActivePrivacyConsent('member', revision, 'current');
+    expect(component.appSetupStore.privacyMissing.set).not.toHaveBeenCalled();
+    expect(component.profileStore.requirePrivacyConsent).not.toHaveBeenCalled();
+  });
+
+  it('keeps only the active account and revision open when dismissing settings', () => {
+    const component = controller();
+    let account = 'owner';
+    component.groupWorkspaces.context.accountId = () => account;
+    component.privacyPolicy.activeRevision = () => revision;
+    component.closeSettingsPopup();
+    component.profileStore.privacyConsentRequiredKey = () => 'owner::privacy:v2';
+    component.closeSettingsPopup();
+    account = 'new';
+    component.closeSettingsPopup();
+    account = '';
+    component.closeSettingsPopup();
+    account = 'owner';
+    component.privacyPolicy.activeRevision = () => null;
+    component.closeSettingsPopup();
+    expect(component.profileStore.closeSettingsPopup.mock.calls.map(([option]: [{ keepPrivacyOpen: boolean }]) =>
+      option.keepPrivacyOpen)).toEqual([false, true, false, false, false]);
+  });
+});

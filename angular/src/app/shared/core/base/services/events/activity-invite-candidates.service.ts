@@ -20,9 +20,6 @@ import {
 import {
   BaseRouteModeService
 } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/base-route-mode.service';
-import {
-  AppUtils
-} from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import type * as ActivityContracts from '../../../contracts/common/activity.interface';
 
 import type * as AppConstants from '../../../common/workspace-constants';
@@ -118,7 +115,11 @@ export class ActivityInviteCandidatesService extends BaseRouteModeService implem
     const existingUserIds = new Set(currentMembers.map(member => member.userId));
     const nowIso = UiDateUtils.toIsoDateTime(new Date());
     const additions = selectedCandidates
-      .filter(candidate => !existingUserIds.has(candidate.userId))
+      .filter(candidate => {
+        if (existingUserIds.has(candidate.userId)) return false;
+        existingUserIds.add(candidate.userId);
+        return true;
+      })
       .map(candidate => ({
         ...candidate,
         status: 'pending' as const,
@@ -136,8 +137,8 @@ export class ActivityInviteCandidatesService extends BaseRouteModeService implem
         additions.map(candidate => candidate.userId)
       );
     }
-    const summary = this.activityMembersService.peekSummaryByOwner(ownerRef);
-    const ownerRecord = ownerType === 'event'
+    const summary = this.activityMembersService.peekCountsByOwner(ownerRef);
+    const ownerRecord = !summary && ownerType === 'event'
       ? (this.eventsService.peekKnownRecordById(activeUserId, normalizedOwnerId)
         ?? await this.eventsService.queryKnownRecordById(activeUserId, normalizedOwnerId))
       : null;
@@ -176,26 +177,13 @@ export class ActivityInviteCandidatesService extends BaseRouteModeService implem
     owner: ActivityContracts.ActivityMemberOwnerRef,
     fallbackTitle: string
   ): ActivityInviteOwnerContext {
-    if (owner.ownerType !== 'event') {
-      return {
-        ownerId: owner.ownerId,
-        ownerType: owner.ownerType,
-        title: fallbackTitle,
-        subtitle: this.ownerTypeLabel(owner.ownerType),
-        detail: 'Members',
-        dateIso: new Date().toISOString(),
-        distanceKm: 0,
-        sourceType: 'events',
-        isAdmin: true
-      };
-    }
-    const record = this.eventsService.peekKnownRecordById(activeUserId, owner.ownerId);
+    const record = owner.ownerType === 'event' ? this.eventsService.peekKnownRecordById(activeUserId, owner.ownerId) : null;
     if (!record) {
       return {
         ownerId: owner.ownerId,
         ownerType: owner.ownerType,
         title: fallbackTitle,
-        subtitle: 'Event',
+        subtitle: this.ownerTypeLabel(owner.ownerType),
         detail: 'Members',
         dateIso: new Date().toISOString(),
         distanceKm: 0,

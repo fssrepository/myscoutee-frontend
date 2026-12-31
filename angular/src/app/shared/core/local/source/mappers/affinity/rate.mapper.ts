@@ -1,6 +1,7 @@
 import type {
   ContextualDtoToRecordMapper,
-  DtoRecordMapper,
+  DtoToRecordMapper,
+  RecordToDtoMapper,
   NullableRecordToDtoMapper
 } from '@fssrepository/myscoutee-base/app/shared/core/local/source/mappers/common/mapper.types';
 import { BaseUserRatesMapper, type UserRateRecordDTO } from '../../../../base/mappers/affinity/rate.mapper';
@@ -36,16 +37,8 @@ export class LocalUserFilterPreferencesMapper {
     return this.clone(homePreferences);
   }
 
-  static toDtoList(records: readonly UserFilterPreferencesRecord[]): UserGameFilterPreferencesDto[] {
-    return records.map(record => this.toDto(record));
-  }
-
   static toRecord(dto: UserGameFilterPreferencesDto): UserFilterPreferencesRecord {
     return this.clone(dto);
-  }
-
-  static toRecordList(dtos: readonly UserGameFilterPreferencesDto[]): UserFilterPreferencesRecord[] {
-    return dtos.map(dto => this.toRecord(dto));
   }
 
   private static clone(
@@ -75,7 +68,5 @@ export class LocalUserFilterPreferencesMapper {
 }
 
 export const localUserFilterPreferencesMapper =
-  LocalUserFilterPreferencesMapper satisfies DtoRecordMapper<
-    UserFilterPreferencesRecord,
-    UserGameFilterPreferencesDto
-  >;
+  LocalUserFilterPreferencesMapper satisfies RecordToDtoMapper<UserFilterPreferencesRecord, UserGameFilterPreferencesDto>
+    & DtoToRecordMapper<UserGameFilterPreferencesDto, UserFilterPreferencesRecord>;

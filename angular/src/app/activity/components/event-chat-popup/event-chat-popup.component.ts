@@ -1,3 +1,4 @@
+import type { KeyedSmartList } from '../../../shared/ui/smart-list-row';
 import { ChatVoiceSourcePipe, ChatDeletedLabelPipe, ChatEmojiSuggestionsPipe, ChatPollPipe, ChatTextSegmentsPipe, parsePollState, type ChatPollOptionState, type ChatPollState } from './chat-message-content';
 import { MOBILE_VIEWPORT_QUERY } from '@fssrepository/myscoutee-components/foundation';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
@@ -61,6 +62,7 @@ import {
 } from 'rxjs';
 
 import type * as AppUiTypes from '../../../shared/ui/converters/chat/popup-header.model';
+import { cloneChatMetrics } from '../../../shared/core/contracts/chat/event-chat.interface';
 import type * as ContractTypes from '../../../shared/core/contracts';
 import {
   AppUtils,
@@ -75,6 +77,7 @@ import {
   eventChatHeaderStateFromChat
 } from '../../../shared/ui/context/stores/activity/activities-popup.store';
 
+import { ActivityUtils } from '../../../shared/core/base/activity-utils';
 import { ActivityResourceBuilder, AdminWorkspaceDataService, AssetDefaultsBuilder, ActivityResourcesService, EventChatsService, ChatVoiceClipsService, WorkspaceDeploymentConfigurationService, EventsService, I18nService, AttachmentService, MediaService, ShareTokensService } from '../../../shared/core';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import type { ActivityEventRecord } from '../../../shared/core/contracts/common/activity.interface';
@@ -110,10 +113,9 @@ import {
   WorkspaceChatRowConverter,
   ChatPopupHeaderContextConverter,
   ActivityEventInfoCardMenuConverter,
-  type ActivityEventEditorAction,
-  type ActivityEventInfoCardMenuSubject
+  type ActivityEventEditorAction
 } from '../../../shared/ui/converters';
-import { deduplicateChatMessages, fallbackChatMessageId, isSameChatMessage, matchPendingMessageId } from './chat-message-identity';
+import { ChatMessageIndex, deduplicateChatMessages, fallbackChatMessageId } from './chat-message-identity';
 import { mergeChatReadAvatars } from './chat-message-read-state';
 import { ChatCallPopupComponent } from '@fssrepository/myscoutee-base/app/shared/ui/components/chat-call-popup/chat-call-popup.component';
 import { ChatCallService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/chat/chat-call.service';
@@ -131,11 +133,8 @@ type SelectedChatActionTone =
 
 type SelectedChatResourceType = 'Members' | AppConstants.AssetType;
 type SubEventAssetAssignmentIds = Partial<Record<AssetType, string[]>>;
-type SubEventAssetCard = (AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO) & {
-  description?: string;
-  details?: string;
-};
-type SubEventAssetCardsByType = Partial<Record<AssetType, SubEventAssetCard[]>>;
+type SubEventAssetCardsByType = NonNullable<AppDTOs.ActivitySubEventResourceStateDTO['fallbackAssetCardsByType']>;
+type ChatAssetIndex = Partial<Record<AssetType, ReadonlyMap<string, AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO>>>;
 
 type ChatMenuContext =
   | { menu: 'chat-header'; action: 'members'; control: AppUiTypes.PopupHeaderControl }
@@ -143,7 +142,8 @@ type ChatMenuContext =
   | { menu: 'chat-header'; action: 'history' }
   | { menu: 'chat-context'; control: AppUiTypes.PopupHeaderControl }
   | { menu: 'composer'; action: 'image' | 'voice' | 'poll' | 'event' | 'asset' | 'recommend' }
-  | { menu: 'message-action'; message: ContractTypes.ChatMessageDto; action: 'invite-provider' | 'view' | 'reply' | 'edit' | 'unsend' | 'pin' | 'report' | 'resend' };
+  | { menu: 'message-action'; action: 'invite-provider'; caseId: string; attachment: ContractTypes.ChatMessageAttachment }
+  | { menu: 'message-action'; message: ContractTypes.ChatMessageDto; action: 'view' | 'reply' | 'edit' | 'unsend' | 'pin' | 'report' | 'resend' };
 
 interface SelectedChatGroupState {
   id: string;
@@ -167,6 +167,7 @@ interface SelectedChatNavigationState {
   group: SelectedChatGroupState | null;
   assetAssignmentIds: SubEventAssetAssignmentIds;
   assetCardsByType: SubEventAssetCardsByType;
+  assetIndex: ChatAssetIndex;
   metrics: ContractTypes.ChatMetricsDTO | null;
 }
 
@@ -304,14 +305,13 @@ export class EventChatPopupComponent implements OnDestroy {
   protected chatInitialLoadPending = false;
   protected readonly chatLoadError = signal<string | null>(null);
   protected readonly messages = signal<ContractTypes.ChatMessageDto[]>([]);
-  private readonly messagesById = computed(() => new Map(this.messages().map(message => [message.id, message])));
-  protected readonly replyPreviews = computed(() => {
-    const replies = new Map<string, { title: string; meta: string }>();
-    for (const message of this.messages()) {
-      if (message.replyTo) replies.set(message.id, this.replyPreviewParts(message.replyTo));
-    }
-    return replies;
-  });
+  private messageIndex?: ChatMessageIndex;
+
+  private messagesById(): ChatMessageIndex {
+    const rows = this.messages();
+    if (this.messageIndex?.rows !== rows) this.messageIndex = new ChatMessageIndex(rows);
+    return this.messageIndex;
+  }
   protected draftMessage = '';
   protected chatComposeDetachedSpace = 108;
   protected readonly chatHeaderContext = signal<AppUiTypes.PopupHeaderContext | null>(null);
@@ -329,7 +329,7 @@ export class EventChatPopupComponent implements OnDestroy {
   protected pollComposerOpen = false;
   protected pollQuestionDraft = '';
   protected pollOptionDrafts = ['', ''];
-  protected readonly selectedPollOptionByMessageId = signal<Record<string, string>>({});
+  private readonly pollChoice = signal('');
   protected readonly pollVoteMessageId = signal('');
   protected readonly pollVoteAttachmentId = signal('');
   protected readonly selectedMessageId = signal('');
@@ -402,7 +402,7 @@ export class EventChatPopupComponent implements OnDestroy {
   };
 
   @ViewChild('chatThreadSmartList')
-  private chatThreadSmartList?: SmartListComponent<ContractTypes.ChatMessageDto, ChatThreadFilters>;
+  private chatThreadSmartList?: KeyedSmartList<ContractTypes.ChatMessageDto, ChatThreadFilters>;
 
   @ViewChild('messageTextarea')
   private messageTextarea?: ElementRef<HTMLTextAreaElement>;
@@ -431,8 +431,6 @@ export class EventChatPopupComponent implements OnDestroy {
   protected readonly freshReadKeys = new Set<string>();
   private readonly remoteTypingExpiryByUserId: Record<string, ReturnType<typeof setTimeout> | null> = {};
   private readonly pendingMessageTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly reactionMutationSequenceByMessageId = new Map<string, number>();
-  private readonly pollVoteMutationSequenceByMessageId = new Map<string, number>();
   private readonly queuedReactionByPendingMessageId = new Map<string, string | null>();
   private voiceRecorder: MediaRecorder | null = null;
   private voiceRecordingGeneration = 0;
@@ -572,6 +570,7 @@ export class EventChatPopupComponent implements OnDestroy {
       this.editingMessageId = '';
       this.chatThreadSmartList?.closeMenu();
       this.messages.set([]);
+      this.messageIndex = undefined;
       this.voiceSources.clear();
       this.typingIndicators.set([]);
       this.localTypingActive = false;
@@ -822,7 +821,7 @@ export class EventChatPopupComponent implements OnDestroy {
       revision: Math.max(1, Math.trunc(Number(header.revision) || 1)),
       supportCase: header.supportCase ? { ...header.supportCase } : header.supportCase,
       ownerUserId: header.ownerUserId ?? null,
-      metrics: ActivitiesPopupStore.cloneEventChatMetrics(header),
+      metrics: cloneChatMetrics(header.metrics),
       navigationContext: ActivitiesPopupStore.cloneEventChatNavigation(header)
     };
   }
@@ -838,27 +837,30 @@ export class EventChatPopupComponent implements OnDestroy {
     this.activitiesStore.patchEventChatHeader(headerUpdater);
   }
 
+  private updateChatHeader(chat: ChatDTO): void {
+    this.patchCurrentEventChatHeader(header => ({
+      ...header,
+      ...eventChatHeaderStateFromChat(chat),
+      parentZIndex: header.parentZIndex
+    }));
+  }
+
   private async pollChatHeader(state: ChatHeaderPollState, signal?: AbortSignal): Promise<void> {
-    if (!state.chatId || !state.sessionKey) {
-      return;
-    }
-    const result = await this.chatsService.syncChatHeader(state.chatId, state.revision, signal);
     const current = this.session();
-    const currentSessionKey = current ? `${current.item.id}:${current.openedAtIso}` : '';
-    if (!current || currentSessionKey !== state.sessionKey || signal?.aborted) {
-      return;
-    }
-    this.activityStore.signalUserChatCounterSnapshot(
-      this.userProfileStore.activeUserId(),
-      result.chats,
-      result.chatCounters
-    );
+    if (!current || !state.chatId || state.chatId !== current.item.id ||
+        state.sessionKey !== `${current.item.id}:${current.openedAtIso}` || signal?.aborted) return;
+    const profileId = this.userProfileStore.activeUserId();
+    const isCurrent = () => !this.destroyed && !signal?.aborted
+      && profileId === this.userProfileStore.activeUserId() && current === this.session();
+    const result = await this.chatsService.syncChatHeader(state.chatId, state.revision, signal);
+    if (!isCurrent()) return;
+    this.activityStore.signalUserChatCounterSnapshot(profileId, result.chats, result.chatCounters);
     if (!result.changed) {
       return;
     }
     const refreshedContact = current.item.channelType === 'contact'
       ? await this.chatsService.queryChatById(current.item.id) : null;
-    if (this.destroyed || this.session()?.openedAtIso !== current.openedAtIso || signal?.aborted) return;
+    if (!isCurrent()) return;
     const synchronizedChat: ChatDTO = {
       ...current.item,
       ...(refreshedContact ?? {}),
@@ -871,22 +873,17 @@ export class EventChatPopupComponent implements OnDestroy {
       contextEndAtIso: result.contextEndAtIso ?? current.item.contextEndAtIso ?? null,
       revision: result.revision
     };
-    const synchronizedHeader = eventChatHeaderStateFromChat(synchronizedChat);
-    this.patchCurrentEventChatHeader(header => ({
-      ...header,
-      ...synchronizedHeader,
-      parentZIndex: header.parentZIndex
-    }));
+    this.updateChatHeader(synchronizedChat);
     this.activitiesStore.emitEventChatRowPatch({
       chatId: synchronizedChat.id,
       ownerId: synchronizedChat.ownerId ?? null,
       channelType: synchronizedChat.channelType ?? null,
       unread: synchronizedChat.unread,
       lastMessage: synchronizedChat.lastMessage,
-      lastSenderId: synchronizedChat.lastSenderId ?? null,
+      lastSenderId: synchronizedChat.lastSenderId,
       dateIso: synchronizedChat.dateIso ?? null,
       ownerStatus: synchronizedChat.ownerStatus ?? null,
-      headerRevision: synchronizedChat.revision ?? result.revision
+      headerRevision: result.revision
     });
     this.syncSelectedChatHeader(synchronizedChat);
     if (refreshedContact) {
@@ -918,17 +915,6 @@ export class EventChatPopupComponent implements OnDestroy {
     return `${control.summary ?? control.label ?? ''}`.trim() || this.i18n.translate('members');
   }
 
-  protected chatHeaderThumbs(control: AppUiTypes.PopupHeaderControl): AppUiTypes.PopupHeaderThumb[] {
-    if (control.visual?.kind !== 'thumbStack') {
-      return [];
-    }
-    const maxVisible = Math.max(1, Math.trunc(Number(control.visual.maxVisible) || 4));
-    return control.visual.thumbs.slice(0, maxVisible).map(thumb => ({
-      ...thumb,
-      imageUrl: AppUtils.mediaImageVariantUrl(thumb.imageUrl, 'small') || null
-    }));
-  }
-
   protected chatHeaderControlBadgeValue(control: AppUiTypes.PopupHeaderControl): number {
     return Math.max(0, Math.trunc(Number(control.badge?.value) || 0));
   }
@@ -956,49 +942,40 @@ export class EventChatPopupComponent implements OnDestroy {
 
   private chatHeaderMembersMenuItem(control: AppUiTypes.PopupHeaderControl): AppMenuItem<string, ChatMenuContext> {
     const badgeValue = this.chatHeaderControlBadgeValue(control);
-    const thumbStack = control.visual?.kind === 'thumbStack'
-      ? this.chatHeaderThumbs(control).map(thumb => this.chatHeaderThumbStackItem(thumb))
+    const visual = control.visual?.kind === 'thumbStack' ? control.visual : null;
+    const label = this.chatHeaderControlLabel(control);
+    const thumbStack: AppMenuImageStackItem[] = visual
+      ? visual.thumbs.slice(0, Math.max(1, Math.trunc(Number(visual.maxVisible) || 4))).map(thumb => ({
+          id: thumb.id,
+          imageUrl: AppUtils.mediaImageVariantUrl(thumb.imageUrl, 'small') || null,
+          imageAlt: thumb.label || thumb.initials,
+          imageFallback: thumb.initials
+        }))
       : [];
     return {
       id: `chat-header-${control.id}`,
-      label: control.visual?.kind === 'thumbStack' ? null : this.chatHeaderControlLabel(control),
-      icon: control.visual?.kind === 'thumbStack' ? null : this.chatHeaderControlIcon(control),
-      layout: control.visual?.kind === 'thumbStack' ? 'image-stack' : 'action',
+      label: visual ? null : label,
+      icon: visual ? null : this.chatHeaderControlIcon(control),
+      layout: visual ? 'image-stack' : 'action',
       palette: 'blue',
       imageStack: thumbStack,
-      imageStackMaxVisible: control.visual?.kind === 'thumbStack' ? control.visual.maxVisible : null,
-      counter: badgeValue > 0 ? this.chatHeaderControlCounterLabel(badgeValue) : null,
-      ariaLabel: this.chatHeaderControlLabel(control),
+      imageStackMaxVisible: visual?.maxVisible ?? null,
+      counter: badgeValue > 99 ? '+99+' : badgeValue ? `+${badgeValue}` : null,
+      ariaLabel: label,
       context: { menu: 'chat-header', action: 'members', control }
     };
   }
 
   private chatHeaderPinMenuItem(): AppMenuItem<string, ChatMenuContext> {
+    const active = this.messagesById().hasPins;
     return {
       id: 'chat-header-pins',
       icon: 'push_pin',
-      palette: this.pinnedMessages().length > 0 ? 'blue' : 'default',
-      active: this.pinnedMessages().length > 0,
+      palette: active ? 'blue' : 'default',
+      active,
       ariaLabel: 'chat.pins.open.aria',
       context: { menu: 'chat-header', action: 'pins' }
     };
-  }
-
-  private chatHeaderThumbStackItem(thumb: AppUiTypes.PopupHeaderThumb): AppMenuImageStackItem {
-    return {
-      id: thumb.id,
-      imageUrl: thumb.imageUrl,
-      imageAlt: thumb.label || thumb.initials,
-      imageFallback: thumb.initials
-    };
-  }
-
-  private chatHeaderControlCounterLabel(value: number): string {
-    const count = Math.max(0, Math.trunc(Number(value) || 0));
-    if (count <= 0) {
-      return '';
-    }
-    return count > 99 ? '+99+' : `+${count}`;
   }
 
   protected openChatHeaderControl(control: AppUiTypes.PopupHeaderControl, event?: Event): void {
@@ -1007,47 +984,47 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
     const session = this.session();
+    if (!session) return;
     const state = this.selectedChatNavigationState();
-    if (session?.item.ownerId && state && ['mainEvent', 'optionalSubEvent', 'groupSubEvent'].includes(state.channelType)) {
+    if (session.item.ownerId && state && ['mainEvent', 'optionalSubEvent', 'groupSubEvent'].includes(state.channelType)) {
       this.openSelectedChatMembers(session, state);
       return;
     }
-    const caseChat = session?.item;
-    if (caseChat?.channelType === 'case' && !caseChat.caseOfferId) { void this.communityCases.fromChat(caseChat.ownerId ?? '', 'members'); return; }
+    const caseChat = session.item;
+    if (caseChat.channelType === 'case' && !caseChat.caseOfferId) { void this.communityCases.fromChat(caseChat.ownerId ?? '', 'members'); return; }
     const lookup = control.lookup;
     const ownerId = `${lookup?.id ?? ''}`.trim();
-    if (!ownerId) {
-      return;
-    }
-    const members = session ? this.chatMemberEntries(session.item, session.openedAtIso) : [];
-    const memberCount = Math.max(0, members.length || session?.item.memberIds?.length || session?.item.members?.length || 0);
+    if (!lookup || !ownerId) return;
+    const members = this.chatMemberEntries(session.item, session.openedAtIso);
+    const memberCount = Math.max(0, members.length || session.item.memberIds?.length || session.item.members?.length || 0);
     this.memberMenuStore.requestActivitiesNavigation({
       type: 'members',
       ownerId,
       parentZIndex: this.currentChatPopupZIndex(),
-      subtitle: this.chatHeaderContext()?.title ?? this.session()?.item.title ?? 'Chat',
+      subtitle: this.chatHeaderContext()?.title ?? session.item.title,
       viewOnly: true,
-      snapshotOnly: caseChat?.channelType === 'case',
+      snapshotOnly: caseChat.channelType === 'case',
       acceptedMembers: memberCount,
       pendingMembers: 0,
       capacityTotal: memberCount,
       members: members.length > 0 ? members : undefined,
-      onInvite: session?.item.channelType === 'contact' ? () => { void this.openContactChatInvite(); } : undefined,
-      lookup: lookup ? { ...lookup } : undefined
+      onInvite: session.item.channelType === 'contact' ? () => { void this.openContactChatInvite(); } : undefined,
+      lookup: { ...lookup }
     });
   }
 
-  private isCurrentChatSession(session: EventChatViewSession, actorId: string): boolean {
+  private isCurrentChatSession(session: EventChatViewSession, profileId: string): boolean {
     const current = this.session();
     return !this.destroyed && current?.item.id === session.item.id
-      && current.openedAtIso === session.openedAtIso && this.activeUserId() === actorId;
+      && current.openedAtIso === session.openedAtIso && this.userProfileStore.activeUserId() === profileId
+      && this.activeUserId(current) === this.activeUserId(session);
   }
 
   private async openContactChatInvite(): Promise<void> {
     const session = this.session();
     if (!session || session.item.channelType !== 'contact' || this.contactInviteLoading) return;
-    const actorId = this.activeUserId();
-    const isCurrent = () => this.isCurrentChatSession(session, actorId);
+    const profileId = this.userProfileStore.activeUserId();
+    const isCurrent = () => this.isCurrentChatSession(session, profileId);
     this.contactInviteLoading = true;
     try {
       this.contactInviteStore.openActivityInvitePopup({
@@ -1058,9 +1035,9 @@ export class EventChatPopupComponent implements OnDestroy {
           if (!isCurrent()) throw new Error('Chat unavailable');
           const chat = await this.chatsService.addContactChatMembers(session.item.id, selected.map(member => member.userId));
           if (!isCurrent()) return;
-          this.patchCurrentEventChatHeader(header => ({ ...header, ...eventChatHeaderStateFromChat(chat), parentZIndex: header.parentZIndex }));
+          this.updateChatHeader(chat);
           this.syncSelectedChatHeader(chat);
-          this.memberMenuStore.syncChatMembers(chat.id, actorId, this.chatMemberEntries(chat, session.openedAtIso));
+          this.memberMenuStore.syncChatMembers(chat.id, this.activeUserId(session), this.chatMemberEntries(chat, session.openedAtIso));
           this.cdr.markForCheck();
         }
       });
@@ -1189,11 +1166,7 @@ export class EventChatPopupComponent implements OnDestroy {
     if (this.isServiceChat()) {
       return 'support_agent';
     }
-    return this.chatHeaderControlIcon(this.selectedChatContextControl() ?? {
-      id: 'fallback-event',
-      label: 'view.event',
-      visual: { kind: 'icon', icon: 'event' }
-    });
+    return this.chatHeaderControlIcon(this.selectedChatPrimaryControl());
   }
 
   protected selectedChatHeaderActionLabel(): string {
@@ -1204,10 +1177,7 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   protected selectedChatHeaderActionBadgeCount(): number {
-    return this.chatHeaderControlBadgeValue(this.selectedChatContextControl() ?? {
-      id: 'fallback-event',
-      label: 'view.event'
-    });
+    return this.chatHeaderControlBadgeValue(this.selectedChatPrimaryControl());
   }
 
   protected selectedChatContextMenuTitle(): string {
@@ -1286,7 +1256,12 @@ export class EventChatPopupComponent implements OnDestroy {
     if (context.menu === 'composer') {
       switch (context.action) {
         case 'recommend': {
-          const chat=this.session()?.item;if(chat?.channelType==='case')void this.communityCases.fromChat(chat.ownerId ?? '', 'recommend', attachment=>{if(this.session()?.item.id===chat.id)this.sendLocalAttachmentMessage(attachment,'');});
+          const session = this.session();
+          if (session?.item.channelType !== 'case') return;
+          const profileId = this.userProfileStore.activeUserId();
+          void this.communityCases.fromChat(session.item.ownerId ?? '', 'recommend', attachment => {
+            if (this.isCurrentChatSession(session, profileId)) this.sendLocalAttachmentMessage(attachment, '');
+          });
           break;
         }
         case 'image':
@@ -1311,63 +1286,43 @@ export class EventChatPopupComponent implements OnDestroy {
   private async openSupportUserHistory(event?: Event): Promise<void> {
     event?.preventDefault();
     event?.stopPropagation();
-    const targetUserId = this.supportHistoryTargetUserId();
+    const targetUserId = this.otherChatMemberId();
     if (!targetUserId) {
       return;
     }
-    let dashboard = this.adminWorkspaceStore.dashboard();
-    let user = [
-      ...(dashboard?.reportedUsers ?? []),
-      ...(dashboard?.blockedUsers ?? [])
-    ].find(candidate => candidate.userId === targetUserId) ?? null;
+    let user = this.adminWorkspaceStore.reportedUser(targetUserId);
     if (!user) {
-      const adminUserId = `${this.userProfileStore.activeAdminUser()?.id ?? ''}`.trim();
-      if (!adminUserId) {
-        return;
-      }
+      const session = this.session()!;
+      const adminId = this.userProfileStore.activeAdminUser()?.id?.trim();
+      if (!adminId) return;
+      const isCurrent = () => !this.destroyed && session === this.session()
+        && adminId === this.userProfileStore.activeAdminUser()?.id?.trim();
       try {
-        dashboard = this.adminWorkspaceStore.applyDashboard(
-          await this.adminWorkspaceData.loadDashboard(adminUserId)
-        );
-        user = [
-          ...(dashboard.reportedUsers ?? []),
-          ...(dashboard.blockedUsers ?? [])
-        ].find(candidate => candidate.userId === targetUserId) ?? null;
+        const dashboard = await this.adminWorkspaceData.loadDashboard(adminId);
+        if (!isCurrent()) return;
+        this.adminWorkspaceStore.applyDashboard(dashboard);
+        user = this.adminWorkspaceStore.reportedUser(targetUserId);
       } catch {
-        this.dialogStore.openInfo('The moderation history could not be loaded. Please try again.', {
-          title: 'moderation.user.history.error.title'
-        });
+        if (isCurrent()) {
+          this.dialogStore.openInfo('The moderation history could not be loaded. Please try again.', {
+            title: 'moderation.user.history.error.title'
+          });
+        }
         return;
       }
     }
-    if (user) {
-      this.adminMenuStore.openReports(user);
-      return;
-    }
+    if (user) this.adminMenuStore.openReports(user);
   }
 
   private supportHistoryCount(): number {
-    return Math.max(0, Math.trunc(Number(this.supportHistoryUser()?.reportCount) || 0));
+    const target = this.otherChatMemberId();
+    const count = target ? this.adminWorkspaceStore.reportedUser(target)?.reportCount : 0;
+    return Math.max(0, Math.trunc(Number(count) || 0));
   }
 
-  private supportHistoryUser(): ContractTypes.AdminReportedUserDto | null {
-    const targetUserId = this.supportHistoryTargetUserId();
-    const dashboard = this.adminWorkspaceStore.dashboard();
-    if (!targetUserId || !dashboard) {
-      return null;
-    }
-    return [
-      ...(dashboard.reportedUsers ?? []),
-      ...(dashboard.blockedUsers ?? [])
-    ].find(candidate => candidate.userId === targetUserId) ?? null;
-  }
-
-  private supportHistoryTargetUserId(): string {
-    const chat = this.session()?.item;
+  private otherChatMemberId(chat = this.session()?.item): string {
     const activeUserId = this.activeUserId();
-    return (chat?.memberIds ?? [])
-      .map(userId => `${userId ?? ''}`.trim())
-      .find(userId => userId && userId !== activeUserId) ?? '';
+    return chat?.memberIds?.find(id => id?.trim() && id.trim() !== activeUserId)?.trim() ?? '';
   }
 
   protected readonly selectedMessageMenu = computed(() => {
@@ -1392,11 +1347,28 @@ export class EventChatPopupComponent implements OnDestroy {
     };
   }
 
+  private currentChatCaseId(): string | null {
+    const chat = this.session()?.item;
+    return chat?.channelType === 'case' && chat.ownerId && chat.ownerId === this.communityCases.chatContext()?.id
+      ? chat.ownerId : null;
+  }
+
   protected messageActionMenuItems(message: ContractTypes.ChatMessageDto): readonly AppMenuItem<string, ChatMenuContext>[] {
     const items: AppMenuItem<string, ChatMenuContext>[] = [];
-    if(this.session()?.item.channelType==='case' && (message.attachments??[]).some(a=>this.communityCases.canInviteRecommendation(a)))items.push({
-      id:`chat-invite-provider-${message.id}`,label:'case.action.invite-provider',icon:'person_add',palette:'violet',surface:'tinted',
-      context:{menu:'message-action',message,action:'invite-provider'}});
+    const caseId = this.currentChatCaseId();
+    if (caseId) {
+      const attachment = message.attachments?.find(item => this.communityCases.canInviteRecommendation(item));
+      if (attachment) {
+        items.push({
+          id: `chat-invite-provider-${message.id}`,
+          label: 'case.action.invite-provider',
+          icon: 'person_add',
+          palette: 'violet',
+          surface: 'tinted',
+          context: { menu: 'message-action', action: 'invite-provider', caseId, attachment }
+        });
+      }
+    }
     if (this.messageHasViewableAttachment(message)) {
       items.push({
         id: `chat-message-view-${message.id}`,
@@ -1406,7 +1378,7 @@ export class EventChatPopupComponent implements OnDestroy {
       });
     }
     items.push(...ChatMessageMenuConverter.items(message));
-    if (this.canReportMessage(message)) {
+    if (this.resolveChatReportTarget(message)) {
       items.push({
         id: `chat-message-report-${message.id}`,
         label: 'Report',
@@ -1422,7 +1394,7 @@ export class EventChatPopupComponent implements OnDestroy {
   protected onDispatchedChatMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
     const emojiContext = event.context as EmojiPickerMenuContext | undefined;
     if (emojiContext?.menu === 'emoji-reaction') {
-      const message = this.messages().find(item => item.id === this.quickReactionMessageId);
+      const message = this.messagesById().get(this.quickReactionMessageId);
       if (message) {
         this.toggleReaction(message, emojiContext.emoji, event.sourceEvent);
       } else {
@@ -1435,11 +1407,11 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
     switch (context.action) {
-      case 'invite-provider': {
-        const attachment=context.message.attachments?.find(a=>this.communityCases.canInviteRecommendation(a));
-        if(attachment)void this.communityCases.inviteRecommendation(attachment);
+      case 'invite-provider':
+        if (context.caseId === this.currentChatCaseId()) {
+          void this.communityCases.inviteRecommendation(context.attachment);
+        }
         break;
-      }
       case 'view':
         this.viewSharedMessage(context.message, event.sourceEvent);
         break;
@@ -1501,7 +1473,8 @@ export class EventChatPopupComponent implements OnDestroy {
     this.chatThreadSmartList?.closeMenu();
     const session = this.session();
     const state = this.selectedChatNavigationState();
-    const eventId = `${state?.eventId ?? this.chatOwnerParts(session?.item ?? null).eventId}`.trim();
+    if (!session) return;
+    const eventId = `${state?.eventId ?? this.chatOwnerParts(session.item).eventId}`.trim();
     if (!eventId) {
       return;
     }
@@ -1510,7 +1483,7 @@ export class EventChatPopupComponent implements OnDestroy {
       eventId,
       host: 'chat',
       target: this.selectedChatEventEditorTarget(record, state),
-      title: record?.title ?? state?.eventTitle ?? session?.item.title ?? null,
+      title: record?.title ?? state?.eventTitle ?? session.item.title,
       timeframe: record?.timeframe ?? null,
       startAtIso: record?.startAtIso ?? null,
       endAtIso: record?.endAtIso ?? null,
@@ -1521,7 +1494,7 @@ export class EventChatPopupComponent implements OnDestroy {
         ?? record?.pendingMembers,
       capacityTotal: state?.metrics?.members?.capacityMax ?? record?.capacityTotal,
       resourceOwnerUserId: record?.creatorUserId ?? null,
-      editorAction: this.selectedChatEventEditorAction(record, state)
+      editorAction: this.selectedChatEventEditorAction(record)
     });
   }
 
@@ -1537,14 +1510,14 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!session || !state?.subEvent) {
       return;
     }
-    const popupHeader = this.selectedChatResourcePopupHeader(session, state);
     this.chatThreadSmartList?.closeMenu();
     if (type === 'Members' && !openExplore && !assetViewId) {
       this.openSelectedChatMembers(session, state);
       return;
     }
+    const popupHeader = this.selectedChatResourcePopupHeader(session, state);
+    const ownerId = (state.eventId ?? this.chatOwnerParts(session.item).eventId).trim();
     if (!openExplore && !assetViewId) {
-      const ownerId = `${state.eventId ?? this.chatOwnerParts(session.item).eventId}`.trim();
       const subEventId = `${state.subEvent.id ?? ''}`.trim();
       if (!ownerId || !subEventId) {
         return;
@@ -1554,7 +1527,7 @@ export class EventChatPopupComponent implements OnDestroy {
         ownerId,
         runtimeKind: state.subEvent.runtimeKind,
         eventId: `${state.subEvent.eventId ?? state.eventId ?? ownerId}`.trim() || ownerId,
-        parentTitle: `${state.eventTitle ?? session.item.title ?? ''}`.trim() || session.item.title,
+        parentTitle: (state.eventTitle ?? session.item.title).trim() || session.item.title,
         subEventId,
         popupHeader,
         subEventHeader: {
@@ -1565,13 +1538,13 @@ export class EventChatPopupComponent implements OnDestroy {
           startAt: state.subEvent.startAt,
           endAt: state.subEvent.endAt
         },
-        group: this.selectedChatResourceRequestGroup(type)
+        group: this.selectedChatResourceRequestGroup(state.group)
       });
       return;
     }
     this.memberMenuStore.requestActivitiesNavigation({
       type: 'chatResource',
-      ownerId: state.eventId ?? this.chatOwnerParts(session.item).eventId,
+      ownerId,
       item: session.item,
       resourceType: type,
       subEvent: state.subEvent,
@@ -1593,34 +1566,13 @@ export class EventChatPopupComponent implements OnDestroy {
     session: EventChatViewSession,
     state: SelectedChatNavigationState
   ): SubEventResourcePopupPresentationHeader {
-    const eventTitle = `${state.eventTitle ?? session.item.title ?? ''}`.trim();
-    const subEventTitle = `${state.subEvent?.name ?? ''}`.trim();
+    const title = ActivityUtils.joinDistinctResourcePopupHeaderLabels([
+      state.eventTitle ?? session.item.title, state.subEvent?.name ?? ''
+    ]);
     return {
-      title: this.joinDistinctHeaderLabels([eventTitle, subEventTitle]) || eventTitle || 'Event',
-      subtitle: this.resourcePopupDateRangeLabel(state.subEvent?.startAt, state.subEvent?.endAt) || null
+      title: title || 'Event',
+      subtitle: UiDateUtils.dateTimeRangeLabel(state.subEvent?.startAt, state.subEvent?.endAt, '') || null
     };
-  }
-
-  private resourcePopupDateRangeLabel(
-    startAtIso: string | null | undefined,
-    endAtIso: string | null | undefined
-  ): string {
-    return UiDateUtils.dateTimeRangeLabel(startAtIso, endAtIso, '');
-  }
-
-  private joinDistinctHeaderLabels(parts: readonly string[]): string {
-    const seen = new Set<string>();
-    const labels: string[] = [];
-    for (const part of parts) {
-      const value = `${part ?? ''}`.trim();
-      const key = value.toLocaleLowerCase();
-      if (!value || seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      labels.push(value);
-    }
-    return labels.join(' - ');
   }
 
   private openSelectedChatMembers(
@@ -1631,10 +1583,8 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!ownerId) {
       return;
     }
-    const canManage = this.canEditSelectedChatEvent(
-      this.selectedChatEventRecord(`${state.eventId ?? ''}`),
-      state
-    );
+    const record = this.selectedChatEventRecord(state.eventId);
+    const canManage = this.selectedChatEventEditorAction(record) !== 'view';
     const summary = this.selectedChatMembersSummary(state);
     const ownerType = this.selectedChatMembersOwnerType(state);
     const parentOwnerId = ownerType === 'event' ? '' : `${state.eventId ?? ''}`.trim();
@@ -1674,12 +1624,9 @@ export class EventChatPopupComponent implements OnDestroy {
     if (state.channelType === 'groupSubEvent') {
       const groupLabel = this.selectedChatGroupDisplayLabel(session.item, state);
       const subEventName = `${state.subEvent?.name ?? ''}`.trim();
-      return [groupLabel, subEventName]
-        .filter((part, index, parts) => part && parts.indexOf(part) === index)
-        .join(' · ')
-        || this.i18n.translate('members');
+      return subEventName && subEventName !== groupLabel ? `${groupLabel} · ${subEventName}` : groupLabel;
     }
-    return `${state.subEvent?.name ?? state.eventTitle ?? session.item.title ?? ''}`.trim() || this.i18n.translate('members');
+    return (state.subEvent?.name ?? state.eventTitle ?? session.item.title).trim() || this.i18n.translate('members');
   }
 
   private selectedChatMembersSummary(state: SelectedChatNavigationState): {
@@ -1707,12 +1654,8 @@ export class EventChatPopupComponent implements OnDestroy {
     };
   }
 
-  private selectedChatResourceRequestGroup(type: SubEventResourceFilter): SubEventResourcePopupRequest['group'] {
-    const state = this.selectedChatNavigationState();
-    const group = state?.group;
-    if (!state || !group) {
-      return null;
-    }
+  private selectedChatResourceRequestGroup(group: SelectedChatGroupState | null): SubEventResourcePopupRequest['group'] {
+    if (!group) return null;
     return {
       id: group.id,
       groupLabel: group.label,
@@ -1720,10 +1663,7 @@ export class EventChatPopupComponent implements OnDestroy {
       accepted: group.accepted,
       pending: group.pending,
       capacityMin: group.capacityMin,
-      capacityMax: group.capacityMax,
-      canManage: type === 'Members'
-        ? this.canEditSelectedChatEvent(this.selectedChatEventRecord(`${state.eventId ?? ''}`), state)
-        : undefined
+      capacityMax: group.capacityMax
     };
   }
 
@@ -1966,7 +1906,8 @@ export class EventChatPopupComponent implements OnDestroy {
 
   protected async sendVoiceClip(event?: Event): Promise<void> {
     event?.stopPropagation();
-    if (!this.canSendVoiceClip()) {
+    const session = this.session();
+    if (!session || !this.canSendVoiceClip()) {
       return;
     }
     this.voiceRecordingState = 'saving';
@@ -1974,8 +1915,13 @@ export class EventChatPopupComponent implements OnDestroy {
     this.cdr.markForCheck();
     const voiceKey = `voice:${this.activeUserId() || 'self'}:${Date.now()}`;
     const generation = this.voiceRecordingGeneration;
-    const voiceUrl = await this.persistVoiceClipByConfiguredMode(voiceKey).catch(() => null);
+    const profileId = this.userProfileStore.activeUserId();
+    const voiceUrl = await this.persistVoiceClipByConfiguredMode(voiceKey, session.item.id).catch(() => null);
     if (generation !== this.voiceRecordingGeneration) return;
+    if (!this.isCurrentChatSession(session, profileId)) {
+      this.resetVoiceRecorder();
+      return;
+    }
     if (!voiceUrl) {
       this.voiceRecorderError = 'Voice upload failed.';
       this.voiceRecordingState = 'recorded';
@@ -1997,11 +1943,6 @@ export class EventChatPopupComponent implements OnDestroy {
     this.resetVoiceRecorder();
   }
 
-  protected selectedPollOptionId(message: ContractTypes.ChatMessageDto, attachment: ContractTypes.ChatMessageAttachment): string {
-    const messageId = `${message.id ?? ''}`.trim();
-    return messageId ? this.selectedPollOptionByMessageId()[messageId] || this.pollOwnVoteOptionId(attachment) : '';
-  }
-
   protected openPollVoteDialog(message: ContractTypes.ChatMessageDto, attachment: ContractTypes.ChatMessageAttachment, event?: Event): void {
     event?.stopPropagation();
     const messageId = `${message.id ?? ''}`.trim();
@@ -2011,63 +1952,41 @@ export class EventChatPopupComponent implements OnDestroy {
     }
     this.pollVoteMessageId.set(messageId);
     this.pollVoteAttachmentId.set(attachmentId);
-    this.selectedPollOptionByMessageId.set({
-      ...this.selectedPollOptionByMessageId(),
-      [messageId]: this.selectedPollOptionId({ ...message, id: messageId }, { ...attachment, id: attachmentId })
-    });
+    this.pollChoice.set('');
   }
 
   protected closePollVoteDialog(): void {
     this.pollVoteMessageId.set('');
     this.pollVoteAttachmentId.set('');
+    this.pollChoice.set('');
   }
 
-  protected readonly pollVoteDialogContext = computed(() => {
+  private readonly currentPoll = computed(() => {
     const id = this.pollVoteMessageId();
     const message = id ? this.messagesById().get(id) : null;
-    const attachment = message?.attachments?.find(item => item.id === this.pollVoteAttachmentId() && item.type === 'poll') ?? null;
-    return message && attachment
-      ? {
-          message,
-          attachment,
-          poll: parsePollState(attachment),
-          selected: this.selectedPollOptionId(message, attachment),
-          actions: this.pollVoteActionMenuItems(message, attachment)
-        }
-      : null;
+    if (!message?.attachments) return null;
+    const attachment = message.attachments.find(item => item.id === this.pollVoteAttachmentId() && item.type === 'poll');
+    if (!attachment) return null;
+    const poll = parsePollState(attachment);
+    const voter = this.pollVoter();
+    const ownVote = poll.options.find(option => option.votes.some(vote => vote.userId === voter))?.id ?? '';
+    return { message, attachments: message.attachments, attachment, poll, ownVote };
   });
 
-  protected selectPollOption(
-    message: ContractTypes.ChatMessageDto,
-    _attachment: ContractTypes.ChatMessageAttachment,
-    option: ChatPollOptionState,
-    event?: Event
-  ): void {
+  protected readonly pollVoteDialogContext = computed(() => {
+    const current = this.currentPoll();
+    if (!current) return null;
+    const selected = this.pollChoice() || current.ownVote;
+    const canSubmit = selected !== current.ownVote && current.poll.options.some(option => option.id === selected);
+    return { ...current, selected, canSubmit, actions: this.pollVoteActionMenuItems(canSubmit) };
+  });
+
+  protected selectPollOption(option: ChatPollOptionState, event?: Event): void {
     event?.stopPropagation();
-    const messageId = `${message.id ?? ''}`.trim();
-    const optionId = `${option.id ?? ''}`.trim();
-    if (!messageId || !optionId) {
-      return;
-    }
-    this.selectedPollOptionByMessageId.set({
-      ...this.selectedPollOptionByMessageId(),
-      [messageId]: optionId
-    });
+    this.pollChoice.set(option.id.trim());
   }
 
-  protected canSubmitPollVote(message: ContractTypes.ChatMessageDto, attachment: ContractTypes.ChatMessageAttachment): boolean {
-    const messageId = `${message.id ?? ''}`.trim();
-    if (!messageId) {
-      return false;
-    }
-    const selectedOptionId = this.selectedPollOptionByMessageId()[messageId] || '';
-    return !!selectedOptionId && selectedOptionId !== this.pollOwnVoteOptionId(attachment);
-  }
-
-  protected pollVoteActionMenuItems(
-    message: ContractTypes.ChatMessageDto,
-    attachment: ContractTypes.ChatMessageAttachment
-  ): readonly AppMenuItem<string>[] {
+  private pollVoteActionMenuItems(canSubmit: boolean): readonly AppMenuItem<string>[] {
     return [
       {
         id: 'poll-vote-cancel',
@@ -2081,45 +2000,31 @@ export class EventChatPopupComponent implements OnDestroy {
         label: 'chat.poll.vote.submit.action',
         layout: 'action',
         palette: 'blue',
-        disabled: !this.canSubmitPollVote(message, attachment),
+        disabled: !canSubmit,
         ariaLabel: 'chat.poll.vote.submit.action'
       }
     ];
   }
 
-  protected onPollVoteActionSelect(
-    message: ContractTypes.ChatMessageDto,
-    attachment: ContractTypes.ChatMessageAttachment,
-    event: AppMenuItemSelectEvent<string>
-  ): void {
+  protected onPollVoteActionSelect(event: AppMenuItemSelectEvent<string>): void {
     if (event.id === 'poll-vote-cancel') {
       this.closePollVoteDialog();
-      return;
-    }
-    if (event.id === 'poll-vote-submit') {
-      this.submitPollVote(message, attachment, event.sourceEvent);
+    } else if (event.id === 'poll-vote-submit') {
+      this.submitPollVote(event.sourceEvent);
     }
   }
 
-  protected submitPollVote(
-    message: ContractTypes.ChatMessageDto,
-    attachment: ContractTypes.ChatMessageAttachment,
-    event?: Event
-  ): void {
+  private submitPollVote(event?: Event): void {
     event?.stopPropagation();
-    const messageId = `${message.id ?? ''}`.trim();
-    if (!messageId) {
+    const current = this.pollVoteDialogContext();
+    if (!current) {
       this.closePollVoteDialog();
       return;
     }
-    const selectedOptionId = this.selectedPollOptionByMessageId()[messageId] || '';
-    if (!selectedOptionId) {
-      return;
-    }
-    const activeUserId = this.activeUserId() || 'self';
+    if (!current.canSubmit) return;
+    const { message: currentMessage, attachment, poll, selected: selectedOptionId } = current;
+    const activeUserId = this.pollVoter();
     const presentation = this.resolveOptimisticSenderPresentation(activeUserId);
-    const currentMessage = this.messages().find(item => item.id === messageId) ?? { ...message, id: messageId };
-    const poll = parsePollState(attachment);
     const nextPoll: ChatPollState = {
       ...poll,
       options: poll.options.map(option => ({
@@ -2142,38 +2047,16 @@ export class EventChatPopupComponent implements OnDestroy {
       title: nextPoll.question,
       description: this.serializePollState(nextPoll)
     };
-    const nextAttachments = (currentMessage.attachments ?? []).map(item => item.id === attachment.id ? nextAttachment : { ...item });
+    const nextAttachments = current.attachments.map(item => item === attachment ? nextAttachment : item);
     const optimisticMessage: ContractTypes.ChatMessageDto = {
       ...currentMessage,
       attachments: nextAttachments,
       deliveryState: 'pending'
     };
     this.replaceExistingChatMessage(optimisticMessage);
-    this.schedulePendingMessageTimeout(messageId);
     this.closePollVoteDialog();
     this.cdr.markForCheck();
-    const session = this.session();
-    if (!session) {
-      return;
-    }
-    const mutationSequence = (this.pollVoteMutationSequenceByMessageId.get(messageId) ?? 0) + 1;
-    this.pollVoteMutationSequenceByMessageId.set(messageId, mutationSequence);
-    void this.chatsService.updateChatMessage(session.item, messageId, { attachments: nextAttachments })
-      .then(updated => {
-        if (this.pollVoteMutationSequenceByMessageId.get(messageId) !== mutationSequence) {
-          return;
-        }
-        if (updated) {
-          this.clearPendingMessageTimeout(messageId);
-          this.clearPendingMessageState(messageId);
-        }
-        this.pollVoteMutationSequenceByMessageId.delete(messageId);
-      })
-      .catch(() => {
-        if (this.pollVoteMutationSequenceByMessageId.get(messageId) === mutationSequence) {
-          this.pollVoteMutationSequenceByMessageId.delete(messageId);
-        }
-      });
+    void this.persistChatMutation(currentMessage.id, { attachments: nextAttachments });
   }
 
   protected onImageAttachmentSelected(event: Event): void {
@@ -2185,7 +2068,7 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!file || !file.type.startsWith('image/')) {
       return;
     }
-    void this.sendLocalImageAttachment(file);
+    void this.sendLocalImageAttachment(file).catch(error => this.actionErrors.handleError(error));
   }
 
   protected shareCurrentEvent(event?: Event): void {
@@ -2201,9 +2084,12 @@ export class EventChatPopupComponent implements OnDestroy {
   private async openChatSharePicker(kind: 'event' | 'asset'): Promise<void> {
     const session = this.session();
     if (!session || this.chatInitialLoadPending || this.chatShare.busy()) return;
+    const profileId = this.userProfileStore.activeUserId();
+    const isCurrent = () => this.isCurrentChatSession(session, profileId);
     try {
       const chat = await this.ensureServiceChatBeforeFirstMessage(session.item);
-      if (this.destroyed || this.session()?.openedAtIso !== session.openedAtIso) return;
+      if (!isCurrent()) return;
+      if (chat !== session.item) this.updateChatHeader(chat);
       this.chatShare.open(chat, kind, this.currentChatPopupZIndex());
       if (kind === 'event') {
         this.memberMenuStore.requestActivitiesNavigation({ type: 'eventExplore', stacked: true });
@@ -2218,36 +2104,42 @@ export class EventChatPopupComponent implements OnDestroy {
           startAtIso: state?.resourceStartAtIso ?? undefined, endAtIso: state?.resourceEndAtIso ?? undefined });
       }
     } catch {
+      if (!isCurrent()) return;
       this.dialogStore.openInfo(this.i18n.translate('chat.share.failed'), { title: this.i18n.translate('chat.share.title') });
     }
   }
 
   private async applyChatShares(request: ChatShareApplyRequest): Promise<void> {
     const actor = this.activeUserId();
+    const profileId = this.userProfileStore.activeUserId();
     const requireCurrent = () => {
-      if (this.destroyed || this.activeUserId() !== actor || this.session()?.item.id !== request.chat.id
+      if (this.destroyed || profileId !== this.userProfileStore.activeUserId() || this.activeUserId() !== actor
+          || this.session()?.item.id !== request.chat.id
           || this.chatShare.session()?.id !== request.id) throw new Error('Share session changed');
     };
     try {
-      for (const messageId of request.removals) {
+      for (const messageId of request.removals.keys()) {
         requireCurrent();
         const message = await this.chatsService.updateChatMessage(request.chat, messageId, { deleted: true });
         if (!message) throw new Error('Share removal failed');
+        requireCurrent();
         this.chatShare.removed(request, messageId);
-        if (this.session()?.item.id === request.chat.id) this.replaceExistingChatMessage(message);
+        this.replaceExistingChatMessage(message);
       }
       for (const item of request.additions) {
         requireCurrent();
         const token = await this.shareTokensService.createToken({ kind: item.kind, entityId: item.entityId,
           assetType: item.assetType, ownerUserId: item.ownerUserId });
+        requireCurrent();
         const attachment = await this.resolveShareAttachmentFromText(token);
         if (!attachment) throw new Error('Share token unavailable');
         requireCurrent();
         const message = await this.sendPersistedChatMessageWithAttachments(request.chat, '', [attachment],
           `share:${request.id}:${item.kind}:${item.entityId}`);
         if (!message) throw new Error('Share delivery failed');
+        requireCurrent();
         this.chatShare.added(request, item, message);
-        if (this.session()?.item.id === request.chat.id) this.mergeIncomingChatMessage(message);
+        this.mergeIncomingChatMessage(message);
       }
       this.chatShare.finish(request, true);
     } catch {
@@ -2262,13 +2154,14 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!session || !this.canShareWorkspaceWithSupport() || !activeUserId) {
       return;
     }
+    const profileId = this.userProfileStore.activeUserId();
     const targetUrl = this.location.path(true) || '/';
     const token = await this.shareTokensService.createToken({
       kind: 'adminHelp',
       entityId: targetUrl,
       ownerUserId: activeUserId
     });
-    if (!this.isCurrentChatSession(session, activeUserId) || !this.canShareWorkspaceWithSupport()) return;
+    if (!this.isCurrentChatSession(session, profileId) || !this.canShareWorkspaceWithSupport()) return;
     if (!token) {
       this.dialogStore.openInfo(this.i18n.translate(
         'event.chat.support.token.unavailable'
@@ -2326,15 +2219,18 @@ export class EventChatPopupComponent implements OnDestroy {
       this.openExternalAttachmentUrl(attachment);
       return;
     }
-    if (attachment.type === 'service') { void this.communityCases.offerings.openReference(attachment.entityId??''); return; }
+    if (attachment.type === 'service') {
+      void this.communityCases.offerings.openReference(attachment.entityId ?? '');
+      return;
+    }
     if (attachment.type === 'event') {
       const attachmentEventId = `${attachment.entityId ?? ''}`.trim();
-      const contextEventId = `${this.selectedChatNavigationState()?.eventId ?? this.selectedChatOwnerParts().eventId}`.trim();
+      const contextEventId = `${this.selectedChatNavigationState()?.eventId ?? this.chatOwnerParts(this.session()?.item).eventId}`.trim();
       if (!attachmentEventId || attachmentEventId === contextEventId) {
         this.openSelectedChatEvent();
         return;
       }
-      void this.openSharedEventAttachment(attachment);
+      void this.openSharedEventAttachment(attachmentEventId, attachment.title);
       return;
     }
     if (attachment.type === 'asset') {
@@ -2429,33 +2325,32 @@ export class EventChatPopupComponent implements OnDestroy {
   protected toggleReaction(message: ContractTypes.ChatMessageDto, emoji: string, event?: Event): void {
     event?.stopPropagation();
     const messageId = `${message.id ?? ''}`.trim();
-    if (!messageId) {
+    const currentMessage = this.messagesById().get(messageId);
+    if (!currentMessage) {
       this.closeTransientMessageUi();
       return;
     }
     const activeUserId = this.activeUserId() || 'self';
     const presentation = this.resolveOptimisticSenderPresentation(activeUserId);
-    const currentMessage = this.messages().find(item => item.id === messageId) ?? { ...message, id: messageId };
-    const withoutMine = (currentMessage.reactions ?? []).filter(reaction => !this.isOwnReaction(reaction, activeUserId, presentation));
-    const sameReaction = (currentMessage.reactions ?? []).some(reaction =>
-      this.isOwnReaction(reaction, activeUserId, presentation) && reaction.emoji === emoji
-    );
-    const reactionEmoji = sameReaction ? null : emoji;
-    const optimisticMessage: ContractTypes.ChatMessageDto = {
-      ...currentMessage,
-      deliveryState: 'pending',
-      reactions: reactionEmoji ? [
-        ...withoutMine,
-        {
-          emoji: reactionEmoji,
-          userId: activeUserId,
-          userName: presentation.sender,
-          userInitials: presentation.senderAvatar.initials,
-          userGender: presentation.senderAvatar.gender,
-          reactedAtIso: new Date().toISOString()
-        }
-      ] : withoutMine
-    };
+    let reactionEmoji: string | null = emoji;
+    const reactions = (currentMessage.reactions ?? []).filter(reaction => {
+      const id = reaction.userId?.trim();
+      const mine = id === activeUserId || id === presentation.senderAvatar.id || id === 'self' || id === 'me'
+        || reaction.userName?.trim().toLowerCase() === 'you';
+      if (mine && reaction.emoji === emoji) reactionEmoji = null;
+      return !mine;
+    });
+    if (reactionEmoji) {
+      reactions.push({
+        emoji: reactionEmoji,
+        userId: activeUserId,
+        userName: presentation.sender,
+        userInitials: presentation.senderAvatar.initials,
+        userGender: presentation.senderAvatar.gender,
+        reactedAtIso: new Date().toISOString()
+      });
+    }
+    const optimisticMessage: ContractTypes.ChatMessageDto = { ...currentMessage, deliveryState: 'pending', reactions };
     const queueUntilStored = this.isPendingOutgoingChatMessage(currentMessage);
     this.replaceExistingChatMessage(optimisticMessage);
     this.closeTransientMessageUi();
@@ -2464,48 +2359,7 @@ export class EventChatPopupComponent implements OnDestroy {
       this.queuedReactionByPendingMessageId.set(messageId, reactionEmoji);
       return;
     }
-    this.schedulePendingMessageTimeout(messageId);
-    const session = this.session();
-    if (session) {
-      const mutationSequence = (this.reactionMutationSequenceByMessageId.get(messageId) ?? 0) + 1;
-      this.reactionMutationSequenceByMessageId.set(messageId, mutationSequence);
-      void this.chatsService.updateChatMessage(session.item, messageId, { reactionEmoji })
-        .then(updated => {
-          if (this.reactionMutationSequenceByMessageId.get(messageId) !== mutationSequence) {
-            return;
-          }
-          if (updated) {
-            this.clearPendingMessageTimeout(messageId);
-            this.clearPendingMessageState(messageId);
-          }
-          this.reactionMutationSequenceByMessageId.delete(messageId);
-        })
-        .catch(() => {
-          if (this.reactionMutationSequenceByMessageId.get(messageId) === mutationSequence) {
-            this.reactionMutationSequenceByMessageId.delete(messageId);
-          }
-        });
-    }
-  }
-
-  private isOwnReaction(
-    reaction: ContractTypes.ChatMessageReaction,
-    activeUserId: string,
-    presentation: Pick<ContractTypes.ChatMessageDto, 'sender' | 'senderAvatar'>
-  ): boolean {
-    const reactionUserId = `${reaction.userId ?? ''}`.trim();
-    const knownOwnIds = new Set([
-      `${activeUserId ?? ''}`.trim(),
-      `${presentation.senderAvatar.id ?? ''}`.trim(),
-      `${this.userProfileStore.activeUserProfile()?.id ?? ''}`.trim(),
-      'self',
-      'me'
-    ].filter(Boolean));
-    if (knownOwnIds.has(reactionUserId)) {
-      return true;
-    }
-    const reactionName = `${reaction.userName ?? ''}`.trim().toLowerCase();
-    return reactionName === 'you';
+    void this.persistChatMutation(messageId, { reactionEmoji });
   }
 
   protected openReactionDetails(message: ContractTypes.ChatMessageDto, event?: Event): void {
@@ -2523,7 +2377,7 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   protected readonly reactionDetailsMessage = computed<ContractTypes.ChatMessageDto | null>(() => {
-    const messageId = `${this.reactionDetailsMessageId() ?? ''}`.trim();
+    const messageId = this.reactionDetailsMessageId().trim();
     if (!messageId) {
       return null;
     }
@@ -2532,11 +2386,10 @@ export class EventChatPopupComponent implements OnDestroy {
   });
 
   protected readonly reactionDetailsRows = computed(() => {
-    const message = this.reactionDetailsMessage();
-    if (!message) return [];
-    return this.reactionDetailsFilter() === 'all'
-      ? (message.reactions ?? [])
-      : (message.reactions ?? []).filter(reaction => reaction.emoji === this.reactionDetailsFilter());
+    const reactions = this.reactionDetailsMessage()?.reactions;
+    if (!reactions) return [];
+    const filter = this.reactionDetailsFilter();
+    return filter === 'all' ? reactions : reactions.filter(reaction => reaction.emoji === filter);
   });
 
   protected setReplyTarget(message: ContractTypes.ChatMessageDto, event?: Event): void {
@@ -2553,19 +2406,11 @@ export class EventChatPopupComponent implements OnDestroy {
     this.focusComposerSoon();
   }
 
-  protected replyPreviewText(replyTo: ContractTypes.ChatMessageDto['replyTo']): string {
-    const preview = this.replyPreviewParts(replyTo);
-    return preview.meta ? `${preview.title} · ${preview.meta}` : preview.title;
-  }
-
   protected replyPreviewParts(replyTo: ContractTypes.ChatMessageDto['replyTo']): { title: string; meta: string } {
     const sourceMessage = this.messagesById().get(`${replyTo?.id ?? ''}`.trim());
     const sourceAttachment = sourceMessage?.attachments?.[0];
-    if (sourceAttachment?.type === 'event') {
-      return this.attachmentReferenceParts(sourceAttachment, 'Event');
-    }
-    if (sourceAttachment?.type === 'asset') {
-      return this.attachmentReferenceParts(sourceAttachment, 'Asset');
+    if (sourceAttachment?.type === 'event' || sourceAttachment?.type === 'asset') {
+      return this.attachmentReferenceParts(sourceAttachment);
     }
     if (sourceAttachment?.type === 'image') {
       return { title: 'Image', meta: '' };
@@ -2588,7 +2433,7 @@ export class EventChatPopupComponent implements OnDestroy {
     this.chatThreadSmartList?.closeMenu();
     this.quickReactionMessageId = '';
     this.cdr.markForCheck();
-    this.scheduleChatThreadScrollToMessage(targetId);
+    this.scheduleChatThreadScroll(targetId);
     setTimeout(() => {
       if (this.highlightedMessageId === targetId) {
         this.highlightedMessageId = '';
@@ -2634,22 +2479,9 @@ export class EventChatPopupComponent implements OnDestroy {
       reactions: [],
       readBy: []
     });
-    this.schedulePendingMessageTimeout(message.id);
     this.closeTransientMessageUi();
     this.cdr.markForCheck();
-    const session = this.session();
-    if (session) {
-      void this.chatsService.updateChatMessage(session.item, message.id, { deleted: true })
-        .then(updated => {
-          if (updated) {
-            this.clearPendingMessageTimeout(message.id);
-            this.clearPendingMessageState(message.id);
-          }
-        })
-        .catch(() => {
-          return;
-        });
-    }
+    void this.persistChatMutation(message.id, { deleted: true });
   }
 
   protected resendMessage(message: ContractTypes.ChatMessageDto, event?: Event): void {
@@ -2667,7 +2499,6 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
 
-    const sessionKey = `${session.item.id}:${session.openedAtIso}`;
     const sentAt = new Date();
     const retriedMessage: ContractTypes.ChatMessageDto = {
       ...message,
@@ -2679,29 +2510,8 @@ export class EventChatPopupComponent implements OnDestroy {
     };
     this.clearPendingMessageTimeout(messageId);
     this.replaceExistingChatMessage(retriedMessage);
-    this.schedulePendingMessageTimeout(messageId);
     this.closeTransientMessageUi();
-
-    void this.sendPersistedChatMessageWithAttachments(
-      session.item,
-      retriedMessage.text,
-      (retriedMessage.attachments ?? []).map(attachment => ({ ...attachment })),
-      clientId,
-      retriedMessage.replyTo
-    )
-      .then(persistedMessage => {
-        if (this.loadedSessionKey !== sessionKey) {
-          return;
-        }
-        if (persistedMessage) {
-          this.confirmPendingChatMessage(messageId, persistedMessage);
-        }
-      })
-      .catch(() => {
-        if (this.loadedSessionKey === sessionKey) {
-          this.cdr.markForCheck();
-        }
-      });
+    void this.deliverPendingMessage(session, retriedMessage);
   }
 
   protected togglePinMessage(message: ContractTypes.ChatMessageDto, event?: Event): void {
@@ -2714,29 +2524,12 @@ export class EventChatPopupComponent implements OnDestroy {
       pinnedAtIso: pinned ? new Date().toISOString() : null,
       pinnedByUserId: pinned ? activeUserId : null
     });
-    this.schedulePendingMessageTimeout(message.id);
     this.closeTransientMessageUi();
     this.cdr.markForCheck();
-    const session = this.session();
-    if (session) {
-      void this.chatsService.updateChatMessage(session.item, message.id, { pinned })
-        .then(updated => {
-          if (updated) {
-            this.clearPendingMessageTimeout(message.id);
-            this.clearPendingMessageState(message.id);
-          }
-        })
-        .catch(() => {
-          return;
-        });
-    }
+    void this.persistChatMutation(message.id, { pinned });
   }
 
-  protected readonly pinnedMessages = computed<ContractTypes.ChatMessageDto[]>(() => {
-    return this.messages()
-      .filter(message => !!message.pinnedAtIso)
-      .sort((first, second) => UiDateUtils.toSortableDate(second.pinnedAtIso ?? '') - UiDateUtils.toSortableDate(first.pinnedAtIso ?? ''));
-  });
+  protected readonly pinnedMessages = computed(() => this.messagesById().pinnedMessages());
 
   protected readonly pinnedRows = computed(() => this.pinnedMessages().map(message => ({
     message, attachmentLabel: this.chatAttachmentSummary(message)
@@ -2756,7 +2549,7 @@ export class EventChatPopupComponent implements OnDestroy {
     this.selectedMessageToolsDown = false;
     this.highlightedMessageId = message.id;
     this.closePinnedMessagesDialog();
-    this.scheduleChatThreadScrollToMessage(message.id);
+    this.scheduleChatThreadScroll(message.id);
     setTimeout(() => {
       if (this.highlightedMessageId === message.id) {
         this.highlightedMessageId = '';
@@ -2768,38 +2561,25 @@ export class EventChatPopupComponent implements OnDestroy {
   protected reportMessage(message: ContractTypes.ChatMessageDto, event?: Event): void {
     event?.stopPropagation();
     this.chatThreadSmartList?.closeMenu();
-    if (!this.canReportMessage(message)) {
-      return;
-    }
-    const session = this.session();
     const target = this.resolveChatReportTarget(message);
-    const eventId = this.chatOwnerParts(session?.item).eventId || undefined;
-    if (!target || !session) return;
+    if (!target) return;
+    const { chat, eventId } = target;
     const attachment = this.resolveViewableMessageAttachment(message);
     this.profileStore.openReportUserPopup({
       targetUserId: target.userId,
       targetName: target.name,
       eventId,
-      eventTitle: eventId ? session.item.title : null,
-      eventTimeframe: eventId ? session.item.dateIso : null,
+      eventTitle: eventId ? chat.title : null,
+      eventTimeframe: eventId ? chat.dateIso : null,
       ownerType: eventId ? 'event' : undefined,
       sourceType: 'chat',
       sourceId: message.id,
       sourceText: message.text?.trim() || this.chatAttachmentSummary(message),
-      chatId: session?.item.id ?? null,
+      chatId: chat.id,
       messageId: message.id,
       assetId: attachment?.type === 'asset' ? (attachment.entityId ?? attachment.id) : null,
       assetType: attachment?.type === 'asset' ? (attachment.assetType ?? null) : null
     });
-  }
-
-  protected canReportMessage(message: ContractTypes.ChatMessageDto): boolean {
-    if (this.isAdminRoleActive() || message.mine) {
-      return false;
-    }
-    const item = this.session()?.item;
-    return !!item && (item.channelType === 'contact' || !!this.chatOwnerParts(item).eventId)
-      && this.resolveChatReportTarget(message) !== null;
   }
 
   private isAdminRoleActive(): boolean {
@@ -2811,19 +2591,14 @@ export class EventChatPopupComponent implements OnDestroy {
     return activeUserId === 'admin' || activeUserId.startsWith('admin-');
   }
 
-  private resolveChatReportTarget(message: ContractTypes.ChatMessageDto): { userId: string; name: string } | null {
-    if (message.mine) {
-      return null;
-    }
-    const activeUserId = this.activeUserId();
-    const messageSenderId = `${message.senderAvatar?.id ?? ''}`.trim();
-    if (messageSenderId && messageSenderId !== activeUserId) {
-      return {
-        userId: messageSenderId,
-        name: `${message.sender ?? ''}`.trim() || 'Chat member'
-      };
-    }
-    return null;
+  private resolveChatReportTarget(message: ContractTypes.ChatMessageDto) {
+    const chat = this.session()?.item;
+    if (!chat || message.mine || this.isAdminRoleActive()) return null;
+    const userId = message.senderAvatar?.id?.trim();
+    if (!userId || userId === this.activeUserId()) return null;
+    const eventId = this.chatOwnerParts(chat).eventId || undefined;
+    if (chat.channelType !== 'contact' && !eventId) return null;
+    return { chat, eventId, userId, name: message.sender?.trim() || 'Chat member' };
   }
 
   protected messageHasViewableAttachment(message: ContractTypes.ChatMessageDto): boolean {
@@ -2860,43 +2635,61 @@ export class EventChatPopupComponent implements OnDestroy {
       this.commitEditMessage(text);
       return;
     }
-    const actorId = this.activeUserId();
+    const profileId = this.userProfileStore.activeUserId();
     const sharedAttachment = await this.resolveShareAttachmentFromText(text);
-    if (!this.isCurrentChatSession(session, actorId)) return;
+    if (!this.isCurrentChatSession(session, profileId)) return;
     if (sharedAttachment) {
       this.sendLocalAttachmentMessage(sharedAttachment, '');
       return;
     }
-    const sessionKey = `${session.item.id}:${session.openedAtIso}`;
-    const optimisticMessage = this.buildOptimisticChatMessage(text);
+    void this.queueChatMessage(session, this.buildOptimisticChatMessage(text));
+  }
+
+  private queueChatMessage(
+    session: EventChatViewSession, message: ContractTypes.ChatMessageDto, image?: File
+  ): Promise<void> {
     this.draftMessage = '';
     this.replyTarget = null;
     this.resizeComposerTextareaSoon();
     this.stopLocalTyping();
-    this.mergeIncomingChatMessage(optimisticMessage);
-    this.schedulePendingMessageTimeout(optimisticMessage.id);
+    this.mergeIncomingChatMessage(message);
     this.cdr.markForCheck();
-    void this.sendPersistedChatMessageWithAttachments(
-      session.item,
-      text,
-      [],
-      optimisticMessage.clientId,
-      optimisticMessage.replyTo
-    )
-      .then(message => {
-        if (this.loadedSessionKey !== sessionKey) {
-          return;
-        }
-        if (message) {
-          this.confirmPendingChatMessage(optimisticMessage.id, message);
-        }
-      })
-      .catch(() => {
-        if (this.loadedSessionKey !== sessionKey) {
-          return;
-        }
-        this.cdr.markForCheck();
-      });
+    return this.deliverPendingMessage(session, message, image);
+  }
+
+  private async deliverPendingMessage(
+    session: EventChatViewSession, message: ContractTypes.ChatMessageDto, image?: File
+  ): Promise<void> {
+    const sessionKey = `${session.item.id}:${session.openedAtIso}`;
+    const profileId = this.userProfileStore.activeUserId();
+    const isCurrent = () => this.loadedSessionKey === sessionKey && !this.destroyed
+      && this.userProfileStore.activeUserId() === profileId;
+    this.schedulePendingMessageTimeout(message.id);
+    let attachments = message.attachments ?? [];
+    const first = attachments[0];
+    const upload = image || (first?.type === 'image' && !first.url && first.previewUrl?.startsWith('data:image/'));
+    const sameAttempt = () => this.messagesById().get(message.id)?.sentAtIso === message.sentAtIso;
+    try {
+      if (upload) {
+        const file = image ?? this.dataUrlToFile(first.previewUrl!, first.title, first.mimeType ?? '');
+        const stored = await this.resolvePersistableImageAttachment(session.item, first, file);
+        if (!isCurrent()) return;
+        // A slow upload may have been superseded by a retry with the same client ID.
+        if (!sameAttempt()) return;
+        attachments = [stored];
+        this.updatePendingState(message.id, 'pending', stored);
+      }
+      const saved = await this.sendPersistedChatMessageWithAttachments(
+        session.item, message.text, attachments, message.clientId, message.replyTo
+      );
+      if (!isCurrent()) return;
+      if (saved) this.confirmPendingChatMessage(message.id, saved);
+      else this.cdr.markForCheck();
+    } catch {
+      if (!isCurrent()) return;
+      if (upload && sameAttempt()) this.markPendingMessageTimedOut(message.id);
+      this.cdr.markForCheck();
+    }
   }
 
   private async sendPersistedChatMessageWithAttachments(
@@ -2906,7 +2699,13 @@ export class EventChatPopupComponent implements OnDestroy {
     clientId?: string,
     replyTo?: ContractTypes.ChatMessageDto['replyTo']
   ): Promise<ContractTypes.ChatMessageDto | null> {
+    const session = this.session();
+    const profileId = this.userProfileStore.activeUserId();
     const persistedChat = await this.ensureServiceChatBeforeFirstMessage(chat);
+    if (profileId !== this.userProfileStore.activeUserId()) return null;
+    if (persistedChat !== chat && session && session.item.id === chat.id && this.isCurrentChatSession(session, profileId)) {
+      this.updateChatHeader(persistedChat);
+    }
     return this.chatsService.sendChatMessageWithAttachments(
       persistedChat,
       text,
@@ -2920,12 +2719,10 @@ export class EventChatPopupComponent implements OnDestroy {
     if (chat.serviceContext !== 'event' && chat.serviceContext !== 'asset') {
       return chat;
     }
-    const activeUserId = this.activeUserId().trim();
-    const targetUserId = (chat.memberIds ?? [])
-      .map(memberId => `${memberId ?? ''}`.trim())
-      .find(memberId => memberId && memberId !== activeUserId) ?? '';
-    const eventId = `${chat.eventId ?? (chat.serviceContext === 'event' ? chat.ownerId : '') ?? ''}`.trim();
-    const assetId = `${chat.assetId ?? (chat.serviceContext === 'asset' ? chat.ownerId : '') ?? ''}`.trim();
+    const activeUserId = this.activeUserId();
+    const targetUserId = this.otherChatMemberId(chat);
+    const eventId = (chat.eventId ?? (chat.serviceContext === 'event' ? chat.ownerId : null))?.trim();
+    const assetId = (chat.assetId ?? (chat.serviceContext === 'asset' ? chat.ownerId : null))?.trim();
     const subEventId = `${chat.subEventId ?? ''}`.trim();
     if (!activeUserId || !targetUserId || !eventId || (chat.serviceContext === 'asset' && (!assetId || !subEventId))) {
       throw new Error('Service chat context is incomplete.');
@@ -2943,15 +2740,13 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!persisted) {
       throw new Error('The service chat could not be created.');
     }
-    const merged: ChatDTO = {
+    return {
       ...persisted,
       serviceContext: chat.serviceContext,
       assetId: assetId || undefined,
-      eventId: eventId || persisted.eventId,
+      eventId,
       subEventId: subEventId || persisted.subEventId
     };
-    this.patchCurrentEventChatHeader(() => eventChatHeaderStateFromChat(merged));
-    return merged;
   }
 
   private async sendLocalImageAttachment(file: File): Promise<void> {
@@ -2959,67 +2754,19 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!session || this.chatInitialLoadPending) {
       return;
     }
-    const activeUserId = this.activeUserId();
-    const previewUrl = await this.readFileAsDataUrl(file);
-    if (!this.isCurrentChatSession(session, activeUserId)) return;
-    const sentAt = new Date();
-    const senderPresentation = this.resolveOptimisticSenderPresentation(activeUserId);
-    const clientId = `pending:image:${activeUserId || 'self'}:${sentAt.getTime()}:${++this.optimisticMessageSequence}`;
-    const attachmentId = `${clientId}:image`;
-    const imageAttachment: ContractTypes.ChatMessageAttachment = {
-      id: attachmentId,
+    const profileId = this.userProfileStore.activeUserId();
+    const previewUrl = await this.blobToDataUrl(file);
+    if (!this.isCurrentChatSession(session, profileId)) return;
+    const message = this.buildOptimisticChatMessage(AppUtils.convertAsciiEmojis(this.draftMessage.trim()), 'pending:image');
+    message.attachments = [{
+      id: `${message.id}:image`,
       type: 'image',
       title: file.name || 'Image',
       previewUrl,
       mimeType: file.type || null,
       sizeBytes: file.size
-    };
-    const imageMessage: ContractTypes.ChatMessageDto = {
-      id: clientId,
-      clientId,
-      sender: senderPresentation.sender,
-      senderAvatar: senderPresentation.senderAvatar,
-      text: AppUtils.convertAsciiEmojis(this.draftMessage.trim()),
-      time: sentAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
-      sentAtIso: sentAt.toISOString(),
-      mine: true,
-      readBy: [],
-      deliveryState: 'pending',
-      replyTo: this.replyTarget ? { ...this.replyTarget } : null,
-      attachments: [{ ...imageAttachment }]
-    };
-    const sessionKey = `${session.item.id}:${session.openedAtIso}`;
-    this.draftMessage = '';
-    this.replyTarget = null;
-    this.resizeComposerTextareaSoon();
-    this.stopLocalTyping();
-    this.mergeIncomingChatMessage(imageMessage);
-    this.schedulePendingMessageTimeout(imageMessage.id);
-    this.cdr.markForCheck();
-    try {
-      const persistedAttachment = await this.resolvePersistableImageAttachment(session.item, imageAttachment, file);
-      const persistedMessage = await this.sendPersistedChatMessageWithAttachments(
-        session.item,
-        imageMessage.text,
-        [persistedAttachment],
-        imageMessage.clientId,
-        imageMessage.replyTo
-      );
-      if (this.loadedSessionKey !== sessionKey) {
-        return;
-      }
-      if (persistedMessage) {
-        this.confirmPendingChatMessage(imageMessage.id, persistedMessage);
-        return;
-      }
-      this.cdr.markForCheck();
-    } catch {
-      if (this.loadedSessionKey !== sessionKey) {
-        return;
-      }
-      this.markPendingMessageTimedOut(imageMessage.id);
-      this.cdr.markForCheck();
-    }
+    }];
+    await this.queueChatMessage(session, message, file);
   }
 
   private sendLocalAttachmentMessage(attachment: ContractTypes.ChatMessageAttachment, captionOverride?: string): void {
@@ -3028,41 +2775,10 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
     const caption = AppUtils.convertAsciiEmojis(captionOverride ?? this.draftMessage.trim());
-    const optimisticMessage = {
+    void this.queueChatMessage(session, {
       ...this.buildOptimisticChatMessage(caption),
       attachments: [{ ...attachment }]
-    } satisfies ContractTypes.ChatMessageDto;
-    const sessionKey = `${session.item.id}:${session.openedAtIso}`;
-    this.draftMessage = '';
-    this.replyTarget = null;
-    this.resizeComposerTextareaSoon();
-    this.stopLocalTyping();
-    this.mergeIncomingChatMessage(optimisticMessage);
-    this.schedulePendingMessageTimeout(optimisticMessage.id);
-    this.cdr.markForCheck();
-    void this.sendPersistedChatMessageWithAttachments(
-      session.item,
-      caption,
-      [{ ...attachment }],
-      optimisticMessage.clientId,
-      optimisticMessage.replyTo
-    )
-      .then(message => {
-        if (this.loadedSessionKey !== sessionKey) {
-          return;
-        }
-        if (message) {
-          this.confirmPendingChatMessage(optimisticMessage.id, message);
-          return;
-        }
-        this.cdr.markForCheck();
-      })
-      .catch(() => {
-        if (this.loadedSessionKey !== sessionKey) {
-          return;
-        }
-        this.cdr.markForCheck();
-      });
+    });
   }
 
   private async resolveShareAttachmentFromText(text: string): Promise<ContractTypes.ChatMessageAttachment | null> {
@@ -3105,41 +2821,24 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   private parseShareToken(text: string): string | null {
-    const normalized = `${text ?? ''}`.trim();
+    const normalized = text.trim();
     return normalized.match(/^myscoutee:token:[A-Za-z0-9-]+$/) ? normalized : null;
   }
 
-  private findSharedAssetResourceType(
-    attachment: ContractTypes.ChatMessageAttachment
-  ): AssetType | null {
-    const assetId = `${attachment.entityId ?? ''}`.trim();
-    const state = this.selectedChatNavigationState();
-    if (!assetId || !state?.subEvent) {
-      return null;
-    }
-    return ASSET_TYPES.find(type => state.assetCardsByType[type]?.some(card => {
-      const sourceAssetId = 'sourceAssetId' in card
-        ? `${card.sourceAssetId ?? ''}`.trim()
-        : '';
-      return card.id === assetId || sourceAssetId === assetId;
-    })) ?? null;
-  }
-
   private openSharedAssetAttachment(attachment: ContractTypes.ChatMessageAttachment): void {
-    const resourceType = this.findSharedAssetResourceType(attachment);
-    if (resourceType) {
-      this.openSelectedChatSubEventResource(
-        resourceType,
-        undefined,
-        false,
-        `${attachment.entityId ?? ''}`.trim() || undefined
-      );
-      return;
+    const assetId = attachment.entityId?.trim();
+    const state = this.selectedChatNavigationState();
+    if (assetId && state?.subEvent) {
+      const type = ASSET_TYPES.find(type => state.assetIndex[type]?.has(assetId));
+      if (type) {
+        this.openSelectedChatSubEventResource(type, undefined, false, assetId);
+        return;
+      }
     }
     this.memberMenuStore.requestActivitiesNavigation({
       type: 'assetExplore',
       assetType: this.normalizeAttachmentAssetType(attachment.assetType) ?? AppConstants.ASSET_TYPE_TRANSPORT,
-      assetId: `${attachment.entityId ?? ''}`.trim() || undefined,
+      assetId: assetId || undefined,
       viewOnly: true,
       fallbackAsset: this.assetAttachmentToViewCard(attachment)
     });
@@ -3231,18 +2930,15 @@ export class EventChatPopupComponent implements OnDestroy {
     });
   }
 
-  private async openSharedEventAttachment(attachment: ContractTypes.ChatMessageAttachment): Promise<void> {
-    const eventId = `${attachment.entityId ?? ''}`.trim();
-    if (!eventId) {
-      this.dialogStore.openInfo('This event is not available anymore.', {
-        title: attachment.title || 'Shared event'
-      });
-      return;
-    }
+  private async openSharedEventAttachment(eventId: string, title: string): Promise<void> {
+    const session = this.session();
+    if (!session) return;
+    const profileId = this.userProfileStore.activeUserId();
     const eventRecord = await this.eventsService.queryKnownRecordById(this.activeUserId(), eventId);
+    if (!this.isCurrentChatSession(session, profileId)) return;
     if (!eventRecord) {
       this.dialogStore.openInfo('This event is not available anymore.', {
-        title: attachment.title || 'Shared event'
+        title: title || 'Shared event'
       });
       return;
     }
@@ -3286,10 +2982,8 @@ export class EventChatPopupComponent implements OnDestroy {
     };
   }
 
-  private async persistVoiceClipByConfiguredMode(voiceKey: string): Promise<string | null> {
+  private async persistVoiceClipByConfiguredMode(voiceKey: string, ownerId: string): Promise<string | null> {
     const mimeType = this.voiceClipMimeType || 'audio/webm';
-    const session = this.session();
-    const ownerId = `${session?.item.id ?? this.activeUserId() ?? 'chat'}`.trim();
     const extension = mimeType.includes('mp4') || mimeType.includes('aac') ? 'm4a' : mimeType.includes('ogg') ? 'ogg' : 'webm';
     const file = this.dataUrlToFile(this.voiceClipDataUrl, `${voiceKey.replace(/[^a-zA-Z0-9._-]+/g, '-')}.${extension}`, mimeType);
     const upload = await this.attachmentsService.uploadAudio(ownerId || 'chat', voiceKey, file, {
@@ -3317,12 +3011,6 @@ export class EventChatPopupComponent implements OnDestroy {
     });
   }
 
-  protected pollOwnVoteOptionId(attachment: ContractTypes.ChatMessageAttachment): string {
-    const activeUserId = this.activeUserId() || 'self';
-    const poll = parsePollState(attachment);
-    return poll.options.find(option => option.votes.some(vote => vote.userId === activeUserId))?.id ?? '';
-  }
-
   private dataUrlToFile(dataUrl: string, filename: string, mimeType: string): File {
     const [meta, encoded] = dataUrl.split(',', 2);
     const resolvedMimeType = (meta.match(/^data:([^;]+);base64$/)?.[1] ?? mimeType).trim();
@@ -3334,48 +3022,25 @@ export class EventChatPopupComponent implements OnDestroy {
     return new File([bytes], filename, { type: resolvedMimeType });
   }
 
-  private readFileAsDataUrl(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(`${reader.result ?? ''}`);
-      reader.onerror = () => reject(reader.error ?? new Error('Unable to read image.'));
-      reader.readAsDataURL(file);
-    });
-  }
-
   private commitEditMessage(text: string): void {
     const convertedText = AppUtils.convertAsciiEmojis(text.trim());
     const editingMessageId = this.editingMessageId;
     if (!editingMessageId || !convertedText) {
       return;
     }
-    const session = this.session();
-    this.messages.set(this.messages().map(message => message.id === editingMessageId
-      ? {
-          ...message,
-          text: convertedText,
-          editedAtIso: new Date().toISOString(),
-          deliveryState: 'pending'
-        }
-      : message));
+    const index = this.messagesById().position(editingMessageId);
+    if (index < 0) return;
+    const rows = this.messages().slice();
+    rows[index] = {
+      ...rows[index], text: convertedText, editedAtIso: new Date().toISOString(), deliveryState: 'pending'
+    };
+    this.messages.set(rows);
     this.draftMessage = '';
     this.editingMessageId = '';
     this.resizeComposerTextareaSoon();
-    this.refreshVisibleChatThreadSurface();
+    this.refreshVisibleChatThreadSurface(rows[index]);
     this.cdr.markForCheck();
-    this.schedulePendingMessageTimeout(editingMessageId);
-    if (session) {
-      void this.chatsService.updateChatMessage(session.item, editingMessageId, { text: convertedText })
-        .then(updated => {
-          if (updated) {
-            this.clearPendingMessageTimeout(editingMessageId);
-            this.clearPendingMessageState(editingMessageId);
-          }
-        })
-        .catch(() => {
-          return;
-        });
-    }
+    void this.persistChatMutation(editingMessageId, { text: convertedText });
   }
 
   private async loadChatThreadPage(
@@ -3422,7 +3087,7 @@ export class EventChatPopupComponent implements OnDestroy {
       if (this.loadedSessionKey !== sessionKey || this.destroyed) return this.emptyChatThreadPage();
       if (!chat) throw new Error('Chat unavailable');
       if (session.request.serviceChat) {
-        this.patchCurrentEventChatHeader(header => ({ ...header, ...eventChatHeaderStateFromChat(chat), parentZIndex: header.parentZIndex }));
+        this.updateChatHeader(chat);
       }
       const messagesPage = await this.chatsService.loadChatMessagesResult(chat, query);
       if (this.loadedSessionKey !== sessionKey) {
@@ -3435,7 +3100,7 @@ export class EventChatPopupComponent implements OnDestroy {
       const targetMessageId = session.request.targetMessageId;
       if (targetMessageId) {
         this.highlightedMessageId = targetMessageId;
-        this.scheduleChatThreadScrollToMessage(targetMessageId);
+        this.scheduleChatThreadScroll(targetMessageId);
       }
       this.applyLoadedChatReadReceipt(chat, messagesPage);
       await this.startLiveChatUpdates(chat, sessionKey);
@@ -3537,11 +3202,11 @@ export class EventChatPopupComponent implements OnDestroy {
     this.clearRemoteTypingIndicators();
   }
 
-  private buildOptimisticChatMessage(text: string): ContractTypes.ChatMessageDto {
+  private buildOptimisticChatMessage(text: string, prefix = 'pending'): ContractTypes.ChatMessageDto {
     const sentAt = new Date();
     const activeUserId = this.activeUserId();
     const senderPresentation = this.resolveOptimisticSenderPresentation(activeUserId);
-    const clientId = `pending:${activeUserId || 'self'}:${sentAt.getTime()}:${++this.optimisticMessageSequence}`;
+    const clientId = `${prefix}:${activeUserId || 'self'}:${sentAt.getTime()}:${++this.optimisticMessageSequence}`;
 
     return {
       id: clientId,
@@ -3561,7 +3226,7 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   private isPendingOutgoingChatMessage(message: ContractTypes.ChatMessageDto): boolean {
-    const messageId = `${message.id ?? ''}`.trim();
+    const messageId = message.id.trim();
     const clientId = `${message.clientId ?? ''}`.trim();
     return message.deliveryState === 'pending'
       && !!messageId
@@ -3570,7 +3235,7 @@ export class EventChatPopupComponent implements OnDestroy {
   }
 
   private confirmPendingChatMessage(pendingMessageId: string, message: ContractTypes.ChatMessageDto): void {
-    if (this.replacePendingMessage(pendingMessageId, message, true)) {
+    if (this.replacePendingMessage(pendingMessageId, message)) {
       return;
     }
     this.mergeIncomingChatMessage(message);
@@ -3582,67 +3247,75 @@ export class EventChatPopupComponent implements OnDestroy {
     if (this.confirmPendingStoredMessageEcho(normalizedMessage)) {
       return;
     }
-    const matchedPendingId = matchPendingMessageId(this.messages(), normalizedMessage);
+    const matchedPendingId = this.messagesById().matchPending(normalizedMessage)?.id;
     if (matchedPendingId) {
-      this.replacePendingMessage(matchedPendingId, normalizedMessage, shouldStickToEnd);
+      this.replacePendingMessage(matchedPendingId, normalizedMessage);
       return;
     }
-    if (this.messages().some(existingMessage => isSameChatMessage(existingMessage, normalizedMessage))) {
-      this.replaceExistingChatMessage(normalizedMessage);
+    const existing = this.messagesById().match(normalizedMessage);
+    if (existing) {
+      this.replaceExistingChatMessage(normalizedMessage, existing);
       return;
     }
     this.flagFreshMessage(normalizedMessage.id);
-    this.messages.set(deduplicateChatMessages([...this.messages(), normalizedMessage])
-      .sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)));
-    this.rebuildVisibleReadReceipts();
+    const rows = this.messages();
+    const sentAt = UiDateUtils.toSortableDate(normalizedMessage.sentAtIso);
+    if (!rows.length || sentAt > UiDateUtils.toSortableDate(rows[0].sentAtIso)) {
+      this.messages.set(this.messagesById().prepend(normalizedMessage));
+    } else {
+      // Late arrivals and ties retain the order of earlier deliveries.
+      let low = 0;
+      let high = rows.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (UiDateUtils.toSortableDate(rows[middle].sentAtIso) < sentAt) high = middle;
+        else low = middle + 1;
+      }
+      const updated = rows.slice();
+      updated.splice(low, 0, normalizedMessage);
+      this.messages.set(updated);
+    }
+    if (normalizedMessage.mine && normalizedMessage.readBy?.length) this.rebuildVisibleReadReceipts();
     this.syncEventChatSummaryFromMessage(normalizedMessage);
 
-    this.addMessageToVisibleThreadBottom(normalizedMessage.id, shouldStickToEnd);
+    this.refreshVisibleChatThreadSurface();
+    if (shouldStickToEnd) this.scheduleChatThreadScroll();
 
     this.cdr.markForCheck();
   }
 
-  private replaceExistingChatMessage(message: ContractTypes.ChatMessageDto): void {
+  private replaceExistingChatMessage(
+    message: ContractTypes.ChatMessageDto, existing = this.messagesById().match(message)
+  ): void {
+    if (!existing) return;
     const normalizedMessage = this.normalizeChatMessage(message);
-    let changed = false;
-    this.messages.set(this.messages().map(existingMessage => {
-      if (!isSameChatMessage(existingMessage, normalizedMessage)) {
-        return existingMessage;
-      }
-      changed = true;
-      const existingMessageId = `${existingMessage.id ?? ''}`.trim();
-      const normalizedMessageId = `${normalizedMessage.id ?? ''}`.trim();
-      const replacement = existingMessageId && normalizedMessageId && existingMessageId !== normalizedMessageId
-        ? { ...normalizedMessage, id: existingMessageId }
-        : normalizedMessage;
-      return {
-        ...replacement,
-        readBy: mergeChatReadAvatars(existingMessage.readBy, normalizedMessage.readBy)
-      };
-    }));
-    if (!changed) {
-      return;
+    const index = this.messagesById().position(existing.id);
+    const rows = this.messages().slice();
+    const next = {
+      ...normalizedMessage,
+      id: existing.id,
+      readBy: mergeChatReadAvatars(existing.readBy, normalizedMessage.readBy)
+    };
+    rows[index] = next;
+    const updated = next.clientId && next.clientId !== existing.clientId ? deduplicateChatMessages(rows) : rows;
+    if (next.sentAtIso !== existing.sentAtIso) {
+      updated.sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso));
     }
-    this.messages.set(deduplicateChatMessages(this.messages())
-      .sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)));
-    this.rebuildVisibleReadReceipts();
-    this.syncEventChatSummaryFromMessage(normalizedMessage);
-    this.refreshVisibleChatThreadSurface();
+    this.messages.set(updated);
+    if (existing.readBy?.length || next.readBy.length) this.rebuildVisibleReadReceipts();
+    this.syncEventChatSummaryFromMessage(next);
+    this.refreshVisibleChatThreadSurface(updated === rows && next.sentAtIso === existing.sentAtIso ? next : undefined);
     this.cdr.markForCheck();
   }
 
   private confirmPendingStoredMessageEcho(message: ContractTypes.ChatMessageDto): boolean {
-    const messageId = `${message.id ?? ''}`.trim();
-    if (!messageId) {
-      return false;
-    }
-    const existing = this.messages().find(item => item.id === messageId);
+    const messageId = message.id;
+    const existing = this.messagesById().get(messageId);
     if (!existing || existing.deliveryState !== 'pending') {
       return false;
     }
     this.clearPendingMessageTimeout(messageId);
     this.clearPendingMessageState(messageId);
-    this.syncEventChatSummaryFromMessage(existing);
     return true;
   }
 
@@ -3698,75 +3371,51 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!read.userId || read.userId === this.activeUserId()) {
       return;
     }
-    const loadedMessageIds = new Set(this.messages().map(message => message.id));
-    const matchedMessageIds = new Set((read.messageIds ?? []).filter(messageId => loadedMessageIds.has(messageId)));
-    if (matchedMessageIds.size === 0) {
-      return;
-    }
-
-    let changed = false;
-    this.messages.set(this.messages().map(message => {
-      if (!message.mine || !matchedMessageIds.has(message.id)) {
-        return message;
+    const index = this.messagesById();
+    const previousId = this.latestVisibleReadMessageIdByReaderId[read.userId];
+    const previous = index.position(previousId);
+    let latest = previous < 0 ? Infinity : previous;
+    let rows: ContractTypes.ChatMessageDto[] | undefined;
+    const reader = {
+      id: read.userId, initials: read.userInitials, gender: read.userGender, imageUrl: read.userImageUrl ?? null
+    };
+    (read.messageIds ?? []).forEach(id => {
+      const position = index.position(id);
+      const message = (rows ?? index.rows)[position];
+      if (!message?.mine || message.readBy?.some(item => item.id === read.userId)) return;
+      rows ??= index.rows.slice();
+      rows[position] = { ...message, readBy: [...(message.readBy ?? []), reader] };
+      latest = Math.min(latest, position);
+    });
+    if (!rows) return;
+    // Receipts change no identity, delivery state or position.
+    index.rows = rows;
+    this.messages.set(rows);
+    const latestId = index.rows[latest].id;
+    if (previous !== latest) {
+      if (previous >= 0) {
+        const retained = this.visibleReadReceiptsByMessageId[previousId].filter(item => item.id !== read.userId);
+        if (retained.length) this.visibleReadReceiptsByMessageId[previousId] = retained;
+        else delete this.visibleReadReceiptsByMessageId[previousId];
       }
-      if ((message.readBy ?? []).some(reader => reader.id === read.userId)) {
-        return message;
-      }
-      changed = true;
-      return {
-        ...message,
-        readBy: [
-          ...(message.readBy ?? []),
-          {
-            id: read.userId,
-            initials: read.userInitials,
-            gender: read.userGender,
-            imageUrl: read.userImageUrl ?? null
-          }
-        ]
-      };
-    }));
-
-    if (!changed) {
-      return;
+      this.latestVisibleReadMessageIdByReaderId[read.userId] = latestId;
+      this.visibleReadReceiptsByMessageId[latestId] = [...(this.visibleReadReceiptsByMessageId[latestId] ?? []), reader];
     }
-    this.rebuildVisibleReadReceipts();
-    const lastVisibleMessageId = this.latestVisibleReadMessageIdByReaderId[read.userId];
-    if (lastVisibleMessageId) {
-      this.flagFreshRead(lastVisibleMessageId, read.userId);
-    }
-
+    this.flagFreshRead(latestId, read.userId);
     this.cdr.markForCheck();
   }
 
   private rebuildVisibleReadReceipts(): void {
-    for (const key of Object.keys(this.latestVisibleReadMessageIdByReaderId)) {
-      delete this.latestVisibleReadMessageIdByReaderId[key];
-    }
-    for (const key of Object.keys(this.visibleReadReceiptsByMessageId)) {
-      delete this.visibleReadReceiptsByMessageId[key];
-    }
-    for (let index = this.messages().length - 1; index >= 0; index -= 1) {
-      const message = this.messages()[index];
-      if (!message.mine) {
-        continue;
-      }
-      for (const reader of message.readBy ?? []) {
-        if (!reader.id) {
-          continue;
-        }
+    this.resetVisibleReadReceipts();
+    // Messages are newest first. The first occurrence owns the visible receipt.
+    this.messages().forEach(message => {
+      if (!message.mine) return;
+      message.readBy?.forEach(reader => {
+        if (!reader.id || Object.hasOwn(this.latestVisibleReadMessageIdByReaderId, reader.id)) return;
         this.latestVisibleReadMessageIdByReaderId[reader.id] = message.id;
-      }
-    }
-    for (const message of this.messages()) {
-      if (!message.mine || (message.readBy?.length ?? 0) === 0) {
-        continue;
-      }
-      const visibleReaders = (message.readBy ?? []).filter(reader => this.latestVisibleReadMessageIdByReaderId[reader.id] === message.id);
-      if (visibleReaders.length > 0) {
-        this.visibleReadReceiptsByMessageId[message.id] = visibleReaders;
-      }
-    }
+        (this.visibleReadReceiptsByMessageId[message.id] ??= []).push(reader);
+      });
+    });
   }
 
   private resetVisibleReadReceipts(): void {
@@ -3780,97 +3429,84 @@ export class EventChatPopupComponent implements OnDestroy {
 
   private replacePendingMessage(
     pendingMessageId: string,
-    message: ContractTypes.ChatMessageDto,
-    stickToEnd: boolean
+    message: ContractTypes.ChatMessageDto
   ): boolean {
-    const pendingIndex = this.messages().findIndex(existingMessage => existingMessage.id === pendingMessageId);
+    const index = this.messagesById();
+    const pendingIndex = index.position(pendingMessageId);
     if (pendingIndex < 0) {
       return false;
     }
 
     this.clearPendingMessageTimeout(pendingMessageId);
     const pendingMessage = this.messages()[pendingIndex];
-    const pendingClientId = pendingMessage?.clientId;
-    const hasQueuedReaction = this.queuedReactionByPendingMessageId.has(pendingMessageId);
-    const queuedReactionEmoji = hasQueuedReaction
-      ? (this.queuedReactionByPendingMessageId.get(pendingMessageId) ?? null)
-      : null;
+    const pendingClientId = pendingMessage.clientId;
+    const queuedReactionEmoji = this.queuedReactionByPendingMessageId.get(pendingMessageId);
+    const hasQueuedReaction = queuedReactionEmoji !== undefined;
     const resolvedMessage = this.normalizeChatMessage(message);
     const normalizedMessage = resolvedMessage.mine
       ? {
           ...resolvedMessage,
-          sender: pendingMessage?.sender ?? resolvedMessage.sender,
-          senderAvatar: pendingMessage?.senderAvatar ?? resolvedMessage.senderAvatar
+          sender: pendingMessage.sender ?? resolvedMessage.sender,
+          senderAvatar: pendingMessage.senderAvatar ?? resolvedMessage.senderAvatar
         }
       : resolvedMessage;
     const nextMessage: ContractTypes.ChatMessageDto = {
       ...normalizedMessage,
-      id: `${normalizedMessage.id ?? ''}`.trim() || pendingMessageId,
       clientId: pendingClientId || normalizedMessage.clientId,
-      reactions: hasQueuedReaction ? (pendingMessage?.reactions ?? []) : normalizedMessage.reactions,
-      readBy: mergeChatReadAvatars(pendingMessage?.readBy, normalizedMessage.readBy),
+      reactions: hasQueuedReaction ? pendingMessage.reactions : normalizedMessage.reactions,
+      readBy: mergeChatReadAvatars(pendingMessage.readBy, normalizedMessage.readBy),
       deliveryState: hasQueuedReaction ? 'pending' : normalizedMessage.deliveryState
     };
-    let nextMessages = [...this.messages()];
-    const duplicateIndex = nextMessages.findIndex((existingMessage, index) => index !== pendingIndex && existingMessage.id === nextMessage.id);
-    if (duplicateIndex >= 0) {
-      nextMessages[duplicateIndex] = {
-        ...nextMessage,
-        readBy: mergeChatReadAvatars(nextMessages[duplicateIndex].readBy, nextMessage.readBy)
-      };
-      nextMessages = nextMessages.filter((_existingMessage, index) => index !== pendingIndex);
+    const confirmed = index.confirmPending(pendingIndex, nextMessage);
+    if (confirmed) {
+      this.messages.set(confirmed);
+      if (nextMessage.readBy?.length) this.rebuildVisibleReadReceipts();
     } else {
-      nextMessages[pendingIndex] = nextMessage;
+      const rows = this.messages().slice();
+      const duplicateIndex = index.position(nextMessage.id);
+      if (duplicateIndex >= 0 && duplicateIndex !== pendingIndex) {
+        rows[duplicateIndex] = {
+          ...nextMessage,
+          readBy: mergeChatReadAvatars(rows[duplicateIndex].readBy, nextMessage.readBy)
+        };
+        rows.splice(pendingIndex, 1);
+      } else {
+        rows[pendingIndex] = nextMessage;
+      }
+      this.messages.set(deduplicateChatMessages(rows)
+        .sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)));
+      this.rebuildVisibleReadReceipts();
     }
-
-    this.messages.set(deduplicateChatMessages(nextMessages)
-      .sort((first, second) => UiDateUtils.toSortableDate(second.sentAtIso) - UiDateUtils.toSortableDate(first.sentAtIso)));
-    this.rebuildVisibleReadReceipts();
     this.syncEventChatSummaryFromMessage(nextMessage);
 
-    this.addMessageToVisibleThreadBottom(nextMessage.id, stickToEnd);
+    this.refreshVisibleChatThreadSurface();
+    this.scheduleChatThreadScroll();
 
     this.cdr.markForCheck();
     if (hasQueuedReaction) {
-      this.flushQueuedReactionForStoredMessage(pendingMessageId, nextMessage.id, queuedReactionEmoji);
+      this.queuedReactionByPendingMessageId.delete(pendingMessageId);
+      void this.persistChatMutation(nextMessage.id, { reactionEmoji: queuedReactionEmoji });
     }
     return true;
   }
 
-  private flushQueuedReactionForStoredMessage(
-    pendingMessageId: string,
-    storedMessageId: string,
-    reactionEmoji: string | null
-  ): void {
-    this.queuedReactionByPendingMessageId.delete(pendingMessageId);
-    const normalizedStoredMessageId = `${storedMessageId ?? ''}`.trim();
-    if (!normalizedStoredMessageId) {
-      return;
-    }
+  private async persistChatMutation(messageId: string, mutation: ContractTypes.ChatMessageMutation): Promise<void> {
     const session = this.session();
     if (!session) {
-      this.clearPendingMessageState(normalizedStoredMessageId);
+      this.clearPendingMessageState(messageId);
       return;
     }
-    this.schedulePendingMessageTimeout(normalizedStoredMessageId);
-    const mutationSequence = (this.reactionMutationSequenceByMessageId.get(normalizedStoredMessageId) ?? 0) + 1;
-    this.reactionMutationSequenceByMessageId.set(normalizedStoredMessageId, mutationSequence);
-    void this.chatsService.updateChatMessage(session.item, normalizedStoredMessageId, { reactionEmoji })
-      .then(updated => {
-        if (this.reactionMutationSequenceByMessageId.get(normalizedStoredMessageId) !== mutationSequence) {
-          return;
-        }
-        if (updated) {
-          this.clearPendingMessageTimeout(normalizedStoredMessageId);
-          this.clearPendingMessageState(normalizedStoredMessageId);
-        }
-        this.reactionMutationSequenceByMessageId.delete(normalizedStoredMessageId);
-      })
-      .catch(() => {
-        if (this.reactionMutationSequenceByMessageId.get(normalizedStoredMessageId) === mutationSequence) {
-          this.reactionMutationSequenceByMessageId.delete(normalizedStoredMessageId);
-        }
-      });
+    const timer = this.schedulePendingMessageTimeout(messageId);
+    try {
+      const updated = await this.chatsService.updateChatMessage(session.item, messageId, mutation);
+      // A newer operation, a live echo or a room switch replaces or clears this timer.
+      if (updated && this.pendingMessageTimeouts.get(messageId) === timer) {
+        this.clearPendingMessageTimeout(messageId);
+        this.clearPendingMessageState(messageId);
+      }
+    } catch {
+      // A live update can still confirm the change before its normal timeout.
+    }
   }
 
   private async resyncChatThreadFromServer(chat: ChatDTO): Promise<void> {
@@ -3901,7 +3537,7 @@ export class EventChatPopupComponent implements OnDestroy {
       this.syncEventChatSummaryFromLatestMessage();
 
       if (shouldStickToEnd) {
-        this.scheduleChatThreadScrollToEnd();
+        this.scheduleChatThreadScroll();
       }
 
       this.refreshVisibleChatThreadSurface();
@@ -3914,40 +3550,41 @@ export class EventChatPopupComponent implements OnDestroy {
   private mergeServerSnapshotWithPendingMessages(
     snapshot: readonly ContractTypes.ChatMessageDto[]
   ): ContractTypes.ChatMessageDto[] {
+    const index = this.messagesById();
     const matchedPendingIds = new Set<string>();
     const snapshotMessages = snapshot.map(message => {
-      const liveMessage = this.messages().find(existingMessage => isSameChatMessage(existingMessage, message));
+      const liveMessage = index.match(message);
       const messageWithLiveReadState = {
         ...message,
         readBy: mergeChatReadAvatars(liveMessage?.readBy, message.readBy)
       };
-      const pendingId = matchPendingMessageId(this.messages(), messageWithLiveReadState);
-      if (!pendingId) {
+      const pendingMessage = index.matchPending(messageWithLiveReadState);
+      if (!pendingMessage) {
         return messageWithLiveReadState;
       }
-      matchedPendingIds.add(pendingId);
-      this.clearPendingMessageTimeout(pendingId);
-      const pendingMessage = this.messages().find(existingMessage => existingMessage.id === pendingId);
+      matchedPendingIds.add(pendingMessage.id);
+      this.clearPendingMessageTimeout(pendingMessage.id);
       return this.normalizeChatMessage({
         ...messageWithLiveReadState,
-        clientId: pendingMessage?.clientId,
-        readBy: mergeChatReadAvatars(pendingMessage?.readBy, messageWithLiveReadState.readBy)
+        clientId: pendingMessage.clientId,
+        readBy: mergeChatReadAvatars(pendingMessage.readBy, messageWithLiveReadState.readBy)
       });
     });
-    const unresolvedPendingMessages = this.messages().filter(message =>
-      (message.deliveryState === 'pending' || message.deliveryState === 'timed-out')
-      && !matchedPendingIds.has(message.id)
-    );
-
-    return [...this.normalizeChatMessages(snapshotMessages), ...unresolvedPendingMessages];
+    const merged = this.normalizeChatMessages(snapshotMessages);
+    index.forEachPending(pending => {
+      if (!matchedPendingIds.has(pending.id)) merged.push(pending);
+    });
+    return merged;
   }
 
-  private schedulePendingMessageTimeout(messageId: string): void {
+  private schedulePendingMessageTimeout(messageId: string): ReturnType<typeof setTimeout> {
     this.clearPendingMessageTimeout(messageId);
-    this.pendingMessageTimeouts.set(messageId, setTimeout(() => {
+    const timer = setTimeout(() => {
       this.pendingMessageTimeouts.delete(messageId);
       this.markPendingMessageTimedOut(messageId);
-    }, this.pendingMessageTimeoutMs));
+    }, this.pendingMessageTimeoutMs);
+    this.pendingMessageTimeouts.set(messageId, timer);
+    return timer;
   }
 
   private clearPendingMessageTimeout(messageId: string): void {
@@ -3964,45 +3601,31 @@ export class EventChatPopupComponent implements OnDestroy {
       clearTimeout(timer);
     }
     this.pendingMessageTimeouts.clear();
+    this.queuedReactionByPendingMessageId.clear();
   }
 
   private markPendingMessageTimedOut(messageId: string): void {
-    const pendingIndex = this.messages().findIndex(message => message.id === messageId && message.deliveryState === 'pending');
-    if (pendingIndex < 0) {
-      return;
-    }
-    const nextMessages = [...this.messages()];
-    nextMessages[pendingIndex] = {
-      ...nextMessages[pendingIndex],
-      deliveryState: 'timed-out'
-    };
-    this.messages.set(nextMessages);
-    
-    this.refreshVisibleChatThreadSurface();
-
-    this.cdr.markForCheck();
+    this.updatePendingState(messageId, 'timed-out');
   }
 
   private clearPendingMessageState(messageId: string): void {
-    const normalizedMessageId = `${messageId ?? ''}`.trim();
-    if (!normalizedMessageId) {
-      return;
-    }
-    let changed = false;
-    this.messages.set(this.messages().map(message => {
-      if (message.id !== normalizedMessageId || message.deliveryState !== 'pending') {
-        return message;
-      }
-      changed = true;
-      return {
-        ...message,
-        deliveryState: undefined
-      };
-    }));
-    if (!changed) {
-      return;
-    }
-    this.refreshVisibleChatThreadSurface();
+    this.updatePendingState(messageId, undefined);
+  }
+
+  private updatePendingState(
+    messageId: string, deliveryState: ContractTypes.ChatMessageDto['deliveryState'], image?: ContractTypes.ChatMessageAttachment
+  ): void {
+    const index = this.messagesById();
+    const position = index.position(messageId);
+    const current = index.rows[position];
+    if (current?.deliveryState !== 'pending') return;
+    const rows = index.rows.slice();
+    rows[position] = { ...current, deliveryState };
+    if (image) rows[position].attachments = [image];
+    // Pending and timed-out rows share all identity and lookup keys.
+    if (deliveryState === 'pending' || deliveryState === 'timed-out') index.rows = rows;
+    this.messages.set(rows);
+    this.refreshVisibleChatThreadSurface(rows[position]);
     this.cdr.markForCheck();
   }
 
@@ -4018,17 +3641,7 @@ export class EventChatPopupComponent implements OnDestroy {
     return added;
   }
 
-  private currentVisibleMessages(snapshot: readonly ContractTypes.ChatMessageDto[]): ContractTypes.ChatMessageDto[] {
-    const latest = this.messagesById();
-    const visible: ContractTypes.ChatMessageDto[] = [];
-    for (const row of snapshot) {
-      const current = latest.get(row.id);
-      if (current) visible.push(current);
-    }
-    return visible;
-  }
-
-  private refreshVisibleChatThreadSurface(): void {
+  private refreshVisibleChatThreadSurface(changed?: ContractTypes.ChatMessageDto): void {
     const addedCount = this.updateChatThreadTotal();
     const visibleTotal = this.chatThreadVisibleTotal();
     const smartList = this.chatThreadSmartList;
@@ -4038,51 +3651,21 @@ export class EventChatPopupComponent implements OnDestroy {
       return;
     }
 
-    const currentVisibleItems = this.currentVisibleMessages(smartList.itemsSnapshot());
-    if (currentVisibleItems.length === 0) {
-      smartList.replaceVisibleItems(
-        this.messages().slice(0, this.chatInitialLoadMessageCount),
-        { total: this.messages().length ? visibleTotal : 0 }
-      );
+    if (changed && !addedCount && smartList.patchVisibleItemByKey) {
+      smartList.patchVisibleItemByKey(changed.id, () => changed);
       return;
     }
-
-    if (!addedCount) {
-      smartList.replaceVisibleItems(currentVisibleItems, { total: visibleTotal });
-      return;
-    }
-    const visibleMessageIds = new Set(currentVisibleItems.map(message => message.id));
-    const addedBottomItems = this.messages().filter(message => !visibleMessageIds.has(message.id)).slice(0, addedCount);
-    smartList.replaceVisibleItems([...addedBottomItems, ...currentVisibleItems], { total: visibleTotal });
-  }
-
-  private addMessageToVisibleThreadBottom(messageId: string, stickToEnd: boolean): void {
-    this.updateChatThreadTotal();
-    const smartList = this.chatThreadSmartList;
-    if (!smartList) {
-      this.chatThreadRevision++;
-      this.syncChatThreadQuery();
-      return;
-    }
-
-    const currentVisibleItems = this.currentVisibleMessages(smartList.itemsSnapshot());
-    const bottomMessage = this.messagesById().get(messageId.trim());
-    const nextVisibleItems = bottomMessage && !currentVisibleItems.some(message => message.id === bottomMessage.id)
-      ? [bottomMessage, ...currentVisibleItems]
-      : currentVisibleItems;
-
-    smartList.replaceVisibleItems(nextVisibleItems, {
-      total: this.chatThreadVisibleTotal()
+    // The reverse thread displays a prefix of the newest-first history.
+    // Page loads and jumps to a reply both extend this window.
+    const visible = smartList.itemsSnapshot().length;
+    const count = visible ? visible + addedCount : this.chatInitialLoadMessageCount;
+    const rows = this.messages();
+    smartList.replaceVisibleItems(count >= rows.length ? rows : rows.slice(0, count), {
+      total: rows.length ? visibleTotal : 0
     });
-    if (stickToEnd) {
-      this.scheduleChatThreadScrollToEnd();
-    }
   }
 
   private flagFreshMessage(messageId: string): void {
-    if (!messageId) {
-      return;
-    }
     this.freshMessageIds.add(messageId);
     setTimeout(() => {
       this.freshMessageIds.delete(messageId);
@@ -4104,8 +3687,8 @@ export class EventChatPopupComponent implements OnDestroy {
     this.freshReadKeys.clear();
   }
 
-  private activeUserId(): string {
-    return this.session()?.item.ownerUserId?.trim() || this.userProfileStore.activeUserId().trim();
+  private activeUserId(session = this.session()): string {
+    return session?.item.ownerUserId?.trim() || this.userProfileStore.activeUserId().trim();
   }
 
   private applyLoadedChatReadReceipt(
@@ -4138,7 +3721,7 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!session) {
       return;
     }
-    if (message.deliveryState === 'pending' || message.deliveryState === 'timed-out') {
+    if (message.deliveryState === 'pending' || message.deliveryState === 'timed-out' || this.messages()[0]?.id !== message.id) {
       return;
     }
     const nextLastMessage = `${message.text ?? ''}`.trim() || this.chatAttachmentSummary(message);
@@ -4258,9 +3841,10 @@ export class EventChatPopupComponent implements OnDestroy {
       case 'image':
         return 'Sent an image';
       case 'event':
-        return this.attachmentReferenceLabel(firstAttachment, 'Event');
-      case 'asset':
-        return this.attachmentReferenceLabel(firstAttachment, 'Asset');
+      case 'asset': {
+        const { title, meta } = this.attachmentReferenceParts(firstAttachment);
+        return meta ? `${title} · ${meta}` : title;
+      }
       case 'poll':
         return 'Created a poll';
       case 'voice':
@@ -4280,9 +3864,9 @@ export class EventChatPopupComponent implements OnDestroy {
       sender: 'You',
       senderAvatar: {
         id: activeUser?.id?.trim() || activeUserId || 'self',
-        initials: initials || 'ME',
+        initials,
         gender: activeUser?.gender ?? 'man',
-        imageUrl: AppUtils.mediaImageVariantUrl(activeUser?.images?.map(image => image.trim()).find(Boolean), 'small') || null
+        imageUrl: AppUtils.mediaImageVariantUrl(activeUser?.images?.find(image => image.trim())?.trim(), 'small') || null
       }
     };
   }
@@ -4434,7 +4018,7 @@ export class EventChatPopupComponent implements OnDestroy {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(`${reader.result ?? ''}`);
-      reader.onerror = () => reject(reader.error ?? new Error('Unable to read voice clip.'));
+      reader.onerror = () => reject(reader.error ?? new Error('Unable to read chat attachment.'));
       reader.readAsDataURL(blob);
     });
   }
@@ -4513,7 +4097,7 @@ export class EventChatPopupComponent implements OnDestroy {
     state: SelectedChatNavigationState | null
   ): AppUiTypes.PopupHeaderContext {
     const baseContext = ChatPopupHeaderContextConverter.convert(chat, { includeThumbs: true });
-    const controls = [...(baseContext.controls ?? [])];
+    const controls = [...baseContext.controls!];
     if (chat.channelType === 'appSupport') {
       if (this.canShareWorkspaceWithSupport()) {
         controls.push(this.buildAppSupportChatContextControl());
@@ -4595,7 +4179,7 @@ export class EventChatPopupComponent implements OnDestroy {
       badge: badgeValue > 0 ? { value: badgeValue, tone: 'danger' } : null,
       lookup: {
         type: 'chatPrimary',
-        id: `${state?.eventId ?? this.chatOwnerParts(chat).eventId ?? chat.id}`.trim()
+        id: (state?.eventId ?? this.chatOwnerParts(chat).eventId).trim()
       }
     };
   }
@@ -4635,15 +4219,16 @@ export class EventChatPopupComponent implements OnDestroy {
     type: SelectedChatResourceType
   ): AppUiTypes.PopupHeaderControl {
     const metricsBucket = this.chatMetricsBucket(state.metrics, type);
-    const pending = metricsBucket
-      ? this.chatCountValue(metricsBucket.pending)
-      : this.resourcePendingCount(subEvent, state, type);
+    const prefix = type === 'Members' ? null : ActivityResourceBuilder.resourcePrefix(type);
+    const pending = this.chatCountValue(metricsBucket
+      ? metricsBucket.pending
+      : prefix ? subEvent[`${prefix}Pending`] : subEvent.membersPending);
     return {
       id: `chat-resource-${type.toLowerCase()}`,
       label: this.resourceTypeLabel(type),
       summary: metricsBucket
         ? this.chatMetricsBucketSummary(metricsBucket)
-        : this.resourceSummary(subEvent, state, type),
+        : this.resourceSummary(subEvent, prefix),
       visual: { kind: 'icon', icon: this.resourceTypeIcon(type) },
       badge: pending > 0 ? { value: pending, tone: 'danger' } : null,
       lookup: {
@@ -4660,14 +4245,11 @@ export class EventChatPopupComponent implements OnDestroy {
     const eventRecord = this.selectedChatEventRecord(ownerParts.eventId);
     const rawSubEvent = this.resolveSelectedChatSubEvent(chat, eventRecord, ownerParts.subEventId);
     const resourceState = rawSubEvent && eventId
-      ? this.resolveSelectedChatResourceState(eventId, rawSubEvent.id)
+      ? this.activityResourcesService.peekSubEventResourceState(eventId, rawSubEvent.id)
       : null;
-    const assetCardsByType = ActivityResourceBuilder.cloneFallbackAssetCardsByType(
-      resourceState?.fallbackAssetCardsByType
-    );
-    const assetCards = this.flattenAssetCards(assetCardsByType);
+    const assetIndex: ChatAssetIndex = {};
     const subEvent = rawSubEvent
-      ? this.syncSubEventResourceCounts(this.cloneSubEvent(rawSubEvent), resourceState, assetCards)
+      ? this.syncSubEventResourceCounts(this.cloneSubEvent(rawSubEvent), resourceState, assetIndex)
       : null;
     const metricsSubEvent = subEvent ? this.applyChatMetricsToSubEvent(subEvent, chat.metrics) : null;
     const resourceRange = ActivityResourceBuilder.chatResourceDateRange(chat);
@@ -4688,8 +4270,9 @@ export class EventChatPopupComponent implements OnDestroy {
         this.resolveSelectedChatGroup(chat, metricsSubEvent, ownerParts.groupId),
         chat.metrics
       ),
-      assetAssignmentIds: ActivityResourceBuilder.cloneAssetAssignmentIds(resourceState?.assetAssignmentIds),
-      assetCardsByType,
+      assetAssignmentIds: resourceState?.assetAssignmentIds ?? {},
+      assetCardsByType: resourceState?.fallbackAssetCardsByType ?? {},
+      assetIndex,
       metrics: chat.metrics ?? null
     };
   }
@@ -4739,7 +4322,7 @@ export class EventChatPopupComponent implements OnDestroy {
     };
   }
 
-  private selectedChatEventRecord(eventId: string): ActivityEventRecord | null {
+  private selectedChatEventRecord(eventId: string | null): ActivityEventRecord | null {
     const normalizedEventId = `${eventId ?? ''}`.trim();
     if (!normalizedEventId) {
       return null;
@@ -4756,44 +4339,14 @@ export class EventChatPopupComponent implements OnDestroy {
       : state?.eventTarget ?? 'events';
   }
 
-  private canEditSelectedChatEvent(
-    record: ActivityEventRecord | null,
-    state: SelectedChatNavigationState | null
-  ): boolean {
-    return this.selectedChatEventEditorAction(record, state) !== 'view';
-  }
-
-  private selectedChatEventEditorAction(
-    record: ActivityEventRecord | null,
-    state: SelectedChatNavigationState | null
-  ): ActivityEventEditorAction {
-    const subject = this.selectedChatEventMenuSubject(record, state);
-    return ActivityEventInfoCardMenuConverter.eventEditorAction(subject, {
-      activeUserId: this.activeUserId()
-    });
-  }
-
-  private selectedChatEventMenuSubject(
-    record: ActivityEventRecord | null,
-    state: SelectedChatNavigationState | null
-  ): ActivityEventInfoCardMenuSubject | null {
-    const eventId = `${record?.id ?? state?.eventId ?? this.selectedChatOwnerParts().eventId}`.trim();
-    if (!eventId) {
-      return null;
-    }
-    return {
+  private selectedChatEventEditorAction(record: ActivityEventRecord | null): ActivityEventEditorAction {
+    return ActivityEventInfoCardMenuConverter.eventEditorAction(record?.id.trim() ? {
       menu: 'activity-event-card',
-      id: eventId,
-      status: record?.status ?? null,
-      ownerUserId: record?.creatorUserId ?? null,
-      adminIds: [...(record?.adminIds ?? [])],
-      acceptedMemberUserIds: [...(record?.acceptedMemberUserIds ?? [])],
-      pendingMemberUserIds: [...(record?.pendingMemberUserIds ?? [])],
-      invitedMemberUserIds: [...(record?.invitedMemberUserIds ?? [])],
-      pendingRequestMemberUserIds: [...(record?.pendingRequestMemberUserIds ?? [])],
-      activity: record?.activity ?? 0,
-      eventScope: record?.type ?? null
-    };
+      id: record.id,
+      status: record.status,
+      ownerUserId: record.creatorUserId,
+      adminIds: record.adminIds
+    } : null, { activeUserId: this.activeUserId() });
   }
 
   private eventEditorTargetForRecord(record: Pick<ActivityEventRecord, 'type' | 'creatorUserId' | 'adminIds'>): ContractTypes.EventEditorTarget {
@@ -4864,10 +4417,6 @@ export class EventChatPopupComponent implements OnDestroy {
       return { ownerId, eventId: `${chat.eventId ?? ownerId}`.trim(), subEventId: '', groupId: '' };
     }
     return { ownerId, eventId: '', subEventId: '', groupId: '' };
-  }
-
-  private selectedChatOwnerParts(chat: ChatDTO | null | undefined = this.session()?.item ?? null): ChatOwnerParts {
-    return this.chatOwnerParts(chat);
   }
 
   private splitChatOwnerId(ownerId: string | null | undefined): string[] {
@@ -4959,7 +4508,7 @@ export class EventChatPopupComponent implements OnDestroy {
       .map(part => part.trim())
       .filter(Boolean);
     if (parts.length > 1) {
-      return parts.find(part => part.toLocaleLowerCase('en-US') !== normalizedSubEventName) ?? parts[0] ?? '';
+      return parts.find(part => part.toLocaleLowerCase('en-US') !== normalizedSubEventName) ?? parts[0];
     }
     return normalizedSubEventName && normalizedTitle.toLocaleLowerCase('en-US') === normalizedSubEventName
       ? ''
@@ -4999,40 +4548,19 @@ export class EventChatPopupComponent implements OnDestroy {
     return label;
   }
 
-  private resolveSelectedChatResourceState(
-    ownerId: string,
-    subEventId: string
-  ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    return ActivityResourceBuilder.cloneState(
-      this.activityResourcesService.peekSubEventResourceState(ownerId, subEventId)
-    );
-  }
-
   private syncSubEventResourceCounts(
     subEvent: ContractTypes.SubEventDTO,
     state: AppDTOs.ActivitySubEventResourceStateDTO | null,
-    assetCards: readonly SubEventAssetCard[]
+    assetIndex?: ChatAssetIndex
   ): ContractTypes.SubEventDTO {
     for (const type of AppConstants.ASSET_TYPES) {
-      const accepted = ActivityResourceBuilder.resourceAcceptedCount(subEvent, type, state, assetCards);
-      const pending = ActivityResourceBuilder.resourcePendingCount(subEvent, type, state, assetCards);
-      const bounds = ActivityResourceBuilder.resourceCapacityBounds(subEvent, type, state, assetCards, accepted, pending);
-      if (type === AppConstants.ASSET_TYPE_TRANSPORT) {
-        subEvent.carsAccepted = accepted;
-        subEvent.carsPending = pending;
-        subEvent.carsCapacityMin = bounds.capacityMin;
-        subEvent.carsCapacityMax = bounds.capacityMax;
-      } else if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-        subEvent.accommodationAccepted = accepted;
-        subEvent.accommodationPending = pending;
-        subEvent.accommodationCapacityMin = bounds.capacityMin;
-        subEvent.accommodationCapacityMax = bounds.capacityMax;
-      } else {
-        subEvent.suppliesAccepted = accepted;
-        subEvent.suppliesPending = pending;
-        subEvent.suppliesCapacityMin = bounds.capacityMin;
-        subEvent.suppliesCapacityMax = bounds.capacityMax;
-      }
+      const metric = ActivityResourceBuilder.chatResourceMetrics(subEvent, type, state);
+      const prefix = ActivityResourceBuilder.resourcePrefix(type);
+      subEvent[`${prefix}Accepted`] = metric.accepted;
+      subEvent[`${prefix}Pending`] = metric.pending;
+      subEvent[`${prefix}CapacityMin`] = metric.capacityMin;
+      subEvent[`${prefix}CapacityMax`] = metric.capacityMax;
+      if (assetIndex && metric.cards) assetIndex[type] = metric.cards;
     }
     return subEvent;
   }
@@ -5043,17 +4571,8 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!session || !state || this.chatMetricIdentity(session.item) !== patch.identity) {
       return;
     }
-    const nextMetrics = this.chatMetricsWithBucket(state.metrics, patch);
-    this.patchCurrentEventChatHeader(header => {
-      const headerChat = this.chatFromHeader(header);
-      if (this.chatMetricIdentity(headerChat) !== patch.identity) {
-        return header;
-      }
-      return {
-        ...header,
-        metrics: nextMetrics
-      };
-    });
+    const nextMetrics = ActivityStore.chatMetricsWithBucket(state.metrics, patch);
+    this.patchCurrentEventChatHeader(header => ({ ...header, metrics: nextMetrics }));
     this.selectedChatNavigationState.set({
       ...state,
       metrics: nextMetrics,
@@ -5072,55 +4591,10 @@ export class EventChatPopupComponent implements OnDestroy {
     );
   }
 
-  private chatMetricsWithBucket(
-    metrics: ContractTypes.ChatMetricsDTO | null | undefined,
-    patch: ActivityChatMetricBucketPatch
-  ): ContractTypes.ChatMetricsDTO {
-    const next: ContractTypes.ChatMetricsDTO = this.cloneChatMetrics(metrics) ?? {
-      members: null,
-      transport: null,
-      accommodation: null,
-      supplies: null,
-      groupsCount: null,
-      pendingTotal: 0
-    };
-    next[patch.bucketType] = { ...patch.bucket };
-    next.pendingTotal = this.chatMetricPendingTotal(next);
-    return next;
-  }
-
-  private cloneChatMetrics(
-    metrics: ContractTypes.ChatMetricsDTO | null | undefined
-  ): ContractTypes.ChatMetricsDTO | null | undefined {
-    if (!metrics) {
-      return metrics;
-    }
-    return {
-      members: metrics.members ? { ...metrics.members } : null,
-      transport: metrics.transport ? { ...metrics.transport } : null,
-      accommodation: metrics.accommodation ? { ...metrics.accommodation } : null,
-      supplies: metrics.supplies ? { ...metrics.supplies } : null,
-      groupsCount: metrics.groupsCount ?? null,
-      pendingTotal: this.chatCountValue(metrics.pendingTotal)
-    };
-  }
-
-  private chatMetricPendingTotal(metrics: ContractTypes.ChatMetricsDTO): number {
-    return this.chatCountValue(metrics.members?.pending)
-      + this.chatCountValue(metrics.transport?.pending)
-      + this.chatCountValue(metrics.accommodation?.pending)
-      + this.chatCountValue(metrics.supplies?.pending);
-  }
-
   private cloneSubEvent(subEvent: ContractTypes.SubEventDTO): ContractTypes.SubEventDTO {
     return {
       ...subEvent
     };
-  }
-
-  private flattenAssetCards(assetCardsByType: SubEventAssetCardsByType): SubEventAssetCard[] {
-    return AppConstants.ASSET_TYPES
-      .flatMap(type => assetCardsByType[type] ?? []);
   }
 
   private selectedChatActionToneClass(): SelectedChatActionTone {
@@ -5180,11 +4654,8 @@ export class EventChatPopupComponent implements OnDestroy {
     const eventRecord = this.selectedChatEventRecord(this.chatOwnerParts(chat).eventId);
     const subEventPending = eventRecord?.subEvents?.reduce((sum, subEvent) => {
       const cloned = this.cloneSubEvent(subEvent);
-      const resourceState = this.resolveSelectedChatResourceState(eventRecord.id, cloned.id);
-      const cards = this.flattenAssetCards(ActivityResourceBuilder.cloneFallbackAssetCardsByType(
-        resourceState?.fallbackAssetCardsByType
-      ));
-      return sum + this.subEventPendingTotal(this.syncSubEventResourceCounts(cloned, resourceState, cards));
+      const resourceState = this.activityResourcesService.peekSubEventResourceState(eventRecord.id, cloned.id);
+      return sum + this.subEventPendingTotal(this.syncSubEventResourceCounts(cloned, resourceState));
     }, 0) ?? 0;
     return eventPending + subEventPending;
   }
@@ -5229,55 +4700,15 @@ export class EventChatPopupComponent implements OnDestroy {
 
   private resourceSummary(
     subEvent: ContractTypes.SubEventDTO,
-    state: SelectedChatNavigationState,
-    type: SelectedChatResourceType
+    prefix: ReturnType<typeof ActivityResourceBuilder.resourcePrefix> | null
   ): string {
-    if (type === 'Members') {
-      const accepted = this.chatCountValue(subEvent.membersAccepted);
-      const min = this.chatCountValue(subEvent.capacityMin);
-      const max = Math.max(min, this.chatCountValue(subEvent.capacityMax), accepted);
-      return `${accepted} / ${min} - ${max}`;
+    if (prefix) {
+      return `${subEvent[`${prefix}Accepted`]} / ${subEvent[`${prefix}CapacityMin`]} - ${subEvent[`${prefix}CapacityMax`]}`;
     }
-    const accepted = this.resourceAcceptedCount(subEvent, state, type);
-    const pending = this.resourcePendingCount(subEvent, state, type);
-    const bounds = ActivityResourceBuilder.resourceCapacityBounds(
-      subEvent,
-      type,
-      this.resolveSelectedChatResourceState(`${state.eventId ?? ''}`, subEvent.id),
-      this.flattenAssetCards(state.assetCardsByType),
-      accepted,
-      pending
-    );
-    return `${accepted} / ${bounds.capacityMin} - ${bounds.capacityMax}`;
-  }
-
-  private resourceAcceptedCount(
-    subEvent: ContractTypes.SubEventDTO,
-    state: SelectedChatNavigationState,
-    type: AppConstants.AssetType
-  ): number {
-    return ActivityResourceBuilder.resourceAcceptedCount(
-      subEvent,
-      type,
-      this.resolveSelectedChatResourceState(`${state.eventId ?? ''}`, subEvent.id),
-      this.flattenAssetCards(state.assetCardsByType)
-    );
-  }
-
-  private resourcePendingCount(
-    subEvent: ContractTypes.SubEventDTO,
-    state: SelectedChatNavigationState,
-    type: SelectedChatResourceType
-  ): number {
-    if (type === 'Members') {
-      return this.chatCountValue(subEvent.membersPending);
-    }
-    return ActivityResourceBuilder.resourcePendingCount(
-      subEvent,
-      type,
-      this.resolveSelectedChatResourceState(`${state.eventId ?? ''}`, subEvent.id),
-      this.flattenAssetCards(state.assetCardsByType)
-    );
+    const accepted = this.chatCountValue(subEvent.membersAccepted);
+    const min = this.chatCountValue(subEvent.capacityMin);
+    const max = Math.max(min, this.chatCountValue(subEvent.capacityMax), accepted);
+    return `${accepted} / ${min} - ${max}`;
   }
 
   private popupControlResourceType(control: AppUiTypes.PopupHeaderControl): SelectedChatResourceType | null {
@@ -5374,41 +4805,20 @@ export class EventChatPopupComponent implements OnDestroy {
     return Math.abs(scrollElement.scrollTop) <= 72;
   }
 
-  private scheduleChatThreadScrollToEnd(): void {
+  private scheduleChatThreadScroll(messageId?: string): void {
+    const targetId = messageId?.trim();
+    if (messageId !== undefined && !targetId) return;
+    const sessionKey = this.loadedSessionKey;
     const run = () => {
-      const scrollElement = this.chatThreadSmartList?.scrollElement();
-      if (!scrollElement) {
+      if (this.destroyed || this.loadedSessionKey !== sessionKey) return;
+      const scroll = this.chatThreadSmartList?.scrollElement();
+      if (!scroll) return;
+      if (!targetId) {
+        scroll.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      scrollElement.scrollTo({
-        top: 0,
-        behavior: 'smooth'
-      });
-    };
-
-    if (typeof globalThis.requestAnimationFrame === 'function') {
-      globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(run));
-      return;
-    }
-    setTimeout(run, 0);
-  }
-
-  private scheduleChatThreadScrollToMessage(messageId: string): void {
-    const normalizedMessageId = `${messageId ?? ''}`.trim();
-    if (!normalizedMessageId) {
-      return;
-    }
-    const run = () => {
-      const scrollElement = this.chatThreadSmartList?.scrollElement();
-      const target = scrollElement?.querySelector<HTMLElement>(`[data-chat-message-id="${CSS.escape(normalizedMessageId)}"]`);
-      if (!target) {
-        return;
-      }
-      target.scrollIntoView({
-        block: 'center',
-        inline: 'nearest',
-        behavior: 'smooth'
-      });
+      const target = scroll.querySelector<HTMLElement>(`[data-chat-message-id="${CSS.escape(targetId)}"]`);
+      target?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
     };
 
     if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -5423,7 +4833,7 @@ export class EventChatPopupComponent implements OnDestroy {
     if (!normalizedMessageId) {
       return false;
     }
-    const targetIndex = this.messages().findIndex(message => `${message.id ?? ''}`.trim() === normalizedMessageId);
+    const targetIndex = this.messagesById().position(normalizedMessageId);
     if (targetIndex < 0) {
       return false;
     }
@@ -5447,37 +4857,21 @@ export class EventChatPopupComponent implements OnDestroy {
     if (firstAttachment?.type === 'image') {
       return 'Image';
     }
-    if (firstAttachment?.type === 'event') {
-      return this.attachmentReferenceLabel(firstAttachment, 'Event');
-    }
-    if (firstAttachment?.type === 'asset') {
-      return this.attachmentReferenceLabel(firstAttachment, 'Asset');
-    }
     return this.chatAttachmentSummary(message) || 'Message';
   }
 
-  private attachmentReferenceLabel(attachment: ContractTypes.ChatMessageAttachment, fallbackType: string): string {
-    const parts = this.attachmentReferenceParts(attachment, fallbackType);
-    return [parts.title, parts.meta].filter(Boolean).join(' · ') || fallbackType;
-  }
-
-  private attachmentReferenceParts(attachment: ContractTypes.ChatMessageAttachment, fallbackType: string): { title: string; meta: string } {
-    const title = `${attachment.title ?? ''}`.trim();
-    const subtitle = `${attachment.subtitle ?? ''}`.trim();
-    const typeLabel = attachment.type === 'event'
-      ? 'Event'
-      : attachment.type === 'asset'
-        ? 'Asset'
-        : fallbackType;
+  private attachmentReferenceParts(attachment: ContractTypes.ChatMessageAttachment): { title: string; meta: string } {
+    const title = attachment.title?.trim();
+    const typeLabel = attachment.type === 'event' ? 'Event' : 'Asset';
     return {
-      title: [typeLabel, title].filter(Boolean).join(' · ') || typeLabel,
-      meta: subtitle
+      title: title ? `${typeLabel} · ${title}` : typeLabel,
+      meta: attachment.subtitle?.trim() ?? ''
     };
   }
 
   private capitalize(value: string): string {
-    const normalized = `${value ?? ''}`.trim();
-    return normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : '';
+    const normalized = value.trim();
+    return normalized.charAt(0).toUpperCase() + normalized.slice(1);
   }
 
   private observeChatComposeBox(): void {

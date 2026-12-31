@@ -28,6 +28,7 @@ describe('HttpAdminNotificationsService', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     TestBed.resetTestingModule();
   });
 
@@ -64,6 +65,110 @@ describe('HttpAdminNotificationsService', () => {
       }
     );
   });
+  it('distinguishes empty required responses from optional runtime and manual-run results', async () => {
+    const service = TestBed.inject(HttpAdminNotificationsService);
+    get.mockReturnValue(of(null));
+    post.mockReturnValue(of(null));
+    await expect(service.loadNotificationCenter()).rejects.toThrow('unavailable');
+    await expect(service.saveNotificationCenter([])).rejects.toThrow('returned no state');
+    expect(await service.loadNotificationRuleRuntime('a/b')).toBeNull();
+    expect(await service.runNotificationRule('a/b')).toBeNull();
+    const rule = completeRule();
+    get.mockReturnValue(of(rule));
+    post.mockReturnValue(of({ status: 'completed' }));
+    expect(await service.loadNotificationRuleRuntime('a/b', ' mod ')).toBe(rule);
+    expect(get).toHaveBeenLastCalledWith('/api/admin/notifications/a%2Fb/runtime', { params: { adminUserId: 'mod' } });
+    expect(await service.runNotificationRule('a/b', ' mod ')).toEqual({ status: 'completed' });
+    expect(post).toHaveBeenLastCalledWith('/api/admin/notifications/a%2Fb/run', { adminUserId: 'mod' });
+  });
+
+  function sockets() {
+    const created: Socket[] = [];
+    class Socket {
+      static readonly OPEN = 1;
+      static readonly CONNECTING = 0;
+      readyState = Socket.CONNECTING;
+      close = vi.fn(() => { this.readyState = 3; });
+      onmessage!: (message: { data?: string }) => void;
+      onerror!: () => void;
+      constructor(public url: string) { created.push(this); }
+    }
+    vi.stubGlobal('WebSocket', Socket);
+    const session = {
+      currentSession: vi.fn().mockReturnValue({ kind: 'demo', sessionId: 'demo' }),
+      getAccessToken: vi.fn(), currentSessionId: () => 'logged-in', authMode: 'local'
+    };
+    Object.assign(TestBed.inject(SessionService), session);
+    return { created, session, subscribe: TestBed.inject(HttpAdminNotificationsService).subscribeNotificationRuleUpdates
+      .bind(TestBed.inject(HttpAdminNotificationsService)) };
+  }
+
+  it('accepts only rule updates and drops messages after unsubscribe', async () => {
+    const { created, subscribe } = sockets();
+    const receive = vi.fn();
+    const stop = subscribe(' mod ', receive);
+    await Promise.resolve();
+    const socket = created[0];
+    const url = new URL(socket.url);
+    expect(url.pathname).toBe('/api/admin/notifications/ws');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ adminUserId: 'mod', userId: 'mod', sessionKind: 'demo', sessionId: 'demo' });
+    for (const data of [undefined, '{', 'null', '{"type":"other"}', '{"type":"rule-runtime"}']) socket.onmessage({ data });
+    const data = '{"type":"rule-runtime","ruleKey":"checkout"}';
+    socket.onmessage({ data });
+    socket.readyState = 1;
+    stop();
+    stop();
+    expect(socket.close).toHaveBeenCalledOnce();
+    socket.onmessage({ data });
+    expect(receive).toHaveBeenCalledExactlyOnceWith(JSON.parse(data));
+  });
+
+  it('avoids a late connection and closes pending sockets on failure or cancellation', async () => {
+    const { created, session, subscribe } = sockets();
+    session.currentSession.mockReturnValue({ kind: 'demo' });
+    subscribe(null, vi.fn())();
+    await Promise.resolve();
+    expect(created).toHaveLength(0);
+    const stop = subscribe(undefined, vi.fn());
+    await Promise.resolve();
+    expect(new URL(created[0].url).searchParams.has('sessionId')).toBe(false);
+    stop();
+    expect(created[0].close).toHaveBeenCalledOnce();
+    subscribe('mod', vi.fn());
+    await Promise.resolve();
+    created[1].onerror();
+    expect(created[1].close).toHaveBeenCalledOnce();
+  });
+
+  it('starts a secure authenticated connection only with a token', async () => {
+    const { created, session, subscribe } = sockets();
+    Object.assign(TestBed.inject(SessionService), { authMode: 'firebase' });
+    session.currentSession.mockReturnValue({ kind: 'authenticated' });
+    session.getAccessToken.mockResolvedValueOnce(null).mockResolvedValueOnce('test-token');
+    vi.stubGlobal('window', { location: new URL('https://example.test/') });
+    subscribe('mod', vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(created).toHaveLength(0);
+    const stop = subscribe('mod', vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    const url = new URL(created[0].url);
+    expect(url.protocol).toBe('wss:');
+    expect(url.searchParams.get('token')).toBe('test-token');
+    expect(url.searchParams.get('sessionId')).toBe('logged-in');
+    stop();
+  });
+
+  it('does not open a socket outside browser environments', () => {
+    const { created, subscribe } = sockets();
+    vi.stubGlobal('window', undefined);
+    subscribe(null, vi.fn())();
+    vi.stubGlobal('WebSocket', undefined);
+    subscribe('mod', vi.fn())();
+    expect(created).toHaveLength(0);
+  });
+
 });
 
 function centerState(rules: AdminNotificationRule[]): AdminNotificationCenterState {

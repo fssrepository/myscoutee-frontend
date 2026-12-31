@@ -150,7 +150,7 @@ describe('resuming a booking', () => {
     expect(dialog.dialog()).toMatchObject({ loading: true, mode: 'join', readOnlySummary: false });
     await opening;
     expect(dialog.dialog()).toMatchObject({
-      loading: false, title: 'event.checkout.continue.booking', approvalGranted, pendingReason
+      loading: false, mode: 'join', readOnlySummary: false, approvalGranted, pendingReason
     });
   });
 
@@ -216,7 +216,7 @@ describe.each(['invitation', 'join'] as const)('%s ownership', mode => {
     const { open, dialog, confirm } = checkout();
     await Promise.all([open(mode), open('summary')]);
     expect(dialog.dialog()).toMatchObject({
-      readOnlySummary: true, title: 'event.checkout.payment.summary', approvalGranted: true, pendingReason: null
+      readOnlySummary: true, mode: 'join', loading: false, approvalGranted: true, pendingReason: null
     });
     expect(confirm).not.toHaveBeenCalled();
   });

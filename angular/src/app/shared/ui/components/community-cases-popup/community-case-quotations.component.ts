@@ -54,10 +54,18 @@ export class CommunityCaseQuotationsComponent {
  protected readonly status=signal<CaseOffer['status']|'all'>('all');
  protected readonly query=computed(()=>({filters:{status:this.status()}}));
  protected readonly offer=signal(emptyOffer());
- protected readonly canOffer=computed(()=>{const c=this.store.quotations();return !!c&&['open','in-progress'].includes(c.status)&&c.membershipStatus==='accepted'&&c.support.some(s=>s.accountId===this.store.session()?.userId&&s.status==='accepted');});
+ private readonly participants = computed(() => {
+   const c = this.store.quotations();
+   return c && CommunityCaseConverter.offerParticipants(c, this.store.session()?.userId ?? '');
+ });
+ protected readonly canOffer = computed(() => {
+   const c = this.store.quotations();
+   return !!c && ['open','in-progress'].includes(c.status) && c.membershipStatus === 'accepted' && this.participants()!.canOffer;
+ });
  protected readonly rows=computed<Row[]>(()=>{
    const c=this.store.quotations();if(!c?.canReviewOffers)return [];
-   return c.offers.filter(o=>this.status()==='all'||o.status===this.status()).map(o=>CommunityCaseConverter.offerRow(o,c,k=>this.i18n.translate(k),this.menu(o).map(m=>m.id)));
+   const members = this.participants()!.names;
+   return c.offers.filter(o=>this.status()==='all'||o.status===this.status()).map(o=>CommunityCaseConverter.offerRow(o,members.get(o.providerAccountId),k=>this.i18n.translate(k),this.menu(o).map(m=>m.id)));
  });
  protected readonly config:SmartListConfig<Row>={pageSize:20,trackBy:(_,r)=>r.id,cacheable:{identity:r=>r.id},showStickyHeader:false,showGroupMarker:()=>false,
    headerProgress:{enabled:true},emptyLabel:'case.offers.empty',menuItems:c=>this.menu(c.item?.eagerDetail)};
@@ -78,11 +86,11 @@ export class CommunityCaseQuotationsComponent {
    const c=this.store.quotations();if(!c||!offer)return [];
    return [
      {id:'view',label:'case.offer.view',icon:'article',palette:'blue',surface:'tinted',context:offer},
-     ...(CommunityCaseConverter.canChatOffer(c,offer,this.store.session()?.userId??'')?[{id:'chat',label:'case.action.chat',icon:'chat',palette:'teal' as const,surface:'tinted' as const,context:offer}]:[]),
+     ...(this.participants()!.canChat(offer.providerAccountId)?[{id:'chat',label:'case.action.chat',icon:'chat',palette:'teal' as const,surface:'tinted' as const,context:offer}]:[]),
      ...(c.canManage&&['open','in-progress'].includes(c.status)?[{id:'edit',label:'edit',icon:'edit',palette:'blue' as const,surface:'tinted' as const,context:offer}]:[]),
      ...(c.canManage&&c.status!=='trash'
        ? (['pending','accepted','rejected'] as const).filter(status=>status!==offer.status).map(status=>({id:status==='pending'?'pending-offer':status==='accepted'?'accept-offer':'reject-offer',label:`case.offer.${status}`,...CommunityCaseConverter.offerStyle(status),surface:'tinted' as const,context:offer})):[]),
-     ...(c.canManage&&!c.chatAccountIds.includes(offer.providerAccountId)&&c.support.some(s=>s.accountId===offer.providerAccountId&&s.status==='accepted')
+     ...(c.canManage&&this.participants()!.canInvite(offer.providerAccountId)
        ? [{id:'invite-chat',label:'case.action.invite-chat',icon:'person_add',palette:'violet' as const,surface:'tinted' as const,context:offer}]:[])
    ];
  }
@@ -91,15 +99,16 @@ export class CommunityCaseQuotationsComponent {
    if(e.id==='view'||e.id==='edit'){
      if(e.id==='edit'&&!c.canManage)return;this.openOffer(offer,e.id==='view');
    } else if(e.id==='chat') void this.store.openChat(c, offer.id);
-   else if(e.id==='invite-chat') void this.store.command(c,{action:'invite-chat',memberAccountIds:[offer.providerAccountId]},e.item);
-   else if(c.canManage&&(e.id==='accept-offer'||e.id==='reject-offer'||e.id==='pending-offer')) void this.store.command(c,{action:e.id,offerId:offer.id},e.item);
+   else if(e.id==='invite-chat') void this.store.command(c,{action:'invite-chat',memberAccountIds:[offer.providerAccountId]}, e.item, this.participants()!.names.get(offer.providerAccountId));
+   else if(c.canManage&&(e.id==='accept-offer'||e.id==='reject-offer'||e.id==='pending-offer')) void this.store.command(c,{action:e.id,offerId:offer.id},
+     e.item, [this.participants()!.names.get(offer.providerAccountId), `${offer.amount} ${offer.currency}`].filter(Boolean).join(' · '));
  }
  private openOffer(offer:CaseOffer,readOnly:boolean):void {
    this.offer.set(CommunityCaseConverter.offerForm(offer,k=>this.i18n.translate(k)));this.editingId.set(offer.id);this.readOnly.set(readOnly);this.editing.set(true);
  }
  protected readonly canSave=computed(()=>this.editingId()?!!this.store.quotations()?.canManage&&['open','in-progress'].includes(this.store.quotations()!.status):this.canOffer());
  protected readonly model=computed<PopupModel>(()=>{
-   const c=this.store.quotations(),providers=c?.members.filter(m=>c.support.some(s=>s.accountId===m.accountId&&s.status!=='declined'))??[];
+   const c=this.store.quotations(),providers=this.participants()?.providers ?? [];
    const statusItems:AppMenuItem[]=(['all','pending','accepted','rejected'] as const).map(id=>({
      id,label:`case.offer.${id}`,...CommunityCaseConverter.offerStyle(id),kind:'radio',checked:id===this.status(),active:id===this.status(),surface:'tinted',
      counter:{value:()=>this.store.quotationCounters()[id],max:99},counterTone:'alert'}));

@@ -3,6 +3,7 @@ import { NotificationRepository } from '@fssrepository/myscoutee-base/app/shared
 import type { NotificationRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/notifications/notification.entity';
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
+import { communityMemberId } from '../../entity/groups/community-group.entity';
 import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../entity/common/activity.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 
@@ -26,19 +27,16 @@ export class WorkspaceNotificationsRepository extends NotificationRepository<Wor
 
   protected override withCounterUpdates(state: WorkspaceMemorySchema,
     records: readonly NotificationRecord[], delta: number): WorkspaceMemorySchema {
-    const deltas = new Map<string, number>();
-    for (const record of records) if (record.sourceType === 'community' && record.payload?.['communityAttention'] === 'members') {
-      const key = JSON.stringify([record.sourceId, record.recipientUserId]);
-      deltas.set(key, (deltas.get(key) ?? 0) + delta);
-    }
-    if (!deltas.size) return state;
     const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
-    const byId = { ...members.byId };
-    for (const member of Object.values(byId)) {
-      if (member.ownerType !== 'community') continue;
-      const change = deltas.get(JSON.stringify([member.ownerId, member.userId]));
-      if (change) byId[member.id] = { ...member, communityUpdates: Math.max(0, (member.communityUpdates ?? 0) + change) };
+    let byId = members.byId;
+    for (const record of records) {
+      if (record.sourceType !== 'community' || !record.sourceId || record.payload?.['communityAttention'] !== 'members') continue;
+      const id = communityMemberId(record.sourceId, record.recipientUserId);
+      const member = byId[id];
+      if (member?.ownerId !== record.sourceId || member.userId !== record.recipientUserId) continue;
+      if (byId === members.byId) byId = { ...byId };
+      byId[id] = { ...member, communityUpdates: Math.max(0, (member.communityUpdates ?? 0) + delta) };
     }
-    return { ...state, [ACTIVITY_MEMBERS_TABLE_NAME]: { ...members, byId } };
+    return byId === members.byId ? state : { ...state, [ACTIVITY_MEMBERS_TABLE_NAME]: { ...members, byId } };
   }
 }

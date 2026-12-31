@@ -7,7 +7,7 @@ import type { ListQuery } from '@fssrepository/myscoutee-components';
 @Injectable({ providedIn: 'root' })
 export class HttpContentModerationService {
   private readonly http = inject(HttpClient);
-  private url(groupId?: string | null) { return `${environment.apiBaseUrl ?? '/api'}/${groupId ? `groups/${encodeURIComponent(groupId)}` : 'admin'}/content-moderation`; }
+  private url(groupId?: string | null) { return `${environment.apiBaseUrl}/${groupId ? `groups/${encodeURIComponent(groupId)}` : 'admin'}/content-moderation`; }
   snapshot(adminUserId: string, groupId?: string | null) { return firstValueFrom(this.http.get<ContentModerationSnapshot>(`${this.url(groupId)}/state`, { params: { adminUserId } })); }
   page(adminUserId: string, category: ModerationCategoryFilter, status: ModerationStatus, query: ListQuery, groupId?: string | null) {
     return firstValueFrom(this.http.get<ContentModerationPage>(this.url(groupId), { params: { adminUserId, category, status, pageSize: query.pageSize, ...(query.cursor ? { cursor: query.cursor } : {}) } }));

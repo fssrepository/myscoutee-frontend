@@ -92,9 +92,7 @@ export class AdminMenuStore {
 
   openWarnChat(user: AdminReportedUserDto, report?: AdminReportDto | null): void {
     this.selectedReportedUserRef.set(user);
-    if (report) {
-      this.selectedReportRef.set(report);
-    }
+    this.selectedReportRef.set(report ?? null);
     this.activePopupRef.set('warn-chat');
   }
 

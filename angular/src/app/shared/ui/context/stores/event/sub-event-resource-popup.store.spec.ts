@@ -14,6 +14,64 @@ function setup() {
 afterEach(() => { TestBed.resetTestingModule(); });
 
 describe('resource popup store', () => {
+  it('only publishes complete replies to the active stage and keeps unrelated card snapshots intact', () => {
+    const { store } = setup();
+    const card = { id: 'van', type: 'Transport', requests: [
+      { id: 'other', booking: { eventId: 'other', subEventId: 'hike' } },
+      { id: 'trip', booking: { eventId: 'trip', subEventId: 'hike' } }
+    ] };
+    const state = { ownerId: 'trip', subEventId: 'hike', assetOwnerUserId: 'alice',
+      assetAssignmentIds: { Transport: ['van'] }, assetSettingsByType: {}, supplyContributionEntriesByAssetId: {},
+      fallbackAssetCardsByType: { Transport: [card] } } as any;
+    expect(store.applyPersistedPopupState(state, 'resource')).toBeNull();
+    const retained = { id: 'water', type: 'Supplies', requests: [] };
+    const initial = { origin: 'chat', ownerId: 'trip', subEvent: { id: 'hike' },
+      fallbackCardsByType: { Supplies: [retained] } } as any;
+    store.popupContextRef.set(initial);
+    expect(store.applyPersistedPopupState({ ...state, assetOwnerUserId: '' }, 'resource')).toBeNull();
+    expect(store.applyPersistedPopupState({ ...state, ownerId: 'else' }, 'resource')).toBeNull();
+    expect(store.applyPersistedPopupState({ ...state, subEventId: 'else' }, 'resource')).toBeNull();
+    expect(store.popupContextRef()).toBe(initial);
+    expect(store.visibleResourceStates()).toEqual([]);
+    expect(store.assignedAssetIdsByKey).toEqual({});
+    store.applyPersistedPopupState(state, 'resource');
+    expect(store.contextFallbackCard('hike', 'Transport', 'van')?.requests.map(row => row.id)).toEqual(['trip']);
+    expect(store.contextFallbackCard('hike', 'Supplies', 'water')).toBe(retained);
+    expect(store.assignedAssetIdsByKey['hike:Transport']).toEqual(['van']);
+    expect(store.visibleResourceState(state)?.fallbackAssetCardsByType?.Transport?.[0].requests).toHaveLength(2);
+    store.applyPersistedPopupState(state, 'assignment');
+    expect(store.contextFallbackCard('hike', 'Supplies', 'water')).toBe(retained);
+    store.popupContextRef.set({ ...initial, origin: 'subEventResource' });
+    store.applyPersistedPopupState(state, 'assignment');
+    expect(store.popupContextRef()?.fallbackCardsByType).toEqual({});
+    expect(store.visibleFallbackCard('Transport', 'van')?.id).toBe('van');
+  });
+
+  it('scopes replacement, totals and deletion to exact stage and supply ids', () => {
+    const { store } = setup();
+    const row = { id: 'cup', userId: 'bob', quantity: 2, addedAtIso: '2030-07-12T12:00:00' };
+    const first = { ownerId: 'trip', subEventId: 'main', assetOwnerUserId: 'bob',
+      assetAssignmentIds: { Supplies: ['a:tea'] }, assetSettingsByType: {},
+      supplyContributionEntriesByAssetId: { 'a:tea': [row] } };
+    const second = { ...first, subEventId: 'main:a', assetAssignmentIds: { Supplies: ['tea'] },
+      supplyContributionEntriesByAssetId: { tea: [{ ...row, quantity: 5 }] } };
+    store.setVisibleResourceStates([first, second]);
+    expect(store.visibleSupplyCount('trip', 'main', 'a:tea')).toBe(2);
+    expect(store.visibleSupplyCount('trip', 'main:a', 'tea')).toBe(5);
+    store.replaceStageAssignments(second);
+    store.replaceStageAssignments(first);
+    row.quantity = 9;
+    first.assetAssignmentIds.Supplies.push('water');
+    expect(store.assignedAssetIdsByKey['main:Supplies']).toEqual(['a:tea']);
+    expect(store.supplyContributionEntries('main', 'a:tea')[0].quantity).toBe(2);
+    expect(store.supplyProvidedCount('main:a', 'tea')).toBe(5);
+    store.removeDeletedAsset('tea');
+    expect(store.supplyProvidedCount('main:a', 'tea')).toBe(0);
+    expect(store.supplyProvidedCount('main', 'a:tea')).toBe(2);
+    store.replaceStageAssignments({ ...first, supplyContributionEntriesByAssetId: {} });
+    expect(store.supplyContributionEntries('main', 'a:tea')).toEqual([]);
+  });
+
   it('loads each outlet from its own adapter and reuses the loaded component', async () => {
     const { store, load } = setup();
     const outlets = [
@@ -86,6 +144,31 @@ describe('resource popup store', () => {
     expect(store.consumeSubEventResourceActivityDelta(2)).toBe(false);
   });
 
+  it('indexes assignments by type, stage and owner without cloning unaffected state on replacement', () => {
+    const { store } = setup();
+    const settings = { capacityMin: 1, capacityMax: 10, quantity: 1, addedByUserId: 'alice', routeEnabled: false, routes: [] };
+    const first = { ownerId: 'trip', subEventId: 'hike', assetOwnerUserId: 'alice',
+      assetAssignmentIds: { Supplies: ['water', 'tea'] }, assetSettingsByType: { Supplies: { water: settings } },
+      supplyContributionEntriesByAssetId: {} };
+    const second = { ...first, assetOwnerUserId: 'bob',
+      assetSettingsByType: { Supplies: { water: { ...settings, capacityMin: 4 } } } };
+    store.setVisibleResourceStates([first, second, { ...second, subEventId: 'other' }, { ...first, assetSettingsByType: {} }]);
+    const current = store.visibleResourceStates();
+    expect(store.visibleResourceState(first)).toBe(current[0]);
+    expect(store.visibleAssignmentSettings('hike', 'Supplies', 'water')?.capacityMin).toBe(1);
+    expect(store.visibleAssignmentSettings('hike', 'Supplies', 'water', ' bob ')?.capacityMin).toBe(4);
+    expect(store.visibleAssignmentSettings('hike', 'Supplies', 'water', 'other')?.capacityMin).toBe(1);
+    expect(store.visibleAssignmentSettings('hike', 'Transport', 'water')).toBeUndefined();
+    expect(store.visibleAssignmentSettings('other', 'Supplies', 'water')?.capacityMin).toBe(4);
+    expect(store.visibleAssignmentSettings('hike', 'Supplies', 'tea')).toBeUndefined();
+    store.upsertVisibleResourceState({ ...second, assetAssignmentIds: {}, assetSettingsByType: {} });
+    expect(store.visibleResourceState(second)).toBeUndefined();
+    expect(store.visibleResourceState(first)).toBe(current[0]);
+    store.upsertVisibleResourceState(second);
+    second.assetSettingsByType.Supplies.water.capacityMin = 9;
+    expect(store.visibleAssignmentSettings('hike', 'Supplies', 'water', 'bob')?.capacityMin).toBe(4);
+  });
+
   it('keeps unrelated assignments when removing an asset across owners', () => {
     const { store } = setup();
     const state = { ownerId: 'trip', subEventId: 'hike', assetOwnerUserId: 'alice',
@@ -97,9 +180,9 @@ describe('resource popup store', () => {
     expect(store.visibleResourceStates()).toBe(old);
     const key = store.assetAssignmentKey('hike', 'Supplies');
     store.assignedAssetIdsByKey[key] = ['water', 'tea'];
-    store.supplyContributionEntriesByAssignmentKey[store.supplyAssignmentKey('hike', 'tea')] = [
+    store.setSupplyContributionEntries('hike', 'tea', [
       { id: 'cup', userId: 'bob', quantity: 1, addedAtIso: '2030-07-12T12:00:00' }
-    ];
+    ]);
     store.removeDeletedAsset('water');
     expect(old[0].assetAssignmentIds.Supplies).toEqual(['water', 'tea']);
     expect(store.visibleResourceStates()[1]).toBe(old[1]);
@@ -107,5 +190,43 @@ describe('resource popup store', () => {
     expect(store.assignedAssetIdsByKey[key]).toEqual(['tea']);
     expect(store.supplyContributionEntries('hike', 'water')).toEqual([]);
     expect(store.supplyContributionEntries('hike', 'tea')).toHaveLength(1);
+  });
+});
+
+describe('Resource assignment lookups', () => {
+  it('indexes a context once, keeps the first matching type and isolates origins and sub-events', () => {
+    const { store } = setup();
+    const read = vi.fn(() => '0');
+    const cards = Array.from({ length: 300 }, (_, i) => ({ id: String(i), type: 'Supplies', title: String(i) }));
+    Object.defineProperty(cards[0], 'id', { get: read });
+    const context = {
+      origin: 'subEventResource', ownerId: 'trip', parentTitle: 'Trip', subEvent: { id: 'hike' },
+      fallbackCardsByType: { Supplies: [
+        { id: '299', type: 'Transport' }, ...cards, { id: '299', type: 'Supplies', title: 'duplicate' }
+      ] }
+    } as NonNullable<ReturnType<typeof store.popupContextRef>>;
+    store.popupContextRef.set(context);
+    expect(store.contextFallbackCard('hike', 'Supplies', '299')).toBe(cards[299]);
+    expect(read).toHaveBeenCalledOnce();
+    read.mockClear();
+    expect(store.contextFallbackCard('other', 'Supplies', '299')).toBeNull();
+    expect(store.contextFallbackCard('hike', 'Transport', '299')).toBeNull();
+    expect(store.contextFallbackCard('hike', 'Supplies', '299', 'chat')).toBeNull();
+    const key = store.assetAssignmentKey('hike', 'Supplies');
+    const assets = { findAsset: (id: string) => id === 'owned' ? { id } as any : null };
+    const assignments = ['299', 'unknown', 'owned', '0'];
+    store.assignedAssetIdsByKey[key] = assignments;
+    expect(store.resolveAssignedAssetIds('hike', 'Supplies', assets, { normalizeStore: false, fallbackOrigin: 'chat' }))
+      .toEqual(['owned']);
+    expect(store.assignedAssetIdsByKey[key]).toBe(assignments);
+    expect(store.resolveAssignedAssetIds('hike', 'Supplies', assets)).toEqual(['299', 'owned', '0']);
+    expect(store.assignedAssetIdsByKey[key]).toEqual(['299', 'owned', '0']);
+    expect(read).not.toHaveBeenCalled();
+    store.popupContextRef.set({ ...context, origin: 'chat', fallbackCardsByType: { Supplies: [context.fallbackCardsByType.Supplies![1]] } });
+    expect(store.resolveAssignedAssetIds('hike', 'Supplies', assets, { fallbackOrigin: 'chat' })).toEqual(['owned', '0']);
+    expect(store.resolveAssignedAssetIds('other', 'Transport', assets)).toEqual([]);
+    expect(store.assignedAssetIdsByKey[store.assetAssignmentKey('other', 'Transport')]).toEqual([]);
+    store.popupContextRef.set(null);
+    expect(store.contextFallbackCard('hike', 'Supplies', '0')).toBeNull();
   });
 });

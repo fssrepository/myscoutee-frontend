@@ -22,6 +22,27 @@ function checkout() {
 }
 
 describe('Review Booking context loading', () => {
+  it('indexes the earliest occurrence for each slot and drops it on replacement', () => {
+    const { component } = checkout();
+    component.availableSlotsById = new Map();
+    component.slotsByDay = new Map();
+    const first = { id: 'target', startAtIso: '2028-10-01T10:00:00' };
+    const repeated = { ...first, startAtIso: '2028-10-01T11:00:00' };
+    const slots = Array.from({ length: 298 }, (_, id) => ({ ...first, id: String(id) }));
+    component.rebuildSlotCaches([repeated, ...slots, first]);
+    component.selectedSlotSourceId = 'target';
+    const scan = vi.spyOn(component.availableSlots(), 'find');
+    expect(component.selectedSlot()).toBe(first);
+    expect(component.filteredSlots()[0]).toBe(slots[0]);
+    expect(component.slotPageCount()).toBe(30);
+    expect(component.availableSlotDateEntries()).toMatchObject([{ count: 300, label: 'Oct 1, 2028' }]);
+    expect(scan).not.toHaveBeenCalled();
+    component.rebuildSlotCaches([]);
+    expect(component.selectedSlot()).toBeNull();
+    expect(component.filteredSlots()).toEqual([]);
+    expect(component.availableSlotDateEntries()).toEqual([]);
+  });
+
   it('waits for the event before computing basket expiry and reuses the loaded invitation', async () => {
     const { component, dialog, current } = checkout();
     current.set({ ...dialog, loading: true });
@@ -81,8 +102,8 @@ describe('Checkout confirmation uses stable action keys', () => {
     const { component } = checkout();
     const open = vi.fn();
     Object.assign(component, {
-      canContinue: () => true, checkoutPaymentReviewStarted: () => false,
-      isUnchangedPendingCheckout: () => false, continueLabel: () => label,
+      canContinue: () => true, checkoutFooterDecisionState: () => ({ dialog: component.dialogStore.dialog() }),
+      continueLabel: () => label,
       checkoutConfirmWarningMessage: () => '', busyLabel: () => 'working',
       checkoutConfirmPalette: () => 'blue', confirmationDialogStore: { open }, paymentStep: false
     });

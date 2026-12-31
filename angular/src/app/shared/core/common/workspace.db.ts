@@ -1,11 +1,11 @@
 import { TableStorage } from '@fssrepository/myscoutee-base/app/shared/core/common/table-storage';
-import { appendOwnerIds } from '../local/common/record-collection';
-import { copyOwnerIdIndex } from '../local/common/record-collection';
+import { appendOwnerIds, copyOwnerIdIndex, type OwnerRecordCollection } from '../local/common/record-collection';
 import { FEEDBACK_EVALUATIONS_TABLE_NAME } from '../local/source/entity/feedback/feedback.entity';
 import { SERVICE_OFFERINGS_TABLE_NAME, SERVICE_PROVIDER_CALENDARS_TABLE_NAME } from '../local/source/entity/community/service-offering.entity';
 import { COMMUNITY_ANNOUNCEMENTS_TABLE_NAME } from '../local/source/entity/community/community-announcement.entity';
 import { COMMUNITY_CASES_TABLE_NAME, COMMUNITY_TASKS_TABLE_NAME } from '../local/source/entity/community/community-case.entity';
 import { CAMPAIGNS_TABLE_NAME } from '../local/source/entity/campaigns/campaign.entity';
+import { ratingCriteriaFor } from '../contracts/affinity/rating-snapshot';
 import { projectPairRateRecords } from '../base/pair-rate-aggregation';
 import { projectCampaignRateRecords } from '../base/campaign-rate-aggregation';
 import { COMMUNITY_GROUPS_TABLE_NAME } from '../local/source/entity/groups/community-group.entity';
@@ -28,8 +28,6 @@ import {
   USER_FILTER_PREFERENCES_TABLE_NAME,
   USER_RATES_TABLE_NAME,
   USER_RATES_OUTBOX_TABLE_NAME,
-  type ActivityRateRecordQuery,
-  type ActivityRateRecordQueryResult,
   type UserRateOutboxRecord,
   type UserRateRecord
 } from '../local/source/entity/affinity/rate.entity';
@@ -47,25 +45,6 @@ import { Injectable } from '@angular/core';
 import type { ContactMethodDraft, ContactMethodType, StoredContact } from '../contracts/accounts/contact.interface';
 import type { AppStorageScope } from '@fssrepository/myscoutee-base/app/shared/core/common/storage-scope';
 
-interface ActivityRateCursorPayload {
-  id: string;
-  happenedAtMs: number;
-  distanceMeters: number;
-  relevanceScore: number;
-}
-
-interface NormalizedActivityRateRecordQuery {
-  ownerUserId: string;
-  mode: 'single' | 'pair';
-  displayDirection: 'given' | 'received' | 'mutual' | 'met';
-  sort: 'happenedAt' | 'distance' | 'relevance';
-  sortDirection: 'asc' | 'desc';
-  cursor: ActivityRateCursorPayload | null;
-  limit: number;
-  rangeStartMs: number | null;
-  rangeEndMs: number | null;
-}
-
 @Injectable({
   providedIn: 'root'
 })
@@ -73,19 +52,16 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
   protected get schemaKeys() { return WorkspaceMemoryDb.SCHEMA_TABLE_KEYS; }
 
   protected override restoreStoredState(value: unknown, fallback = this.createEmptyState()): WorkspaceMemorySchema {
-    return this.initializeCommunityCounters(this.normalizeState(value, fallback, true));
+    return this.initializeCommunityCounters(this.normalizeState(value, fallback));
   }
 
   protected override hydrateState(snapshot: WorkspaceMemorySchema): WorkspaceMemorySchema {
-    return this.normalizeState(snapshot, this.createEmptyState(), true);
+    return this.normalizeState(snapshot);
   }
 
   protected override prepareWrite(next: WorkspaceMemorySchema, previous: WorkspaceMemorySchema): WorkspaceMemorySchema {
     const updated = maintainFollowingState(previous, maintainContentModeration(previous, next));
-    const ratesChanged = updated[USER_RATES_TABLE_NAME] !== previous[USER_RATES_TABLE_NAME]
-      || updated[USER_RATES_OUTBOX_TABLE_NAME] !== previous[USER_RATES_OUTBOX_TABLE_NAME]
-      || updated[ACTIVITY_MEMBERS_TABLE_NAME] !== previous[ACTIVITY_MEMBERS_TABLE_NAME];
-    return this.normalizeState(updated, undefined, ratesChanged);
+    return this.normalizeState(updated, undefined, previous);
   }
 
   private normalizeOwnerIndex<T extends { ownerKey?: string }>(rawIndex: unknown, normalizedById: Record<string, T>, normalizedIds: readonly string[]): Record<string, string[]> {
@@ -127,17 +103,6 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
     SHARE_TOKENS_TABLE_NAME,
     EVENTS_TABLE_NAME
   ] as const;
-
-  async queryActivityRateRecords(query: ActivityRateRecordQuery): Promise<ActivityRateRecordQueryResult> {
-    const normalizedQuery = this.normalizeActivityRateRecordQuery(query);
-    if (!normalizedQuery) {
-      return {
-        records: [],
-        total: 0
-      };
-    }
-    return this.queryActivityRateRecordsFromMemory(normalizedQuery);
-  }
 
   protected createEmptyState(): WorkspaceMemorySchema {
     return {
@@ -320,175 +285,37 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
     };
   }
 
-  private queryActivityRateRecordsFromMemory(query: NormalizedActivityRateRecordQuery): ActivityRateRecordQueryResult {
-    const ratesTable = this._tables()[USER_RATES_TABLE_NAME];
-    const filtered = ratesTable.ids
-      .map(id => ratesTable.byId[id])
-      .filter((record): record is UserRateRecord => Boolean(record))
-      .filter(record => (record.ownerUserId?.trim() ?? '') === query.ownerUserId)
-      .filter(record => record.mode === query.mode)
-      .filter(record => (record.displayDirection ?? '') === query.displayDirection)
-      .filter(record => this.matchesActivityRateRange(record, query.rangeStartMs, query.rangeEndMs))
-      .sort((left, right) => this.compareActivityRates(left, right, query));
-    const startIndex = query.cursor
-      ? Math.max(0, filtered.findIndex(record => record.id === query.cursor?.id) + 1)
-      : 0;
-    const pageRecords = filtered
-      .slice(startIndex, startIndex + query.limit)
-      .map(record => ({ ...record }));
-
-    return {
-      records: pageRecords,
-      total: filtered.length,
-      nextCursor: filtered.length > startIndex + pageRecords.length && pageRecords.length > 0
-        ? this.serializeActivityRateCursor(pageRecords[pageRecords.length - 1])
-        : null
-    };
-  }
-
-  private normalizeActivityRateRecordQuery(query: ActivityRateRecordQuery): NormalizedActivityRateRecordQuery | null {
-    const ownerUserId = query.ownerUserId.trim();
-    if (!ownerUserId) {
-      return null;
-    }
-
-    const limit = Math.max(1, Math.trunc(Number(query.limit) || 50));
-    const sort = query.sort;
-    const sortDirection = query.sortDirection === 'asc' || query.sortDirection === 'desc'
-      ? query.sortDirection
-      : (sort === 'distance' ? 'asc' : 'desc');
-    const rangeStartMs = this.parseSortableTimestamp(query.rangeStartIso);
-    const rangeEndMs = this.parseSortableTimestamp(query.rangeEndIso);
-    const cursor = this.parseActivityRateCursor(query.cursor);
-
-    if (
-      rangeStartMs !== null
-      && rangeEndMs !== null
-      && rangeStartMs > rangeEndMs
-    ) {
-      return null;
-    }
-
-    return {
-      ownerUserId,
-      mode: query.mode,
-      displayDirection: query.displayDirection,
-      sort,
-      sortDirection,
-      cursor,
-      limit,
-      rangeStartMs,
-      rangeEndMs
-    };
-  }
-
-  private matchesActivityRateRange(
-    record: UserRateRecord,
-    rangeStartMs: number | null,
-    rangeEndMs: number | null
-  ): boolean {
-    if (rangeStartMs === null && rangeEndMs === null) {
-      return true;
-    }
-    const happenedAtMs = this.userRateSortValue(record);
-    if (rangeStartMs !== null && happenedAtMs < rangeStartMs) {
-      return false;
-    }
-    if (rangeEndMs !== null && happenedAtMs > rangeEndMs) {
-      return false;
-    }
-    return true;
-  }
-
-  private compareActivityRates(
-    left: UserRateRecord,
-    right: UserRateRecord,
-    query: NormalizedActivityRateRecordQuery
-  ): number {
-    if (query.sort === 'distance') {
-      const distanceDelta = this.userRateDistanceValue(left) - this.userRateDistanceValue(right);
-      if (distanceDelta !== 0) {
-        return distanceDelta;
-      }
-      return left.id.localeCompare(right.id);
-    }
-
-    if (query.sort === 'relevance') {
-      const relevanceDelta = this.userRateRelevanceScore(right) - this.userRateRelevanceScore(left);
-      if (relevanceDelta !== 0) {
-        return relevanceDelta;
-      }
-      return right.id.localeCompare(left.id);
-    }
-
-    const happenedAtDelta = query.sortDirection === 'asc'
-      ? this.userRateSortValue(left) - this.userRateSortValue(right)
-      : this.userRateSortValue(right) - this.userRateSortValue(left);
-    if (happenedAtDelta !== 0) {
-      return happenedAtDelta;
-    }
-    return query.sortDirection === 'asc'
-      ? left.id.localeCompare(right.id)
-      : right.id.localeCompare(left.id);
-  }
-
-  private parseSortableTimestamp(value: string | undefined): number | null {
-    if (!value) {
-      return null;
-    }
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  private parseActivityRateCursor(value: string | null | undefined): ActivityRateCursorPayload | null {
-    if (!value) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(value) as Partial<ActivityRateCursorPayload>;
-      const id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
-      if (!id) {
-        return null;
-      }
-      return {
-        id,
-        happenedAtMs: Number.isFinite(parsed.happenedAtMs) ? Math.max(0, Math.trunc(Number(parsed.happenedAtMs))) : 0,
-        distanceMeters: Number.isFinite(parsed.distanceMeters) ? Math.max(0, Math.trunc(Number(parsed.distanceMeters))) : 0,
-        relevanceScore: Number.isFinite(parsed.relevanceScore) ? Math.max(0, Number(parsed.relevanceScore)) : 0
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  private serializeActivityRateCursor(record: UserRateRecord): string {
-    return JSON.stringify({
-      id: record.id,
-      happenedAtMs: this.userRateSortValue(record),
-      distanceMeters: this.userRateDistanceValue(record),
-      relevanceScore: this.userRateRelevanceScore(record)
-    } satisfies ActivityRateCursorPayload);
-  }
-
   /** Storage upgrade only. Ordinary writes maintain these counters in the member repository. */
   private initializeCommunityCounters(state: WorkspaceMemorySchema): WorkspaceMemorySchema {
-    const missing = state.communityGroups.ids.filter(id => state.communityGroups.byId[id].pendingMembers === undefined);
-    if (!missing.length) return state;
-    const pending = new Map(missing.map(id => [id, 0]));
-    for (const member of Object.values(state[ACTIVITY_MEMBERS_TABLE_NAME].byId))
-      if (member.ownerType === 'community' && member.status === 'pending' && pending.has(member.ownerId))
-        pending.set(member.ownerId, pending.get(member.ownerId)! + 1);
-    const byId = { ...state.communityGroups.byId };
-    for (const id of missing) byId[id] = { ...byId[id], pendingMembers: pending.get(id)! };
-    return { ...state, communityGroups: { ...state.communityGroups, byId } };
+    const groups = state[COMMUNITY_GROUPS_TABLE_NAME];
+    const pending = new Map<string, number>();
+    const ids = groups.ids.filter(id => {
+      const group = groups.byId[id];
+      if (!group) return false;
+      if (group.pendingMembers === undefined) pending.set(id, 0);
+      return true;
+    });
+    if (!pending.size && ids.length === groups.ids.length) return state;
+    if (pending.size) {
+      for (const member of Object.values(state[ACTIVITY_MEMBERS_TABLE_NAME].byId)) {
+        if (member.ownerType === 'community' && member.status === 'pending' && pending.has(member.ownerId)) {
+          pending.set(member.ownerId, pending.get(member.ownerId)! + 1);
+        }
+      }
+    }
+    const byId = { ...groups.byId };
+    pending.forEach((pendingMembers, id) => { byId[id] = { ...byId[id], pendingMembers }; });
+    return { ...state, [COMMUNITY_GROUPS_TABLE_NAME]: { byId, ids } };
   }
 
-  protected normalizeState(value: unknown, fallback = this.createEmptyState(), rebuildProjections = false): WorkspaceMemorySchema {
+  protected normalizeState(
+    value: unknown, fallback = this.createEmptyState(), previous?: WorkspaceMemorySchema
+  ): WorkspaceMemorySchema {
     const source = (value && typeof value === 'object') ? value as Partial<WorkspaceMemorySchema> : {};
     const usersSource = source[USERS_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof USERS_TABLE_NAME]> | undefined;
     const assetsSource = source[ASSETS_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof ASSETS_TABLE_NAME]> | undefined;
     const assetRequestsSource = source[ASSET_REQUESTS_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof ASSET_REQUESTS_TABLE_NAME]> | undefined;
-    const activityMembersSource = source[ACTIVITY_MEMBERS_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof ACTIVITY_MEMBERS_TABLE_NAME]> | undefined;
+    const activityMembersSource = source[ACTIVITY_MEMBERS_TABLE_NAME];
     const activityResourcesSource = source[ACTIVITY_RESOURCES_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof ACTIVITY_RESOURCES_TABLE_NAME]> | undefined;
     const activitySubEventGroupsSource = source[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]> | undefined;
     const activitySubEventStageRuntimeSource = source[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]> | undefined;
@@ -518,26 +345,12 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
     const profileExperiencesSource = source[PROFILE_EXPERIENCES_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof PROFILE_EXPERIENCES_TABLE_NAME]> | undefined;
     const shareTokensSource = source[SHARE_TOKENS_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof SHARE_TOKENS_TABLE_NAME]> | undefined;
     const eventsSource = source[EVENTS_TABLE_NAME] as Partial<WorkspaceMemorySchema[typeof EVENTS_TABLE_NAME]> | undefined;
-    const userRatesOutboxById = this.normalizeUserRatesOutboxById(
-      outboxSource?.byId,
-      fallback[USER_RATES_OUTBOX_TABLE_NAME].byId
-    );
-    const byId = this.normalizeUserRatesById(ratesSource?.byId, fallback[USER_RATES_TABLE_NAME].byId);
-    let ids = this.normalizeIdList(ratesSource?.ids, fallback[USER_RATES_TABLE_NAME].ids);
-    let campaignProjection = ratesSource?.campaignProjection;
-    if (rebuildProjections || !campaignProjection) {
-      ids = ids.filter(id => !byId[id]?.aggregated);
-      for (const [id, row] of Object.entries(byId)) if (row.aggregated) delete byId[id];
-      const records = Object.values({
-        ...byId,
-        ...Object.fromEntries(Object.values(userRatesOutboxById).filter(row => row.status === 'pending').map(row => [row.payload.id, row.payload]))
-      });
-      campaignProjection = projectCampaignRateRecords(records);
-      for (const summary of projectPairRateRecords(records, Object.values(activityMembersSource?.byId ?? {}))) {
-        byId[summary.id] = summary;
-        ids.push(summary.id);
-      }
-    }
+    const ratesUnchanged = previous && ratesSource === previous[USER_RATES_TABLE_NAME]
+      && outboxSource === previous[USER_RATES_OUTBOX_TABLE_NAME]
+      && activityMembersSource === previous[ACTIVITY_MEMBERS_TABLE_NAME];
+    const outbox = previous && outboxSource === previous[USER_RATES_OUTBOX_TABLE_NAME]
+      ? previous[USER_RATES_OUTBOX_TABLE_NAME]
+      : this.normalizeRatesOutbox(outboxSource, fallback[USER_RATES_OUTBOX_TABLE_NAME]);
     const contactsByOwnerUserId = this.normalizeContactsByOwnerUserId(
       contactsSource?.byOwnerUserId,
       fallback[CONTACTS_TABLE_NAME].byOwnerUserId
@@ -558,50 +371,34 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
             .map(([chatKey, ids]) => [chatKey, ids.map(id => String(id))])
         )
       : { ...fallback[CHAT_MESSAGES_TABLE_NAME].idsByChatKey };
+    const assetsById = this.normalizeAssetsById(assetsSource?.byId, fallback[ASSETS_TABLE_NAME].byId);
+    const assetIds = this.normalizeIdList(assetsSource?.ids, fallback[ASSETS_TABLE_NAME].ids);
     return {
       [ASSETS_TABLE_NAME]: {
-        byId: this.normalizeAssetsById(assetsSource?.byId, fallback[ASSETS_TABLE_NAME].byId),
-        ids: this.normalizeIdList(assetsSource?.ids, fallback[ASSETS_TABLE_NAME].ids),
-        idsByOwnerUserId: this.normalizeAssetsIdsByOwnerUserId(assetsSource)
+        byId: assetsById,
+        ids: assetIds,
+        idsByOwnerUserId: this.normalizeAssetsIdsByOwnerUserId(assetsSource?.idsByOwnerUserId, assetsById, assetIds)
       },
       [ASSET_REQUESTS_TABLE_NAME]: {
         byId: this.normalizeAssetRequestsById(assetRequestsSource?.byId, fallback[ASSET_REQUESTS_TABLE_NAME].byId),
         ids: this.normalizeIdList(assetRequestsSource?.ids, fallback[ASSET_REQUESTS_TABLE_NAME].ids),
         idsByOwnerKey: this.normalizeAssetRequestsIdsByOwnerKey(assetRequestsSource)
       },
-      [ACTIVITY_MEMBERS_TABLE_NAME]: {
-        byId: this.normalizeActivityMembersById(activityMembersSource?.byId, fallback[ACTIVITY_MEMBERS_TABLE_NAME].byId),
-        ids: this.normalizeIdList(activityMembersSource?.ids, fallback[ACTIVITY_MEMBERS_TABLE_NAME].ids),
-        idsByOwnerKey: this.normalizeActivityMembersIdsByOwnerKey(activityMembersSource)
-      },
-      [ACTIVITY_RESOURCES_TABLE_NAME]: {
-        byId: this.normalizeActivityResourcesById(activityResourcesSource?.byId, fallback[ACTIVITY_RESOURCES_TABLE_NAME].byId),
-        ids: this.normalizeIdList(activityResourcesSource?.ids, fallback[ACTIVITY_RESOURCES_TABLE_NAME].ids),
-        idsByOwnerKey: this.normalizeActivityResourcesIdsByOwnerKey(activityResourcesSource)
-      },
-      [ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]: {
-        byId: this.normalizeActivitySubEventGroupsById(
-          activitySubEventGroupsSource?.byId,
-          fallback[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME].byId
-        ),
-        ids: this.normalizeIdList(
-          activitySubEventGroupsSource?.ids,
-          fallback[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME].ids
-        ),
-        idsByOwnerKey: this.normalizeActivitySubEventGroupsIdsByOwnerKey(activitySubEventGroupsSource)
-      },
-      [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: {
-        byId: this.normalizeActivitySubEventStageRuntimeById(
-          activitySubEventStageRuntimeSource?.byId,
-          fallback[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME].byId
-        ),
-        ids: this.normalizeIdList(
-          activitySubEventStageRuntimeSource?.ids,
-          fallback[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME].ids
-        ),
-        idsByOwnerKey: this.normalizeActivitySubEventStageRuntimeIdsByOwnerKey(activitySubEventStageRuntimeSource)
-      },
-      [USERS_TABLE_NAME]: {
+      // A membership status change keeps both indices. Repair structural writes and imports.
+      [ACTIVITY_MEMBERS_TABLE_NAME]: previous && activityMembersSource?.ids === previous[ACTIVITY_MEMBERS_TABLE_NAME].ids
+        && activityMembersSource.idsByOwnerKey === previous[ACTIVITY_MEMBERS_TABLE_NAME].idsByOwnerKey
+        ? activityMembersSource
+        : this.normalizeActivityCollection(activityMembersSource, fallback[ACTIVITY_MEMBERS_TABLE_NAME]),
+      [ACTIVITY_RESOURCES_TABLE_NAME]: this.normalizeActivityCollection(
+        activityResourcesSource, fallback[ACTIVITY_RESOURCES_TABLE_NAME], previous?.[ACTIVITY_RESOURCES_TABLE_NAME]
+      ),
+      [ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]: this.normalizeActivityCollection(
+        activitySubEventGroupsSource, fallback[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME], previous?.[ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]
+      ),
+      [ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]: this.normalizeActivityCollection(
+        activitySubEventStageRuntimeSource, fallback[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME], previous?.[ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]
+      ),
+      [USERS_TABLE_NAME]: previous && usersSource === previous[USERS_TABLE_NAME] ? previous[USERS_TABLE_NAME] : {
         byId: usersSource?.byId && typeof usersSource.byId === 'object'
           ? { ...usersSource.byId }
           : { ...fallback[USERS_TABLE_NAME].byId },
@@ -609,16 +406,10 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
           ? usersSource.ids.map(id => String(id))
           : [...fallback[USERS_TABLE_NAME].ids]
       },
-      [USER_RATES_TABLE_NAME]: {
-        campaignProjection, byId, ids,
-        idsByRelevantUserId: this.normalizeUserRatesIdsByRelevantUserId(byId, ids)
-      },
-      [USER_RATES_OUTBOX_TABLE_NAME]: {
-        byId: userRatesOutboxById,
-        ids: Array.isArray(outboxSource?.ids)
-          ? outboxSource.ids.map(id => String(id)).filter(id => Boolean(userRatesOutboxById[id]))
-          : fallback[USER_RATES_OUTBOX_TABLE_NAME].ids.filter(id => Boolean(userRatesOutboxById[id]))
-      },
+      [USER_RATES_TABLE_NAME]: ratesUnchanged
+        ? previous[USER_RATES_TABLE_NAME]
+        : this.normalizeRates(ratesSource, fallback[USER_RATES_TABLE_NAME], outbox, activityMembersSource),
+      [USER_RATES_OUTBOX_TABLE_NAME]: outbox,
       [USER_FILTER_PREFERENCES_TABLE_NAME]: {
         byId: filterPreferencesSource?.byId && typeof filterPreferencesSource.byId === 'object'
           ? { ...filterPreferencesSource.byId }
@@ -638,7 +429,7 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
         ids: chatMessageIds,
         idsByChatKey: chatMessageIdsByChatKey
       },
-      [MINGLE_SESSIONS_TABLE_NAME]: {
+      [MINGLE_SESSIONS_TABLE_NAME]: previous && mingleSource === previous[MINGLE_SESSIONS_TABLE_NAME] ? previous[MINGLE_SESSIONS_TABLE_NAME] : {
         byId: mingleSource?.byId && typeof mingleSource.byId === 'object' ? { ...mingleSource.byId } : {},
         ids: Array.isArray(mingleSource?.ids) ? mingleSource.ids.map(String) : []
       },
@@ -682,9 +473,11 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
         auditIds: Array.isArray(helpCenterSource?.auditIds)
           ? helpCenterSource.auditIds.map(id => String(id))
           : [...fallback[HELP_CENTER_TABLE_NAME].auditIds],
-        guideFieldsById: helpCenterSource?.guideFieldsById && typeof helpCenterSource.guideFieldsById === 'object'
-          ? { ...helpCenterSource.guideFieldsById }
-          : { ...(fallback[HELP_CENTER_TABLE_NAME].guideFieldsById ?? {}) },
+        guideFieldsById: previous && helpCenterSource?.guideFieldsById === previous[HELP_CENTER_TABLE_NAME].guideFieldsById
+          ? previous[HELP_CENTER_TABLE_NAME].guideFieldsById
+          : helpCenterSource?.guideFieldsById && typeof helpCenterSource.guideFieldsById === 'object'
+            ? { ...helpCenterSource.guideFieldsById }
+            : { ...(fallback[HELP_CENTER_TABLE_NAME].guideFieldsById ?? {}) },
         guideFieldIds: Array.isArray(helpCenterSource?.guideFieldIds)
           ? helpCenterSource.guideFieldIds.map(id => String(id))
           : [...(fallback[HELP_CENTER_TABLE_NAME].guideFieldIds ?? [])],
@@ -762,7 +555,7 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
           ? shareTokensSource.tokens.map(token => String(token))
           : [...fallback[SHARE_TOKENS_TABLE_NAME].tokens]
       },
-      [EVENTS_TABLE_NAME]: {
+      [EVENTS_TABLE_NAME]: previous && eventsSource === previous[EVENTS_TABLE_NAME] ? previous[EVENTS_TABLE_NAME] : {
         byId: eventsSource?.byId && typeof eventsSource.byId === 'object'
           ? { ...eventsSource.byId }
           : { ...fallback[EVENTS_TABLE_NAME].byId },
@@ -773,40 +566,15 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
     };
   }
 
-  private normalizeActivityMembersById(
-    value: unknown,
-    fallback: WorkspaceMemorySchema[typeof ACTIVITY_MEMBERS_TABLE_NAME]['byId']
-  ): WorkspaceMemorySchema[typeof ACTIVITY_MEMBERS_TABLE_NAME]['byId'] {
-    return value && typeof value === 'object'
-      ? { ...(value as WorkspaceMemorySchema[typeof ACTIVITY_MEMBERS_TABLE_NAME]['byId']) }
-      : { ...fallback };
-  }
-
-  private normalizeActivityResourcesById(
-    value: unknown,
-    fallback: WorkspaceMemorySchema[typeof ACTIVITY_RESOURCES_TABLE_NAME]['byId']
-  ): WorkspaceMemorySchema[typeof ACTIVITY_RESOURCES_TABLE_NAME]['byId'] {
-    return value && typeof value === 'object'
-      ? { ...(value as WorkspaceMemorySchema[typeof ACTIVITY_RESOURCES_TABLE_NAME]['byId']) }
-      : { ...fallback };
-  }
-
-  private normalizeActivitySubEventGroupsById(
-    value: unknown,
-    fallback: WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]['byId']
-  ): WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]['byId'] {
-    return value && typeof value === 'object'
-      ? { ...(value as WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]['byId']) }
-      : { ...fallback };
-  }
-
-  private normalizeActivitySubEventStageRuntimeById(
-    value: unknown,
-    fallback: WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]['byId']
-  ): WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]['byId'] {
-    return value && typeof value === 'object'
-      ? { ...(value as WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]['byId']) }
-      : { ...fallback };
+  private normalizeActivityCollection<T extends { ownerKey: string }>(
+    source: Partial<OwnerRecordCollection<T>> | undefined,
+    fallback: OwnerRecordCollection<T>,
+    previous?: OwnerRecordCollection<T>
+  ): OwnerRecordCollection<T> {
+    if (previous && source === previous) return previous;
+    const byId = { ...(source?.byId && typeof source.byId === 'object' ? source.byId : fallback.byId) };
+    const ids = this.normalizeIdList(source?.ids, fallback.ids);
+    return { byId, ids, idsByOwnerKey: this.normalizeOwnerIndex(source?.idsByOwnerKey, byId, ids) };
   }
 
   private normalizeAssetsById(
@@ -825,6 +593,36 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
     return value && typeof value === 'object'
       ? { ...(value as WorkspaceMemorySchema[typeof ASSET_REQUESTS_TABLE_NAME]['byId']) }
       : { ...fallback };
+  }
+
+  private normalizeRatesOutbox(
+    source: Partial<WorkspaceMemorySchema[typeof USER_RATES_OUTBOX_TABLE_NAME]> | undefined,
+    fallback: WorkspaceMemorySchema[typeof USER_RATES_OUTBOX_TABLE_NAME]
+  ): WorkspaceMemorySchema[typeof USER_RATES_OUTBOX_TABLE_NAME] {
+    const byId = this.normalizeUserRatesOutboxById(source?.byId, fallback.byId);
+    return { byId, ids: this.normalizeIdList(source?.ids, fallback.ids).filter(id => Boolean(byId[id])) };
+  }
+
+  private normalizeRates(
+    source: Partial<WorkspaceMemorySchema[typeof USER_RATES_TABLE_NAME]> | undefined,
+    fallback: WorkspaceMemorySchema[typeof USER_RATES_TABLE_NAME],
+    outbox: WorkspaceMemorySchema[typeof USER_RATES_OUTBOX_TABLE_NAME],
+    members: Partial<WorkspaceMemorySchema[typeof ACTIVITY_MEMBERS_TABLE_NAME]> | undefined
+  ): WorkspaceMemorySchema[typeof USER_RATES_TABLE_NAME] {
+    const byId = this.normalizeUserRatesById(source?.byId, fallback.byId);
+    const ids = this.normalizeIdList(source?.ids, fallback.ids).filter(id => byId[id] && !byId[id].aggregated);
+    for (const [id, row] of Object.entries(byId)) if (row.aggregated) delete byId[id];
+    const records = Object.values({
+      ...byId,
+      ...Object.fromEntries(Object.values(outbox.byId).filter(row => row.status === 'pending').map(row => [row.payload.id, row.payload]))
+    });
+    const campaignProjection = projectCampaignRateRecords(records);
+    const socialPairVoteIds: Record<string, true> = {};
+    for (const summary of projectPairRateRecords(records, Object.values(members?.byId ?? {}), socialPairVoteIds)) {
+      byId[summary.id] = summary;
+      ids.push(summary.id);
+    }
+    return { byId, ids, campaignProjection, socialPairVoteIds, idsByRelevantUserId: this.normalizeUserRatesIdsByRelevantUserId(byId, ids) };
   }
 
   private normalizeUserRatesById(
@@ -884,6 +682,9 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
       createdAtIso: this.normalizeRateText(source.createdAtIso),
       updatedAtIso: this.normalizeRateText(source.updatedAtIso)
     };
+    if (source.ratingDomain && ratingCriteriaFor(source.ratingDomain)?.profileType === source.ratingDomain) {
+      normalized.ratingDomain = source.ratingDomain;
+    }
     const ownerUserId = this.normalizeRateText(source.ownerUserId);
     if (ownerUserId) {
       normalized.ownerUserId = ownerUserId;
@@ -1063,14 +864,6 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
       : [...fallback];
   }
 
-  private normalizeActivityMembersIdsByOwnerKey(
-    source: Partial<WorkspaceMemorySchema[typeof ACTIVITY_MEMBERS_TABLE_NAME]> | undefined
-  ): Record<string, string[]> {
-    const normalizedById = this.normalizeActivityMembersById(source?.byId, {});
-    const normalizedIds = this.normalizeIdList(source?.ids, []);
-    return this.normalizeOwnerIndex(source?.idsByOwnerKey, normalizedById, normalizedIds);
-  }
-
   private normalizeAssetRequestsIdsByOwnerKey(
     source: Partial<WorkspaceMemorySchema[typeof ASSET_REQUESTS_TABLE_NAME]> | undefined
   ): Record<string, string[]> {
@@ -1079,74 +872,25 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
     return this.normalizeOwnerIndex(source?.idsByOwnerKey, normalizedById, normalizedIds);
   }
 
-  private normalizeActivityResourcesIdsByOwnerKey(
-    source: Partial<WorkspaceMemorySchema[typeof ACTIVITY_RESOURCES_TABLE_NAME]> | undefined
-  ): Record<string, string[]> {
-    const normalizedById = this.normalizeActivityResourcesById(source?.byId, {});
-    const normalizedIds = this.normalizeIdList(source?.ids, []);
-    return this.normalizeOwnerIndex(source?.idsByOwnerKey, normalizedById, normalizedIds);
-  }
-
-  private normalizeActivitySubEventStageRuntimeIdsByOwnerKey(
-    source: Partial<WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_STAGE_RUNTIME_TABLE_NAME]> | undefined
-  ): Record<string, string[]> {
-    const normalizedById = this.normalizeActivitySubEventStageRuntimeById(source?.byId, {});
-    const normalizedIds = this.normalizeIdList(source?.ids, []);
-    return this.normalizeOwnerIndex(source?.idsByOwnerKey, normalizedById, normalizedIds);
-  }
-
-  private normalizeActivitySubEventGroupsIdsByOwnerKey(
-    source: Partial<WorkspaceMemorySchema[typeof ACTIVITY_SUB_EVENT_GROUPS_TABLE_NAME]> | undefined
-  ): Record<string, string[]> {
-    const normalizedById = this.normalizeActivitySubEventGroupsById(source?.byId, {});
-    const normalizedIds = this.normalizeIdList(source?.ids, []);
-    return this.normalizeOwnerIndex(source?.idsByOwnerKey, normalizedById, normalizedIds);
-  }
-
   private normalizeAssetsIdsByOwnerUserId(
-    source: Partial<WorkspaceMemorySchema[typeof ASSETS_TABLE_NAME]> | undefined
+    raw: unknown,
+    byId: WorkspaceMemorySchema[typeof ASSETS_TABLE_NAME]['byId'],
+    ids: readonly string[]
   ): Record<string, string[]> {
-    const normalizedById = this.normalizeAssetsById(source?.byId, {});
-    const normalizedIds = this.normalizeIdList(source?.ids, []);
-    const next: Record<string, string[]> = {};
-
-    const rawIndex = source?.idsByOwnerUserId;
-    if (rawIndex && typeof rawIndex === 'object') {
-      for (const [ownerUserId, ids] of Object.entries(rawIndex)) {
-        if (!Array.isArray(ids) || !ownerUserId.trim()) {
-          continue;
-        }
-        next[ownerUserId] = ids
-          .map(id => String(id))
-          .filter(id => Boolean(normalizedById[id]));
-      }
-    }
-
-    for (const id of normalizedIds) {
-      const record = normalizedById[id];
-      const ownerUserId = typeof record?.ownerUserId === 'string' ? record.ownerUserId.trim() : '';
-      if (!ownerUserId) {
-        continue;
-      }
-      const bucket = next[ownerUserId] ?? [];
-      if (!bucket.includes(id)) {
-        bucket.push(id);
-      }
-      next[ownerUserId] = bucket;
-    }
-
-    return next;
+    const index = copyOwnerIdIndex(raw, key => key.trim() || null, id => Boolean(byId[id]));
+    return appendOwnerIds(byId, ids, index, record =>
+      typeof record?.ownerUserId === 'string' ? record.ownerUserId.trim() : '');
   }
 
   private normalizeUserRatesIdsByRelevantUserId(
     normalizedById: Record<string, UserRateRecord>, normalizedIds: string[]
   ): Record<string, string[]> {
     const next: Record<string, string[]> = {};
+    const times = new Map<string, number>();
     for (const id of normalizedIds) {
       const record = normalizedById[id];
-      if (!record) {
-        continue;
-      }
+      const time = Date.parse(record.happenedAtIso ?? record.updatedAtIso);
+      times.set(id, Number.isFinite(time) ? time : 0);
       const relevantUserIds = new Set(
         [record.ownerUserId, record.fromUserId, record.toUserId]
           .map(value => typeof value === 'string' ? value.trim() : '')
@@ -1160,42 +904,9 @@ export class WorkspaceMemoryDb extends TableStorage<WorkspaceMemorySchema> {
     }
 
     for (const ids of Object.values(next)) {
-      ids.sort((leftId, rightId) => {
-        const left = normalizedById[leftId];
-        const right = normalizedById[rightId];
-        return this.userRateSortValue(right) - this.userRateSortValue(left);
-      });
+      ids.sort((left, right) => times.get(right)! - times.get(left)!);
     }
-
     return next;
-  }
-
-  private userRateSortValue(record: { happenedAtIso?: string; updatedAtIso?: string; createdAtIso?: string } | null | undefined): number {
-    const value = record?.happenedAtIso ?? record?.updatedAtIso ?? record?.createdAtIso ?? '';
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-
-  private userRateDistanceValue(record: { distanceMetersExact?: number } | null | undefined): number {
-    if (Number.isFinite(record?.distanceMetersExact)) {
-      return Math.max(0, Math.trunc(Number(record?.distanceMetersExact)));
-    }
-    return 0;
-  }
-
-  private userRateRelevanceScore(record: UserRateRecord | null | undefined): number {
-    const scoreGiven = Number.isFinite(record?.scoreGiven)
-      ? Math.max(0, Number(record?.scoreGiven))
-      : (Number.isFinite(record?.rate) ? Math.max(0, Number(record?.rate)) : 0);
-    const scoreReceived = Number.isFinite(record?.scoreReceived)
-      ? Math.max(0, Number(record?.scoreReceived))
-      : 0;
-
-    if (record?.displayDirection === 'mutual') {
-      return scoreGiven + scoreReceived;
-    }
-
-    return scoreGiven > 0 ? scoreGiven : 5;
   }
 }
 

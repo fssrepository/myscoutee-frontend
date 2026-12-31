@@ -14,12 +14,7 @@ import {
   type FormFlowPolicyEditorPopupState
 } from '../../../flow/form-flow-popup.store';
 
-interface PolicyEditorValue {
-  id: string;
-  title: string;
-  description: string;
-  required: boolean;
-}
+type PolicyEditorValue = FormFlowPolicyEditorPopupState['value'];
 
 @Component({
   selector: 'app-policies-input-popup',
@@ -42,7 +37,7 @@ export class PoliciesInputPopupComponent implements OnChanges {
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['popup'] && this.popup) {
-      this.draftValue = this.normalizeValue(this.popup.value);
+      this.draftValue = { ...this.popup.value };
       this.form = this.flowModel(this.popup);
       this.header = this.popupModel(this.popup);
     }
@@ -111,7 +106,7 @@ export class PoliciesInputPopupComponent implements OnChanges {
 
   protected updateDraft(value: unknown): void {
     const wasValid = this.canSave();
-    this.draftValue = this.normalizeValue(value, this.draftValue.id);
+    this.draftValue = this.normalizeValue(value);
     if (this.popup && wasValid !== this.canSave()) this.header = this.popupModel(this.popup);
   }
 
@@ -156,12 +151,12 @@ export class PoliciesInputPopupComponent implements OnChanges {
       && this.draftValue.description.trim().length > 0;
   }
 
-  private normalizeValue(value: unknown, fallbackId = ''): PolicyEditorValue {
+  private normalizeValue(value: unknown): PolicyEditorValue {
     const record = value && typeof value === 'object'
       ? value as Record<string, unknown>
       : {};
     return {
-      id: `${record['id'] ?? fallbackId}`,
+      id: this.draftValue.id,
       title: `${record['title'] ?? ''}`,
       description: `${record['description'] ?? ''}`,
       required: record['required'] !== false

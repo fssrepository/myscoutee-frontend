@@ -33,7 +33,6 @@ export function planMingleTables(input: {
     const extras = count * (size % 2);
     const firstExtra = Math.min(extras, first.length - count * base);
     const secondExtra = extras - firstExtra;
-    if (secondExtra > second.length - count * base) return [];
     const slice = (values: string[], take: number) => Array.from({ length: take },
       (_, index) => values[((Math.max(1, input.roundNumber) - 1) * take + index) % values.length]);
     members = [...slice(first, count * base + firstExtra), ...slice(second, count * base + secondExtra)].sort(AppUtils.compareCodeUnits);
@@ -43,48 +42,58 @@ export function planMingleTables(input: {
     ]));
   }
   const repeats = new Map<string, Map<string, number>>();
+  const totals = new Map<string, number>();
   for (const table of input.previousTables) {
     const unique = [...new Set(table.memberUserIds)];
     for (const left of unique) {
       const peers = repeats.get(left) ?? new Map<string, number>();
       for (const right of unique) if (left !== right) peers.set(right, (peers.get(right) ?? 0) + 1);
       repeats.set(left, peers);
+      totals.set(left, (totals.get(left) ?? 0) + unique.length - 1);
     }
   }
   const tables: string[][] = Array.from({ length: Math.ceil(members.length / size) }, () => []);
-  const total = (id: string) => [...(repeats.get(id)?.values() ?? [])].reduce((sum, n) => sum + n, 0);
-  const shuffled=[...members];
-  if(input.randomMixing)for(let i=shuffled.length-1;i>0;i--){const j=secureRandomInt(i+1);[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
-  const order=new Map(shuffled.map((id,index)=>[id,index]));
-  members.sort((a,b)=>total(b)-total(a)||(input.randomMixing?order.get(a)!-order.get(b)!:(a<b?-1:a>b?1:0)));
+  if (input.randomMixing) {
+    for (let i = members.length - 1; i > 0; i--) {
+      const j = secureRandomInt(i + 1);
+      [members[i], members[j]] = [members[j], members[i]];
+    }
+  }
+  // Stable sorting preserves either the shuffled order or the original ID order for ties.
+  if (totals.size) members.sort((a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0));
+
   for (const member of members) {
-    const gender = genders.get(member) ?? '';
-    const candidates = tables.map((table, index) => ({ table, index }))
-      .filter(({ table, index }) => table.length < size && !table.some(id => input.blocked?.(id, member))
-        && (!input.requireGenderBalance
-        || table.filter(id => genders.get(id) === gender).length < (quotas[index].get(gender) ?? 0)))
-      .map(({ table, index }) => {
-        const counts = categories.map(category => table.filter(id => genders.get(id) === category).length + Number(gender === category));
-        return { table, costs: [
-          table.reduce((sum, id) => sum + (repeats.get(member)?.get(id) ?? 0), 0),
-          input.requireGenderBalance ? Math.max(...counts) - Math.min(...counts) : 0,
-          -table.reduce((sum, id) => sum + (input.randomMixing?0:input.affinity(member, id)), 0),
-          table.length, index
-        ] };
-      });
-    candidates.sort((a, b) => {
-      for (let index = 0; index < a.costs.length; index++) {
-        const delta = a.costs[index] - b.costs[index];
-        if (delta) return delta;
+    const gender = genders.get(member);
+    const peers = repeats.get(member);
+    let best: string[] | undefined;
+    let bestRepeats = 0, bestGap = 0, bestAffinity = 0;
+    for (const [index, table] of tables.entries()) {
+      if (table.length >= size || table.some(id => input.blocked?.(id, member))) continue;
+      let cost = 0, gap = 0;
+      if (peers) cost = table.reduce((sum, id) => sum + (peers.get(id) ?? 0), 0);
+      if (input.requireGenderBalance) {
+        const same = table.reduce((sum, id) => sum + Number(genders.get(id) === gender), 0);
+        if (same >= quotas[index].get(gender!)!) continue;
+        gap = Math.abs(2 * same + 1 - table.length);
       }
-      return 0;
-    });
-    if (!candidates.length) return [];
-    candidates[0].table.push(member);
+      const affinity = input.randomMixing ? 0 : table.reduce((sum, id) => sum + input.affinity(member, id), 0);
+      // The first table wins ties, as in EventGeneratorByMingle.
+      if (best && (cost - bestRepeats || gap - bestGap || bestAffinity - affinity || table.length - best.length) >= 0) continue;
+      best = table;
+      bestRepeats = cost;
+      bestGap = gap;
+      bestAffinity = affinity;
+    }
+    if (!best) return [];
+    best.push(member);
   }
   const singleton = tables.find(table => table.length === 1);
-  const donor = tables.filter(table => table.length > 2).sort((a, b) => b.length - a.length)[0];
-  if (singleton && donor && !input.blocked?.(singleton[0], donor[donor.length - 1])) singleton.push(donor.pop()!);
+  if (singleton) {
+    const donor = tables.reduce((largest, table) => table.length > largest.length ? table : largest, tables[0]);
+    if (donor.length > 2 && !input.blocked?.(singleton[0], donor[donor.length - 1])) {
+      singleton.push(donor.pop()!);
+    }
+  }
   return tables.map((members, index) => ({ tableNumber: index + 1, memberUserIds: members.sort(AppUtils.compareCodeUnits) }))
     .filter(table => table.memberUserIds.length);
 }

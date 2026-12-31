@@ -1,3 +1,4 @@
+import { communityMemberId } from '../../entity/groups/community-group.entity';
 import { personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { ActivityUtils } from '../../../../base/activity-utils';
 import type { WorkspaceMemorySchema } from '../../../common/workspace-memory.schema';
@@ -8,26 +9,33 @@ import { Injectable, inject } from '@angular/core';
 
 import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 import type {
+  ActivityMemberCounts,
+  ActivityMembersSummaryDto,
   ActivityMemberOwnerRef,
   ActivityMembersQueryOptions,
   UserGameMode,
   UserGameSocialCard
 } from '../../../../contracts/common/activity.interface';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
-import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
+import { eventIndex, retainEventIndex } from './event-record-index';
 
 import { ACTIVITY_MEMBERS_TABLE_NAME, type ActivityMemberRecord, type ActivityMembersRecordCollection } from '../../entity/common/activity.entity';
 import { UserProfileState } from '../../../../common/user-profile-state';
 import { WorkspaceUsersRepository } from '../accounts/workspace-users.repository';
 
-export interface DemoAcceptedEventMemberGroup {
+interface DemoAcceptedEventMemberGroup {
   eventId: string;
   eventName: string;
   userIds: string[];
 }
 
+interface AcceptedMemberGraph {
+  neighborsByUserId: Map<string, Set<string>>;
+  edgeEventNameByKey: Map<string, string>;
+}
+
 type LocalGameSocialMode = Extract<UserGameMode, 'outside-network' | 'friends-in-common' | 'separated-friends'>;
-type LocalGameSocialCardsByMode = Record<LocalGameSocialMode, UserGameSocialCard[]>;
+type LocalGameSocialCardsByMode = Partial<Record<LocalGameSocialMode, UserGameSocialCard[]>>;
 
 @Injectable({
   providedIn: 'root'
@@ -40,27 +48,24 @@ export class LocalActivityMembersRepository {
     if (normalizedEventIds.size === 0 || !normalizedTargetUserId || expectedStatus === nextStatus) {
       return [];
     }
-    const currentTable = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const affected = currentTable.ids
-      .map(id => currentTable.byId[id])
-      .filter((record): record is ActivityMemberRecord => Boolean(record))
-      .filter(record => record.ownerType === 'event')
-      .filter(record => normalizedEventIds.has(record.ownerId.trim()))
-      .filter(record => record.userId.trim() === normalizedTargetUserId && record.status === expectedStatus)
-      .map(record => this.cloneRecord(record));
+    const currentTable = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const affected: ActivityMemberRecord[] = [];
+    normalizedEventIds.forEach(eventId => {
+      currentTable.idsByOwnerKey[`event:${eventId}`]?.forEach(id => {
+        const record = currentTable.byId[id];
+        if (record?.userId.trim() === normalizedTargetUserId && record.status === expectedStatus)
+          affected.push(this.cloneRecord(record));
+      });
+    });
     if (affected.length === 0) {
       return [];
     }
-    const affectedIds = new Set(affected.map(record => record.id));
     const updatedMs = Date.parse(nowIso) || Date.now();
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
+      const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
       const nextById = { ...table.byId };
-      for (const id of affectedIds) {
-        const record = nextById[id];
-        if (!record) {
-          continue;
-        }
+      for (const record of affected) {
+        const id = record.id;
         nextById[id] = {
           ...record,
           status: nextStatus,
@@ -88,18 +93,26 @@ export class LocalActivityMembersRepository {
   static withGroupCounterWrite(state: WorkspaceMemorySchema, accounts?: ReadonlySet<string>): WorkspaceMemorySchema {
     const byId = { ...state.users.byId };
     const counts = new Map<string, Record<string, number>>();
-    for (const user of Object.values(byId)) if (!user.workspaceGroupId && (!accounts || accounts.has(user.id)))
-      counts.set(user.id, Object.fromEntries(GROUP_COUNTER_BUCKETS.map(bucket => [`groups_${bucket}`, 0])));
-    for (const member of Object.values(state.activityMembers.byId)) {
-      if (member.ownerType !== 'community' || !counts.has(member.userId)) continue;
-      const group = state.communityGroups.byId[member.ownerId];
+    const members = state.activityMembers;
+    for (const id of accounts ?? state.users.ids) {
+      const user = byId[id];
+      if (user && !user.workspaceGroupId) counts.set(id, Object.fromEntries(GROUP_COUNTER_BUCKETS.map(bucket => [`groups_${bucket}`, 0])));
+    }
+    for (const groupId of state.communityGroups.ids) {
+      const group = state.communityGroups.byId[groupId];
       if (!group) continue;
-      const restorable = member.status === 'blocked' || member.status === 'deleted' && !member.requestKind
-        && member.communityAction === 'remove' && member.communityActor === member.userId;
-      if (!restorable && !['accepted', 'pending'].includes(member.status)) continue;
-      const bucket = groupMembershipBucket({ role: member.role, membershipStatus: restorable ? 'deleted' : member.status as 'accepted' | 'pending', requestKind: member.requestKind });
-      if (bucket === 'explore' || group.lifecycleStatus === 'deleted' && bucket !== 'trash') continue;
-      counts.get(member.userId)![`groups_${bucket}`]++;
+      for (const id of members.idsByOwnerKey[`community:${groupId}`] ?? []) {
+        const member = members.byId[id];
+        const values = member && counts.get(member.userId);
+        if (!values) continue;
+        const restorable = member.status === 'blocked' || member.status === 'deleted' && !member.requestKind
+          && member.communityAction === 'remove' && member.communityActor === member.userId;
+        if (restorable) values['groups_trash']++;
+        else if (group.lifecycleStatus !== 'deleted' && (member.status === 'accepted' || member.status === 'pending')) {
+          const bucket = groupMembershipBucket({ role: member.role, membershipStatus: member.status, requestKind: member.requestKind });
+          values[`groups_${bucket}`]++;
+        }
+      }
     }
     for (const [id, values] of counts) byId[id] = { ...byId[id], menuCounters: { ...byId[id].menuCounters, ...values } };
     return { ...state, users: { ...state.users, byId } };
@@ -107,11 +120,15 @@ export class LocalActivityMembersRepository {
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
   private readonly localUsersRepository = inject(WorkspaceUsersRepository);
   private readonly ownerCapacityByKey = new Map<string, number>();
-  private gameSocialCardsCacheToken = '';
-  private acceptedMemberGraphCacheToken = '';
-  private acceptedMemberGraphCache: {
-    neighborsByUserId: Map<string, Set<string>>;
-    edgeEventNameByKey: Map<string, string>;
+  private readonly countsByTable = new WeakMap<ActivityMembersRecordCollection, Map<string, {
+    accepted: Set<string>; pending: Set<string>; acceptedRecords: number; rosterSize: number; hasAdmin: boolean;
+    eventMembers?: Map<string, ActivityMemberRecord>;
+  }>>();
+  private cardUsers?: WorkspaceMemorySchema['users'];
+  private acceptedMemberGraphCache: AcceptedMemberGraph & {
+    members: ActivityMembersRecordCollection;
+    sessions: WorkspaceMemorySchema[typeof MINGLE_SESSIONS_TABLE_NAME];
+    events: WorkspaceMemorySchema[typeof EVENTS_TABLE_NAME];
   } | null = null;
   private readonly gameSocialCardsByUserId = new Map<string, LocalGameSocialCardsByMode>();
 
@@ -129,6 +146,80 @@ export class LocalActivityMembersRepository {
     return id => blocked.has(id) || !!this.localUsersRepository.queryUserById(id)?.blockedUserIds?.some(peer => participants.has(peer));
   }
 
+  peekCountsByOwner(owner: ActivityMemberOwnerRef): ActivityMemberCounts | null {
+    const normalized = this.normalizeOwnerRef(owner);
+    if (!normalized) return null;
+    const counts = this.ownerCounts(normalized);
+    return {
+      ...normalized,
+      acceptedMembers: counts.accepted.size,
+      pendingMembers: counts.pending.size,
+      capacityTotal: this.resolveOwnerCapacityTotal(normalized, counts.acceptedRecords)
+    };
+  }
+
+  peekSummaryByOwner(owner: ActivityMemberOwnerRef): ActivityMembersSummaryDto | null {
+    const counts = this.peekCountsByOwner(owner);
+    if (!counts) return null;
+    const { accepted, pending } = this.ownerCounts(counts);
+    return { ...counts, acceptedMemberUserIds: [...accepted], pendingMemberUserIds: [...pending] };
+  }
+
+  private ownerCounts(normalized: ActivityMemberOwnerRef, includeMembers = false) {
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const key = this.ownerKey(normalized);
+    let byOwner = this.countsByTable.get(table);
+    if (!byOwner) {
+      byOwner = new Map();
+      this.countsByTable.set(table, byOwner);
+    }
+    let counts = byOwner.get(key);
+    if (!counts || (includeMembers && !counts.eventMembers)) {
+      // Summaries count distinct users, but the capacity floor counts accepted records.
+      const accepted = new Set<string>();
+      const pending = new Set<string>();
+      const eventMembers = includeMembers ? new Map<string, ActivityMemberRecord>() : undefined;
+      let acceptedRecords = 0;
+      let rosterSize = 0;
+      let hasAdmin = false;
+      for (const id of table.idsByOwnerKey[key] ?? []) {
+        const record = table.byId[id];
+        if (!record || record.ownerType !== normalized.ownerType || record.ownerId.trim() !== normalized.ownerId) continue;
+        const userId = record.userId.trim();
+        // Keep the first visible row in owner order, including older noncanonical member IDs.
+        if (eventMembers && record.status !== 'deleted' && record.status !== 'removed' && !eventMembers.has(userId)) {
+          eventMembers.set(userId, record);
+        }
+        if (record.status === 'accepted') {
+          // A group member remains on the roster even when only organizing.
+          rosterSize++;
+          if (record.role === 'Admin') hasAdmin = true;
+          if (record.organizerOnly === true) continue;
+          acceptedRecords++;
+          if (userId) accepted.add(userId);
+        } else if (record.status === 'pending' && userId) {
+          pending.add(userId);
+        }
+      }
+      counts = { accepted, pending, acceptedRecords, rosterSize, hasAdmin, eventMembers };
+      byOwner.set(key, counts);
+    }
+    return counts;
+  }
+
+  eventMembership(eventId: string, userId: string): Readonly<ActivityMemberRecord> | undefined {
+    return this.ownerCounts({ ownerType: 'event', ownerId: eventId }, true).eventMembers!.get(userId);
+  }
+
+  communityMemberCounts(groupId: string): Readonly<{ rosterSize: number; hasAdmin: boolean }> {
+    return this.ownerCounts({ ownerType: 'community', ownerId: groupId });
+  }
+
+  communityMembership(groupId: string, userId: string): ActivityMemberRecord | undefined {
+    const record = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME].byId[communityMemberId(groupId, userId)];
+    return record?.ownerId === groupId && record.userId === userId ? record : undefined;
+  }
+
   peekRecordsByOwner(owner: ActivityMemberOwnerRef, includeDeleted = false): ActivityMemberRecord[] {
     return this.readRecordsByOwner(owner, undefined, includeDeleted);
   }
@@ -142,17 +233,17 @@ export class LocalActivityMembersRepository {
 
   queryRecordsByOwners(owners: readonly ActivityMemberOwnerRef[]): Map<string, ActivityMemberRecord[]> {
     const normalizedOwners = this.normalizeOwners(owners);
-    const ownerKeys = new Set(normalizedOwners.map(owner => this.ownerKey(owner)));
     const result = new Map<string, ActivityMemberRecord[]>();
-    if (ownerKeys.size === 0) {
+    if (normalizedOwners.length === 0) {
       return result;
     }
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    for (const ownerKey of ownerKeys) {
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    for (const owner of normalizedOwners) {
+      const ownerKey = this.ownerKey(owner);
       result.set(ownerKey, (table.idsByOwnerKey[ownerKey] ?? [])
         .map(id => table.byId[id])
         .filter((record): record is ActivityMemberRecord => Boolean(record))
-        .map(record => ({ ...record, profile: record.profile ? { ...record.profile } : record.profile })));
+        .map(record => this.cloneRecord(record)));
     }
     return result;
   }
@@ -162,37 +253,44 @@ export class LocalActivityMembersRepository {
     userIds: readonly string[]
   ): Map<string, ActivityMemberRecord[]> {
     const normalizedOwner = this.normalizeOwnerRef(owner);
-    const normalizedUserIds = Array.from(new Set(userIds
-      .map(userId => `${userId ?? ''}`.trim())
-      .filter(userId => userId.length > 0)));
-    const result = new Map<string, ActivityMemberRecord[]>(
-      normalizedUserIds.map(userId => [userId, []])
-    );
-    if (!normalizedOwner || normalizedUserIds.length === 0) {
-      return result;
-    }
-    const userIdSet = new Set(normalizedUserIds);
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    for (const id of table.ids) {
-      const record = table.byId[id];
-      const userId = `${record?.userId ?? ''}`.trim();
-      if (
-        !record
-        || !userIdSet.has(userId)
-        || record.status === 'deleted'
-        || !this.isRecordInOwnerInvolvementScope(record, normalizedOwner)
-      ) {
-        continue;
-      }
-      result.get(userId)?.push(this.cloneRecord(record));
+    const result = new Map<string, ActivityMemberRecord[]>();
+    userIds.forEach(id => {
+      const key = id.trim();
+      if (key) result.set(key, []);
+    });
+    if (!normalizedOwner || !result.size) return result;
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    const collect = (key: string) => {
+      table.idsByOwnerKey[key]?.forEach(id => {
+        const record = table.byId[id];
+        if (record && record.status !== 'deleted') result.get(record.userId.trim())?.push(this.cloneRecord(record));
+      });
+    };
+    const key = this.ownerKey(normalizedOwner);
+    collect(key);
+    const { ownerType, ownerId } = normalizedOwner;
+    if (ownerType === 'event' || ownerType === 'subEvent' || ownerType === 'group') {
+      // Only event slots may be nested below another event. Other child owners use the parent ID prefix.
+      Object.keys(table.idsByOwnerKey).forEach(child => {
+        const prefix = ownerType === 'event' && child.startsWith('event:') ? `${ownerId}:slot:` : `${ownerId}:`;
+        if (child.startsWith(prefix, child.indexOf(':') + 1)) collect(child);
+      });
     }
     for (const records of result.values()) {
       records.sort((left, right) => {
-        const actionDelta = `${left.actionAtIso ?? ''}`.localeCompare(`${right.actionAtIso ?? ''}`);
+        const actionDelta = (left.actionAtIso ?? '').localeCompare(right.actionAtIso ?? '');
         return actionDelta !== 0 ? actionDelta : this.ownerKey(left).localeCompare(this.ownerKey(right));
       });
     }
     return result;
+  }
+
+  hasAcceptedParticipant(ownerType: ActivityMemberOwnerRef['ownerType'], ownerId: string, userId: string): boolean {
+    const owner = this.normalizeOwnerRef({ ownerType, ownerId });
+    if (!owner || !userId.trim()) return false;
+    // Generated slots and groups often have no roster. Do not retain empty sets for them.
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
+    return !!table.idsByOwnerKey[this.ownerKey(owner)]?.length && this.ownerCounts(owner).accepted.has(userId.trim());
   }
 
   queryAcceptedOwnerIdsByUserAndOwners(
@@ -200,49 +298,31 @@ export class LocalActivityMembersRepository {
     ownerIds: readonly string[],
     userId: string
   ): Set<string> {
-    const normalizedUserId = userId.trim();
-    const normalizedOwnerIds = new Set(ownerIds
-      .map(ownerId => `${ownerId ?? ''}`.trim())
-      .filter(ownerId => ownerId.length > 0));
-    if (!normalizedUserId || normalizedOwnerIds.size === 0) {
-      return new Set<string>();
+    const accepted = new Set<string>();
+    for (const id of ownerIds) {
+      if (this.hasAcceptedParticipant(ownerType, id, userId)) accepted.add(id.trim());
     }
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const acceptedOwnerIds = new Set<string>();
-    for (const ownerId of normalizedOwnerIds) {
-      const owner = this.normalizeOwnerRef({ ownerType, ownerId });
-      if (!owner) {
-        continue;
-      }
-      for (const id of table.idsByOwnerKey[this.ownerKey(owner)] ?? []) {
-        const record = table.byId[id];
-        if (
-          record?.status === 'accepted'
-          && record.organizerOnly !== true
-          && record.userId?.trim() === normalizedUserId
-          && record.ownerType === ownerType
-          && record.ownerId?.trim() === ownerId
-        ) {
-          acceptedOwnerIds.add(ownerId);
-        }
-      }
-    }
-    return acceptedOwnerIds;
+    return accepted;
   }
 
-  queryAcceptedEventMemberGroups(): DemoAcceptedEventMemberGroup[] {
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    return this.acceptedEventMemberGroupsFromTable(table);
-  }
-
-  queryGameSocialCards(activeUserId: string, mode: LocalGameSocialMode): UserGameSocialCard[] {
+  queryGameSocialCards(activeUserId: string, mode: LocalGameSocialMode, friendIds: readonly string[] = []): UserGameSocialCard[] {
     const normalizedUserId = activeUserId.trim();
     if (!normalizedUserId) {
       return [];
     }
-    this.ensureGameSocialCardsCache(normalizedUserId);
-    return (this.gameSocialCardsByUserId.get(normalizedUserId)?.[mode] ?? [])
-      .map(card => ({ ...card }));
+    const graph = this.queryAcceptedMemberGraph();
+    if (friendIds.length && mode !== 'outside-network') {
+      return this.buildGameSocialCards(normalizedUserId, mode, graph, friendIds);
+    }
+    const users = this.localUsersRepository.usersTable();
+    if (this.cardUsers !== users) {
+      this.cardUsers = users;
+      this.gameSocialCardsByUserId.clear();
+    }
+    const modes = this.gameSocialCardsByUserId.get(normalizedUserId) ?? {};
+    const cards = modes[mode] ??= this.buildGameSocialCards(normalizedUserId, mode, graph);
+    this.gameSocialCardsByUserId.set(normalizedUserId, modes);
+    return cards.map(card => ({ ...card }));
   }
 
   queryMetUserIds(activeUserId: string): string[] {
@@ -279,23 +359,16 @@ export class LocalActivityMembersRepository {
     const groupsByEventId = new Map<string, { eventName: string; userIds: Set<string> }>();
     for (const id of table.ids) {
       const record = table.byId[id];
-      if (record && mingleEvents.has(record.ownerId.split(':mingle-round-')[0])) continue;
-      const activityOwnerType = record?.ownerType === 'event' || record?.ownerType === 'subEvent' || record?.ownerType === 'group'
-        ? record.ownerType
-        : null;
-      const eventId = activityOwnerType ? `${activityOwnerType}:${record?.ownerId.trim() ?? ''}` : '';
-      const userId = record?.userId.trim() ?? '';
-      if (!record || record.status !== 'accepted' || !eventId || !userId) {
-        continue;
-      }
+      if (!record || record.status !== 'accepted' || !record.userId.trim()
+        || !['event', 'subEvent', 'group'].includes(record.ownerType)
+        || mingleEvents.has(record.ownerId.split(':mingle-round-')[0])) continue;
+      const eventId = this.ownerKey(record);
+      const userId = record.userId.trim();
       const group = groupsByEventId.get(eventId) ?? {
         eventName: record.metWhere?.trim() || eventId,
         userIds: new Set<string>()
       };
       group.userIds.add(userId);
-      if (!group.eventName && record.metWhere?.trim()) {
-        group.eventName = record.metWhere.trim();
-      }
       groupsByEventId.set(eventId, group);
     }
     for (const session of Object.values(state[MINGLE_SESSIONS_TABLE_NAME].byId)) {
@@ -319,142 +392,121 @@ export class LocalActivityMembersRepository {
       .sort((left, right) => left.eventId.localeCompare(right.eventId));
   }
 
-  private ensureGameSocialCardsCache(activeUserId: string): void {
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const { ids, byId } = this.localUsersRepository.usersTable();
-    const blocks = ids.filter(id => byId[id]?.blockedUserIds?.length)
-      .map(id => [id, byId[id].blockedUserIds]);
-    const token = this.gameSocialCardsCacheTokenForTable(table) + JSON.stringify(blocks);
-    if (token !== this.gameSocialCardsCacheToken) {
-      this.gameSocialCardsByUserId.clear();
-      this.gameSocialCardsCacheToken = token;
-    }
-    if (!this.gameSocialCardsByUserId.has(activeUserId)) {
-      this.refreshGameSocialCardsCache(activeUserId);
-    }
-  }
-
-  private refreshGameSocialCardsCache(activeUserId: string): void {
-    const graph = this.queryAcceptedMemberGraph();
+  private buildGameSocialCards(
+    activeUserId: string, mode: LocalGameSocialMode,
+    graph: AcceptedMemberGraph, selected: readonly string[] = []
+  ): UserGameSocialCard[] {
+    const cards: UserGameSocialCard[] = [];
     const { byId } = this.localUsersRepository.usersTable();
     const viewer = byId[activeUserId];
     const usersById = new Map(this.localActivityMemberUsers
       .filter(user => viewer && !personalBlockBetween(viewer, byId[user.id]))
       .map(user => [user.id, user] as const));
-    const graphUserIds = [...graph.neighborsByUserId.keys()].sort(ActivityUtils.compareCodeUnits);
-    const gameUserIds = [...usersById.keys()].sort(ActivityUtils.compareCodeUnits);
-    if (!UserProfileState.isPublicGameProfile(usersById.get(activeUserId))) {
-      this.gameSocialCardsByUserId.set(activeUserId, { 'friends-in-common': [], 'separated-friends': [], 'outside-network': [] });
-      return;
-    }
+    if (!UserProfileState.isPublicGameProfile(usersById.get(activeUserId))) return cards;
     const activeNeighbors = [...(graph.neighborsByUserId.get(activeUserId) ?? new Set<string>())]
       .filter(userId => userId !== activeUserId)
       .filter(userId => UserProfileState.isInsideNetworkGameProfile(usersById.get(userId)))
       .sort(ActivityUtils.compareCodeUnits);
     const activeNeighborIds = new Set(activeNeighbors);
-    const cards: LocalGameSocialCardsByMode = {
-      'friends-in-common': [],
-      'separated-friends': [],
-      'outside-network': []
-    };
-    for (let leftIndex = 0; leftIndex < activeNeighbors.length; leftIndex += 1) {
-      const leftUserId = activeNeighbors[leftIndex];
-      for (let rightIndex = leftIndex + 1; rightIndex < activeNeighbors.length; rightIndex += 1) {
-        const rightUserId = activeNeighbors[rightIndex];
-        const key = this.sortedPairKey(leftUserId, rightUserId);
-        if (graph.neighborsByUserId.get(leftUserId)?.has(rightUserId)
-          || personalBlockBetween(byId[leftUserId], byId[rightUserId])) {
-          continue;
+    if (selected.some(id => !activeNeighborIds.has(id))) return cards;
+
+    if (mode === 'separated-friends') {
+      // A selected pair has just one possible combination. One selected friend anchors the pair.
+      const anchor = selected[0];
+      const partners = selected.length === 2 ? selected : activeNeighbors;
+      const starts = anchor ? 1 : partners.length;
+      for (let i = 0; i < starts; i++) {
+        const first = anchor ?? partners[i];
+        for (let j = anchor ? 0 : i + 1; j < partners.length; j++) {
+          const second = partners[j];
+          if (first === second) continue;
+          const [leftUserId, rightUserId] = first < second ? [first, second] : [second, first];
+          const key = this.sortedPairKey(leftUserId, rightUserId);
+          if (graph.neighborsByUserId.get(leftUserId)?.has(rightUserId)
+            || personalBlockBetween(byId[leftUserId], byId[rightUserId])) {
+            continue;
+          }
+          cards.push({
+            id: `separated-friends:${activeUserId}:${key}`,
+            userId: leftUserId,
+            secondaryUserId: rightUserId,
+            socialContext: 'separated-friends',
+            bridgeCount: 2,
+            eventName: graph.edgeEventNameByKey.get(this.sortedPairKey(activeUserId, leftUserId))
+              ?? graph.edgeEventNameByKey.get(this.sortedPairKey(activeUserId, rightUserId))
+              ?? 'Inside Network'
+          });
         }
-        cards['separated-friends'].push({
-          id: `separated-friends:${activeUserId}:${key}`,
-          userId: leftUserId,
-          secondaryUserId: rightUserId,
-          socialContext: 'separated-friends',
-          bridgeCount: 2,
-          eventName: graph.edgeEventNameByKey.get(this.sortedPairKey(activeUserId, leftUserId))
-            ?? graph.edgeEventNameByKey.get(this.sortedPairKey(activeUserId, rightUserId))
-            ?? 'Inside Network'
-        });
       }
-    }
-    for (const candidateUserId of graphUserIds) {
-      if (
-        candidateUserId === activeUserId
-        || activeNeighborIds.has(candidateUserId)
-        || !UserProfileState.isPublicGameProfile(usersById.get(candidateUserId))
-      ) {
-        continue;
-      }
-      const candidateNeighbors = graph.neighborsByUserId.get(candidateUserId) ?? new Set<string>();
-      const bridgeUserIds = activeNeighbors
-        .filter(bridgeUserId => candidateNeighbors.has(bridgeUserId) && !personalBlockBetween(byId[candidateUserId], byId[bridgeUserId]))
-        .filter(bridgeUserId => UserProfileState.isInsideNetworkGameProfile(usersById.get(bridgeUserId)))
-        .sort(ActivityUtils.compareCodeUnits);
-      if (bridgeUserIds.length === 0) {
-        continue;
-      }
-      const bridgeUserId = this.strongestBridgeUserId(bridgeUserIds, usersById);
-      cards['friends-in-common'].push({
-        id: `friends-in-common:${activeUserId}:${candidateUserId}`,
-        userId: candidateUserId,
-        socialContext: 'friends-in-common',
-        bridgeUserId,
-        bridgeCount: bridgeUserIds.length,
-        eventName: graph.edgeEventNameByKey.get(this.sortedPairKey(activeUserId, bridgeUserId))
-          ?? graph.edgeEventNameByKey.get(this.sortedPairKey(candidateUserId, bridgeUserId))
-          ?? 'Friends in Common'
-      });
-    }
-    for (let leftIndex = 0; leftIndex < gameUserIds.length; leftIndex += 1) {
-      const leftUserId = gameUserIds[leftIndex];
-      if (
-        leftUserId === activeUserId
-        || activeNeighborIds.has(leftUserId)
-        || !UserProfileState.isPublicGameProfile(usersById.get(leftUserId))
-      ) {
-        continue;
-      }
-      for (let rightIndex = leftIndex + 1; rightIndex < gameUserIds.length; rightIndex += 1) {
-        const rightUserId = gameUserIds[rightIndex];
+    } else if (mode === 'friends-in-common') {
+      const bridge = selected[0];
+      const candidates = bridge ? graph.neighborsByUserId.get(bridge)! : graph.neighborsByUserId.keys();
+      for (const candidateUserId of candidates) {
         if (
-          rightUserId === activeUserId
-          || activeNeighborIds.has(rightUserId)
-          || graph.neighborsByUserId.get(leftUserId)?.has(rightUserId)
-          || !UserProfileState.isPublicGameProfile(usersById.get(rightUserId))
-          || personalBlockBetween(byId[leftUserId], byId[rightUserId])
+          candidateUserId === activeUserId
+          || activeNeighborIds.has(candidateUserId)
+          || !UserProfileState.isPublicGameProfile(usersById.get(candidateUserId))
         ) {
           continue;
         }
-        const [primaryUserId, secondaryUserId] = this.orderedPairUserIds(leftUserId, rightUserId, usersById);
-        const key = this.sortedPairKey(primaryUserId, secondaryUserId);
-        cards['outside-network'].push({
-          id: `outside-network:${activeUserId}:${key}`,
-          userId: primaryUserId,
-          secondaryUserId
+        const candidateNeighbors = graph.neighborsByUserId.get(candidateUserId)!;
+        const bridgeUserIds = [...candidateNeighbors]
+          .filter(id => activeNeighborIds.has(id) && !personalBlockBetween(byId[candidateUserId], byId[id]));
+        if (!bridgeUserIds.length || (bridge && !bridgeUserIds.includes(bridge))) continue;
+        const bridgeUserId = bridge ?? this.strongestBridgeUserId(bridgeUserIds, usersById);
+        cards.push({
+          id: `friends-in-common:${activeUserId}:${candidateUserId}`,
+          userId: candidateUserId,
+          socialContext: 'friends-in-common',
+          bridgeUserId,
+          bridgeCount: bridgeUserIds.length,
+          eventName: graph.edgeEventNameByKey.get(this.sortedPairKey(activeUserId, bridgeUserId))
+            ?? graph.edgeEventNameByKey.get(this.sortedPairKey(candidateUserId, bridgeUserId))
+            ?? 'Friends in Common'
         });
       }
-    }
-    cards['friends-in-common'].sort((left, right) => {
-      const bridgeDelta = (right.bridgeCount ?? 0) - (left.bridgeCount ?? 0);
-      if (bridgeDelta !== 0) {
-        return bridgeDelta;
+    } else {
+      const gameUserIds = [...usersById.keys()].sort(ActivityUtils.compareCodeUnits);
+      for (let leftIndex = 0; leftIndex < gameUserIds.length; leftIndex += 1) {
+        const leftUserId = gameUserIds[leftIndex];
+        if (
+          leftUserId === activeUserId
+          || activeNeighborIds.has(leftUserId)
+          || !UserProfileState.isPublicGameProfile(usersById.get(leftUserId))
+        ) {
+          continue;
+        }
+        for (let rightIndex = leftIndex + 1; rightIndex < gameUserIds.length; rightIndex += 1) {
+          const rightUserId = gameUserIds[rightIndex];
+          if (
+            rightUserId === activeUserId
+            || activeNeighborIds.has(rightUserId)
+            || graph.neighborsByUserId.get(leftUserId)?.has(rightUserId)
+            || !UserProfileState.isPublicGameProfile(usersById.get(rightUserId))
+            || personalBlockBetween(byId[leftUserId], byId[rightUserId])
+          ) {
+            continue;
+          }
+          const [primaryUserId, secondaryUserId] = this.orderedPairUserIds(leftUserId, rightUserId, usersById);
+          const key = this.sortedPairKey(primaryUserId, secondaryUserId);
+          cards.push({
+            id: `outside-network:${activeUserId}:${key}`,
+            userId: primaryUserId,
+            secondaryUserId
+          });
+        }
       }
-      const scoreDelta = this.singleDistanceScore(activeUserId, right, usersById)
-        - this.singleDistanceScore(activeUserId, left, usersById);
-      return scoreDelta !== 0 ? scoreDelta : left.id.localeCompare(right.id);
-    });
-    cards['separated-friends'].sort((left, right) => {
-      const scoreDelta = this.pairDistanceScore(activeUserId, right, usersById)
-        - this.pairDistanceScore(activeUserId, left, usersById);
-      return scoreDelta !== 0 ? scoreDelta : left.id.localeCompare(right.id);
-    });
-    cards['outside-network'].sort((left, right) => {
-      const scoreDelta = this.pairDistanceScore(activeUserId, right, usersById)
-        - this.pairDistanceScore(activeUserId, left, usersById);
-      return scoreDelta !== 0 ? scoreDelta : left.id.localeCompare(right.id);
-    });
-    this.gameSocialCardsByUserId.set(activeUserId, cards);
+    }
+    if (cards.length < 2) return cards;
+    // Distance calculation is more expensive than comparing the resulting scores.
+    const single = mode === 'friends-in-common';
+    return cards.map(card => ({
+      card,
+      score: single ? this.singleDistanceScore(activeUserId, card, usersById) : this.pairDistanceScore(activeUserId, card, usersById)
+    })).sort((left, right) =>
+      (single ? right.card.bridgeCount! - left.card.bridgeCount! : 0)
+      || right.score - left.score || left.card.id.localeCompare(right.card.id)
+    ).map(entry => entry.card);
   }
 
   private orderedPairUserIds(
@@ -482,7 +534,7 @@ export class LocalActivityMembersRepository {
   ): number {
     const activeUser = usersById.get(activeUserId);
     const leftUser = usersById.get(card.userId.trim());
-    const rightUser = usersById.get((card.secondaryUserId ?? '').trim());
+    const rightUser = usersById.get(card.secondaryUserId!.trim());
     const pairScore = this.distanceBucketScore(leftUser, rightUser);
     const triangleScore = (
       this.distanceBucketScore(activeUser, leftUser)
@@ -500,23 +552,12 @@ export class LocalActivityMembersRepository {
   }
 
   private distanceBucketScore(left: UserDto | undefined, right: UserDto | undefined): number {
-    const distanceMeters = this.distanceMeters(left?.locationCoordinates, right?.locationCoordinates);
+    const distanceMeters = ActivityUtils.distanceMeters(left?.locationCoordinates, right?.locationCoordinates);
     if (distanceMeters === null) {
       return 0;
     }
     const bucketIndex = Math.floor(Math.max(0, distanceMeters / 1000) / 5);
     return Math.max(0, 1 - (Math.min(bucketIndex, 12) / 12));
-  }
-
-  private distanceMeters(
-    left: UserDto['locationCoordinates'] | undefined,
-    right: UserDto['locationCoordinates'] | undefined
-  ): number | null {
-    return ActivityUtils.distanceMeters(left, right);
-  }
-
-  private toRadians(value: number): number {
-    return ActivityUtils.toRadians(value);
   }
 
   private strongestBridgeUserId(
@@ -527,7 +568,7 @@ export class LocalActivityMembersRepository {
       .sort((left, right) => {
         const affinityDelta = this.resolveUserAffinity(usersById.get(right)) - this.resolveUserAffinity(usersById.get(left));
         return affinityDelta !== 0 ? affinityDelta : left.localeCompare(right);
-      })[0] ?? '';
+      })[0];
   }
 
   private resolveUserAffinity(user: UserDto | undefined): number {
@@ -535,25 +576,20 @@ export class LocalActivityMembersRepository {
     return Number.isFinite(value) ? Math.max(0, value) : 0;
   }
 
-  private queryAcceptedMemberGraph(): {
-    neighborsByUserId: Map<string, Set<string>>;
-    edgeEventNameByKey: Map<string, string>;
-  } {
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
-    const token = this.gameSocialCardsCacheTokenForTable(table);
-    if (this.acceptedMemberGraphCache && this.acceptedMemberGraphCacheToken === token) {
-      return this.acceptedMemberGraphCache;
-    }
-    const graph = this.buildAcceptedMemberGraph(this.acceptedEventMemberGroupsFromTable(table));
-    this.acceptedMemberGraphCache = graph;
-    this.acceptedMemberGraphCacheToken = token;
-    return graph;
+  private queryAcceptedMemberGraph() {
+    const state = this.memoryDb.read();
+    const members = state[ACTIVITY_MEMBERS_TABLE_NAME];
+    const sessions = state[MINGLE_SESSIONS_TABLE_NAME];
+    const events = state[EVENTS_TABLE_NAME];
+    const cached = this.acceptedMemberGraphCache;
+    if (cached && cached.members === members && cached.sessions === sessions && cached.events === events) return cached;
+    this.gameSocialCardsByUserId.clear();
+    const graph = this.buildAcceptedMemberGraph(this.acceptedEventMemberGroupsFromTable(members));
+    this.acceptedMemberGraphCache = { members, sessions, events, ...graph };
+    return this.acceptedMemberGraphCache;
   }
 
-  private buildAcceptedMemberGraph(groups: readonly DemoAcceptedEventMemberGroup[]): {
-    neighborsByUserId: Map<string, Set<string>>;
-    edgeEventNameByKey: Map<string, string>;
-  } {
+  private buildAcceptedMemberGraph(groups: readonly DemoAcceptedEventMemberGroup[]): AcceptedMemberGraph {
     const neighborsByUserId = new Map<string, Set<string>>();
     const edgeEventNameByKey = new Map<string, string>();
     for (const group of groups) {
@@ -562,8 +598,8 @@ export class LocalActivityMembersRepository {
           this.registerAcceptedMemberEdge(
             neighborsByUserId,
             edgeEventNameByKey,
-            group.userIds[leftIndex] ?? '',
-            group.userIds[rightIndex] ?? '',
+            group.userIds[leftIndex],
+            group.userIds[rightIndex],
             group.eventName
           );
         }
@@ -577,7 +613,7 @@ export class LocalActivityMembersRepository {
     edgeEventNameByKey: Map<string, string>,
     leftUserId: string,
     rightUserId: string,
-    eventName?: string
+    eventName: string
   ): void {
     const normalizedLeftUserId = leftUserId.trim();
     const normalizedRightUserId = rightUserId.trim();
@@ -593,7 +629,7 @@ export class LocalActivityMembersRepository {
     neighborsByUserId.get(normalizedLeftUserId)?.add(normalizedRightUserId);
     neighborsByUserId.get(normalizedRightUserId)?.add(normalizedLeftUserId);
     const key = this.sortedPairKey(normalizedLeftUserId, normalizedRightUserId);
-    if (eventName?.trim()) {
+    if (eventName.trim()) {
       edgeEventNameByKey.set(key, eventName.trim());
     }
   }
@@ -602,26 +638,12 @@ export class LocalActivityMembersRepository {
     return [leftUserId.trim(), rightUserId.trim()].sort((left, right) => left.localeCompare(right)).join(':');
   }
 
-  private gameSocialCardsCacheTokenForTable(table: ActivityMembersRecordCollection): string {
-    const latestUpdatedMs = table.ids.reduce((latest, id) => {
-      const record = table.byId[id];
-      return Math.max(latest, Number.isFinite(Number(record?.updatedMs)) ? Number(record?.updatedMs) : 0);
-    }, 0);
-    const mingleRevision = Object.values(this.memoryDb.read()[MINGLE_SESSIONS_TABLE_NAME].byId)
-      .map(session => `${session.eventId}:${session.revision}`).sort(ActivityUtils.compareCodeUnits).join('|');
-    return `${table.ids.length}:${Object.keys(table.idsByOwnerKey).length}:${latestUpdatedMs}:${mingleRevision}`;
-  }
-
   replaceRecordsByOwner(
     owner: ActivityMemberOwnerRef,
     records: readonly ActivityMemberRecord[],
     capacityTotal?: number | null
   ): void {
-    const normalizedOwner = this.normalizeOwnerRef(owner);
-    if (!normalizedOwner) {
-      return;
-    }
-    this.writeOwnerRecords(normalizedOwner, records, capacityTotal);
+    this.writeOwnerRecords(owner, records, capacityTotal);
   }
 
   markAcceptedEventMembersRemoved(eventIds: readonly string[], targetUserId: string, nowIso: string): ActivityMemberRecord[] {
@@ -666,30 +688,6 @@ export class LocalActivityMembersRepository {
     return `${owner.ownerType}:${owner.ownerId}`;
   }
 
-  private isRecordInOwnerInvolvementScope(
-    record: ActivityMemberRecord,
-    owner: ActivityMemberOwnerRef
-  ): boolean {
-    const ownerId = owner.ownerId.trim();
-    const recordOwnerId = `${record.ownerId ?? ''}`.trim();
-    if (!ownerId || !recordOwnerId) {
-      return false;
-    }
-    if (record.ownerType === owner.ownerType && recordOwnerId === ownerId) {
-      return true;
-    }
-    if (owner.ownerType === 'event') {
-      if (record.ownerType === 'event') {
-        return recordOwnerId.startsWith(`${ownerId}:slot:`);
-      }
-      return recordOwnerId.startsWith(`${ownerId}:`);
-    }
-    if (owner.ownerType === 'subEvent' || owner.ownerType === 'group') {
-      return recordOwnerId.startsWith(`${ownerId}:`);
-    }
-    return false;
-  }
-
   resolveOwnerCapacityTotal(owner: ActivityMemberOwnerRef, acceptedMembers: number): number {
     const ownerKey = this.ownerKey(owner);
     const storedCapacity = this.ownerCapacityByKey.get(ownerKey);
@@ -715,7 +713,7 @@ export class LocalActivityMembersRepository {
       return [];
     }
     const ownerKey = this.ownerKey(normalizedOwner);
-    const table = this.normalizeCollection(this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME]);
+    const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
     return (table.idsByOwnerKey[ownerKey] ?? [])
       .map(id => table.byId[id])
       .filter((record): record is ActivityMemberRecord => Boolean(record))
@@ -746,24 +744,17 @@ export class LocalActivityMembersRepository {
     }));
 
     this.memoryDb.write(state => {
-      const table = this.normalizeCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
+      const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
       const nextById = { ...table.byId };
-      const nextIds: string[] = [];
-      const nextIdsByOwnerKey = this.cloneOwnerKeyIndex(table.idsByOwnerKey);
-
-      for (const id of table.ids) {
-        const current = table.byId[id];
-        if (current?.ownerKey === ownerKey) {
-          delete nextById[id];
-          continue;
-        }
-        nextIds.push(id);
-      }
-
+      const previousIds = table.idsByOwnerKey[ownerKey] ?? [];
+      const replaced = new Set(previousIds);
+      const nextIds = replaced.size ? table.ids.filter(id => !replaced.has(id)) : table.ids.slice();
+      const nextIdsByOwnerKey = { ...table.idsByOwnerKey };
+      previousIds.forEach(id => { delete nextById[id]; });
       delete nextIdsByOwnerKey[ownerKey];
 
       for (const record of normalizedRecords) {
-        nextById[record.id] = this.cloneRecord(record);
+        nextById[record.id] = record;
         nextIds.push(record.id);
         const ownerBucket = nextIdsByOwnerKey[ownerKey] ?? [];
         ownerBucket.push(record.id);
@@ -772,8 +763,8 @@ export class LocalActivityMembersRepository {
 
       const group = normalizedOwner.ownerType === 'community' ? state.communityGroups.byId[normalizedOwner.ownerId] : null;
       const pendingDelta = group ? normalizedRecords.filter(member => member.status === 'pending').length
-        - (table.idsByOwnerKey[ownerKey] ?? []).filter(id => table.byId[id]?.status === 'pending').length : 0;
-      const groupChanged = group && (pendingDelta !== 0 || normalizedRecords.length !== (table.idsByOwnerKey[ownerKey] ?? []).length
+        - previousIds.filter(id => table.byId[id]?.status === 'pending').length : 0;
+      const groupChanged = group && (pendingDelta !== 0 || normalizedRecords.length !== previousIds.length
         || normalizedRecords.some(member => {
           const previous = table.byId[member.id];
           return !previous || member.updatedAtIso !== previous.updatedAtIso || member.status !== previous.status
@@ -791,7 +782,7 @@ export class LocalActivityMembersRepository {
         }
       };
       return group ? LocalActivityMembersRepository.withGroupCounterWrite(nextState, new Set([
-        ...normalizedRecords.map(m => m.userId), ...(table.idsByOwnerKey[ownerKey] ?? []).map(id => table.byId[id].userId)
+        ...normalizedRecords.map(m => m.userId), ...previousIds.map(id => table.byId[id].userId)
       ])) : nextState;
     });
 
@@ -817,80 +808,22 @@ export class LocalActivityMembersRepository {
     eventId: string,
     counts: { acceptedMembers: number; pendingMembers: number; capacityTotal: number }
   ): void {
-    const normalizedEventId = eventId.trim();
-    if (!normalizedEventId) {
-      return;
+    const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
+    const keys = eventIndex(table).byEvent.get(eventId);
+    if (!keys) return;
+    const capacityTotal = Math.max(counts.acceptedMembers, counts.capacityTotal);
+    let byId: typeof table.byId | undefined;
+    for (const key of keys) {
+      const current = table.byId[key];
+      if (current.acceptedMembers === counts.acceptedMembers && current.pendingMembers === counts.pendingMembers
+          && current.capacityTotal === capacityTotal) continue;
+      byId ??= { ...table.byId };
+      byId[key] = { ...current, ...counts, capacityTotal };
     }
-    this.memoryDb.write(state => {
-      const table = state[EVENTS_TABLE_NAME];
-      const nextById = { ...table.byId };
-      let changed = false;
-
-      for (const id of table.ids) {
-        const current = table.byId[id];
-        if (!current || current.id !== normalizedEventId) {
-          continue;
-        }
-        nextById[id] = {
-          ...current,
-          acceptedMembers: counts.acceptedMembers,
-          pendingMembers: counts.pendingMembers,
-          capacityTotal: Math.max(counts.acceptedMembers, counts.capacityTotal)
-        };
-        changed = true;
-      }
-
-      if (!changed) {
-        return state;
-      }
-
-      return {
-        ...state,
-        [EVENTS_TABLE_NAME]: {
-          byId: nextById,
-          ids: [...table.ids]
-        }
-      };
-    });
-  }
-
-  private normalizeCollection(
-    table: ActivityMembersRecordCollection
-  ): ActivityMembersRecordCollection {
-    const nextById = { ...(table.byId ?? {}) };
-    const nextIds = Array.isArray(table.ids) ? table.ids.map(id => String(id)) : [];
-    const nextIdsByOwnerKey = this.cloneOwnerKeyIndex(table.idsByOwnerKey);
-
-    for (const id of nextIds) {
-      const record = nextById[id];
-      const ownerKey = typeof record?.ownerKey === 'string' ? record.ownerKey.trim() : '';
-      if (!ownerKey) {
-        continue;
-      }
-      const ownerBucket = nextIdsByOwnerKey[ownerKey];
-      if (!ownerBucket) {
-        nextIdsByOwnerKey[ownerKey] = [id];
-      } else if (!ownerBucket.includes(id)) {
-        ownerBucket.push(id);
-      }
-    }
-
-    return {
-      byId: nextById,
-      ids: nextIds,
-      idsByOwnerKey: nextIdsByOwnerKey
-    };
-  }
-
-  private cloneOwnerKeyIndex(index: Record<string, string[] | readonly string[] | undefined> | undefined): Record<string, string[]> {
-    const next: Record<string, string[]> = {};
-    for (const [ownerKey, ids] of Object.entries(index ?? {})) {
-      if (!ownerKey.trim() || !Array.isArray(ids)) {
-        continue;
-      }
-      next[ownerKey] = ids.map(id => String(id));
-    }
-    return next;
+    if (!byId) return;
+    const next = { ...table, byId };
+    this.memoryDb.write(state => ({ ...state, [EVENTS_TABLE_NAME]: next }));
+    retainEventIndex(table, this.memoryDb.read()[EVENTS_TABLE_NAME]);
   }
 
   private resolveEventCapacityTotal(eventId: string, acceptedMembers: number): number {
@@ -904,10 +837,8 @@ export class LocalActivityMembersRepository {
       return { acceptedMembers: null, capacityTotal: null };
     }
     const table = this.memoryDb.read()[EVENTS_TABLE_NAME];
-    const record = table.ids
-      .map(id => table.byId[id])
-      .filter((value): value is ActivityEventRecord => Boolean(value))
-      .find(value => value.id === normalizedEventId);
+    const key = eventIndex(table).byEvent.get(normalizedEventId)?.[0];
+    const record = key === undefined ? undefined : table.byId[key];
     if (!record) {
       return { acceptedMembers: null, capacityTotal: null };
     }

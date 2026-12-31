@@ -1,13 +1,13 @@
+import { CAMPAIGN_KINDS, CAMPAIGN_CATEGORIES } from '../../../../core/contracts/campaigns/campaign.interface';
 import { workspaceChatCounters } from '../../../../core/common/workspace-chat-counters';
 import { supportCaseCounters } from '@fssrepository/myscoutee-base/app/shared/core/common/chat-counters';
+import { cloneImpressions } from '../../../../core/base/builders/accounts/user-impressions.builder';
 import { ActivityUtils } from '../../../../core/base/activity-utils';
 
 import type { UserGameFilterPreferencesDto } from '../../../../core/contracts/common/activity.interface';
 import type {
   ProfileExtDto,
   UserDto,
-  UserImpressionsDto,
-  UserImpressionsSectionDto,
   UserSupportCaseCountersDto
 } from '../../../../core/contracts/accounts/workspace-user.interface';
 import type {
@@ -20,6 +20,11 @@ import type {
 } from '../activity/activity.store';
 import type { UserProfileAdminUserDto } from '../profile/workspace-user-profile.store';
 
+export function actionableSupportCount(cases: UserSupportCaseCountersDto | undefined): number {
+  return normalizeCounterValue(cases?.pending) + normalizeCounterValue(cases?.warned)
+    + normalizeCounterValue(cases?.picked) + normalizeCounterValue(cases?.blocked);
+}
+
 /** Same actionable menu total for the profile avatar and its group workspace. */
 export function profileMenuBadgeCount(
   user: UserDto,
@@ -28,10 +33,9 @@ export function profileMenuBadgeCount(
 ): number {
   const counters = { ...user.activities, ...overrides };
   if (user.admin) {
-    const cases = counters.chat?.supportCases;
     return ['game', 'feedback', 'adminJobs', 'adminMetrics'].reduce((total, key) =>
       total + normalizeCounterValue(counters[key as keyof ActivityCounters]), 0)
-      + [cases?.pending, cases?.warned, cases?.picked, cases?.blocked].reduce<number>((sum, value) => sum + normalizeCounterValue(value), 0);
+      + actionableSupportCount(counters.chat?.supportCases);
   }
   // event.all already contains invitations/hosting; those menu shortcuts must not be added again.
   return ['feedback', 'paymentRefundsPending',
@@ -80,6 +84,11 @@ export function normalizeFilterPreferences(
   };
 
   const normalized: UserGameFilterPreferencesDto = {};
+  const { campaignKind, campaignCategory } = preferences;
+  if (campaignKind && CAMPAIGN_KINDS.includes(campaignKind)) normalized.campaignKind = campaignKind;
+  if (campaignCategory && (campaignCategory === 'all' || CAMPAIGN_CATEGORIES.includes(campaignCategory))) {
+    normalized.campaignCategory = campaignCategory;
+  }
   const ageMin = normalizeNumber(preferences.ageMin);
   const ageMax = normalizeNumber(preferences.ageMax);
   const heightMinCm = normalizeNumber(preferences.heightMinCm);
@@ -170,14 +179,6 @@ export function normalizeFilterPreferences(
   return normalized;
 }
 
-export function cloneImpressions(impressions: UserImpressionsDto): UserImpressionsDto {
-  return {
-    score: impressions.score,
-    host: cloneImpressionsSection(impressions.host),
-    member: cloneImpressionsSection(impressions.member)
-  };
-}
-
 export function cloneChatCounters(
   counters: UserDto['activities']['chat'] | null | undefined
 ): ActivityChatCounters {
@@ -200,6 +201,7 @@ export function cloneProfileExt(profileExt: ProfileExtDto): ProfileExtDto {
 export function cloneUserProfile(user: UserDto): UserDto {
   return {
     ...user,
+    locationCoordinates: user.locationCoordinates ? { ...user.locationCoordinates } : undefined,
     notificationDevices: user.notificationDevices?.map(device => ({ ...device })),
     languages: [...(user.languages ?? [])],
     images: [...(user.images ?? [])],
@@ -218,6 +220,7 @@ export function cloneUserProfile(user: UserDto): UserDto {
       : undefined,
     activities: {
       ...ActivityUtils.copyActivityCounts(user.activities),
+      menuCounters: user.activities?.menuCounters ? { ...user.activities.menuCounters } : undefined,
       notifications: user.activities?.notifications ?? 0,
       paymentRefundsPending: user.activities?.paymentRefundsPending ?? 0,
       contactRequestsPending: user.activities?.contactRequestsPending ?? 0,
@@ -284,21 +287,6 @@ export function cloneFeedbackCounters(
     pending: normalizeCounterValue(Number(counters?.pending) || 0),
     feedbacked: normalizeCounterValue(Number(counters?.feedbacked) || 0),
     removed: normalizeCounterValue(Number(counters?.removed) || 0)
-  };
-}
-
-function cloneImpressionsSection(
-  section: UserImpressionsSectionDto | undefined
-): UserImpressionsSectionDto | undefined {
-  if (!section) {
-    return undefined;
-  }
-  return {
-    ...section,
-    vibeBadges: [...(section.vibeBadges ?? [])],
-    personalityBadges: [...(section.personalityBadges ?? [])],
-    personalityTraits: (section.personalityTraits ?? []).map(trait => ({ ...trait })),
-    categoryBadges: [...(section.categoryBadges ?? [])]
   };
 }
 

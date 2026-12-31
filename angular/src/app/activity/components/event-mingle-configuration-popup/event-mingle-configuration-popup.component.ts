@@ -24,9 +24,7 @@ interface MingleNumberFieldDefinition {
   min: number;
   max: number;
   step: number;
-  wide?: boolean;
   suffix?: string;
-  hint?: string;
 }
 
 type MingleConfigurationMenuContext = { menu: 'save' };
@@ -55,7 +53,7 @@ export class EventMingleConfigurationPopupComponent implements OnDestroy {
 
   protected readonly draft = signal<MingleConfigurationDTO>(this.emptyDraft());
 
-  protected readonly numberFields: readonly MingleNumberFieldDefinition[] = [
+  private readonly numberFields: readonly MingleNumberFieldDefinition[] = [
     {
       key: 'groupSize',
       label: 'event.editor.mingle.group.size',
@@ -147,21 +145,14 @@ export class EventMingleConfigurationPopupComponent implements OnDestroy {
   }
 
   protected readonly numberRows = computed(() => this.numberFields.map(field => ({
-    ...field, minimum: this.fieldMinimum(field.key), disabled: this.fieldDisabled(field.key)
+    ...field,
+    minimum: this.configuration() === null ? 0
+      : field.key === 'plannedRounds' ? this.normalizedMinimumPlannedRounds() : field.min,
+    disabled: this.fieldDisabled(field.key)
   })));
   protected readonly genderDisabled = computed(() => this.fieldDisabled('requireGenderBalance'));
 
-  protected fieldMinimum(field: MingleNumberField): number {
-    if (this.configuration() === null) {
-      return 0;
-    }
-    const definition = this.numberFields.find(candidate => candidate.key === field);
-    return field === 'plannedRounds'
-      ? this.normalizedMinimumPlannedRounds()
-      : definition?.min ?? 0;
-  }
-
-  protected fieldDisabled(field: keyof MingleConfigurationDTO): boolean {
+  private fieldDisabled(field: keyof MingleConfigurationDTO): boolean {
     if (!this.open()) {
       return true;
     }
@@ -171,29 +162,23 @@ export class EventMingleConfigurationPopupComponent implements OnDestroy {
     return !(field === 'plannedRounds' && this.allowRoundIncrease());
   }
 
-  protected updateNumber(field: MingleNumberField, event: Event): void {
-    if (this.fieldDisabled(field)) {
+  protected updateNumber(
+    field: MingleNumberFieldDefinition & { minimum: number },
+    input: HTMLInputElement
+  ): void {
+    if (this.fieldDisabled(field.key)) {
       return;
     }
-    const inputElement = event.target as HTMLInputElement | null;
-    const definition = this.numberFields.find(candidate => candidate.key === field);
-    const parsed = Number(inputElement?.value);
-    const next = Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
-    this.draft.update(current => ({
-      ...current,
-      [field]: Math.max(this.fieldMinimum(field), Math.min(definition?.max ?? next, next))
-    }));
+    const next = Math.trunc(input.valueAsNumber || 0);
+    const value = Math.max(field.minimum, Math.min(field.max, next));
+    input.valueAsNumber = value;
+    this.draft.update(current => ({ ...current, [field.key]: value }));
   }
 
-  protected updateGenderBalance(event: Event): void {
-    if (this.fieldDisabled('requireGenderBalance')) {
-      return;
+  protected updateGenderBalance(checked: boolean): void {
+    if (!this.genderDisabled()) {
+      this.draft.update(current => ({ ...current, requireGenderBalance: checked }));
     }
-    const inputElement = event.target as HTMLInputElement | null;
-    this.draft.update(current => ({
-      ...current,
-      requireGenderBalance: inputElement?.checked === true
-    }));
   }
 
   private popupHeaderControls(): readonly PopupControl<MingleConfigurationMenuContext>[] {
@@ -254,13 +239,8 @@ export class EventMingleConfigurationPopupComponent implements OnDestroy {
 
   private canSave(): boolean {
     const value = this.draft();
-    return value.groupSize >= 2
-      && value.groupSize <= 20
-      && value.plannedRounds >= Math.max(1, this.normalizedMinimumPlannedRounds())
-      && value.plannedRounds <= 100
-      && value.roundDurationMinutes >= 1
-      && value.roundDurationMinutes <= 240
-      && value.breakDurationMinutes >= 0
-      && value.breakDurationMinutes <= 60;
+    return !this.fieldDisabled('plannedRounds')
+      && value.plannedRounds >= this.normalizedMinimumPlannedRounds()
+      && this.numberFields.every(({ key, min, max }) => value[key] >= min && value[key] <= max);
   }
 }

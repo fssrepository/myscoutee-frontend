@@ -1,8 +1,7 @@
+import { patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
-  PopupComponent,
-  type PopupModel,
   SmartListComponent,
   SingleRowComponent,
   type SingleRowData,
@@ -13,8 +12,7 @@ import {
   type AppMenuItemSelectEvent,
   type AppMenuPalette
 } from '@fssrepository/myscoutee-components';
-import { Component, Input, ViewChild, effect, inject, untracked, computed, signal, ChangeDetectionStrategy } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
+import { Component, ViewChild, effect, inject, untracked, computed, signal, ChangeDetectionStrategy } from '@angular/core';
 import { defer, map } from 'rxjs';
 import { ActivitiesPopupStore } from '../../context/stores/activity/activities-popup.store';
 import { CommunityAnnouncementsStore } from '../../context/stores/community/community-announcements.store';
@@ -28,35 +26,44 @@ import type { CommunityAnnouncement, AnnouncementFilters, AnnouncementStatus, An
 
 const ANNOUNCEMENT_STATUS_STYLE:Record<AnnouncementStatus,{icon:string;palette:AppMenuPalette}>={published:{icon:'public',palette:'green'},draft:{icon:'edit_note',palette:'gold'},trash:{icon:'delete',palette:'danger'}};
 @Component({ selector: 'app-community-announcements', standalone: true,
-  imports: [NgTemplateOutlet, PopupComponent, SmartListComponent, SingleRowComponent, HomeHeaderComponent, I18nPipe, CommunityAnnouncementEditorComponent],
-  template: `@if (inline) {
+  imports: [SmartListComponent, SingleRowComponent, HomeHeaderComponent, I18nPipe, CommunityAnnouncementEditorComponent],
+  template: `
     <div class="community-home" data-guide-surface="community.home">
       <app-home-header [items]="headerItems()" (itemSelect)="headerAction($event)"></app-home-header>
-      @if(store.error() && !store.editor()) {<single-row [row]="{id:'error',title:store.error()|i18n,icon:'error',surfaceTone:'danger'}"></single-row>}
-      <ng-container *ngTemplateOutlet="list"></ng-container>
+      @if (store.error() && !store.editor()) {
+        <single-row [row]="{id:'error',title:store.error()|i18n,icon:'error',surfaceTone:'danger'}"></single-row>
+      }
+      <app-smart-list data-guide-field="announcements" #smartList [config]="config" [query]="query()"
+        [loadPage]="loadPage" [itemTemplate]="rowTemplate" (menuItemSelect)="action($event)"></app-smart-list>
+      <ng-template #rowTemplate let-row let-openMenu="openMenu">
+        <single-row [row]="row" (menuRequest)="openMenu($event)"></single-row>
+      </ng-template>
     </div>
-  } @else {
-    <app-popup [model]="popupModel()" [zIndex]="14000" data-guide-context="community-announcements"><ng-container *ngTemplateOutlet="list"></ng-container></app-popup>
-  }
-  <ng-template #list>
-
-    <app-smart-list data-guide-field="announcements" #smartList [config]="config" [query]="query()" [loadPage]="loadPage" [itemTemplate]="rowTemplate" (menuItemSelect)="action($event)"></app-smart-list>
-  </ng-template>
-  <ng-template #rowTemplate let-row let-openMenu="openMenu"><single-row [row]="row" (menuRequest)="openMenu($event)"></single-row></ng-template>
-  @if (!inline || !store.popup()) {
-    @if (store.editor(); as editor) { <app-community-announcement-editor [editor]="editor"></app-community-announcement-editor> }
-  }`, changeDetection: ChangeDetectionStrategy.Eager,
- styles: [`.community-home { height:100%; display:flex; flex-direction:column; padding:1rem; gap:1rem; } app-smart-list { display:block; min-height:0; flex:1; }`]
+    @if (store.editor(); as editor) {
+      <app-community-announcement-editor [editor]="editor"></app-community-announcement-editor>
+    }`, changeDetection: ChangeDetectionStrategy.Eager,
+ styles: [`
+    .community-home {
+      display: flex;
+      flex-direction: column;
+      height: var(--home-frame-height, 100%);
+      box-sizing: border-box;
+      padding: 1rem;
+      gap: 1rem;
+    }
+  `]
 })
 export class CommunityAnnouncementsComponent {
-  @Input() inline = false;
   @ViewChild('smartList') private list?: SmartListComponent<SingleRowData<CommunityAnnouncement>, AnnouncementFilters>;
   protected readonly store = inject(CommunityAnnouncementsStore);
   private readonly activities = inject(ActivitiesPopupStore);
   private readonly i18n = inject(I18nService);
   private readonly guide = inject(ExplanationGuideService);
   protected readonly status = signal<AnnouncementStatus>('published');
-  protected readonly query = computed(() => { return { filters: { communityId: this.store.groupId(), status: this.store.canManage() ? this.status() : 'published' as AnnouncementStatus, ...(!this.inline?{voting:true}:{}) }, userId: this.store.userId() }; });
+  protected readonly query = computed(() => ({
+    filters: { communityId: this.store.groupId(), status: this.store.canManage() ? this.status() : 'published' as const },
+    userId: this.store.userId()
+  }));
   protected readonly config: SmartListConfig<SingleRowData<CommunityAnnouncement>, AnnouncementFilters> = {
     pageSize:20, trackBy: (_,row) => row.id, cacheable: { identity: row => row.id }, headerProgress: { enabled:true, placement:'inline' },
     sortable: { sortKey: row => [-Date.parse(row.eagerDetail?.publishedAtIso ?? row.eagerDetail?.createdAtIso ?? ''), row.id] },
@@ -67,10 +74,10 @@ export class CommunityAnnouncementsComponent {
   protected readonly loadPage: SmartListLoadPage<SingleRowData<CommunityAnnouncement>, AnnouncementFilters> = (q,c) =>
     defer(() => this.store.page(q,c?.signal)).pipe(map(p => ({ ...p, items:p.items.map(a => this.row(a)) })));
   constructor() {
-    effect(onCleanup => { if (this.store.groupId()) onCleanup(untracked(() => this.guide.registerContext(this.inline?'community.home':'community.voting'))); });
+    effect(onCleanup => { if (this.store.groupId()) onCleanup(untracked(() => this.guide.registerContext('community.home'))); });
     effect(() => { const a=this.store.changed(); if(!a || a.communityId!==this.store.groupId())return;
-      if(a.status!==this.query().filters.status||(!this.inline&&!a.voting))untracked(() => this.list?.removeVisibleItemByIdentity(a.id));
-      else if(!untracked(() => this.list?.patchVisibleItem(r=>r.id===a.id,()=>this.row(a))))untracked(() => this.list?.reinsertVisibleItem(this.row(a),{loadedRange:'before-or-within'})); });
+      if(a.status!==this.query().filters.status)untracked(() => this.list?.removeVisibleItemByIdentity(a.id));
+      else if(!untracked(() => patchVisibleRowById(this.list, a.id, ()=>this.row(a))))untracked(() => this.list?.reinsertVisibleItem(this.row(a),{loadedRange:'before-or-within'})); });
   }
   private row(a:CommunityAnnouncement):SingleRowData<CommunityAnnouncement> {
     return {id:a.id,title:a.title,subtitle:a.body,detail:new Date(a.publishedAtIso??a.createdAtIso).toLocaleString(this.i18n.currentLanguage(),{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}),icon:a.voting?'how_to_vote':'campaign',eagerDetail:a,menuActions:this.menu(a).map(item=>item.id),
@@ -97,7 +104,7 @@ export class CommunityAnnouncementsComponent {
     if (this.store.canManage()) {
       const counters = this.store.menuCounters();
       const count = (id: AnnouncementStatus) => (counters[`announcement_${id}_votes`] ?? 0)
-        + (this.inline ? counters[`announcement_${id}_notices`] ?? 0 : 0);
+        + (counters[`announcement_${id}_notices`] ?? 0);
       const statuses: AnnouncementStatus[] = ['published', 'draft', 'trash'];
       items.push({
         id: 'status', label: `announcement.status.${this.status()}`, ...ANNOUNCEMENT_STATUS_STYLE[this.status()],
@@ -108,27 +115,18 @@ export class CommunityAnnouncementsComponent {
         }))
       });
     }
-    if (this.inline) {
-      const votes = this.store.votesCount();
-      items.push({
-        id: 'votes', label: 'announcement.title', ariaLabel: 'announcement.title', icon: 'how_to_vote',
-        kind: 'action', layout: 'pill', palette: 'gold', counterTone: 'alert', counter: votes > 0 ? { value: votes, max: 99 } : null
-      }, this.activities.homeChatItem());
-    }
+    items.push(this.activities.homeChatItem());
     if (this.store.canManage()) {
       items.push({
         id: 'create', icon: 'add', label: 'announcement.create', ariaLabel: 'announcement.create',
-        kind: 'action', layout: 'pill', palette: 'green', compactOnMobile: this.inline
+        kind: 'action', layout: 'pill', palette: 'green', compactOnMobile: true
       });
     }
     return items;
   });
   protected headerAction(e: AppMenuItemSelectEvent): void {
-    if (e.id === 'votes') void this.store.open();
-    else if (e.id === 'home-chat') this.activities.openActivities('chats');
-    else if (e.id === 'create') this.store.edit(null, false, !this.inline);
+    if (e.id === 'home-chat') this.activities.openActivities('chats');
+    else if (e.id === 'create') this.store.edit();
     else if (['published', 'draft', 'trash'].includes(e.id)) this.status.set(e.id as AnnouncementStatus);
   }
-  protected readonly popupModel = computed<PopupModel>(() => { return {errorMessage:this.store.editor()?null:this.store.error(),title:'announcement.title',size:'wide',height:'full',bodyLayout:'fill',onClose:()=>this.store.close(),showToolbar:this.store.canManage(),
-    toolbarControls:this.store.canManage()?[{id:'menu',kind:'menu',menuKind:'inline',items:this.headerItems()}]:[],onMenuSelect:e=>this.headerAction(e.itemSelect)}; });
 }

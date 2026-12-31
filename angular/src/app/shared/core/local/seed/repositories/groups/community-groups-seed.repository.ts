@@ -15,26 +15,24 @@ export class SeedCommunityGroupsRepository {
 
   seedDefaults(users: readonly WorkspaceUserRecord[]): boolean {
     const state = this.memoryDb.read();
-    const seed = SeedCommunityGroupsBuilder.build(users);
-    // A group is seeded as one graph. Reopening the demo must preserve edited
-    // groups and members who have since left, declined or changed role.
-    const missing = seed.groups.filter(group => !state[COMMUNITY_GROUPS_TABLE_NAME].byId[group.id]);
-    if (missing.length === 0) return false;
-    const missingIds = new Set(missing.map(group => group.id));
-    const members = seed.members.filter(member => missingIds.has(member.ownerId));
-    const profiles = seed.profiles.filter(profile => missingIds.has(profile.workspaceGroupId!));
+    // Skip existing graphs before cloning profiles. Members may have left or changed role.
+    const { groups, members, profiles } = SeedCommunityGroupsBuilder.build(users, state[COMMUNITY_GROUPS_TABLE_NAME].byId);
+    if (!groups.length) return false;
     this.memoryDb.write(current => {
       const groupsTable = current[COMMUNITY_GROUPS_TABLE_NAME];
       const membersTable = current[ACTIVITY_MEMBERS_TABLE_NAME];
       const usersTable = current[USERS_TABLE_NAME];
       const idsByOwnerKey = { ...membersTable.idsByOwnerKey };
       for (const member of members) {
-        idsByOwnerKey[member.ownerKey] = [...(idsByOwnerKey[member.ownerKey] ?? []), member.id];
+        if (idsByOwnerKey[member.ownerKey] === membersTable.idsByOwnerKey[member.ownerKey]) {
+          idsByOwnerKey[member.ownerKey] = [...(membersTable.idsByOwnerKey[member.ownerKey] ?? [])];
+        }
+        idsByOwnerKey[member.ownerKey].push(member.id);
       }
       return { ...current,
         [COMMUNITY_GROUPS_TABLE_NAME]: {
-          byId: { ...groupsTable.byId, ...Object.fromEntries(missing.map(group => [group.id, group])) },
-          ids: [...groupsTable.ids, ...missingIds]
+          byId: { ...groupsTable.byId, ...Object.fromEntries(groups.map(group => [group.id, group])) },
+          ids: [...groupsTable.ids, ...groups.map(group => group.id)]
         },
         [ACTIVITY_MEMBERS_TABLE_NAME]: {
           byId: { ...membersTable.byId, ...Object.fromEntries(members.map(member => [member.id, member])) },

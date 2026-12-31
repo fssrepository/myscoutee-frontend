@@ -1,8 +1,8 @@
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../popup-adapter-loaders';
 import { Injectable, Type, computed, effect, inject, signal } from '@angular/core';
 
-import {ActivityInvitePopupStore} from '../activity/activity-invite-popup.store';
-import type {ActivityMemberDTO} from '../../../../core/contracts/common/activity.interface';
+import { ActivityInvitePopupStore } from '../activity/activity-invite-popup.store';
+import type { ActivityMemberDTO } from '../../../../core/contracts/common/activity.interface';
 import type { PaymentHistoryPageDto, SavedPaymentMethodDto } from '../../../../core/contracts/payments/payment-method.interface';
 import { ActivityStore } from '../activity/activity.store';
 import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
@@ -17,8 +17,8 @@ export interface PaymentMethodPickerRequest {
 @Injectable({ providedIn: 'root' })
 export class PaymentMethodsPopupStore {
   private readonly popupAdapters = inject(POPUP_ADAPTERS);
-  private readonly memberPicker=inject(ActivityInvitePopupStore);
-  readonly counterparty=signal<ActivityMemberDTO|null>(null);
+  private readonly memberPicker = inject(ActivityInvitePopupStore);
+  readonly counterparty = signal<ActivityMemberDTO | null>(null);
   private readonly profiles = inject(WorkspaceUserProfileStore);
   private readonly activities = inject(ActivityStore);
   private readonly historySummaryRef = signal<HistorySummary | null>(null);
@@ -33,13 +33,40 @@ export class PaymentMethodsPopupStore {
   readonly euroSummary = computed(() => this.historySummaryRef()?.euroSummary ?? null);
   readonly pendingRefundCount = computed(() => this.historySummaryRef()?.pendingRefundCount ?? 0);
 
-  private identity=this.profiles.activeUserId();
-  constructor(){effect(()=>{const id=this.profiles.activeUserId();if(id!==this.identity){this.identity=id;this.counterparty.set(null);this.close();}});}
-  async chooseCounterparty():Promise<void>{const userId=this.profiles.activeUserId();await this.memberPicker.ensureAssetMemberPickerPopupLoaded();
-    if(userId!==this.profiles.activeUserId()||!this.isOpen())return;
-    this.memberPicker.openActivityInvitePopup({ownerId:userId,ownerType:'asset',purpose:'payment',headerTitle:'payment.history.counterparty',selectionLimit:1,parentZIndex:22600,closeOwnerPopupOnClose:false,
-      initialSelection:this.counterparty()?[this.counterparty()!]:[],onApply:selected=>{if(userId===this.profiles.activeUserId()&&this.isOpen())this.counterparty.set(selected[0]??null);}});
+  private identity = this.profiles.activeUserId();
+  private version = 0;
+
+  constructor() {
+    effect(() => this.syncViewer());
   }
+
+  private syncViewer(): void {
+    const id = this.profiles.activeUserId();
+    if (this.identity !== id) {
+      this.identity = id;
+      this.close();
+    }
+  }
+
+  async chooseCounterparty(): Promise<void> {
+    this.syncViewer();
+    if (!this.isOpen()) return;
+    const userId = this.profiles.activeUserId();
+    const version = ++this.version;
+    const current = () => version === this.version && this.profiles.activeUserId() === userId;
+    await this.memberPicker.ensureAssetMemberPickerPopupLoaded();
+    if (!current()) return;
+    const selection = this.counterparty();
+    this.memberPicker.openActivityInvitePopup({
+      ownerId: userId, ownerType: 'asset', purpose: 'payment', headerTitle: 'payment.history.counterparty',
+      selectionLimit: 1, parentZIndex: 22600, closeOwnerPopupOnClose: false,
+      initialSelection: selection ? [selection] : [],
+      onApply: selected => {
+        if (current()) this.counterparty.set(selected[0] ?? null);
+      }
+    });
+  }
+
   applyHistorySummary(userId: string, summary: HistorySummary): void {
     if (this.profiles.activeUserId() !== userId) return;
     const spendingTotals = { ...summary.spendingTotals };
@@ -63,26 +90,32 @@ export class PaymentMethodsPopupStore {
     }));
   }
 
-  async openHistory(): Promise<void> {
-    await this.ensureLoaded();
-    this.pickerRef.set(null);
-    this.openRef.set(true);
+  openHistory(): Promise<void> {
+    return this.open(null);
   }
 
-  async openManage(): Promise<void> {
+  openManage(): Promise<void> {
     return this.openHistory();
   }
 
-  async openPicker(request: PaymentMethodPickerRequest): Promise<void> {
-    await this.ensureLoaded();
-    this.pickerRef.set({
-      selectedPaymentMethodId: `${request.selectedPaymentMethodId ?? ''}`.trim() || null,
+  openPicker(request: PaymentMethodPickerRequest): Promise<void> {
+    return this.open({
+      selectedPaymentMethodId: request.selectedPaymentMethodId?.trim() || null,
       onSelect: request.onSelect
     });
+  }
+
+  private async open(picker: PaymentMethodPickerRequest | null): Promise<void> {
+    this.syncViewer();
+    const version = ++this.version;
+    await this.ensureLoaded();
+    if (version !== this.version || this.identity !== this.profiles.activeUserId()) return;
+    this.pickerRef.set(picker);
     this.openRef.set(true);
   }
 
   close(): void {
+    ++this.version;
     this.openRef.set(false);
     this.pickerRef.set(null);
     this.historySummaryRef.set(null);
@@ -107,6 +140,7 @@ export class PaymentMethodsPopupStore {
   }
 
   confirm(paymentMethod: SavedPaymentMethodDto): void {
+    this.syncViewer();
     const picker = this.pickerRef();
     if (!picker) return;
     picker.onSelect({ ...paymentMethod });

@@ -1,5 +1,6 @@
+import { editorFragment, clipboardImageHtml, formatHtmlFragment } from '../editor-html';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
-import SUPPORTED_CONTENT_LANGUAGES from '../../../shared/core/common/content-languages.json';
+import { WorkspaceHelpContent } from '../../../shared/core/base/builders/help/workspace-help-center-content.builder';
 import { ImageDetailsMap, normalizeImageDetails } from '../../../shared/core/contracts/media/image-gallery.interface';
 import {
   ImageGalleryStore,
@@ -26,6 +27,7 @@ import {
   type SmartListConverter,
   type SmartListLoadPage,
   DialogStore,
+  type DialogConfig,
   I18nPipe
 } from '@fssrepository/myscoutee-components';
 import {
@@ -34,7 +36,8 @@ import {
 import {
   signal,
   computed,
-  ChangeDetectorRef,
+  linkedSignal,
+  DestroyRef,
   Component,
   HostListener,
   ViewChild,
@@ -57,6 +60,7 @@ import {
 import {
   APP_STATIC_DATA
 } from '../../../shared/core/common/app-static-data';
+import { ideaPostContentKey } from '../../../shared/core/contracts/content/publishing.interface';
 import { ActivityUtils } from '../../../shared/core/base/activity-utils';
 import {
   IdeaPostsService,
@@ -73,9 +77,9 @@ import {
 import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 
+type ArticleChange = 'trash' | 'restore' | 'publish' | 'feature';
 type IdeaEditorMode = 'html' | 'preview';
 type IdeaPostFilter = IdeaPostAdminFilter;
-type IdeaPanelLoadingMode = 'viewer' | 'editor';
 type IdeaInfoCard = InfoCardData<IdeaArticleDetailDto>;
 type IdeaFilterMenuItemId = 'idea-filter-menu' | `idea-filter:${IdeaPostFilter}`;
 type IdeaLanguageMenuScope = 'list' | 'form';
@@ -115,16 +119,16 @@ interface IdeaPostDraft {
   mode: IdeaEditorMode;
 }
 
+type OwnedIdeaPostDraft = IdeaPostDraft & { actorUserId: string };
+
 interface IdeaSmartListFilters {
   status: IdeaPostFilter;
   revision: number;
 }
 
 interface IdeaPostLangCache {
-  posts: IdeaPostDto[];
   byId: Map<string, IdeaPostDto>;
   byContentKey: Map<string, IdeaPostDto>;
-  indexById: Map<string, number>;
 }
 
 @Component({
@@ -158,31 +162,37 @@ export class AdminIdeaEditorPopupComponent {
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly ideaPosts = inject(IdeaPostsService);
   private readonly dialogStore = inject(DialogStore);
-  private readonly changeDetectorRef = inject(ChangeDetectorRef);
 
   protected readonly loading = signal(false);
   protected readonly saving = signal(false);
-  protected error = '';
-  protected editing = false;
-  protected readonly draft = signal<IdeaPostDraft | null>(null);
-  protected readonly viewerPostId = signal('');
-  protected readonly viewerPost = signal<IdeaPostDto | null>(null);
+  protected readonly error = signal('');
+  private readonly draftRef = signal<OwnedIdeaPostDraft | null>(null);
+  protected readonly draft = computed(() => {
+    const draft = this.draftRef();
+    return draft?.actorUserId === this.actorUserId() ? draft : null;
+  });
   private readonly imageGalleryStore = inject(ImageGalleryStore);
   private imageGalleryToken?: object;
-  protected articlePanelLoading = false;
-  protected readonly articlePanelLoadingMode = signal<IdeaPanelLoadingMode | null>(null);
+  private readonly destroyRef = inject(DestroyRef);
+  protected readonly translationRequest = signal<symbol | null>(null);
+  protected readonly editorError = signal('');
   protected readonly ideaFilter = signal<IdeaPostFilter>('all');
   protected readonly selectedContentLang = signal('en');
   protected readonly draftContentLang = signal('en');
-  protected ideaQuery: { filters: IdeaSmartListFilters } = { filters: { status: 'all', revision: 0 } };
+  protected readonly ideaQuery = signal<{ filters: IdeaSmartListFilters }>({ filters: { status: 'all', revision: 0 } });
   protected readonly ideaFilterCounts = signal<Partial<Record<IdeaPostFilter, number>>>({});
-  private articlePanelLoadGeneration = 0;
   private listRevision = 0;
-  private readonly postsByLang = new Map<string, IdeaPostLangCache>();
-  private adminPostList: IdeaPostDto[] = [];
-  private readonly adminPostIndex = signal(new Map<string, IdeaPostDto>());
-  private adminIdeaCardIndex = new Map<string, IdeaInfoCard>();
-  protected readonly featuredPendingIds = new Set<string>();
+  private readonly editorSession = computed(() => ({
+    open: this.admin.activePopup() === 'idea-editor',
+    actor: this.actorUserId(),
+    byLang: new Map<string, IdeaPostLangCache>()
+  }));
+  protected readonly viewerPost = linkedSignal({
+    source: this.editorSession,
+    computation: (): IdeaPostDto | null => null
+  });
+  private pageRequest?: symbol;
+  protected readonly featuredPendingId = signal<string | null>(null);
 
   protected readonly filterOptions: Array<{ id: IdeaPostFilter; label: string; icon: string }> = [
     { id: 'all', label: 'all', icon: 'view_day' },
@@ -239,18 +249,22 @@ export class AdminIdeaEditorPopupComponent {
     const filter = query.filters?.status ?? this.ideaFilter();
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || Number(this.ideaSmartListConfig.pageSize) || 24));
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
+    const request = Symbol();
+    this.pageRequest = request;
+    const actor = this.actorUserId();
+    const current = () => !this.destroyRef.destroyed && this.pageRequest === request
+      && this.admin.activePopup() === 'idea-editor' && this.actorUserId() === actor;
     this.loading.set(true);
-    this.error = '';
-    this.refreshView();
+    this.error.set('');
     try {
-      const result = await this.ideaPosts.loadAdminPostsPage(this.actorUserId(), this.selectedContentLang(), {
+      const result = await this.ideaPosts.loadAdminPostsPage(actor, this.selectedContentLang(), {
         status: filter,
         page,
         pageSize,
         cursor: query.cursor ?? null
       });
+      if (!current()) return { items: [], total: 0, nextCursor: null };
       this.applyIdeaFilterCounts(result.counts);
-      this.reindexAdminPosts();
       const items = this.ideaSmartList?.convertItems(result.records, {
         counts: result.counts
       }) ?? this.ideaPosts.adminIdeaInfoCards(result.records);
@@ -261,25 +275,24 @@ export class AdminIdeaEditorPopupComponent {
         context: { counts: result.counts }
       };
     } catch (error) {
-      this.error = 'article.load.error';
+      if (current()) this.error.set('article.load.error');
       throw error;
     } finally {
-      this.loading.set(false);
-      this.refreshView();
+      if (this.pageRequest === request && !this.destroyRef.destroyed) {
+        this.pageRequest = undefined;
+        this.loading.set(false);
+      }
     }
   }
 
   constructor() {
     effect(() => {
       if (this.admin.activePopup() !== 'idea-editor') {
-        this.editing = false;
-        this.draft.set(null);
-        this.viewerPostId.set('');
+        this.draftRef.set(null);
         this.viewerPost.set(null);
-        this.articlePanelLoading = false;
-        this.articlePanelLoadingMode.set(null);
-        this.articlePanelLoadGeneration += 1;
-        this.error = '';
+        this.translationRequest.set(null);
+        untracked(() => this.editorSession().byLang.clear());
+        this.error.set('');
         this.ideaFilterCounts.set({});
         this.clearAdminIndexes();
         return;
@@ -290,8 +303,8 @@ export class AdminIdeaEditorPopupComponent {
       if (!sync) {
         return;
       }
-      if (this.admin.activePopup() === 'idea-editor') {
-        untracked(() => this.applyIdeaPostSync(sync));
+      if (this.admin.activePopup() === 'idea-editor' && sync.actor === this.actorUserId()) {
+        untracked(() => this.applyIdeaPostSync(sync.post, sync.previous));
       }
       this.ideaPosts.clearAdminPostSync();
     });
@@ -306,26 +319,16 @@ export class AdminIdeaEditorPopupComponent {
     if (this.hasOpenSharedMenu()) {
       return;
     }
-    if (this.viewerPostId()) {
+    if (this.viewerPost()) {
       this.closeViewer();
       return;
     }
-    if (this.editing) {
+    if (this.draft()) {
       this.closeEditor();
       return;
     }
     this.close();
   }
-
-  protected posts(): IdeaPostDto[] {
-    return this.adminPostList;
-  }
-
-  protected readonly selectedViewerPost = computed<IdeaPostDto | null>(() => {
-    return this.viewerPost()
-      ?? this.adminPostById(this.viewerPostId())
-      ?? null;
-  });
 
   protected async load(): Promise<void> {
     this.refreshIdeaList();
@@ -402,19 +405,9 @@ export class AdminIdeaEditorPopupComponent {
     this.selectListContentLanguage(context.language, event.itemSelect.sourceEvent);
   }
 
-  protected readonly articleViewerLoadingPopupModel: PopupModel = {
-    ariaLabel: 'article',
-    closeAriaLabel: 'close.article',
-    size: 'wide',
-    height: 'full',
-    headerLayout: 'article',
-    bodyLayout: 'flush',
-    onClose: event => this.closeViewer(event)
-  };
-
   protected articleViewerPopupModel(post: IdeaPostDto): PopupModel {
     return {
-      headerLabel: this.postDateLabel(post),
+      headerLabel: this.ideaPosts.ideaDateLabel(post),
       headerLabelIcon: 'calendar_today',
       title: post.title,
       subtitle: post.excerpt,
@@ -434,18 +427,6 @@ export class AdminIdeaEditorPopupComponent {
       onClose: event => this.closeViewer(event)
     };
   }
-
-  protected readonly articleEditorLoadingPopupModel: PopupModel = {
-    title: 'edit.article',
-    ariaLabel: 'edit.article',
-    closeAriaLabel: 'article.editor.loading.close.aria',
-    size: 'wide',
-    height: 'full',
-    headerTone: 'accent',
-    bodyLayout: 'fill',
-    backdropTone: 'dim',
-    onClose: event => this.closeEditor(event)
-  };
 
   protected articleEditorPopupModel(draft: IdeaPostDraft): PopupModel<IdeaPopupMenuContext> {
     return {
@@ -520,7 +501,7 @@ export class AdminIdeaEditorPopupComponent {
       icon: 'done',
       kind: 'action',
       palette: 'success',
-      disabled: this.saving(),
+      disabled: this.saving() || !!this.translationRequest(),
       ariaLabel: 'save.article',
       progress: this.saving()
         ? {
@@ -533,11 +514,9 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   protected close(): void {
-    this.editing = false;
-    this.draft.set(null);
-    this.viewerPostId.set('');
+    this.draftRef.set(null);
     this.viewerPost.set(null);
-    this.cancelArticlePanelLoad();
+    this.translationRequest.set(null);
     this.admin.closePopup();
   }
 
@@ -545,9 +524,7 @@ export class AdminIdeaEditorPopupComponent {
     event?.stopPropagation();
     const targetLang = this.selectedContentLang();
     this.draftContentLang.set(targetLang);
-    this.editing = false;
-    this.draft.set(null);
-    this.viewerPostId.set('');
+    this.draftRef.set(null);
     this.viewerPost.set(null);
     this.beginEditing({
       id: null,
@@ -567,11 +544,7 @@ export class AdminIdeaEditorPopupComponent {
 
   protected async openViewer(post: IdeaPostDto, event?: Event): Promise<void> {
     event?.stopPropagation();
-    const targetPost = this.clonePost(post);
-    this.viewerPostId.set('');
-    this.viewerPost.set(null);
-    this.viewerPostId.set(targetPost.id);
-    this.viewerPost.set(targetPost);
+    this.viewerPost.set(this.clonePost(post));
   }
 
   protected openArticleGallery(post: IdeaPostDto): void {
@@ -584,32 +557,22 @@ export class AdminIdeaEditorPopupComponent {
   protected closeViewer(event?: Event): void {
     if (this.imageGalleryToken) this.imageGalleryStore.close(this.imageGalleryToken);
     event?.stopPropagation();
-    if (this.articlePanelLoadingMode() === 'viewer') {
-      this.cancelArticlePanelLoad();
-    }
-    this.viewerPostId.set('');
     this.viewerPost.set(null);
-    this.refreshView();
   }
 
   protected async startEditing(post: IdeaPostDto, event?: Event): Promise<void> {
     event?.stopPropagation();
     const targetPost = this.clonePost(post);
-    this.viewerPostId.set('');
     this.viewerPost.set(null);
-    this.editing = false;
-    this.draft.set(null);
-    this.draftContentLang.set(this.normalizeContentLang(targetPost.lang));
+    this.draftRef.set(null);
+    this.draftContentLang.set(WorkspaceHelpContent.normalizeLang(targetPost.lang));
     this.beginEditing(this.draftFromPost(targetPost));
   }
 
   protected closeEditor(event?: Event): void {
     event?.stopPropagation();
-    if (this.articlePanelLoadingMode() === 'editor') {
-      this.cancelArticlePanelLoad();
-    }
-    this.editing = false;
-    this.draft.set(null);
+    this.translationRequest.set(null);
+    this.draftRef.set(null);
   }
 
   protected async openDraftPreview(event?: Event): Promise<void> {
@@ -620,12 +583,11 @@ export class AdminIdeaEditorPopupComponent {
     const submittedAtIso = this.fromDateTimeLocal(activeDraft.submittedAtLocal);
     const contentHtml = activeDraft.contentHtml.trim() || '<p></p>';
     const imageUrls = this.draftImageUrls(activeDraft);
-    this.viewerPostId.set(activeDraft.id || 'draft-preview');
     this.viewerPost.set({
       id: activeDraft.id || 'draft-preview',
       contentKey: activeDraft.contentKey || 'draft-preview',
       lang: activeDraftLang,
-      languageLabel: this.contentLanguageLabel(activeDraftLang),
+      languageLabel: WorkspaceHelpContent.languageLabel(activeDraftLang),
       title: activeDraft.title.trim() || 'Untitled article',
       excerpt: activeDraft.excerpt.trim() || this.excerptFromHtml(contentHtml),
       contentHtml,
@@ -649,56 +611,32 @@ export class AdminIdeaEditorPopupComponent {
     event?.preventDefault();
     event?.stopPropagation();
     const activeDraft = this.draft();
-    if (!activeDraft || this.saving()) {
+    if (!activeDraft || this.saving() || this.translationRequest()) {
       return null;
     }
     const request = this.requestFromDraft(activeDraft);
     this.saving.set(true);
-    this.error = '';
-    this.refreshView();
+    this.editorError.set('');
     try {
       const saved = await this.ideaPosts.savePost(request);
-      this.editing = false;
-      this.draft.set(null);
+      if (this.draft() === activeDraft) this.closeEditor();
       return saved;
     } catch {
-      this.error = 'article.save.error';
+      if (this.draft() === activeDraft) this.editorError.set('article.save.error');
       return null;
     } finally {
       this.saving.set(false);
-      this.refreshView();
     }
   }
 
   protected deletePost(post: IdeaPostDto, event?: Event): void {
     event?.stopPropagation();
-    this.dialogStore.open({
+    this.confirmPostChange(post, 'trash', {
       title: 'confirmation.move.article.to.trash',
-      message: post.title,
       confirmLabel: 'trash.move.action',
       busyConfirmLabel: 'trash.move.busy',
       confirmTone: 'danger',
-      onConfirm: async () => {
-        this.saving.set(true);
-        this.error = '';
-        this.refreshView();
-        try {
-          await this.ideaPosts.deletePost(post.id, this.actorUserId());
-          if (this.viewerPostId() === post.id) {
-            this.viewerPostId.set('');
-            this.viewerPost.set(null);
-          }
-          if (this.draft()?.id === post.id) {
-            this.editing = false;
-            this.draft.set(null);
-          }
-        } catch {
-          this.error = 'article.trash.error';
-        } finally {
-          this.saving.set(false);
-          this.refreshView();
-        }
-      }
+      failureMessage: 'article.trash.error'
     });
   }
 
@@ -708,15 +646,12 @@ export class AdminIdeaEditorPopupComponent {
       return;
     }
     const nextPublished = !post.published;
-    this.dialogStore.open({
+    this.confirmPostChange(post, 'publish', {
       title: nextPublished ? 'publish.article.question' : 'unpublish.article.question',
-      message: post.title,
-      cancelLabel: 'cancel',
       confirmLabel: nextPublished ? 'publish' : 'unpublish',
       busyConfirmLabel: nextPublished ? 'publishing' : 'unpublishing',
       confirmTone: nextPublished ? 'accent' : 'danger',
-      failureMessage: nextPublished ? 'article.publish.error' : 'article.unpublish.error',
-      onConfirm: () => this.confirmPublishedToggle(post, nextPublished)
+      failureMessage: nextPublished ? 'article.publish.error' : 'article.unpublish.error'
     });
   }
 
@@ -725,164 +660,109 @@ export class AdminIdeaEditorPopupComponent {
     if (!post.trashed || this.saving()) {
       return;
     }
-    this.dialogStore.open({
+    this.confirmPostChange(post, 'restore', {
       title: 'restore.article.question',
-      message: post.title,
-      cancelLabel: 'cancel',
       confirmLabel: 'restore',
       busyConfirmLabel: 'restoring',
       confirmTone: 'accent',
-      failureMessage: 'article.restore.error',
-      onConfirm: () => this.confirmRestorePost(post)
+      failureMessage: 'article.restore.error'
     });
-  }
-
-  private async confirmRestorePost(post: IdeaPostDto): Promise<void> {
-    this.saving.set(true);
-    this.error = '';
-    this.refreshView();
-    try {
-      const restored = await this.ideaPosts.restorePost(post.id, this.actorUserId());
-      if (this.viewerPostId() === post.id) {
-        this.viewerPost.set(this.clonePost(restored));
-      }
-    } catch {
-      this.error = 'Unable to restore article.';
-      throw new Error(this.error);
-    } finally {
-      this.saving.set(false);
-      this.refreshView();
-    }
-  }
-
-  private async confirmPublishedToggle(post: IdeaPostDto, nextPublished: boolean): Promise<void> {
-    this.saving.set(true);
-    this.error = '';
-    this.refreshView();
-    try {
-      const saved = await this.ideaPosts.savePost({
-        actorUserId: this.actorUserId(),
-        id: post.id,
-        contentKey: post.contentKey,
-        lang: post.lang,
-        title: post.title,
-        excerpt: post.excerpt,
-        contentHtml: post.contentHtml,
-        imageUrl: post.imageUrl,
-        imageUrls: post.imageUrls,
-        imageDetails: post.imageDetails,
-        featured: nextPublished ? post.featured : false,
-        published: nextPublished,
-        submittedAtIso: post.submittedAtIso
-      });
-      if (this.viewerPostId() === post.id) {
-        this.viewerPost.set(this.clonePost(saved));
-      }
-      if (this.draft()?.id === post.id) {
-        this.draft.update(draft => draft && { ...draft, published: saved.published, featured: saved.featured });
-      }
-    } catch {
-      this.error = nextPublished ? 'Unable to publish article.' : 'Unable to unpublish article.';
-      throw new Error(this.error);
-    } finally {
-      this.saving.set(false);
-      this.refreshView();
-    }
   }
 
   protected toggleFeaturedFromCard(post: IdeaPostDto, event?: Event): void {
     event?.stopPropagation();
-    if (post.trashed || !post.published || this.featuredPendingIds.has(post.id)) {
+    if (post.trashed || !post.published || this.featuredPendingId() === post.id) {
       return;
     }
     const nextFeatured = !post.featured;
-    this.dialogStore.open({
+    this.confirmPostChange(post, 'feature', {
       title: nextFeatured ? 'feature.article.question' : 'remove.featured.article.question',
-      message: post.title,
-      cancelLabel: 'cancel',
       confirmLabel: nextFeatured ? 'feature' : 'unfeature',
       busyConfirmLabel: nextFeatured ? 'featuring' : 'unfeaturing',
       confirmTone: nextFeatured ? 'accent' : 'danger',
-      failureMessage: nextFeatured ? 'article.feature.error' : 'article.unfeature.error',
-      onConfirm: () => this.confirmFeaturedToggle(post, nextFeatured)
+      failureMessage: nextFeatured ? 'article.feature.error' : 'article.unfeature.error'
     });
   }
 
-  private async confirmFeaturedToggle(post: IdeaPostDto, nextFeatured: boolean): Promise<void> {
-    this.featuredPendingIds.add(post.id);
-    this.saving.set(true);
-    this.error = '';
-    this.refreshView();
-    try {
-      const saved = await this.ideaPosts.savePost({
-        actorUserId: this.actorUserId(),
-        id: post.id,
-        contentKey: post.contentKey,
-        lang: post.lang,
-        title: post.title,
-        excerpt: post.excerpt,
-        contentHtml: post.contentHtml,
-        imageUrl: post.imageUrl,
-        imageUrls: post.imageUrls,
-        imageDetails: post.imageDetails,
-        featured: nextFeatured,
-        published: post.published,
-        submittedAtIso: post.submittedAtIso
-      });
-      if (this.viewerPostId() === post.id) {
-        this.viewerPost.set(this.clonePost(saved));
+  private confirmPostChange(
+    post: IdeaPostDto,
+    action: ArticleChange,
+    options: DialogConfig & { failureMessage: string }
+  ): void {
+    const session = this.editorSession();
+    const language = this.selectedContentLang();
+    const current = () => !this.destroyRef.destroyed && session.open && session === this.editorSession()
+      && language === this.selectedContentLang();
+    this.dialogStore.open({
+      ...options,
+      message: post.title,
+      cancelLabel: 'cancel',
+      onConfirm: async () => {
+        if (!current() || this.saving()) return;
+        this.saving.set(true);
+        if (action === 'feature') this.featuredPendingId.set(post.id);
+        this.error.set('');
+        try {
+          const saved = await this.changePost(post, action, session.actor);
+          if (!current()) return;
+          if (this.viewerPost()?.id === post.id) {
+            if (action === 'trash') this.closeViewer();
+            else this.viewerPost.set(this.clonePost(saved));
+          }
+          const draft = this.draft();
+          if (draft?.id !== post.id) return;
+          if (action === 'trash') this.closeEditor();
+          if (action === 'publish') this.draftRef.set({ ...draft, published: saved.published, featured: saved.featured });
+          if (action === 'feature') this.draftRef.set({ ...draft, featured: saved.featured });
+        } catch {
+          if (!current()) return;
+          this.error.set(options.failureMessage);
+          if (action !== 'trash') throw new Error(options.failureMessage);
+        } finally {
+          if (action === 'feature') this.featuredPendingId.set(null);
+          this.saving.set(false);
+        }
       }
-      if (this.draft()?.id === post.id) {
-        this.draft.update(draft => draft && { ...draft, featured: saved.featured });
-      }
-    } catch {
-      this.error = nextFeatured ? 'Unable to feature article.' : 'Unable to unfeature article.';
-      throw new Error(this.error);
-    } finally {
-      this.featuredPendingIds.delete(post.id);
-      this.saving.set(false);
-      this.refreshView();
-    }
+    });
+  }
+
+  private changePost(
+    post: IdeaPostDto, action: ArticleChange, actorUserId: string
+  ): Promise<IdeaPostDto> {
+    if (action === 'trash') return this.ideaPosts.deletePost(post.id, actorUserId);
+    if (action === 'restore') return this.ideaPosts.restorePost(post.id, actorUserId);
+    const published = action === 'publish' ? !post.published : post.published;
+    return this.ideaPosts.savePost({
+      actorUserId,
+      id: post.id,
+      contentKey: post.contentKey,
+      lang: post.lang,
+      title: post.title,
+      excerpt: post.excerpt,
+      contentHtml: post.contentHtml,
+      imageUrl: post.imageUrl,
+      imageUrls: post.imageUrls,
+      imageDetails: post.imageDetails,
+      featured: action === 'feature' ? !post.featured : published && post.featured,
+      published,
+      submittedAtIso: post.submittedAtIso
+    });
   }
 
   private clonePost(post: IdeaPostDto): IdeaPostDto {
     return { ...post, imageUrls: [...post.imageUrls] };
   }
 
-  private reindexAdminPosts(): void {
-    const posts = this.ideaPosts.adminPosts();
-    const postIndex = new Map<string, IdeaPostDto>();
-    for (const post of posts) {
-      postIndex.set(post.id, post);
-    }
-
-    const cards = this.ideaPosts.adminIdeaInfoCards();
-    const cardIndex = new Map<string, IdeaInfoCard>();
-    for (const card of cards) {
-      const postId = this.ideaCardPostId(card);
-      if (postId) {
-        cardIndex.set(postId, card);
-      }
-    }
-
-    this.adminPostList = posts;
-    this.adminPostIndex.set(postIndex);
-    this.adminIdeaCardIndex = cardIndex;
-  }
-
-  private applyIdeaPostSync(post: IdeaPostDto): void {
-    const previous = this.adminPostIndex().get(post.id) ?? null;
+  private applyIdeaPostSync(post: IdeaPostDto, previous: IdeaPostDto | null): void {
     this.cachePost(post);
-    if (this.normalizeContentLang(post.lang) !== this.selectedContentLang()) {
+    if (WorkspaceHelpContent.normalizeLang(post.lang) !== this.selectedContentLang()) {
       return;
     }
     this.patchIdeaFilterCounts(previous, post);
-    this.reindexAdminPosts();
     this.syncIdeaPostInSmartList(post.id, post);
-    if (this.viewerPostId() === post.id) {
+    if (this.viewerPost()?.id === post.id) {
       this.viewerPost.set(this.clonePost(post));
     }
-    this.refreshView();
   }
 
   private patchIdeaFilterCounts(previous: IdeaPostDto | null, current: IdeaPostDto): void {
@@ -905,117 +785,37 @@ export class AdminIdeaEditorPopupComponent {
     if (!smartList) {
       return;
     }
-    const shouldShow = post !== null
-      && this.ideaPosts.adminPostMatchesFilter(post, this.ideaFilter());
-    const removedExisting = smartList.removeVisibleItems(
-      card => this.ideaCardPostId(card) === postId,
-      { totalDelta: shouldShow ? 0 : -1 }
-    );
-    if (post && shouldShow) {
-      smartList.upsertConvertedVisibleItem(post, {
-        predicate: card => this.ideaCardPostId(card) === postId,
-        totalDelta: removedExisting ? 0 : 1,
-        loadedRange: 'before-or-within'
-      });
+    if (!post || !this.ideaPosts.adminPostMatchesFilter(post, this.ideaFilter())) {
+      smartList.removeVisibleItemByIdentity(`idea:${postId}`);
+      return;
     }
+    smartList.upsertConvertedVisibleItem(post, { loadedRange: 'before-or-within' });
   }
 
   private clearAdminIndexes(): void {
-    this.adminPostList = [];
-    this.adminPostIndex.set(new Map());
-    this.adminIdeaCardIndex.clear();
-  }
-
-  private cachePosts(lang: string, posts: readonly IdeaPostDto[]): void {
-    this.setPostsCache(this.normalizeContentLang(lang), posts);
+    this.pageRequest = undefined;
+    this.loading.set(false);
+    this.ideaPosts.clearAdminPosts();
   }
 
   private cachePost(post: IdeaPostDto): void {
-    const lang = this.normalizeContentLang(post.lang);
-    const cache = this.postsByLang.get(lang);
+    const lang = WorkspaceHelpContent.normalizeLang(post.lang);
+    const { byLang } = this.editorSession();
+    let cache = byLang.get(lang);
     if (!cache) {
-      this.setPostsCache(lang, [post]);
-      return;
+      cache = { byId: new Map(), byContentKey: new Map() };
+      byLang.set(lang, cache);
     }
-    const clonedPost = this.clonePost(post);
-    const oldContentKeyPost = cache.byContentKey.get(clonedPost.contentKey);
-    if (oldContentKeyPost && oldContentKeyPost.id !== clonedPost.id) {
-      this.removeCachedPost(cache, oldContentKeyPost.id);
-    }
-    const oldPost = cache.byId.get(clonedPost.id);
-    if (oldPost) {
-      cache.byContentKey.delete(oldPost.contentKey);
-    }
-    const existingIndex = cache.indexById.get(clonedPost.id);
-    if (existingIndex === undefined) {
-      cache.indexById.set(clonedPost.id, cache.posts.length);
-      cache.posts.push(clonedPost);
-    } else {
-      cache.posts[existingIndex] = clonedPost;
-    }
-    cache.byId.set(clonedPost.id, clonedPost);
-    cache.byContentKey.set(clonedPost.contentKey, clonedPost);
+    this.indexTranslation(cache, this.clonePost(post));
   }
 
-  private async findArticleTranslation(contentKey: string, lang: string): Promise<IdeaPostDto | null> {
-    const normalizedLang = this.normalizeContentLang(lang);
-    const normalizedContentKey = `${contentKey ?? ''}`.trim();
-    if (!normalizedContentKey) {
-      return null;
-    }
-    const cached = this.postsByLang.get(normalizedLang)?.byContentKey.get(normalizedContentKey);
-    if (cached) {
-      return this.clonePost(cached);
-    }
-    try {
-      const posts = await this.ideaPosts.loadAdminPostsSnapshot(this.actorUserId(), normalizedLang);
-      this.cachePosts(normalizedLang, posts);
-      const loaded = this.postsByLang.get(normalizedLang)?.byContentKey.get(normalizedContentKey);
-      return loaded ? this.clonePost(loaded) : null;
-    } catch {
-      this.error = 'article.language.load.error';
-      return null;
-    }
-  }
-
-  private setPostsCache(lang: string, posts: readonly IdeaPostDto[]): void {
-    const clonedPosts = posts.map(post => this.clonePost(post));
-    const byId = new Map<string, IdeaPostDto>();
-    const byContentKey = new Map<string, IdeaPostDto>();
-    for (const post of clonedPosts) {
-      byId.set(post.id, post);
-      byContentKey.set(post.contentKey, post);
-    }
-    this.postsByLang.set(lang, {
-      posts: clonedPosts,
-      byId,
-      byContentKey,
-      indexById: this.indexPostsById(clonedPosts)
-    });
-  }
-
-  private indexPostsById(posts: readonly IdeaPostDto[]): Map<string, number> {
-    const indexById = new Map<string, number>();
-    posts.forEach((post, index) => indexById.set(post.id, index));
-    return indexById;
-  }
-
-  private removeCachedPost(cache: IdeaPostLangCache, postId: string): void {
-    const index = cache.indexById.get(postId);
-    const post = cache.byId.get(postId);
-    if (index === undefined || !post) {
-      return;
-    }
-    const lastIndex = cache.posts.length - 1;
-    const lastPost = cache.posts[lastIndex];
-    if (index !== lastIndex && lastPost) {
-      cache.posts[index] = lastPost;
-      cache.indexById.set(lastPost.id, index);
-    }
-    cache.posts.pop();
-    cache.byId.delete(post.id);
-    cache.byContentKey.delete(post.contentKey);
-    cache.indexById.delete(post.id);
+  private indexTranslation(cache: IdeaPostLangCache, post: IdeaPostDto): void {
+    const previous = cache.byId.get(post.id);
+    if (previous) cache.byContentKey.delete(previous.contentKey);
+    const replaced = cache.byContentKey.get(post.contentKey);
+    if (replaced) cache.byId.delete(replaced.id);
+    cache.byId.set(post.id, post);
+    cache.byContentKey.set(post.contentKey, post);
   }
 
   protected onIdeaCardMenuAction(card: IdeaInfoCard, event: CardMenuActionEvent<InfoCardData>): void {
@@ -1109,31 +909,24 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   protected selectedContentLanguageLabel(): string {
-    return this.contentLanguageLabel(this.selectedContentLang());
+    return WorkspaceHelpContent.languageLabel(this.selectedContentLang());
   }
 
   protected draftContentLanguageLabel(): string {
-    return this.contentLanguageLabel(this.draftContentLang());
-  }
-
-  protected contentLanguageFlag(lang: string): string {
-    const flags: Record<string, string> = { en: '🇬🇧', hu: '🇭🇺', de: '🇩🇪', es: '🇪🇸' };
-    return flags[this.normalizeContentLang(lang)] ?? '🌐';
+    return WorkspaceHelpContent.languageLabel(this.draftContentLang());
   }
 
   protected selectListContentLanguage(lang: string, event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
-    const normalized = this.normalizeContentLang(lang);
+    const normalized = WorkspaceHelpContent.normalizeLang(lang);
     if (normalized === this.selectedContentLang() || this.loading() || this.saving()) {
       return;
     }
     this.selectedContentLang.set(normalized);
-    this.editing = false;
-    this.draft.set(null);
-    this.viewerPostId.set('');
+    this.draftRef.set(null);
     this.viewerPost.set(null);
-    this.cancelArticlePanelLoad();
+    this.translationRequest.set(null);
     this.ideaFilterCounts.set({});
     this.clearAdminIndexes();
     this.refreshIdeaList();
@@ -1142,17 +935,34 @@ export class AdminIdeaEditorPopupComponent {
   protected async selectDraftContentLanguage(lang: string, event?: Event): Promise<void> {
     event?.preventDefault();
     event?.stopPropagation();
-    const normalized = this.normalizeContentLang(lang);
+    const normalized = WorkspaceHelpContent.normalizeLang(lang);
     const currentDraft = this.draft();
     if (!currentDraft || normalized === this.draftContentLang() || this.saving()) return;
-    const generation = this.beginArticlePanelLoad('editor');
-    const translation = await this.findArticleTranslation(currentDraft.contentKey, normalized);
-    if (!this.isCurrentArticlePanelLoad(generation, 'editor')) {
-      return;
+    const session = this.editorSession();
+    const request = Symbol();
+    this.translationRequest.set(request);
+    this.editorError.set('');
+    const current = () => !this.destroyRef.destroyed && this.translationRequest() === request
+      && session.open && this.editorSession() === session && this.draft() === currentDraft;
+    try {
+      const key = currentDraft.contentKey.trim();
+      let translation = session.byLang.get(normalized)?.byContentKey.get(key);
+      if (key && !translation) {
+        const posts = await this.ideaPosts.loadAdminPostsSnapshot(session.actor, normalized);
+        if (!current()) return;
+        // The service already returns an isolated snapshot for this language.
+        const cache: IdeaPostLangCache = { byId: new Map(), byContentKey: new Map() };
+        posts.forEach(post => this.indexTranslation(cache, post));
+        session.byLang.set(normalized, cache);
+        translation = cache.byContentKey.get(key);
+      }
+      this.draftContentLang.set(normalized);
+      this.beginEditing(translation ? this.draftFromPost(translation) : this.emptyTranslationDraftFrom(currentDraft));
+    } catch {
+      if (current()) this.editorError.set('article.language.load.error');
+    } finally {
+      if (this.translationRequest() === request) this.translationRequest.set(null);
     }
-    this.draftContentLang.set(normalized);
-    this.beginEditing(translation ? this.draftFromPost(translation) : this.emptyTranslationDraftFrom(currentDraft));
-    this.finishArticlePanelLoad(generation, 'editor');
   }
 
   protected setIdeaFilter(filter: IdeaPostFilter, event?: Event): void {
@@ -1161,15 +971,10 @@ export class AdminIdeaEditorPopupComponent {
     if (this.ideaFilter() === filter) {
       return;
     }
+    this.clearAdminIndexes();
     this.ideaFilter.set(filter);
     this.refreshIdeaList();
   }
-
-  protected readonly articlePanelLoadingLabel = computed<string>(() => {
-    return this.articlePanelLoadingMode() === 'viewer'
-      ? 'loading.article'
-      : 'loading.article.editor';
-  });
 
   protected filterLabel(): string {
     return this.filterOptions.find(option => option.id === this.ideaFilter())?.label ?? this.i18n.translate('all');
@@ -1235,12 +1040,6 @@ export class AdminIdeaEditorPopupComponent {
     this.selectListContentLanguage(context.language, event.sourceEvent);
   }
 
-  protected filterDescription(): string {
-    const total = this.posts().length;
-    const visible = this.filterCount();
-    return this.ideaFilter() === 'all' ? `${total} article${total === 1 ? '' : 's'}` : `${visible} of ${total}`;
-  }
-
   protected formatPastedHtml(event: ClipboardEvent): void {
     const draft = this.draft();
     if (!draft) {
@@ -1259,7 +1058,7 @@ export class AdminIdeaEditorPopupComponent {
       return;
     }
     event.preventDefault();
-    draft.contentHtml = this.formatHtmlFragment(`${current.slice(0, start)}${pasted}${current.slice(end)}`);
+    draft.contentHtml = formatHtmlFragment(`${current.slice(0, start)}${pasted}${current.slice(end)}`);
   }
 
   protected removeDraftImage(imageUrl: string): void {
@@ -1278,12 +1077,12 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   protected readonly viewer = computed(() => {
-    const post = this.selectedViewerPost();
+    const post = this.viewerPost();
     if (!post) return null;
     this.i18n.revision();
     return {
       popup: this.articleViewerPopupModel(post),
-      html: ActivityUtils.mediaImageVariantHtml(this.expandPlainImageLinksInHtml(post.contentHtml ?? ''), 'large')
+      html: ActivityUtils.mediaImageVariantHtml(this.expandPlainImageLinksInHtml(post.contentHtml), 'large')
     };
   });
 
@@ -1302,61 +1101,14 @@ export class AdminIdeaEditorPopupComponent {
     return this.i18n.translate('published');
   }
 
-  protected postDateLabel(post: Pick<IdeaPostDto, 'submittedAtIso' | 'updatedAtIso' | 'createdAtIso'> | null): string {
-    const parsed = Date.parse(post?.submittedAtIso || post?.updatedAtIso || post?.createdAtIso || '');
-    if (!Number.isFinite(parsed)) {
-      return this.i18n.translate('no.date');
-    }
-    return new Intl.DateTimeFormat(undefined, {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric'
-    }).format(new Date(parsed));
-  }
-
-  protected ideaImageUrl(post: Pick<IdeaPostDto, 'imageUrl' | 'imageUrls'> | null): string {
-    return `${post?.imageUrl ?? post?.imageUrls?.[0] ?? ''}`.trim();
-  }
-
   protected readonly actorUserId = computed<string>(() => this.userProfileStore.activeUserId().trim());
-
-  private beginArticlePanelLoad(mode: IdeaPanelLoadingMode): number {
-    const generation = ++this.articlePanelLoadGeneration;
-    this.articlePanelLoadingMode.set(mode);
-    this.articlePanelLoading = true;
-    this.error = '';
-    this.refreshView();
-    return generation;
-  }
-
-  private finishArticlePanelLoad(generation: number, mode: IdeaPanelLoadingMode): void {
-    if (!this.isCurrentArticlePanelLoad(generation, mode)) {
-      return;
-    }
-    this.articlePanelLoading = false;
-    this.articlePanelLoadingMode.set(null);
-    this.refreshView();
-  }
-
-  private cancelArticlePanelLoad(): void {
-    this.articlePanelLoadGeneration += 1;
-    this.articlePanelLoading = false;
-    this.articlePanelLoadingMode.set(null);
-  }
-
-  private isCurrentArticlePanelLoad(generation: number, mode: IdeaPanelLoadingMode): boolean {
-    return this.admin.activePopup() === 'idea-editor'
-      && this.articlePanelLoadGeneration === generation
-      && this.articlePanelLoading
-      && this.articlePanelLoadingMode() === mode;
-  }
 
   private contentLanguageMenuModel(
     scope: IdeaLanguageMenuScope,
     currentLanguage: string,
     disabled: boolean
   ): AppMenuModel<IdeaLanguageMenuItemId, IdeaLanguageMenuContext> {
-    const normalizedCurrentLanguage = this.normalizeContentLang(currentLanguage);
+    const normalizedCurrentLanguage = WorkspaceHelpContent.normalizeLang(currentLanguage);
     const rootId: IdeaLanguageMenuItemId = `${scope}-language-menu`;
     return {
       groups: [
@@ -1371,7 +1123,7 @@ export class AdminIdeaEditorPopupComponent {
               disabled,
               ariaLabel: 'admin.help.language.title',
               items: this.contentLanguages().map(language => {
-                const normalizedLanguage = this.normalizeContentLang(language.lang);
+                const normalizedLanguage = WorkspaceHelpContent.normalizeLang(language.lang);
                 return {
                   id: `${scope}-language:${normalizedLanguage}` as IdeaLanguageMenuItemId,
                   kind: 'radio',
@@ -1390,7 +1142,7 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   private contentLanguageMenuLabel(lang: string): string {
-    return `${this.contentLanguageFlag(lang)} ${this.contentLanguageLabel(lang)}`;
+    return `${WorkspaceHelpContent.languageFlag(WorkspaceHelpContent.normalizeLang(lang))} ${WorkspaceHelpContent.languageLabel(lang)}`;
   }
 
   private filterPalette(filter: IdeaPostFilter): AppMenuPalette {
@@ -1416,21 +1168,19 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   private beginEditing(draft: IdeaPostDraft): void {
-    this.draft.set(draft);
-    this.editing = true;
+    this.translationRequest.set(null);
+    this.editorError.set('');
+    this.draftRef.set({ ...draft, actorUserId: this.actorUserId() });
   }
 
   private draftFromPost(post: IdeaPostDto): IdeaPostDraft {
     return {
       id: post.id,
-      contentKey: post.contentKey || this.contentKeyFromId(post.id),
+      contentKey: ideaPostContentKey(post.id, post.contentKey),
       title: post.title,
       excerpt: post.excerpt,
-      contentHtml: this.formatHtmlFragment(post.contentHtml),
-      imageUrls: this.uniqueImageUrls([post.imageUrl, ...post.imageUrls]).slice(
-        0,
-        AdminIdeaEditorPopupComponent.IMAGE_LIMIT
-      ),
+      contentHtml: formatHtmlFragment(post.contentHtml),
+      imageUrls: WorkspaceHelpContent.normalizeImageUrls([post.imageUrl, ...post.imageUrls], AdminIdeaEditorPopupComponent.IMAGE_LIMIT),
       imageDetails: normalizeImageDetails(post.imageDetails, post.imageUrls),
       removedImageUrls: [],
       featured: false,
@@ -1443,7 +1193,7 @@ export class AdminIdeaEditorPopupComponent {
   private emptyTranslationDraftFrom(source: IdeaPostDraft): IdeaPostDraft {
     return {
       id: null,
-      contentKey: source.contentKey || this.contentKeyFromId(source.id ?? ''),
+      contentKey: ideaPostContentKey(source.id, source.contentKey),
       title: '',
       excerpt: '',
       contentHtml: this.defaultDraftHtml(this.draftContentLang()),
@@ -1458,15 +1208,15 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   private defaultDraftHtml(lang: string): string {
-    return this.normalizeContentLang(lang) === 'hu'
+    return WorkspaceHelpContent.normalizeLang(lang) === 'hu'
       ? '<p>Írd le, miért fontos ez a MyScoutee cikk.</p>'
       : '<p>Describe why this MyScoutee article matters.</p>';
   }
 
-  private requestFromDraft(draft: IdeaPostDraft): IdeaPostSaveRequestDto {
+  private requestFromDraft(draft: OwnedIdeaPostDraft): IdeaPostSaveRequestDto {
     const imageUrls = this.draftImageUrls(draft);
     return {
-      actorUserId: this.actorUserId(),
+      actorUserId: draft.actorUserId,
       id: draft.id,
       contentKey: draft.contentKey,
       lang: this.draftContentLang(),
@@ -1484,29 +1234,13 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   private draftImageUrls(draft: Pick<IdeaPostDraft, 'imageUrls'>): string[] {
-    return this.uniqueImageUrls(draft.imageUrls).slice(0, AdminIdeaEditorPopupComponent.IMAGE_LIMIT);
-  }
-
-  private normalizeContentLang(lang: string | null | undefined): string {
-    const normalized = `${lang ?? ''}`.trim().toLowerCase().split('-')[0];
-    return SUPPORTED_CONTENT_LANGUAGES.some(item => item.lang === normalized) ? normalized : 'en';
-  }
-
-  private contentLanguageLabel(lang: string): string {
-    const normalized = this.normalizeContentLang(lang);
-    return APP_STATIC_DATA.contentLanguages.find(language => language.lang === normalized)?.label ?? 'English';
-  }
-
-  private contentKeyFromId(id: string): string {
-    const normalized = `${id ?? ''}`.trim();
-    return normalized.replace(/-(?:hu|de|es)$/, '');
+    return WorkspaceHelpContent.normalizeImageUrls(draft.imageUrls, AdminIdeaEditorPopupComponent.IMAGE_LIMIT);
   }
 
   private refreshIdeaList(): void {
     this.listRevision += 1;
-    this.ideaQuery = { filters: { status: this.ideaFilter(), revision: this.listRevision } };
+    this.ideaQuery.set({ filters: { status: this.ideaFilter(), revision: this.listRevision } });
     this.ideaSmartList?.reload();
-    this.refreshView();
   }
 
   private applyIdeaFilterCounts(counts: IdeaPostAdminCountsDto): void {
@@ -1524,9 +1258,6 @@ export class AdminIdeaEditorPopupComponent {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   }
 
-  private adminIdeaCardForPostId(postId: string): IdeaInfoCard | null {
-    return this.adminIdeaCardIndex.get(postId) ?? null;
-  }
 
   private ideaPostFromCard(card: IdeaInfoCard): IdeaPostDto | null {
     const postId = this.ideaCardPostId(card);
@@ -1543,24 +1274,27 @@ export class AdminIdeaEditorPopupComponent {
     if (!normalizedPostId) {
       return null;
     }
-    return this.adminPostIndex().get(normalizedPostId) ?? null;
+    return this.ideaPosts.adminPostById(normalizedPostId);
   }
 
   protected ideaCardPostId(card: IdeaInfoCard | null | undefined): string {
     return `${card?.eagerDetail?.id ?? ''}`.trim();
   }
 
+  private groupDateFormatter?: Intl.DateTimeFormat;
+
   private ideaCardDayGroupLabel(card: IdeaInfoCard): string {
     const parsed = Date.parse(card.eagerDetail?.sortAtIso ?? '');
     if (!Number.isFinite(parsed)) {
       return this.i18n.translate('no.date');
     }
-    return new Intl.DateTimeFormat(undefined, {
+    this.groupDateFormatter ??= new Intl.DateTimeFormat(undefined, {
       weekday: 'short',
       year: 'numeric',
       month: 'short',
       day: 'numeric'
-    }).format(new Date(parsed));
+    });
+    return this.groupDateFormatter.format(parsed);
   }
 
   private ideaEmptyLabel(filter: IdeaPostFilter): string {
@@ -1596,18 +1330,15 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   private htmlFromClipboardPayload(html: string, text: string): string {
-    const normalizedHtml = `${html ?? ''}`.trim();
-    const normalizedText = `${text ?? ''}`.trim();
+    const normalizedHtml = html.trim();
+    const normalizedText = text.trim();
     if (ActivityUtils.looksLikeHtmlFragment(normalizedText)) {
       return normalizedText;
     }
     if (normalizedHtml) {
       return normalizedHtml;
     }
-    if (this.isEmbeddableImageUrl(normalizedText)) {
-      return `<img src="${this.escapeHtmlAttribute(normalizedText)}" alt="">`;
-    }
-    return text;
+    return clipboardImageHtml(normalizedText, false) ?? text;
   }
 
   private expandPlainImageLinksInHtml(value: string): string {
@@ -1616,7 +1347,7 @@ export class AdminIdeaEditorPopupComponent {
       return html;
     }
     const template = document.createElement('template');
-    template.innerHTML = html;
+    template.content.append(editorFragment(html));
     const textNodes: Text[] = [];
     const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
     let current = walker.nextNode();
@@ -1635,17 +1366,14 @@ export class AdminIdeaEditorPopupComponent {
   }
 
   private replaceImageLinksInTextNode(node: Text): void {
-    const text = node.textContent ?? '';
+    const text = node.data;
     const imageLinkPattern = /(data:image\/[^\s<>"']+|blob:https?:\/\/[^\s<>"']+|\/media\/public\?[^\s<>"']+|https?:\/\/[^\s<>"']+\/media\/public\?[^\s<>"']+|https?:\/\/[^\s<>"']+\.(?:png|jpe?g|gif|webp|avif|svg)(?:\?[^\s<>"']*)?)/gi;
-    if (!imageLinkPattern.test(text)) {
-      return;
-    }
-    imageLinkPattern.lastIndex = 0;
-    const fragment = document.createDocumentFragment();
+    let fragment: DocumentFragment | undefined;
     let cursor = 0;
     for (const match of text.matchAll(imageLinkPattern)) {
-      const matchIndex = match.index ?? 0;
-      const rawImageUrl = match[0] ?? '';
+      fragment ??= document.createDocumentFragment();
+      const matchIndex = match.index;
+      const rawImageUrl = match[0];
       if (matchIndex > cursor) {
         fragment.append(document.createTextNode(text.slice(cursor, matchIndex)));
       }
@@ -1659,6 +1387,7 @@ export class AdminIdeaEditorPopupComponent {
       }
       cursor = matchIndex + rawImageUrl.length;
     }
+    if (!fragment) return;
     if (cursor < text.length) {
       fragment.append(document.createTextNode(text.slice(cursor)));
     }
@@ -1678,22 +1407,11 @@ export class AdminIdeaEditorPopupComponent {
     return { imageUrl, trailing };
   }
 
-  private isEmbeddableImageUrl(value: string): boolean {
-    const normalized = `${value ?? ''}`.trim();
-    return /^data:image\//i.test(normalized)
-      || /^blob:https?:\/\//i.test(normalized)
-      || /^\/(?:api\/)?media\/public\?[^\s<>"']+$/i.test(normalized)
-      || /^https?:\/\/[^\s<>"']+\/(?:api\/)?media\/public\?[^\s<>"']+$/i.test(normalized)
-      || /^https?:\/\/[^\s<>"']+\.(?:png|jpe?g|gif|webp|avif|svg)(?:\?[^\s<>"']*)?$/i.test(normalized);
-  }
-
   private htmlToText(value: string): string {
     if (typeof document === 'undefined') {
       return `${value ?? ''}`.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
     }
-    const template = document.createElement('template');
-    template.innerHTML = value;
-    return `${template.content.textContent ?? ''}`.replace(/\s+/g, ' ').trim();
+    return editorFragment(value).textContent.replace(/\s+/g, ' ').trim();
   }
 
   private excerptFromHtml(value: string): string {
@@ -1715,72 +1433,5 @@ export class AdminIdeaEditorPopupComponent {
   private fromDateTimeLocal(value: string): string {
     const parsed = Date.parse(value);
     return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
-  }
-
-  private refreshView(): void {
-    queueMicrotask(() => {
-      try {
-        this.changeDetectorRef.detectChanges();
-      } catch {
-        // The popup may have been closed before the async demo request completed.
-      }
-    });
-  }
-
-  private formatHtmlFragment(value: string): string {
-    const html = `${value ?? ''}`.trim();
-    if (!html || typeof document === 'undefined') {
-      return html;
-    }
-    const template = document.createElement('template');
-    template.innerHTML = html;
-    return Array.from(template.content.childNodes)
-      .map(node => this.formatHtmlNode(node, 0))
-      .flat()
-      .filter(line => line.trim())
-      .join('\n')
-      .trim();
-  }
-
-  private formatHtmlNode(node: ChildNode, depth: number): string[] {
-    const indent = '  '.repeat(depth);
-    if (node.nodeType === 3) {
-      const text = `${node.textContent ?? ''}`.replace(/\s+/g, ' ').trim();
-      return text ? [`${indent}${this.escapeHtml(text)}`] : [];
-    }
-    if (!(node instanceof HTMLElement)) {
-      return [];
-    }
-    const tag = node.tagName.toLowerCase();
-    const attributes = Array.from(node.attributes)
-      .map(attribute => ` ${attribute.name}="${this.escapeHtmlAttribute(attribute.value)}"`)
-      .join('');
-    const children = Array.from(node.childNodes).filter(child => child.nodeType !== 3 || `${child.textContent ?? ''}`.trim());
-    if (['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'].includes(tag)) {
-      return [`${indent}<${tag}${attributes}>`];
-    }
-    if (children.length === 0) {
-      return [`${indent}<${tag}${attributes}></${tag}>`];
-    }
-    if (children.length === 1 && children[0].nodeType === 3) {
-      const text = `${children[0].textContent ?? ''}`.replace(/\s+/g, ' ').trim();
-      return [`${indent}<${tag}${attributes}>${this.escapeHtml(text)}</${tag}>`];
-    }
-    return [
-      `${indent}<${tag}${attributes}>`,
-      ...children.flatMap(child => this.formatHtmlNode(child, depth + 1)),
-      `${indent}</${tag}>`
-    ];
-  }
-
-  private escapeHtml(value: string): string {
-    return `${value ?? ''}`
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
-
-  private escapeHtmlAttribute(value: string): string {
-    return this.escapeHtml(value).replace(/"/g, '&quot;');
   }
 }

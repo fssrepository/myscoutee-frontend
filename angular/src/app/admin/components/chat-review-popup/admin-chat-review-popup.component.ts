@@ -12,12 +12,7 @@ import {
   FormsModule
 } from '@angular/forms';
 
-import {
-  AdminModerationService as CoreAdminModerationService,
-  type AdminChatMessageDto,
-  type AdminModerationActionResult,
-  type AdminReportedUserDto
-} from '../../../shared/core';
+import { AdminModerationService } from '../../../shared/core/base/services/content/admin-moderation.service';
 import {
   FormFlowComponent,
   type FormFlowModel,
@@ -49,7 +44,7 @@ export class AdminChatReviewPopupComponent {
   protected readonly admin = inject(AdminMenuStore);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly workspace = inject(AdminWorkspaceStore);
-  private readonly moderationData = inject(CoreAdminModerationService);
+  private readonly moderationData = inject(AdminModerationService);
   protected readonly warningFormValue = signal({
     message: inject(I18nService).translate('moderation.warning.default', 'Please update the reported behavior before your account is blocked.')
   });
@@ -147,15 +142,16 @@ export class AdminChatReviewPopupComponent {
   }
 
   protected async sendWarning(): Promise<void> {
-    const user = this.admin.selectedReportedUser();
+    const userId = this.admin.selectedReportedUser()?.userId.trim();
     const reportId = this.admin.selectedReport()?.id ?? null;
     const message = this.warningFormValue().message.trim();
-    if (!user || !message || this.sending()) {
+    if (!userId || !message || this.sending()) {
       return;
     }
     this.sendState.set('sending');
     try {
-      await this.warnUser(user.userId, message, reportId);
+      const result = await this.moderationData.warnUser(userId, this.userProfileStore.activeAdminUser(), message, reportId);
+      this.workspace.applyModerationActionResult(userId, result);
       this.sendState.set('success');
       this.warningFormValue.set({ message: '' });
     } catch {
@@ -163,66 +159,7 @@ export class AdminChatReviewPopupComponent {
     }
   }
 
-  private async warnUser(userId: string, message: string, reportId?: string | null): Promise<void> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return;
-    }
-    const result = await this.moderationData.warnUser(
-      normalizedUserId,
-      this.userProfileStore.activeAdminUser(),
-      message,
-      reportId
-    );
-    this.applyModerationActionResult(normalizedUserId, result);
-  }
-
-  private applyModerationActionResult(
-    userId: string,
-    result: AdminModerationActionResult | null | undefined
-  ): void {
-    if (!result) {
-      return;
-    }
-    if (result.dashboard) {
-      this.workspace.applyDashboard(result.dashboard);
-    }
-    if (result.userPatch) {
-      this.workspace.patchModerationUser(result.userPatch);
-    }
-    this.refreshSelectedReportedUser(userId);
-  }
-
-  private refreshSelectedReportedUser(userId: string): void {
-    const selected = this.admin.selectedReportedUser();
-    if (!selected || selected.userId !== userId) {
-      return;
-    }
-    const resolvedUser = this.resolveDashboardReportedUser(userId) ?? selected;
-    const selectedReportId = `${this.admin.selectedReport()?.id ?? ''}`.trim();
-    const resolvedReport = selectedReportId
-      ? resolvedUser.reports.find(report => report.id === selectedReportId) ?? null
-      : null;
-    if (resolvedReport) {
-      this.admin.openReportDetail(resolvedUser, resolvedReport);
-      return;
-    }
-    this.admin.setSelectedReportedUser(resolvedUser);
-  }
-
   private isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
-  }
-
-  private resolveDashboardReportedUser(userId: string): AdminReportedUserDto | null {
-    const dashboard = this.workspace.dashboard();
-    if (!dashboard) {
-      return null;
-    }
-    const normalizedUserId = userId.trim();
-    return [
-      ...(dashboard.reportedUsers ?? []),
-      ...(dashboard.blockedUsers ?? [])
-    ].find(user => user.userId === normalizedUserId) ?? null;
   }
 }

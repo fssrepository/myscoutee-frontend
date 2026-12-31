@@ -493,4 +493,92 @@ describe('activity runtime counter signals', () => {
       capacityTotal: 20
     });
   });
+  it('keeps prior totals for a cache write followed by its broadcast and detects mixed batches', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    const counts = { acceptedMembers: 2, pendingMembers: 0, capacityTotal: 4 };
+    const change = {
+      assetId: 'bus', eventId: 'event', subEventId: 'stage', userId: 'guest',
+      previousStatus: 'deleted' as const, status: 'pending' as const,
+      acceptedMemberDelta: 0, pendingMemberDelta: 1
+    };
+    store.emitActivityMembersSync({ id: 'bus', ...counts });
+    const first = store.memberChanges();
+    const cached = store.cacheActivityMemberStatusChange(change, counts);
+    expect(cached?.pendingMembers).toBe(1);
+    store.emitActivityMembersSync({
+      id: 'bus', ...counts, pendingMembers: 1, checkoutResultState: 'pending',
+      currentUserMembershipStatus: 'pending', full: true, memberStatusChange: change
+    });
+    const latest = store.memberChanges();
+    expect(latest.since).toBeLessThanOrEqual(first.revision);
+    expect(first.byOwner['bus'].pendingMembers).toBe(0);
+    expect(latest.byOwner['bus']).toMatchObject({
+      pendingMembers: 1, full: true, currentUserMembershipStatus: 'pending', checkoutResultState: 'pending'
+    });
+    store.emitActivityMembersSync({ id: 'van', ...counts });
+    store.emitActivityMembersSync({ id: 'bus', ...counts, viewerMembershipRemoved: true });
+    expect(store.memberChanges().since).toBeGreaterThan(latest.revision);
+    expect(store.activityMembersSync()?.viewerMembershipRemoved).toBe(true);
+    expect(store.resourceAssignmentRevision()).toBe(0);
+    expect(store.cacheActivityMemberStatusChange({ ...change, assetId: ' ' }, counts)).toBeNull();
+  });
+
+  it('distinguishes a capacity reopening from a sync with no fullness information', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    const counts = { id: 'trip', acceptedMembers: 2, pendingMembers: 0, capacityTotal: 4 };
+    store.emitActivityMembersSync({ ...counts, full: false });
+    expect(store.activityMembersSync()?.full).toBe(false);
+    store.emitActivityMembersSync(counts);
+    expect(store.activityMembersSync()?.full).toBeUndefined();
+  });
+
+  it('does not publish unscoped writes or empty resource deltas', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    store.emitActivityMembersSync({ id: ' ', acceptedMembers: 1, pendingMembers: 1, capacityTotal: 2 });
+    store.emitActivityResourceSync({ ownerId: 'event', subEventId: 'stage', assetOwnerUserId: ' ' });
+    store.emitActivityResourceMemberDeltaSync({
+      ownerId: 'event', subEventId: 'stage', assetId: 'bus', resourceType: 'Transport', pendingMemberDelta: 0
+    });
+    store.emitActivityEventRuntimeSync({ eventId: 'event', subEventId: ' ', source: 'members', activityDelta: 1 });
+    expect(store.activityMembersSync()).toBeNull();
+    expect(store.activityResourceSync()).toBeNull();
+    expect(store.activityResourceMemberDeltaSync()).toBeNull();
+    expect(store.activityEventRuntimeSync()).toBeNull();
+  });
+
+  it('normalizes chat card counters and retains the last valid metric scope', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    const bucket = { accepted: 1.8, pending: -1, capacityMin: 4, capacityMax: 3 };
+    store.emitActivityChatMetricBucketPatch({ identity: ' stage ', bucketType: 'transport', bucket });
+    store.emitActivityChatMetricBucketPatch({ identity: ' ', bucketType: 'members', bucket });
+    expect(store.activityChatMetricBucketPatch()).toMatchObject({
+      identity: 'stage', bucketType: 'transport', bucket: { accepted: 1, pending: 0, capacityMin: 4, capacityMax: 4 }
+    });
+  });
+  it('invalidates an assignment on removal, then restores it on the next canonical snapshot', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    const counts = { acceptedMembers: 1, pendingMembers: 0, capacityTotal: 2 };
+    const change = {
+      assetId: 'bus', eventId: 'event', subEventId: 'stage', userId: 'driver',
+      previousStatus: 'accepted' as const, status: 'deleted' as const,
+      acceptedMemberDelta: -1, pendingMemberDelta: 0, resourceAssignmentRemoved: true
+    };
+    expect(store.cacheActivityMemberStatusChange(change, counts)).toMatchObject({
+      acceptedMembers: 0, pendingMembers: 0, resourceAssignmentRemoved: true
+    });
+    expect(store.resourceAssignmentRevision()).toBe(1);
+    store.emitActivityMembersSync({ id: ' bus ', eventId: ' event ', subEventId: ' stage ', ...counts });
+    expect(store.resourceAssignmentRevision()).toBe(2);
+    expect(store.activityMembersSyncByOwnerId()['bus']).toMatchObject({ eventId: 'event', subEventId: 'stage', ...counts });
+  });
+
+  it('publishes a stage snapshot without leaking later edits or nonfinite deltas', () => {
+    const store = new ActivityStore(new GroupWorkspaceContextService());
+    const currentStage = { id: 'semi', name: 'Semifinal', stageNumber: 2, totalStages: 3, status: 'active' };
+    store.emitActivityEventRuntimeSync({
+      eventId: 'cup', subEventId: 'match', source: 'stage', currentStage, activityDelta: NaN
+    });
+    currentStage.name = 'Final';
+    expect(store.activityEventRuntimeSync()).toMatchObject({ currentStage: { name: 'Semifinal' }, activityDelta: 0 });
+  });
 });

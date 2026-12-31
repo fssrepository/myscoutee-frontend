@@ -5,6 +5,8 @@ import type { ActivitiesView } from '../contracts';
 import type { AssetMemberRequestDTO } from '../contracts';
 import type { UserDto } from '../contracts/accounts/workspace-user.interface';
 
+export type AssetRequestUserSource = UserDto[] | (() => ReturnType<typeof ActivityUtils.indexAssetRequestUsers>);
+
 interface ActivityGroupableModel {
   dateIso?: string | null;
   distanceMetersExact?: number | null;
@@ -18,7 +20,7 @@ export class ActivityUtils extends AppUtils {
     };
     const normalized: Record<string, number> = {};
     for (const [key, value] of Object.entries(counts ?? fallback)) {
-      const normalizedKey = `${key ?? ''}`.trim();
+      const normalizedKey = key.trim();
       const parsed = Math.trunc(Number(value));
       if (normalizedKey && Number.isFinite(parsed)) {
         normalized[normalizedKey] = Math.max(0, parsed);
@@ -91,6 +93,36 @@ export class ActivityUtils extends AppUtils {
     return labels.join(' - ');
   }
 
+  static resolveEventAffinity(options: {
+    id: string;
+    title: string;
+    subtitle?: string | null;
+    topics: readonly string[];
+    visibility: string;
+    blindMode: string;
+    rating?: number | null;
+    acceptedMembers?: number | null;
+    capacityTotal?: number | null;
+  }, participantTokens: readonly string[] = []): number {
+    const tokens = this.uniqueAffinityTokens([
+      options.title,
+      options.subtitle ?? '',
+      ...options.topics,
+      options.visibility,
+      options.blindMode,
+      ...participantTokens
+    ]);
+    return (
+      this.resolveAffinityTokenScore(tokens, `event:${options.id}`) * 89
+      + Math.round(clampNumber(Number(options.rating) || 0, 0, 10) * 100) * 29
+      + Math.max(0, Math.trunc(Number(options.acceptedMembers) || 0)) * 19
+      + Math.max(0, Math.trunc(Number(options.capacityTotal) || 0)) * 7
+    );
+  }
+
+  static resolveAffinityTokenScore(tokens: readonly string[], seedPrefix: string): number {
+    return tokens.reduce((total, token) => total + ((ActivityUtils.hashText(`${seedPrefix}:${token}`) % 997) + 1), 0);
+  }
 
   static uniqueAffinityTokens(values: readonly string[]): string[] {
     const seen = new Set<string>();
@@ -101,42 +133,6 @@ export class ActivityUtils extends AppUtils {
       }
     }
     return [...seen];
-  }
-
-
-  static chatUser(
-    id: string,
-    name: string,
-    initials: string,
-    gender: string
-  ): UserDto {
-    return {
-      id: id || 'admin',
-      name: name || 'Admin',
-      age: 0,
-      birthday: '',
-      city: '',
-      height: '',
-      physique: '',
-      languages: [],
-      horoscope: '',
-      initials: initials || 'AD',
-      gender: gender === 'man' ? 'man' : 'woman',
-      statusText: '',
-      hostTier: '',
-      traitLabel: '',
-      completion: 100,
-      headline: '',
-      about: '',
-      profileStatus: 'public',
-      activities: {
-        game: 0,
-        chats: 0,
-        invitations: 0,
-        events: 0,
-        hosting: 0
-      }
-    };
   }
 
 
@@ -283,7 +279,7 @@ export class ActivityUtils extends AppUtils {
     const template = document.createElement('template');
     template.innerHTML = value;
     template.content.querySelectorAll('p, br, li').forEach(node => node.after(' '));
-    return `${template.content.textContent ?? ''}`.replace(/\s+/g, ' ').trim();
+    return template.content.textContent.replace(/\s+/g, ' ').trim();
   }
 
   static mediaImageVariantHtml(
@@ -354,7 +350,7 @@ export class ActivityUtils extends AppUtils {
   static isHtmlTagPosition(html: string | null | undefined, offset: number): boolean {
     const source = `${html ?? ''}`;
     const normalizedOffset = Math.max(0, Math.min(source.length, Math.trunc(Number(offset)) || 0));
-    return source.lastIndexOf('<', normalizedOffset - 1) > source.lastIndexOf('>', normalizedOffset - 1);
+    return normalizedOffset > 0 && source.lastIndexOf('<', normalizedOffset - 1) > source.lastIndexOf('>', normalizedOffset - 1);
   }
 
 
@@ -426,10 +422,32 @@ export class ActivityUtils extends AppUtils {
   }
 
 
-  static resolveAssetRequestUserId(request: AssetMemberRequestDTO, users: UserDto[]): string {
+  static indexAssetRequestUsers(users: readonly UserDto[]) {
+    const byId = new Map<string, UserDto>();
+    const byName = new Map<string, { first: UserDto; byInitials: Map<string, UserDto> }>();
+    users.forEach(user => {
+      if (!byId.has(user.id)) byId.set(user.id, user);
+      let named = byName.get(user.name);
+      if (!named) {
+        named = { first: user, byInitials: new Map() };
+        byName.set(user.name, named);
+      }
+      if (!named.byInitials.has(user.initials)) named.byInitials.set(user.initials, user);
+    });
+    return {
+      byId,
+      named(request: Pick<AssetMemberRequestDTO, 'name' | 'initials'>) {
+        const users = byName.get(request.name);
+        return users?.byInitials.get(request.initials) ?? users?.first;
+      }
+    };
+  }
+
+  static resolveAssetRequestUserId(request: AssetMemberRequestDTO, users: AssetRequestUserSource): string {
     if (request.userId) {
       return request.userId;
     }
+    if (typeof users === 'function') return users().named(request)?.id ?? request.id;
     const matchedUser =
         users.find(user => user.name === request.name && user.initials === request.initials)
         ?? users.find(user => user.name === request.name)

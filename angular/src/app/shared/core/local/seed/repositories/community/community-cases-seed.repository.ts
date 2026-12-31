@@ -10,7 +10,7 @@ export class SeedCommunityCasesRepository {
   private readonly db = inject(WorkspaceLocalMemoryDb);
   private readonly chats = inject(WorkspaceChatsRepository);
   seedDefaults(): boolean {
-    const state = this.db.read(), records = SeedCommunityCasesBuilder.build(state.users.ids.map(id => state.users.byId[id]));
+    const state = this.db.read(), records = SeedCommunityCasesBuilder.build(state.users.byId);
     const cases = records.cases.filter(c => !state[COMMUNITY_CASES_TABLE_NAME].byId[c.id]);
     const tasks = records.tasks.filter(t => !state[COMMUNITY_TASKS_TABLE_NAME].byId[t.id]);
     const retained = state[COMMUNITY_CASES_TABLE_NAME].ids.map(id => state[COMMUNITY_CASES_TABLE_NAME].byId[id]).filter(c => !c.counterOwners);

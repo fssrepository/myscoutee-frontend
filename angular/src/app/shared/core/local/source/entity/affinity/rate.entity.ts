@@ -56,13 +56,9 @@ export interface ActivityRateRecordQuery {
   rangeEndIso?: string;
 }
 
-export interface ActivityRateRecordQueryResult {
-  records: UserRateRecord[];
-  total: number;
-  nextCursor?: string | null;
-}
-
 export interface UserRateOutboxRecord {
+  /** Identifies this edit locally, including replies with the same original meeting date. */
+  editId?: string;
   id: string;
   rateId: string;
   action: 'upsert';
@@ -77,6 +73,7 @@ export interface UserRateOutboxRecord {
 }
 
 export interface UserRatesRecordCollection {
+  socialPairVoteIds?: Record<string, true>;
   campaignProjection?: Record<string, UserRateRecord[]>;
   byId: Record<string, UserRateRecord>;
   ids: string[];

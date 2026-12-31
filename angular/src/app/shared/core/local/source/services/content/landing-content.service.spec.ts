@@ -104,6 +104,27 @@ describe('Local landing request timing', () => {
     expect(waitForRouteDelay).toHaveBeenCalledExactlyOnceWith('/landing/content');
   });
 
+  it('forwards the explanation context and optional group to help without loading the carousel', async () => {
+    const help = TestBed.inject(WorkspaceLocalHelpCenterService);
+    const loadState = vi.spyOn(help, 'loadState').mockResolvedValue({
+      activeRevision: null, revisions: [], auditTrail: [], availableLanguages: [], guideFields: []
+    });
+    const service = TestBed.inject(LocalLandingContentService);
+    await service.loadExplanationState('start', 'hu');
+    await service.loadExplanationState('idea', 'de', 'myscoutee-work');
+    expect(loadState.mock.calls).toEqual([
+      ['explanation', 'hu', 'start', null], ['explanation', 'de', 'idea', 'myscoutee-work']
+    ]);
+    expect(querySlides).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a route failure even when slide preparation succeeds', async () => {
+    waitForRouteDelay.mockRejectedValueOnce(new Error('Route unavailable'));
+    preparation.resolve();
+    await expect(TestBed.inject(LocalLandingContentService).loadContent()).rejects.toThrow('Route unavailable');
+    expect(querySlides).toHaveBeenCalledOnce();
+  });
+
   it('retains the standalone help request delay', async () => {
     const pending = TestBed.inject(WorkspaceLocalHelpCenterService).loadState('privacy', 'en');
     expect(waitForRouteDelay).toHaveBeenCalledExactlyOnceWith('/privacy/active');
@@ -146,4 +167,25 @@ describe('Local landing request timing', () => {
       languages.mockRestore();
     }
   });
+
+  it('keeps the requested language while the local content is being prepared', async () => {
+    const preview = vi.spyOn(TestBed.inject(LocalIdeaPostsService), 'loadPublishedFeaturedPostPreview');
+    const language = vi.spyOn(TestBed.inject(I18nService), 'currentLanguage');
+    const pending = TestBed.inject(LocalLandingContentService).loadContent();
+    language.mockReturnValue('de');
+    preparation.resolve();
+    delay.resolve();
+    await pending;
+    expect(preview).toHaveBeenCalledExactlyOnceWith('en', null);
+  });
+});
+
+it('loads the three bundled slide sets and rejects ordinary group IDs', async () => {
+  const repository = TestBed.inject(LocalLandingContentRepository);
+  const dating = await repository.querySlides(null);
+  expect(dating[0].id).toBe('priority-feedback');
+  expect((await repository.querySlides('myscoutee-community'))[0].id).toBe('community-discover');
+  expect((await repository.querySlides('myscoutee-work'))[0].id).toBe('work-publish');
+  expect((await repository.querySlides(null))[0]).not.toBe(dating[0]);
+  await expect(repository.querySlides('other')).rejects.toThrow('Landing group not found');
 });

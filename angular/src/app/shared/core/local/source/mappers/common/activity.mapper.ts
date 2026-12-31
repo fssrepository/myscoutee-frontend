@@ -7,11 +7,11 @@ import type {
   ActivityMemberDTO,
   ActivityMemberInvolvementDTO,
   ActivityMemberOwnerRef,
-  ActivityMembersSummaryDto,
   ActivityInviteCandidatesQuery
 } from '../../../../contracts/common/activity.interface';
 import type {
   ActivityMemberRecord,
+  ActivityMembersRecordCollection,
   ActivitySubEventStageRuntimeRecord,
   ActivitySubEventResourceRecord
 } from '../../entity/common/activity.entity';
@@ -72,20 +72,48 @@ export type ActivityMemberProfileResolver = (
   fallback: ActivityMemberProfileFallback
 ) => UserDto;
 
-export interface LocalActivityMembersOwnerSnapshot {
-  ownerType: ActivityMemberOwnerRef['ownerType'];
-  ownerId: string;
-  records: ActivityMemberRecord[];
-  acceptedMemberUserIds: string[];
-  capacityOccupyingAcceptedMemberUserIds: string[];
-  pendingMemberUserIds: string[];
-  invitedMemberUserIds: string[];
-  pendingRequestMemberUserIds: string[];
-  adminUserIds: string[];
-  capacityTotal: number;
-}
-
 export class LocalActivityMembersBuilder {
+  static isInvitationMember(member: ActivityMemberRecord): boolean {
+    return member.pendingSource === 'admin'
+      || member.requestKind === 'invite'
+      || member.requestKind === 'waitlist-invite';
+  }
+
+  static eventMemberSets(table: ActivityMembersRecordCollection, eventId: string, admins?: Set<string>) {
+    const accepted = new Set<string>();
+    const participants = new Set<string>();
+    const pending = new Set<string>();
+    const invited = new Set<string>();
+    const requests = new Set<string>();
+    const ownerKey = `event:${eventId.trim()}`;
+    table.idsByOwnerKey[ownerKey]?.forEach(key => {
+      const row = table.byId[key];
+      const id = row?.userId?.trim();
+      if (!id) return;
+      if (row.status === 'accepted') {
+        accepted.add(id);
+        if (row.role === 'Admin') admins?.add(id);
+        if (row.organizerOnly !== true) participants.add(id);
+      } else if (row.status === 'pending') {
+        pending.add(id);
+        (this.isInvitationMember(row) ? invited : requests).add(id);
+      }
+    });
+    return { accepted, participants, pending, invited, requests };
+  }
+
+  static eventMembership(table: ActivityMembersRecordCollection, eventId: string, admins?: Set<string>) {
+    const { accepted, participants, pending, invited, requests } = this.eventMemberSets(table, eventId, admins);
+    return {
+      acceptedMembers: participants.size,
+      pendingMembers: pending.size,
+      acceptedMemberUserIds: [...accepted].filter(id => participants.has(id)),
+      pendingMemberUserIds: [...pending],
+      invitedMemberUserIds: [...invited],
+      pendingRequestMemberUserIds: [...requests]
+    };
+  }
+
   static toEntry(
     record: ActivityMemberRecord,
     resolveProfile: ActivityMemberProfileResolver,
@@ -165,75 +193,9 @@ export class LocalActivityMembersBuilder {
     };
   }
 
-  static recordsToOwnerSnapshot(
-    owner: ActivityMemberOwnerRef,
-    records: readonly ActivityMemberRecord[],
-    capacityTotal?: number | null
-  ): LocalActivityMembersOwnerSnapshot {
-    const normalizedOwner = this.normalizeOwner(owner);
-    const normalizedRecords = this.cloneRecords(records);
-    const acceptedMemberUserIds = this.memberUserIds(
-      normalizedRecords,
-      record => record.status === 'accepted' && record.organizerOnly !== true
-    );
-    const capacityOccupyingAcceptedMemberUserIds = [...acceptedMemberUserIds];
-    const pendingMemberUserIds = this.memberUserIds(normalizedRecords, record => record.status === 'pending');
-    return {
-      ownerType: normalizedOwner.ownerType,
-      ownerId: normalizedOwner.ownerId,
-      records: normalizedRecords,
-      acceptedMemberUserIds,
-      capacityOccupyingAcceptedMemberUserIds,
-      pendingMemberUserIds,
-      invitedMemberUserIds: this.memberUserIds(
-        normalizedRecords,
-        record => record.status === 'pending' && this.isInvitationRecord(record)
-      ),
-      pendingRequestMemberUserIds: this.memberUserIds(
-        normalizedRecords,
-        record => record.status === 'pending' && !this.isInvitationRecord(record)
-      ),
-      adminUserIds: this.memberUserIds(
-        normalizedRecords,
-        record => record.status === 'accepted' && (record.role === 'Admin' || record.role === 'Manager')
-      ),
-      capacityTotal: Math.max(
-        capacityOccupyingAcceptedMemberUserIds.length,
-        this.normalizeCount(capacityTotal) ?? capacityOccupyingAcceptedMemberUserIds.length
-      )
-    };
-  }
-
-  static ownerSnapshotToSummary(snapshot: LocalActivityMembersOwnerSnapshot): ActivityMembersSummaryDto {
-    return {
-      ownerType: snapshot.ownerType,
-      ownerId: snapshot.ownerId,
-      acceptedMembers: snapshot.capacityOccupyingAcceptedMemberUserIds.length,
-      pendingMembers: snapshot.pendingMemberUserIds.length,
-      capacityTotal: Math.max(
-        snapshot.capacityOccupyingAcceptedMemberUserIds.length,
-        this.normalizeCount(snapshot.capacityTotal) ?? 0
-      ),
-      acceptedMemberUserIds: [...snapshot.acceptedMemberUserIds],
-      pendingMemberUserIds: [...snapshot.pendingMemberUserIds]
-    };
-  }
-
-  static cloneRecord(record: ActivityMemberRecord): ActivityMemberRecord {
-    return {
-      ...record,
-      profile: record.profile ? { ...record.profile } : record.profile
-    };
-  }
-
-  static cloneRecords(records: readonly ActivityMemberRecord[]): ActivityMemberRecord[] {
-    return records.map(record => this.cloneRecord(record));
-  }
-
   static toInvolvementEntries(records: readonly ActivityMemberRecord[]): ActivityMemberInvolvementDTO[] {
     const seen = new Set<string>();
     return records
-      .filter(record => record.status !== 'deleted')
       .map(record => this.toInvolvementEntry(record))
       .filter((entry): entry is ActivityMemberInvolvementDTO => Boolean(entry))
       .filter(entry => {
@@ -248,7 +210,7 @@ export class LocalActivityMembersBuilder {
 
   private static toInvolvementEntry(record: ActivityMemberRecord): ActivityMemberInvolvementDTO | null {
     const ownerId = `${record.ownerId ?? ''}`.trim();
-    if (!ownerId) {
+    if (!ownerId || record.status === 'deleted') {
       return null;
     }
     const scope = this.ownerTypeLabel(record.ownerType);
@@ -290,7 +252,7 @@ export class LocalActivityMembersBuilder {
     }
   }
 
-  private static statusLabel(status: ActivityMemberRecord['status']): string {
+  private static statusLabel(status: Exclude<ActivityMemberRecord['status'], 'deleted'>): string {
     switch (status) {
       case 'accepted':
         return 'Accepted';
@@ -300,8 +262,6 @@ export class LocalActivityMembersBuilder {
         return 'Disqualified';
       case 'removed':
         return 'Removed';
-      case 'deleted':
-        return 'Deleted';
       case 'blocked':
         return 'Blocked';
     }
@@ -364,54 +324,11 @@ export class LocalActivityMembersBuilder {
     return `${owner.ownerType}:${owner.ownerId}`;
   }
 
-  private static memberUserIds(
-    records: readonly ActivityMemberRecord[],
-    predicate: (record: ActivityMemberRecord) => boolean
-  ): string[] {
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    for (const record of records) {
-      const userId = record.userId.trim();
-      if (!userId || seen.has(userId) || !predicate(record)) {
-        continue;
-      }
-      seen.add(userId);
-      ids.push(userId);
-    }
-    return ids;
-  }
-
-  private static isInvitationRecord(record: ActivityMemberRecord): boolean {
-    return record.requestKind === 'invite' || record.requestKind === 'waitlist-invite';
-  }
-
-  private static normalizeCount(value: unknown): number | null {
-    if (!Number.isFinite(Number(value))) {
-      return null;
-    }
-    return Math.max(0, Math.trunc(Number(value)));
-  }
 }
 
 export class LocalActivityResourcesMapper {
   private static readonly STATUS_ACTIVE = 'A';
   private static readonly STATUS_DELETED = 'D';
-
-  static normalizeRef(
-    ref: AppDTOs.ActivitySubEventResourceStateRefDTO | null | undefined
-  ): AppDTOs.ActivitySubEventResourceStateRefDTO | null {
-    const ownerId = `${ref?.ownerId ?? ''}`.trim();
-    const subEventId = `${ref?.subEventId ?? ''}`.trim();
-    const assetOwnerUserId = `${ref?.assetOwnerUserId ?? ''}`.trim();
-    if (!ownerId || !subEventId || !assetOwnerUserId) {
-      return null;
-    }
-    return {
-      ownerId,
-      subEventId,
-      assetOwnerUserId
-    };
-  }
 
   static recordId(ref: AppDTOs.ActivitySubEventResourceStateRefDTO): string {
     return ActivityResourceBuilder.recordId(ref);
@@ -469,19 +386,7 @@ export class LocalActivityResourcesMapper {
     if (this.isDeleted(record)) {
       return null;
     }
-    const normalizedState = ActivityResourceBuilder.normalizeState({
-      ownerId: record.ownerId,
-      subEventId: record.subEventId,
-      assetOwnerUserId: record.assetOwnerUserId,
-      assetAssignmentIds: ActivityResourceBuilder.cloneAssetAssignmentIds(record.assetAssignmentIds),
-      assetSettingsByType: ActivityResourceBuilder.cloneAssetSettingsByType(record.assetSettingsByType),
-      supplyContributionEntriesByAssetId: ActivityResourceBuilder.cloneSupplyContributionEntriesByAssetId(
-        record.supplyContributionEntriesByAssetId
-      ),
-      fallbackAssetCardsByType: ActivityResourceBuilder.cloneFallbackAssetCardsByType(record.fallbackAssetCardsByType),
-      resourceMetricsByType: ActivityResourceBuilder.cloneResourceMetricsByType(record.resourceMetricsByType)
-    }, record);
-    return normalizedState ? ActivityResourceBuilder.cloneState(normalizedState) : null;
+    return ActivityResourceBuilder.normalizeState(record);
   }
 
   static cloneRecord(record: ActivitySubEventResourceRecord): ActivitySubEventResourceRecord {
@@ -647,19 +552,12 @@ export class LocalActivitySubEventStageRuntimeMapper {
     ]));
   }
 
-  static resourcePendingRead(
-    _record: ActivitySubEventStageRuntimeRecord | null | undefined,
-    _viewerUserId?: string | null
-  ): number {
-    return 0;
-  }
-
   static isDeleted(record: ActivitySubEventStageRuntimeRecord | null | undefined): boolean {
     return `${record?.status ?? ''}`.trim() === this.STATUS_DELETED;
   }
 
   private static normalizeCount(value: unknown): number | null {
-    if (!Number.isFinite(Number(value))) {
+    if (value == null || !Number.isFinite(Number(value))) {
       return null;
     }
     return Math.max(0, Math.trunc(Number(value)));

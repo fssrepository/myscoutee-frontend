@@ -125,7 +125,7 @@ describe('ActivitiesPopupComponent member sync source', () => {
         pendingMembers: 0,
         capacityTotal: 3
       }),
-      expect.objectContaining({ predicate: expect.any(Function) })
+      undefined
     );
   });
 });

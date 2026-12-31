@@ -153,16 +153,10 @@ export class FeedbackInfoCardConverter {
     if (item.isRemoved) {
       return 'Removed without feedback.';
     }
-    if (item.isFeedbacked) {
-      return 'Feedbacked.';
-    }
     return `${item.pendingCards}/${item.totalCards} feedback item${item.totalCards === 1 ? '' : 's'} pending.`;
   }
 
   private static feedbackLeadingIcon(item: FeedbackDto): string {
-    if (item.isOwnEvent) {
-      return 'stadium';
-    }
     if (item.isFeedbacked) {
       return 'task_alt';
     }
@@ -173,9 +167,6 @@ export class FeedbackInfoCardConverter {
   }
 
   private static feedbackStartBadgeLabel(item: FeedbackDto): string {
-    if (item.isOwnEvent) {
-      return 'view.feedbacks';
-    }
     if (item.isRemoved) {
       return 'feedback.evaluation.removed';
     }
@@ -189,9 +180,6 @@ export class FeedbackInfoCardConverter {
     item: FeedbackDto,
     hasOrganizerNote: boolean
   ): readonly CardMenuActionId[] {
-    if (item.isOwnEvent) {
-      return [];
-    }
     if (item.isFeedbacked) {
       return [
         'viewSubmittedFeedback',
@@ -202,12 +190,7 @@ export class FeedbackInfoCardConverter {
     if (this.isFeedbackStartAvailable(item)) {
       actions.push('startFeedback');
     }
-    if (!item.isRemoved && !item.isFeedbacked) {
-      actions.push('removeFeedback');
-    }
-    if (item.isRemoved) {
-      actions.push('restoreFeedback');
-    }
+    actions.push(item.isRemoved ? 'restoreFeedback' : 'removeFeedback');
     actions.push(hasOrganizerNote ? 'editOrganizerNote' : 'addOrganizerNote');
     return actions;
   }

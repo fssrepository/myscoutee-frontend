@@ -1,3 +1,4 @@
+import { waitForDemoSelectorClose } from '../demo-selector-close';
 import { ErrorHandler, ChangeDetectionStrategy } from '@angular/core';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
 import {
@@ -26,7 +27,6 @@ import {
   SessionService
 } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
 import type { AssetDTO } from '../../../shared/core/contracts/assets/asset.interface';
-import type { ShareTokenResolvedItem } from '../../../shared/core/contracts/content/share.interface';
 import * as AppConstants from '../../../shared/core/common/workspace-constants';
 import type { AssetType } from '../../../shared/core/common/workspace-constants';
 import { DemoBootstrapSelectorStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/demo-bootstrap-selector.store';
@@ -54,11 +54,7 @@ export class AdminHelpSessionPageComponent implements OnInit {
   protected readonly demoBootstrapSelectorComponent = this.demoBootstrapSelectorStore.demoBootstrapSelectorComponent;
 
   ngOnInit(): void {
-    void this.initializeSharedView().catch(error => this.initializationErrors.handleError(error));
-  }
-
-  private async initializeSharedView(): Promise<void> {
-    await this.openSharedUserView();
+    void this.openSharedUserView().catch(error => this.initializationErrors.handleError(error));
   }
 
   protected async retry(): Promise<void> {
@@ -76,7 +72,7 @@ export class AdminHelpSessionPageComponent implements OnInit {
       this.fail('This support link is missing its token.');
       return;
     }
-    const resolved = await this.resolveAdminHelpToken(token);
+    const resolved = await this.workspaceData.resolveAdminHelpToken(token);
     if (!resolved || resolved.kind !== 'adminHelp' || !resolved.ownerUserId?.trim()) {
       this.fail('This support link expired or is no longer available.');
       return;
@@ -96,15 +92,11 @@ export class AdminHelpSessionPageComponent implements OnInit {
   }
 
   private safeTargetUrl(value: string): string {
-    const normalized = `${value ?? ''}`.trim();
+    const normalized = value.trim();
     if (!normalized || normalized.startsWith('http:') || normalized.startsWith('https:') || normalized.startsWith('//')) {
       return '/game';
     }
     return normalized.startsWith('/') ? normalized : `/${normalized}`;
-  }
-
-  private async resolveAdminHelpToken(token: string): Promise<ShareTokenResolvedItem | null> {
-    return await this.workspaceData.resolveAdminHelpToken(token);
   }
 
   private openSharedUserSelector(userId: string, targetUrl: string): void {
@@ -125,7 +117,7 @@ export class AdminHelpSessionPageComponent implements OnInit {
     if (!normalizedUserId || !await this.sessionService.startTrackedDemoSession(normalizedUserId, {
       supportContext: {
         kind: 'admin-support',
-        targetUrl: this.safeTargetUrl(targetUrl)
+        targetUrl
       }
     })) {
       return false;
@@ -135,7 +127,7 @@ export class AdminHelpSessionPageComponent implements OnInit {
   }
 
   private async navigateToSharedTargetAfterSelectorClose(userId: string, targetUrl: string): Promise<void> {
-    await this.waitForDemoSelectorClose();
+    await waitForDemoSelectorClose();
     await this.router.navigateByUrl(await this.queueSharedSupportTarget(userId, targetUrl), { replaceUrl: true });
   }
 
@@ -144,21 +136,10 @@ export class AdminHelpSessionPageComponent implements OnInit {
     this.error = message;
   }
 
-  private waitForDemoSelectorClose(): Promise<void> {
-    return new Promise(resolve => {
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
-        return;
-      }
-      setTimeout(resolve, 0);
-    });
-  }
-
   private async queueSharedSupportTarget(userId: string, targetUrl: string): Promise<string> {
-    const normalized = this.safeTargetUrl(targetUrl);
-    const parsed = this.parseRelativeUrl(normalized);
+    const parsed = this.parseRelativeUrl(targetUrl);
     if (!parsed) {
-      return normalized;
+      return targetUrl;
     }
     const supportTarget = `${parsed.searchParams.get('supportTarget') ?? ''}`.trim();
     if (supportTarget === 'chat-message' && parsed.pathname === '/game') {
@@ -202,26 +183,22 @@ export class AdminHelpSessionPageComponent implements OnInit {
     } else if (supportTarget === 'rates') {
       this.memberMenuStore.openNavigatorActivitiesRequest('rates');
     } else if (supportTarget === 'asset') {
-      const assetFilter = this.toAssetFilter(parsed.searchParams.get('assetFilter'));
-      if (assetFilter) {
+      const assetFilter = parsed.searchParams.get('assetFilter')?.trim();
+      if (AppConstants.isAssetType(assetFilter)) {
         const assetId = `${parsed.searchParams.get('assetId') ?? ''}`.trim();
         this.memberMenuStore.requestActivitiesNavigation({
           type: 'assetExplore',
           assetType: assetFilter,
           assetId: assetId || undefined,
           viewOnly: Boolean(assetId),
-          fallbackAsset: this.buildSupportFallbackAsset(assetFilter, parsed)
+          fallbackAsset: assetId ? this.buildSupportFallbackAsset(assetFilter, assetId, parsed) : undefined
         });
       }
     }
-    return parsed.pathname || '/game';
+    return parsed.pathname;
   }
 
-  private buildSupportFallbackAsset(assetType: AssetType, parsed: URL): AssetDTO | undefined {
-    const assetId = `${parsed.searchParams.get('assetId') ?? ''}`.trim();
-    if (!assetId) {
-      return undefined;
-    }
+  private buildSupportFallbackAsset(assetType: AssetType, assetId: string, parsed: URL): AssetDTO {
     const title = `${parsed.searchParams.get('assetTitle') ?? ''}`.trim() || 'Shared asset';
     const subtitle = `${parsed.searchParams.get('assetSubtitle') ?? ''}`.trim();
     const city = `${parsed.searchParams.get('assetCity') ?? ''}`.trim();
@@ -231,7 +208,7 @@ export class AdminHelpSessionPageComponent implements OnInit {
       `${parsed.searchParams.get('assetCategory') ?? ''}`.trim()
     );
     const imageUrl = this.safeImageUrl(parsed.searchParams.get('assetPreview'))
-      || this.defaultSupportAssetImage(assetType, assetId || title);
+      || this.defaultSupportAssetImage(assetType, assetId);
     return {
       id: assetId,
       type: assetType,
@@ -263,7 +240,7 @@ export class AdminHelpSessionPageComponent implements OnInit {
       : assetType === AppConstants.ASSET_TYPE_ACCOMMODATION
         ? 'property'
         : 'gear';
-    const normalizedSeed = encodeURIComponent(`${assetType.toLowerCase()}-${flavor}-${seed || assetType.toLowerCase()}`);
+    const normalizedSeed = encodeURIComponent(`${assetType.toLowerCase()}-${flavor}-${seed}`);
     return `https://picsum.photos/seed/${normalizedSeed}/1200/700`;
   }
 
@@ -285,19 +262,6 @@ export class AdminHelpSessionPageComponent implements OnInit {
       return new URL(value, origin);
     } catch {
       return null;
-    }
-  }
-
-  private toAssetFilter(value: string | null): AssetType | null {
-    switch (`${value ?? ''}`.trim()) {
-      case AppConstants.ASSET_TYPE_TRANSPORT:
-        return AppConstants.ASSET_TYPE_TRANSPORT;
-      case AppConstants.ASSET_TYPE_ACCOMMODATION:
-        return AppConstants.ASSET_TYPE_ACCOMMODATION;
-      case AppConstants.ASSET_TYPE_SUPPLIES:
-        return AppConstants.ASSET_TYPE_SUPPLIES;
-      default:
-        return null;
     }
   }
 }

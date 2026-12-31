@@ -1,17 +1,23 @@
-import { LocalIdeaPostsMapper } from '../../../local/source/mappers/content/idea-post.mapper';
+import { ideaPostAdminFilter, ideaPostContentKey } from '../../../contracts/content/publishing.interface';
 import { WorkspaceHelpContent } from '../../../base/builders/help/workspace-help-center-content.builder';
 import { requestWithAbort } from '@fssrepository/myscoutee-base/app/shared/core/http/request-lifecycle';
-import SUPPORTED_CONTENT_LANGUAGES from '../../../common/content-languages.json';
 import { normalizeImageDetails } from '../../../contracts/media/image-gallery.interface';
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import type { Observable } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
 import type { IdeaPostAdminCountsDto, IdeaPostAdminPageQueryDto, IdeaPostAdminPageResultDto, IdeaPostDto, IdeaPostPublicPageQueryDto, IdeaPostPublicPageResultDto, IdeaPostSaveRequestDto } from '../../../contracts/content/publishing.interface';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 
 const ADMIN_IDEAS_ROUTE = '/admin/ideas';
+
+// The XHR transport needs an explicit revalidation header for the service worker.
+export function landingContentOptions(lang: string, groupId: string | null) {
+  return {
+    headers: { 'Cache-Control': 'no-cache' },
+    params: { lang, ...(groupId ? { groupId } : {}) }
+  };
+}
 
 @Injectable({
   providedIn: 'root'
@@ -24,9 +30,7 @@ export class HttpIdeaPostsService {
   async loadPublishedPosts(lang?: string | null, groupId: string | null = null): Promise<IdeaPostDto[]> {
     const requestLang = this.requestLang(lang);
     const response = await this.http
-      .get<{ ideas?: Array<Partial<IdeaPostDto>> | null } | null>(`${this.apiBaseUrl}/landing/content`, {
-        params: { lang: requestLang, ...(groupId ? { groupId } : {}) }
-      })
+      .get<{ ideas?: Array<Partial<IdeaPostDto>> | null } | null>(`${this.apiBaseUrl}/landing/content`, landingContentOptions(requestLang, groupId))
       .toPromise();
     return this.normalizePosts(response?.ideas);
   }
@@ -49,7 +53,7 @@ export class HttpIdeaPostsService {
     if (cursor) {
       params['cursor'] = cursor;
     }
-    const response = await this.requestWithAbort(
+    const response = await requestWithAbort(
       this.http.get<Array<Partial<IdeaPostDto>> | Partial<IdeaPostPublicPageResultDto> | null>(
         `${this.apiBaseUrl}/landing/articles`,
         { params }
@@ -60,7 +64,7 @@ export class HttpIdeaPostsService {
   }
 
   async loadAdminPosts(adminUserId: string, lang = 'en'): Promise<IdeaPostDto[]> {
-    const params: Record<string, string> = { lang: this.normalizeLang(lang) };
+    const params: Record<string, string> = { lang: WorkspaceHelpContent.normalizeLang(lang) };
     if (adminUserId.trim()) {
       params['adminUserId'] = adminUserId.trim();
     }
@@ -79,8 +83,8 @@ export class HttpIdeaPostsService {
   ): Promise<IdeaPostAdminPageResultDto> {
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 10));
     const params: Record<string, string> = {
-      lang: this.normalizeLang(lang),
-      status: this.normalizeAdminStatus(query.status),
+      lang: WorkspaceHelpContent.normalizeLang(lang),
+      status: ideaPostAdminFilter(query.status),
       pageSize: String(pageSize)
     };
     if (adminUserId.trim()) {
@@ -164,9 +168,9 @@ export class HttpIdeaPostsService {
     return {
       id,
       workspaceGroupId: value?.workspaceGroupId ?? null,
-      contentKey: this.contentKey(value?.contentKey, id),
-      lang: this.normalizeLang(value?.lang),
-      languageLabel: this.languageLabel(value?.lang, value?.languageLabel),
+      contentKey: ideaPostContentKey(id, value?.contentKey),
+      lang: WorkspaceHelpContent.normalizeLang(value?.lang),
+      languageLabel: value?.languageLabel?.trim() || WorkspaceHelpContent.languageLabel(value?.lang),
       title,
       excerpt: `${value?.excerpt ?? ''}`.trim() || this.excerptFromHtml(contentHtml),
       contentHtml,
@@ -211,121 +215,50 @@ export class HttpIdeaPostsService {
   private normalizeAdminPage(
     value: Array<Partial<IdeaPostDto>> | Partial<IdeaPostAdminPageResultDto> | null | undefined
   ): IdeaPostAdminPageResultDto {
-    if (Array.isArray(value)) {
-      const records = this.normalizePosts(value);
-      return {
-        records,
-        total: records.length,
-        nextCursor: null,
-        counts: this.countPosts(records)
-      };
-    }
-    const records = this.normalizePosts(Array.isArray(value?.records) ? value.records : []);
-    const explicitTotal = Math.trunc(Number(value?.total));
-    return {
-      records,
-      total: Number.isFinite(explicitTotal) && explicitTotal >= 0 ? explicitTotal : records.length,
-      nextCursor: typeof value?.nextCursor === 'string' && value.nextCursor.trim().length > 0
-        ? value.nextCursor.trim()
-        : null,
-      counts: this.normalizeCounts(value?.counts, records)
-    };
+    const page = this.normalizePublicPage(value);
+    const counts = Array.isArray(value) ? undefined : value?.counts;
+    return { ...page, counts: this.normalizeCounts(counts, page.records) };
   }
 
   private normalizeCounts(
     value: Partial<IdeaPostAdminCountsDto> | null | undefined,
-    fallbackPosts: readonly IdeaPostDto[]
+    records: readonly IdeaPostDto[]
   ): IdeaPostAdminCountsDto {
-    const fallback = this.countPosts(fallbackPosts);
+    // Older responses omit some counters. Count the page at most once and only on a miss.
+    let fallback: IdeaPostAdminCountsDto | undefined;
+    const count = (key: keyof IdeaPostAdminCountsDto): number => {
+      const parsed = Math.trunc(Number(value?.[key]));
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+      fallback ??= records.reduce((counts, post) => {
+        if (post.trashed) {
+          counts.trashed++;
+        } else {
+          counts.all++;
+          if (post.featured) counts.featured++;
+          if (post.published) counts.published++;
+          else counts.drafts++;
+        }
+        return counts;
+      }, { all: 0, featured: 0, published: 0, drafts: 0, trashed: 0 });
+      return fallback[key];
+    };
     return {
-      all: this.nonNegativeInteger(value?.all, fallback.all),
-      featured: this.nonNegativeInteger(value?.featured, fallback.featured),
-      published: this.nonNegativeInteger(value?.published, fallback.published),
-      drafts: this.nonNegativeInteger(value?.drafts, fallback.drafts),
-      trashed: this.nonNegativeInteger(value?.trashed, fallback.trashed)
+      all: count('all'), featured: count('featured'), published: count('published'),
+      drafts: count('drafts'), trashed: count('trashed')
     };
   }
 
-  private countPosts(posts: readonly IdeaPostDto[]): IdeaPostAdminCountsDto {
-    return LocalIdeaPostsMapper.countPosts(posts);
-  }
-
-  private nonNegativeInteger(value: number | null | undefined, fallback: number): number {
-    const parsed = Math.trunc(Number(value));
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
-  }
-
-  private normalizeAdminStatus(value: string | null | undefined): string {
-    const normalized = `${value ?? ''}`.trim().toLowerCase();
-    switch (normalized) {
-      case 'featured':
-      case 'published':
-      case 'drafts':
-      case 'trashed':
-        return normalized;
-      case 'draft':
-        return 'drafts';
-      case 'trash':
-        return 'trashed';
-      default:
-        return 'all';
-    }
-  }
-
   private excerptFromHtml(value: string): string {
-    const text = `${value ?? ''}`.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    const text = value.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
     return text.length <= 180 ? text : `${text.slice(0, 179).trim()}...`;
   }
 
-  private normalizeLang(lang: string | null | undefined): string {
-    return WorkspaceHelpContent.normalizeLang(lang);
-  }
-
   private requestLang(lang?: string | null): string {
-    const explicit = this.normalizeRequestLanguage(lang);
-    if (explicit) {
-      return explicit;
-    }
-    return this.browserLanguage();
-  }
-
-  private browserLanguage(): string {
-    return WorkspaceHelpContent.browserLanguage();
-  }
-
-  private browserLanguages(): string[] {
-    return WorkspaceHelpContent.browserLanguages();
-  }
-
-  private normalizeRequestLanguage(lang?: string | null): string {
-    return WorkspaceHelpContent.normalizeRequestLanguage(lang);
-  }
-
-  private contentKey(value: string | null | undefined, id: string): string {
-    const explicit = `${value ?? ''}`.trim();
-    if (explicit) {
-      return explicit;
-    }
-    return id.endsWith('-hu') ? id.slice(0, -3) : id;
-  }
-
-  private languageLabel(lang: string | null | undefined, label: string | null | undefined): string {
-    const explicit = `${label ?? ''}`.trim();
-    return explicit || (SUPPORTED_CONTENT_LANGUAGES.find(item => item.lang === this.normalizeLang(lang))?.label ?? 'English');
+    return WorkspaceHelpContent.normalizeRequestLanguage(lang) || WorkspaceHelpContent.browserLanguage();
   }
 
   private sortValue(post: Pick<IdeaPostDto, 'submittedAtIso' | 'updatedAtIso' | 'createdAtIso'>): number {
     const parsed = Date.parse(post.submittedAtIso || post.updatedAtIso || post.createdAtIso || '');
     return Number.isFinite(parsed) ? parsed : 0;
-  }
-
-  private requestWithAbort<T>(request$: Observable<T>, signal?: AbortSignal): Promise<T> {
-    return requestWithAbort(request$, signal);
-  }
-
-  private createAbortError(): Error {
-    const error = new Error('Request aborted.');
-    error.name = 'AbortError';
-    return error;
   }
 }

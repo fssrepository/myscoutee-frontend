@@ -5,7 +5,11 @@ import type { UserRateRecord } from '../local/source/entity/affinity/rate.entity
 import type { ActivityMemberRecord } from '../local/source/entity/common/activity.entity';
 
 /** Rebuilt with the local ratings table, including pending votes, never from earlier averages. */
-export function projectPairRateRecords(records: readonly UserRateRecord[], members: readonly ActivityMemberRecord[]): UserRateRecord[] {
+export function projectPairRateRecords(
+  records: readonly UserRateRecord[],
+  members: readonly ActivityMemberRecord[],
+  socialPairVoteIds: Record<string, true> = {}
+): UserRateRecord[] {
   const keyOf = (record: UserRateRecord) => [record.fromUserId, record.toUserId].sort(AppUtils.compareCodeUnits).join('\n');
   const groups = new Map<string, Map<string, UserRateRecord>>();
   const score = (r: UserRateRecord) => r.scoreGiven || r.scoreReceived || r.rate;
@@ -59,6 +63,7 @@ export function projectPairRateRecords(records: readonly UserRateRecord[], membe
       total += score(vote);
       const participant = voter === a || voter === b;
       if (vote.socialContext === 'separated-friends' || (!participant && met(voter, a) && met(voter, b))) {
+        socialPairVoteIds[vote.id] = true;
         social = true;
         const bridge = participant ? vote.bridgeUserId : voter;
         if (bridge && bridge !== a && bridge !== b) connections.add(bridge);

@@ -1,6 +1,7 @@
 import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../popup-adapter-loaders';
 import { Injectable, Type, computed, inject, signal } from '@angular/core';
 
+import { cloneChatMetrics } from '../../../../core/contracts/chat/event-chat.interface';
 import type * as ContractTypes from '../../../../core/contracts';
 import type { ActivityEventDTO } from '../../../../core/contracts/common/activity.interface';
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
@@ -93,16 +94,7 @@ export function eventChatHeaderStateFromChat(chat: ChatDTO): EventChatHeaderStat
           assignee: chat.supportCase.assignee ? { ...chat.supportCase.assignee } : chat.supportCase.assignee
         }
       : chat.supportCase,
-    metrics: chat.metrics
-      ? {
-          members: chat.metrics.members ? { ...chat.metrics.members } : null,
-          transport: chat.metrics.transport ? { ...chat.metrics.transport } : null,
-          accommodation: chat.metrics.accommodation ? { ...chat.metrics.accommodation } : null,
-          supplies: chat.metrics.supplies ? { ...chat.metrics.supplies } : null,
-          groupsCount: chat.metrics.groupsCount ?? null,
-          pendingTotal: Math.max(0, Math.trunc(Number(chat.metrics.pendingTotal) || 0))
-        }
-      : chat.metrics,
+    metrics: cloneChatMetrics(chat.metrics),
     navigationContext: chat.navigationContext
       ? {
           ...chat.navigationContext,
@@ -149,9 +141,6 @@ export interface ActivitiesUiState {
   supportCaseFilter: ContractTypes.SupportCaseFilter;
   hostingPublicationFilter: ContractTypes.HostingPublicationFilter;
   rateFilter: ContractTypes.RateFilterKey;
-  rateSocialBadgeEnabled: boolean;
-  rateIndividualSocialBadgeEnabled: boolean;
-  ratePairSocialBadgeEnabled: boolean;
   view: ContractTypes.ActivitiesView;
   stickyValue: string;
   ratesFullscreenMode: boolean;
@@ -169,9 +158,6 @@ export const DEFAULT_ACTIVITIES_UI_STATE: ActivitiesUiState = {
   supportCaseFilter: 'all',
   hostingPublicationFilter: 'all',
   rateFilter: 'individual-given',
-  rateSocialBadgeEnabled: false,
-  rateIndividualSocialBadgeEnabled: false,
-  ratePairSocialBadgeEnabled: false,
   view: 'day',
   stickyValue: '',
   ratesFullscreenMode: false,
@@ -196,19 +182,6 @@ export class ActivitiesPopupStore {
           : header.navigationContext.group
       }
       : header.navigationContext;
-  }
-
-  static cloneEventChatMetrics(header: EventChatHeaderState) {
-    return header.metrics
-      ? {
-        members: header.metrics.members ? { ...header.metrics.members } : null,
-        transport: header.metrics.transport ? { ...header.metrics.transport } : null,
-        accommodation: header.metrics.accommodation ? { ...header.metrics.accommodation } : null,
-        supplies: header.metrics.supplies ? { ...header.metrics.supplies } : null,
-        groupsCount: header.metrics.groupsCount ?? null,
-        pendingTotal: Math.max(0, Math.trunc(Number(header.metrics.pendingTotal) || 0))
-      }
-      : header.metrics;
   }
 
   private readonly popupAdapters = inject(POPUP_ADAPTERS);
@@ -257,9 +230,6 @@ export class ActivitiesPopupStore {
   readonly activitiesSupportCaseFilter = computed(() => this._uiState().supportCaseFilter);
   readonly activitiesHostingPublicationFilter = computed(() => this._uiState().hostingPublicationFilter);
   readonly activitiesRateFilter = computed(() => this._uiState().rateFilter);
-  readonly activitiesRateSocialBadgeEnabled = computed(() => this.resolveRateSocialBadgeEnabled(this._uiState()));
-  readonly activitiesIndividualRateSocialBadgeEnabled = computed(() => this._uiState().rateIndividualSocialBadgeEnabled);
-  readonly activitiesPairRateSocialBadgeEnabled = computed(() => this._uiState().ratePairSocialBadgeEnabled);
   readonly activitiesView = computed(() => this._uiState().view);
   readonly activitiesStickyValue = computed(() => this._uiState().stickyValue);
   readonly activitiesRatesFullscreenMode = computed(() => this._uiState().ratesFullscreenMode);
@@ -292,7 +262,6 @@ export class ActivitiesPopupStore {
     primaryFilter: ContractTypes.ActivitiesPrimaryFilter = 'chats',
     eventScope?: ContractTypes.ActivitiesEventScope,
     initialRateFilter?: ContractTypes.RateFilterKey,
-    initialRateSocialBadgeEnabled = false,
     options: { adminServiceOnly?: boolean } = {}
   ): void {
     const adminServiceOnly = options.adminServiceOnly === true;
@@ -301,7 +270,6 @@ export class ActivitiesPopupStore {
       : this.normalizeActivitiesPrimaryFilter(primaryFilter);
     const resolvedScope = this.resolveActivitiesEventScope(primaryFilter, eventScope);
     const resolvedRateFilter = this.resolveRateFilter(initialRateFilter ?? 'individual-given');
-    const social = initialRateSocialBadgeEnabled && !this.userProfileStore.datingLite();
     this._uiState.update(state => ({
       ...state,
       open: true,
@@ -317,18 +285,7 @@ export class ActivitiesPopupStore {
       ratesFullscreenMode: false,
       selectedRateId: null,
       adminServiceOnly,
-      ...(normalizedPrimaryFilter === 'rates'
-        ? {
-            rateFilter: resolvedRateFilter,
-            rateSocialBadgeEnabled: social,
-            rateIndividualSocialBadgeEnabled: social,
-            ratePairSocialBadgeEnabled: social
-          }
-        : {
-            rateSocialBadgeEnabled: false,
-            rateIndividualSocialBadgeEnabled: false,
-            ratePairSocialBadgeEnabled: false
-          })
+      rateFilter: normalizedPrimaryFilter === 'rates' ? resolvedRateFilter : state.rateFilter
     }));
   }
 
@@ -360,9 +317,6 @@ export class ActivitiesPopupStore {
       supportCaseFilter: 'all',
       ratesFullscreenMode: normalizedFilter !== 'rates' ? false : state.ratesFullscreenMode,
       rateFilter: normalizedFilter === 'rates' ? 'individual-given' : state.rateFilter,
-      rateSocialBadgeEnabled: normalizedFilter === 'rates' ? this.resolveRateSocialBadgeEnabled(state) : false,
-      rateIndividualSocialBadgeEnabled: normalizedFilter === 'rates' ? state.rateIndividualSocialBadgeEnabled : false,
-      ratePairSocialBadgeEnabled: normalizedFilter === 'rates' ? state.ratePairSocialBadgeEnabled : false,
       view: normalizedFilter === 'rates'
         ? 'distance'
         : normalizedFilter === 'chats'
@@ -406,42 +360,7 @@ export class ActivitiesPopupStore {
   }
 
   setActivitiesRateFilter(filter: ContractTypes.RateFilterKey): void {
-    this._uiState.update(state => {
-      const nextState = {
-        ...state,
-        rateFilter: this.resolveRateFilter(filter)
-      };
-      return {
-        ...nextState,
-        rateSocialBadgeEnabled: this.resolveRateSocialBadgeEnabled(nextState)
-      };
-    });
-  }
-
-  setActivitiesRateSocialBadgeEnabled(enabled: boolean): void {
-    if (enabled && this.userProfileStore.datingLite()) return;
-    this._uiState.update(state => ({
-      ...state,
-      rateSocialBadgeEnabled: enabled,
-      ratePairSocialBadgeEnabled: enabled,
-      rateIndividualSocialBadgeEnabled: enabled
-    }));
-  }
-
-  setActivitiesRateSocialBadgeEnabledForGroup(group: 'individual' | 'pair', enabled: boolean): void {
-    if (enabled && this.userProfileStore.datingLite()) return;
-    this._uiState.update(state => {
-      const nextState = {
-        ...state,
-        ...(group === 'pair'
-          ? { ratePairSocialBadgeEnabled: enabled }
-          : { rateIndividualSocialBadgeEnabled: enabled })
-      };
-      return {
-        ...nextState,
-        rateSocialBadgeEnabled: this.resolveRateSocialBadgeEnabled(nextState)
-      };
-    });
+    this.patchUiState({ rateFilter: this.resolveRateFilter(filter) });
   }
 
   setActivitiesView(view: ContractTypes.ActivitiesView): void {
@@ -635,7 +554,7 @@ export class ActivitiesPopupStore {
     this.userProfileStore.patchUserActivityCounters(activeUserId, counterPatch);
   }
 
-  private chatContextCounterKey(
+  chatContextCounterKey(
     channelType: EventChatRowPatch['channelType']
   ): 'event' | 'subEvent' | 'group' | 'service' | 'appSupport' | 'contacts' | 'groupSupport' | 'campaign' | 'cases' | null {
     switch (channelType) {
@@ -713,14 +632,6 @@ export class ActivitiesPopupStore {
     }));
   }
 
-  private resolveRateSocialBadgeEnabled(state: Pick<ActivitiesUiState,
-    'rateFilter' | 'rateIndividualSocialBadgeEnabled' | 'ratePairSocialBadgeEnabled'
-  >): boolean {
-    return state.rateFilter.startsWith('pair')
-      ? state.ratePairSocialBadgeEnabled
-      : state.rateIndividualSocialBadgeEnabled;
-  }
-
   private normalizeActivitiesPrimaryFilter(filter: ContractTypes.ActivitiesPrimaryFilter): ContractTypes.ActivitiesPrimaryFilter {
     if (filter === 'hosting' || filter === 'invitations') {
       return 'events';
@@ -778,7 +689,7 @@ export class ActivitiesPopupStore {
           assignee: header.supportCase.assignee ? { ...header.supportCase.assignee } : header.supportCase.assignee
         }
         : header.supportCase,
-      metrics: ActivitiesPopupStore.cloneEventChatMetrics(header),
+      metrics: cloneChatMetrics(header.metrics),
       navigationContext: ActivitiesPopupStore.cloneEventChatNavigation(header)
     };
   }

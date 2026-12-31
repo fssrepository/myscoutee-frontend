@@ -93,10 +93,11 @@ export class ProfileOnboardingPopupComponent implements OnChanges, OnDestroy {
     this.saving = false;
     this.experienceManagerOpen = false;
     this.experienceManagerFilter = 'All';
-    this.refreshOnboardingFlowModel();
+    this.refreshOnboardingFlowModel(this.draft);
   }
 
   ngOnDestroy(): void {
+    this.draft = null;
     this.unlockDocumentScroll();
   }
 
@@ -104,8 +105,11 @@ export class ProfileOnboardingPopupComponent implements OnChanges, OnDestroy {
     if (!this.draft || this.saving) {
       return;
     }
-    this.normalizeDraft();
-    void this.saveAndComplete();
+    this.draft = ProfileFormFlowDataConverter.convert(this.draft);
+    this.refreshOnboardingFlowModel(this.draft);
+    if (this.hasRequiredFields(this.draft.data.profile)) {
+      void this.saveAndComplete(this.draft);
+    }
   }
 
   protected onOnboardingFlowAction(event: FormFlowActionEvent): void {
@@ -163,69 +167,33 @@ export class ProfileOnboardingPopupComponent implements OnChanges, OnDestroy {
       ...this.draft.data,
       experienceEntries: entries.map(entry => ({ ...entry }))
     };
-    this.refreshOnboardingFlowModel();
+    this.refreshOnboardingFlowModel(this.draft);
     this.cdr.markForCheck();
   }
 
-  private async saveAndComplete(): Promise<void> {
-    if (!this.user || !this.draft || this.requiredMissingLabels().length > 0 || this.saving) {
-      return;
-    }
+  private async saveAndComplete(draft: FormFlowDraft<ProfileExtDto>): Promise<void> {
     this.saving = true;
     this.saveError = '';
-    let completionEmitted = false;
     try {
-      const savedUser = await this.usersService.saveUserProfileExt(this.draft.data);
+      const savedUser = await this.usersService.saveUserProfileExt(draft.data);
+      if (draft !== this.draft) return;
       if (!savedUser) {
         throw new Error('Profile save returned no user.');
       }
-      completionEmitted = true;
       this.completed.emit(savedUser);
     } catch {
-      this.saveError = 'Profile could not be saved. Please check the required fields and try again.';
-    } finally {
-      if (!completionEmitted) {
+      if (draft === this.draft) {
+        this.saveError = 'Profile could not be saved. Please check the required fields and try again.';
         this.saving = false;
       }
     }
   }
 
-  private requiredMissingLabels(): string[] {
-    if (!this.draft) {
-      return [];
-    }
-    const labels: string[] = [];
-    const profile = this.draft.data.profile;
-    if (!profile.name.trim()) {
-      labels.push('Name');
-    }
-    if (!profile.birthday.trim()) {
-      labels.push('Birthday');
-    }
-    if (!profile.city.trim()) {
-      labels.push('City');
-    }
-    if ((Number.parseInt(`${profile.height ?? ''}`.replace(/[^0-9]/g, ''), 10) || 0) <= 0) {
-      labels.push('Height');
-    }
-    if (!profile.physique.trim()) {
-      labels.push('Physique');
-    }
-    if (profile.languages.length === 0) {
-      labels.push('Language');
-    }
-    if ((profile.images ?? []).length < ProfileOnboardingPopupComponent.MIN_REQUIRED_IMAGES) {
-      labels.push('3 photos');
-    }
-    return labels;
-  }
-
-  private normalizeDraft(): void {
-    if (!this.draft) {
-      return;
-    }
-    this.draft = ProfileFormFlowDataConverter.convert(this.draft);
-    this.refreshOnboardingFlowModel();
+  private hasRequiredFields(profile: UserDto): boolean {
+    return Boolean(
+      profile.name && profile.birthday && profile.city && Number.parseInt(profile.height, 10) > 0
+      && profile.physique && profile.languages.length && (profile.images?.length ?? 0) >= ProfileOnboardingPopupComponent.MIN_REQUIRED_IMAGES
+    );
   }
 
   private resetPopupState(): void {
@@ -245,16 +213,14 @@ export class ProfileOnboardingPopupComponent implements OnChanges, OnDestroy {
     this.experienceManagerOpen = true;
   }
 
-  private refreshOnboardingFlowModel(): void {
-    this.onboardingFlowModel = this.draft
-      ? ProfileFormFlowConverter.convert(this.draft, {
-          title: this.title(),
-          subtitle: this.message(),
-          showHeader: false,
-          allowMenuOverflow: true,
-          userId: this.user?.id ?? ''
-        })
-      : null;
+  private refreshOnboardingFlowModel(draft: FormFlowDraft<ProfileExtDto>): void {
+    this.onboardingFlowModel = ProfileFormFlowConverter.convert(draft, {
+      title: this.title(),
+      subtitle: this.message(),
+      showHeader: false,
+      allowMenuOverflow: true,
+      userId: draft.userId
+    });
   }
 
   private syncDocumentScrollLock(): void {

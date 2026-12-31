@@ -1,3 +1,6 @@
+import { vi } from 'vitest';
+import { CONTENT_MODERATION_TABLE_NAME } from '../../entity/content/content-moderation.entity';
+import { LocalPhotoFeedMapper } from '../../mappers/content/photo-feed.mapper';
 import { TestBed } from '@angular/core/testing';
 import { SeedUsersRepository } from '../../../seed/repositories/accounts/users-seed.repository';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
@@ -61,6 +64,38 @@ describe('Photo feed local persistence and distance paging', () => {
     expect(PhotoFeedConverter.convert(first.items[0]).groupLabel).toBe('0 km');
     expect(PhotoFeedConverter.convert(second.items[0]).groupLabel).toBe('5 km');
   });
+  it('decodes only returned photos, breaks same-date ties by ID and rejects invalid cursors', async () => {
+    const date = '2026-09-22T10:00:00.000Z';
+    const moderation = TestBed.inject(LocalContentModerationRepository);
+    for (const id of ['b', 'a', 'c']) {
+      await repository.insert(record(id, 0, date));
+      await moderation.decide('feed:' + id, { adminUserId: 'admin', commandId: 'approve:' + id,
+        expectedVersion: 1, status: 'accepted', message: '' });
+    }
+    const map = vi.spyOn(LocalPhotoFeedMapper, 'toDto');
+    const page = (cursor: string, pageSize = 1) => repository.page('bob', origin, { page: 0, pageSize, cursor });
+    expect(page('0|' + date + '|a').items.map(post => post.id)).toEqual(['b']);
+    expect(map).toHaveBeenCalledTimes(1);
+    expect(page('0|' + date + '|c').items).toEqual([]);
+    expect(page('', 0).items).toHaveLength(3);
+    for (const value of ['x|date|a', '-1|date|a', '0|date|a', '0|' + date, '0|' + date + '|a|']) {
+      expect(() => page(value)).toThrow('Invalid feed cursor.');
+    }
+    expect(() => repository.page('bob', origin, { page: 0, pageSize: 1, filters: { status: 'unknown' as never } }))
+      .toThrow('Invalid feed status.');
+    map.mockRestore();
+  });
+
+  it('rejects a deletion if the post has lost its moderation item', async () => {
+    await repository.insert(record('post', 0, '2026-09-22T10:00:00Z'));
+    const table = db.read()[CONTENT_MODERATION_TABLE_NAME];
+    vi.spyOn(db, 'write').mockImplementationOnce(update => {
+      update({ ...db.read(), [CONTENT_MODERATION_TABLE_NAME]: { ...table, items: {} } });
+    });
+    await expect(repository.remove('alice', 'post')).rejects.toThrow('feed.removeFailed');
+    expect(repository.find('post').deleted).toBe(false);
+  });
+
   it('preserves all URLs and metadata in the canonical table; repeated save does not add another row', async () => {
     const post = record('persisted', 0, '2026-09-22T10:00:00.000Z');
     await repository.insert(post); await repository.insert({ ...post, creatorName: 'Duplicate' });

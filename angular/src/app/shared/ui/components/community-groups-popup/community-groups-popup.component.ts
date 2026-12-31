@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -11,7 +12,7 @@ import {
   SmartListLoadPage,
   AppMenuItemSelectEvent
 } from '@fssrepository/myscoutee-components';
-import { computed, input, signal, Component, OnDestroy, OnInit, ViewChild, inject, effect, untracked, ChangeDetectionStrategy } from '@angular/core';
+import { computed, input, signal, Component, DestroyRef, OnInit, ViewChild, inject, effect, untracked, ChangeDetectionStrategy } from '@angular/core';
 import { defer, map } from 'rxjs';
 
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -42,15 +43,21 @@ import { isBaseGroupId } from '../../../core/contracts/groups/group-type';
     }
   `
 })
-export class CommunityGroupsPopupComponent implements OnInit, OnDestroy {
+export class CommunityGroupsPopupComponent implements OnInit {
   readonly explore = input(false);
   private readonly explanationGuide = inject(ExplanationGuideService);
-  private unregisterExplanationContext: (() => void) | null = null;
+  private readonly destroyRef = inject(DestroyRef);
   ngOnInit(): void {
-    if (this.explore()) this.query.set({ filters: { bucket: 'explore', category: null } });
-    this.unregisterExplanationContext = this.explanationGuide.registerContext(this.explore() ? 'community.groups.explore' : 'community.groups');
+    if (this.explore()) {
+      this.query.set({ filters: { bucket: 'explore', category: null } });
+    } else {
+      this.destroyRef.onDestroy(this.moderation.onGroupChange(groupId => {
+        untracked(() => patchVisibleRowById(this.list, groupId, card => card.eagerDetail ? this.card(card.eagerDetail) : card));
+      }));
+    }
+    const guide = this.explore() ? 'community.groups.explore' : 'community.groups';
+    this.destroyRef.onDestroy(this.explanationGuide.registerContext(guide));
   }
-  ngOnDestroy(): void { this.unregisterExplanationContext?.(); this.unregisterExplanationContext = null; }
   protected readonly store = inject(CommunityGroupsStore);
   protected readonly profiles = inject(WorkspaceProfileStore);
   private readonly i18n = inject(I18nService);
@@ -63,7 +70,7 @@ export class CommunityGroupsPopupComponent implements OnInit, OnDestroy {
     snapMode: 'mandatory', scrollPaddingTop: '2.6rem',
     showStickyHeader: true, showFirstGroupMarker: false,
     trackBy: (_index, card) => card.id, groupBy: card => card.groupLabel ?? '',
-    cacheable: { identity: card => card.id }, pollIntervalMs: 30000,
+    cacheable: true, pollIntervalMs: 30000,
     headerProgress: { enabled: true, placement: 'inline' },
     sortable: { sortKey: (card, _index, query) => groupSort(query.filters?.bucket ?? 'explore', query.sort) === 'distance'
       ? [isBaseGroupId(card.id) ? 0 : 1, card.distanceMetersExact ?? Number.MAX_SAFE_INTEGER, card.id]
@@ -103,27 +110,27 @@ export class CommunityGroupsPopupComponent implements OnInit, OnDestroy {
     effect(() => {
       const change = this.store.attentionDelta();
       if (!change || change.accountId !== this.store.openUserId()) return;
-      untracked(() => this.list?.patchVisibleItem(card => card.id === change.groupId, card => card.eagerDetail ? this.card({
+      untracked(() => patchVisibleRowById(this.list, change.groupId, card => card.eagerDetail ? this.card({
         ...card.eagerDetail, activity: Math.max(0, card.eagerDetail.activity + change.delta),
         membersActivity: Math.max(0, (card.eagerDetail.membersActivity ?? 0) + change.delta)
       }) : card));
     });
     effect(() => {
-      for (const groupId of Object.keys(this.moderation.groupSnapshots())) {
-        untracked(() => this.list?.patchVisibleItem(card => card.id === groupId, card => card.eagerDetail ? this.card(card.eagerDetail) : card));
-      }
-    });
-    effect(() => {
       const group = this.store.changed(); if (!group) return;
-      const card = untracked(() => this.card(group));
       const { bucket, category } = untracked(this.query).filters;
       const matches = (group.lifecycleStatus !== 'deleted' || bucket === 'trash') && (!category || category === group.category) && groupMembershipBucket(group) === bucket
         && (bucket !== 'explore' || group.lifecycleStatus !== 'under-review' && group.ownerUserId !== this.store.openUserId() && group.visibility !== 'invitation'
           && (!group.moderationStatus || group.moderationStatus === 'accepted'));
-      if (!matches) untracked(() => this.list?.removeVisibleItems(item => item.id === group.id));
-      else if (!untracked(() => this.list?.patchVisibleItem(item => item.id === group.id, () => card))) {
-        untracked(() => this.list?.reinsertVisibleItem(card, { loadedRange: 'before-or-within' }));
-      }
+      untracked(() => {
+        if (!matches) {
+          this.list?.removeVisibleItemByIdentity(group.id);
+          return;
+        }
+        const card = this.card(group);
+        if (!patchVisibleRowById(this.list, group.id, () => card)) {
+          this.list?.reinsertVisibleItem(card, { loadedRange: 'before-or-within' });
+        }
+      });
     });
   }
   protected select(event: AppMenuItemSelectEvent): void { void this.store.action(event.id, event.context as CommunityGroupSummary); }
@@ -133,10 +140,10 @@ export class CommunityGroupsPopupComponent implements OnInit, OnDestroy {
     const bucket = this.query().filters.bucket; const category = this.query().filters.category;
     const sort = groupSort(bucket, this.query().sort);
     const toolbarControls: PopupControl[] = [];
-    if (!this.explore()) toolbarControls.push({
+    if (bucket !== 'explore') toolbarControls.push({
       id: 'bucket', kind: 'menu', align: 'start', menuKind: 'select',
       trigger: { label: bucket === 'trash' ? 'trash' : bucket === 'invitations' ? 'invitations' : `groups.bucket.${bucket}`, ...GROUP_BUCKET_STYLE[bucket], layout: 'pill',
-        counter: bucket === 'explore' ? 0 : this.store.counters()[bucket] },
+        counter: this.store.counters()[bucket] },
       items: (['hosting', 'participation', 'pending', 'invitations', 'trash'] as const).map(id => ({ id,
         label: id === 'trash' ? 'trash' : id === 'invitations' ? 'invitations' : `groups.bucket.${id}`, ...GROUP_BUCKET_STYLE[id],
         kind: 'radio', showCheck: true, active: bucket === id, checked: bucket === id, surface: 'tinted',
@@ -146,13 +153,13 @@ export class CommunityGroupsPopupComponent implements OnInit, OnDestroy {
       id: 'category', kind: 'menu', align: 'start', menuKind: 'select',
       trigger: { label: category ? `groups.category.${category}` : 'groups.category.all',
         icon: category ? GROUP_CATEGORY_ICON[category] : 'category', palette: category ? GROUP_CATEGORY_PALETTE[category] : 'teal', layout: 'pill',
-        counter: bucket === 'explore' ? 0 : this.store.categoryCount(bucket, category) },
+        counter: 0 },
       items: [{ id: 'all', label: 'groups.category.all', icon: 'category', palette: 'teal', surface: 'tinted',
         kind: 'radio', showCheck: true, active: !category, checked: !category,
-        counter: bucket === 'explore' ? 0 : this.store.categoryCount(bucket), counterTone: 'alert' },
+        counter: 0, counterTone: 'alert' },
         ...GROUP_CATEGORIES.map(id => ({ id, label: `groups.category.${id}`, icon: GROUP_CATEGORY_ICON[id],
           kind: 'radio' as const, showCheck: true, palette: GROUP_CATEGORY_PALETTE[id], active: category === id, checked: category === id, surface: 'tinted' as const,
-          counter: bucket === 'explore' ? 0 : this.store.categoryCount(bucket, id), counterTone: 'alert' as const }))]
+          counter: 0, counterTone: 'alert' as const }))]
     });
     if (!this.explore()) toolbarControls.push({
       id: 'actions', kind: 'menu', align: 'end', panelAlign: 'end',

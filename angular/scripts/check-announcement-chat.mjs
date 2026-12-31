@@ -34,7 +34,7 @@ const store = Object.create(Announcements.prototype);
 Object.assign(store, {
   canManage: signal(false), workspace: { active: () => ({ name: 'Homes' }) },
   activity: { patchUserCounterOverrides() {} }, activities, userId, groupId: signal('homes'), generation: 0,
-  popup: signal(false), error: signal(''), editor: signal(null), unitRows: signal(null),
+  error: signal(''), editor: signal(null), unitRows: signal(null),
   unitEditor: signal(null), busy: signal(false)
 });
 const announcement = { id: 'notice', communityId: 'homes', status: 'published' };
@@ -77,9 +77,8 @@ assert.equal(activities._eventChatSession()?.request.chatId, chat.id);
 assert.equal(activities._eventChatSession()?.request.channelType, 'groupSupport');
 assert.deepEqual(activities._eventChatHeader().memberIds, chat.memberIds);
 
-store.popup.set(true);
 store.feedback(announcement);
-assert.equal(activities._eventChatSession()?.request.parentZIndex, 14000, 'Chat must open above the announcement popup');
+assert.ok(!activities._eventChatSession().request.parentZIndex, 'Home feedback has no parent popup layer');
 for (const failure of [async () => null, async () => { throw Error('Unavailable'); }]) {
   respond = failure;
   await assert.rejects(loadSession());
@@ -90,7 +89,7 @@ for (const failure of [async () => null, async () => { throw Error('Unavailable'
 respond = async () => chat;
 await loadSession();
 assert.equal(view.chatLoadError(), null, 'A successful retry clears the previous failure');
-assert.equal(activities._eventChatHeader().parentZIndex, 14000);
+assert.equal(activities._eventChatHeader().parentZIndex, activities._eventChatSession().request.parentZIndex);
 assert.deepEqual(loaded, [chat.id, chat.id]);
 
 // A changed session key or a closed popup invalidates the in-flight response.
@@ -126,9 +125,9 @@ await store.command({id:'vote',version:0},'vote','yes','green');
 await store.confirmVote();
 assert.equal(store.editor().view,'voting','Casting keeps the voting popup open rather than returning to details');
 assert.equal(store.editor().value.myBallot,'yes');
-console.log('PASS announcement HTTP dispatch, existing group-admin chat/session, popup layering, visible failures, retry and stale-result isolation');
+console.log('PASS announcement HTTP dispatch, existing group-admin chat/session, Home feedback, visible failures, retry and stale-result isolation');
 
-const seedJson=name=>JSON.parse(readFileSync(new URL('../../server/docker/conf/mongodb/demo_db/'+name+'.json',import.meta.url),'utf8'));
+const seedJson=name=>JSON.parse(readFileSync(new URL('../../../server/docker/conf/mongodb/demo_db/'+name+'.json',import.meta.url),'utf8'));
 const accounts=seedJson('users');
 const admin=accounts.find(u=>u.name==='Alex Turner'&&!u.workspaceGroupId).userId;
 const resident=accounts.find(u=>u.name==='Evan Reed'&&!u.workspaceGroupId).userId;

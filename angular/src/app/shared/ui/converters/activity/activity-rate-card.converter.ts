@@ -61,7 +61,7 @@ function activityRateCardInput(
     happenedOnLabel: row.happenedOnLabel ?? 'Unknown',
     primaryUser: toActivityRateCardPerson(row.primaryUser),
     pairUsers: activityRateCardPairUsers(row),
-    availableUsers: activityRateCardAvailableUsers(row),
+    availableUsers: row.availableUsers,
     singleImageUrls: resolvedActivityRateImageUrls(row.singleImageUrls),
     pairSlots: activityRateCardPairSlots(row),
     fallbackGender: options.activeUserGender,
@@ -113,12 +113,6 @@ function activityRateCardPairSlots(row: ImageCardData): PairCardData['slots'] | 
 
 function activityRateCardPairUsers(row: ImageCardData): RateCardPerson[] {
   return (row.pairUsers ?? [])
-    .map(user => toActivityRateCardPerson(user))
-    .filter((user): user is RateCardPerson => Boolean(user));
-}
-
-function activityRateCardAvailableUsers(row: ImageCardData): RateCardPerson[] {
-  return (row.availableUsers ?? [])
     .map(user => toActivityRateCardPerson(user))
     .filter((user): user is RateCardPerson => Boolean(user));
 }

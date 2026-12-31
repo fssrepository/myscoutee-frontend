@@ -17,7 +17,7 @@ export type EventExploreTopicToneGroup = {
 
 export interface EventExploreInfoCardConverterOptions {
   groupLabel?: string | null;
-  topicToneGroups?: readonly EventExploreTopicToneGroup[];
+  topicTones?: ReadonlyMap<string, string>;
   state?: CardRenderState | null;
   activeUserId?: string | null;
 }
@@ -26,7 +26,7 @@ export class EventExploreInfoCardConverter {
   static convert(
     record: ActivityEventRecord,
     options: EventExploreInfoCardConverterOptions = {}
-  ): InfoCardData {
+  ): InfoCardData & { menuActions: readonly CardMenuActionId[] } {
     const membersPreviewVisible = this.canPreviewMembers(record);
     const full = this.isFull(record);
     const visibility = record.visibility;
@@ -52,7 +52,7 @@ export class EventExploreInfoCardConverter {
         ...(record.slotsEnabled ? [{ label: 'Series' }] : []),
         ...record.topics.map(topic => ({
           label: `#${this.topicLabel(topic)}`,
-          toneClass: this.resolveTopicToneClass(topic, options.topicToneGroups)
+          toneClass: options.topicTones?.get(this.normalizeTopic(topic)) ?? ''
         }))
       ],
       surfaceTone: full ? 'full' : record.slotsEnabled ? 'series' : 'default',
@@ -207,24 +207,19 @@ export class EventExploreInfoCardConverter {
     return topic.replace(/^#+\s*/, '');
   }
 
-  private static normalizeTopic(topic: string): string {
-    return ActivityUtils.normalizeText(`${topic}`.replace(/^#+\s*/, '').trim());
+  static normalizeTopic(topic: string | null | undefined): string {
+    return ActivityUtils.normalizeText(this.topicLabel(topic ?? '').trim());
   }
 
-  private static resolveTopicToneClass(topic: string, groups: readonly EventExploreTopicToneGroup[] | undefined): string {
-    if (!groups?.length) {
-      return '';
-    }
-    const normalizedTopic = this.normalizeTopic(topic);
-    if (!normalizedTopic) {
-      return '';
-    }
+  static topicTones(groups: readonly EventExploreTopicToneGroup[]): ReadonlyMap<string, string> {
+    const tones = new Map<string, string>();
     for (const group of groups) {
-      if (group.options.some(option => this.normalizeTopic(option) === normalizedTopic)) {
-        return group.toneClass;
+      for (const option of group.options) {
+        const key = this.normalizeTopic(option);
+        if (key && !tones.has(key)) tones.set(key, group.toneClass);
       }
     }
-    return '';
+    return tones;
   }
 
   private static visibilityIcon(visibility: AppConstants.EventVisibility): string {

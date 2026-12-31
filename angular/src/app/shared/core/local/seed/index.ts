@@ -1,4 +1,3 @@
-export { SeedBootstrapRegistryService } from './services/platform/bootstrap-registry.service';
 export {
   SeedAdminBootstrapRepository
 } from './repositories/administration/admin-bootstrap-seed.repository';
@@ -9,10 +8,8 @@ export {
 } from './repositories/administration/admin-store-seed.repository';
 export { SeedActivityMembersRepository } from './repositories/events/activity-members-seed.repository';
 export { SeedActivityResourcesRepository } from './repositories/events/activity-resources-seed.repository';
-export { SeedAdminAffinityGraphRepository } from './repositories/affinity/admin-affinity-graph-seed.repository';
 export { SeedAssetsRepository } from './repositories/assets/assets-seed.repository';
 export { SeedChatsRepository } from './repositories/chat/chats-seed.repository';
-export { SeedCleanupService } from './services/platform/cleanup.service';
 export { SeedContactsRepository } from './repositories/accounts/contacts-seed.repository';
 export { SeedFeedbackRepository } from './repositories/feedback/feedback-seed.repository';
 export { SeedEventTicketsRepository } from './repositories/events/event-tickets-seed.repository';

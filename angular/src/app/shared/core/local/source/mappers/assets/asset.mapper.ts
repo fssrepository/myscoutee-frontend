@@ -1,15 +1,15 @@
+import { lastBeforeTime } from '../../../common/record-collection';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { AssetCardBuilder, AssetDefaultsBuilder, PricingBuilder } from '../../../../base/builders';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import { LocalActivityEventsMapper } from '../events/event.mapper';
 import type * as ActivityContracts from '../../../../contracts/common/activity.interface';
 import type * as AssetContracts from '../../../../contracts/assets/asset.interface';
+import { visitAssetRequests, type AssetRequestsRecordCollection } from '../../entity/assets/asset.entity';
 import type {
   AssetAvailabilityRowRecord,
   AssetAvailabilityStatRecord,
   AssetAvailabilityRecordPageResult,
   AssetAvailabilityStatRecordPageResult,
-  AssetMemberRequestRecord,
   AssetRecord,
   AssetRequestRecord
 } from '../../entity/assets/asset.entity';
@@ -30,6 +30,10 @@ export interface LocalAssetProjectionOptions {
   ) => string[];
 }
 
+type AvailabilityCounts = Pick<AppDTOs.AssetOccupancyStatDTO, 'itemCount' | 'occupied' | 'pendingCount' | 'pendingQuantity'>;
+type AvailabilityPoint = AvailabilityCounts & { time: number };
+const EMPTY_COUNTS: AvailabilityCounts = { itemCount: 0, occupied: 0, pendingCount: 0, pendingQuantity: 0 };
+
 export class LocalAssetsMapper {
 
   private static recordOwnership(record: AssetRecord, options: LocalAssetProjectionOptions, viewerUserId: string) {
@@ -43,7 +47,7 @@ export class LocalAssetsMapper {
         const dto = this.cloneRequest(request as AppDTOs.AssetMemberRequestDTO);
         return {
           ...dto,
-          menuActions: options.resolveRequestMenuActions?.(record, dto, viewerUserId) ?? dto.menuActions ?? []
+          menuActions: options.resolveRequestMenuActions?.(record, dto, viewerUserId) ?? dto.menuActions
         };
       }),
       metrics: this.assetRequestMetrics(options.requestMetrics),
@@ -75,10 +79,12 @@ export class LocalAssetsMapper {
   static normalizeCards(cards: readonly (AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO)[]): AppDTOs.AssetDTO[] {
     return cards
       .map(card => this.normalizeCard(card))
-      .filter((card): card is AppDTOs.AssetDTO => Boolean(card));
+      .filter(card => card !== null);
   }
 
-  static normalizeCard(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO | null | undefined): AppDTOs.AssetDTO | null {
+  static normalizeCard(
+    card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO | null | undefined
+  ): (AppDTOs.AssetDTO & { sourceLink: string }) | null {
     const heading = AssetCardBuilder.normalizeHeading(card);
     if (!heading) return null;
     const { type } = heading;
@@ -87,14 +93,11 @@ export class LocalAssetsMapper {
       ...heading,
       description: this.assetDescription(card as AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO),
       imageUrl: card?.imageUrl?.trim() ?? '',
+      sourceLink: card?.sourceLink?.trim() ?? '',
       locationLabel: this.assetLocationLabel(card as AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO, type),
       priceLabel: AssetCardBuilder.assetPriceLabel(card),
       policyCount: this.assetPolicyCount(card as AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO),
-      visibility: card?.visibility === 'Friends only'
-        ? 'Friends only'
-        : card?.visibility === 'Invitation only'
-          ? 'Invitation only'
-          : 'Public',
+      visibility: this.visibility(card?.visibility),
       status: this.normalizeAssetStatus(card?.status),
       moderationStatus: card?.moderationStatus,
       ...AssetCardBuilder.normalizeOwnership(card),
@@ -108,8 +111,9 @@ export class LocalAssetsMapper {
   ): AppDTOs.AssetBorrowWindowDTO | null { return AssetCardBuilder.normalizeBorrowWindow(window); }
 
   static fallbackAssetDto(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO): AppDTOs.AssetDTO {
-    const requests = this.normalizeRequests(card.requests);
-    return this.normalizeCard(card) ?? {
+    const normalized = this.normalizeCard(card);
+    if (normalized) return normalized;
+    return {
       id: `${card.id ?? ''}`.trim(),
       type: AppConstants.isAssetType(card.type) ? card.type : AppConstants.ASSET_TYPE_TRANSPORT,
       title: `${card.title ?? ''}`.trim(),
@@ -132,7 +136,7 @@ export class LocalAssetsMapper {
       ownerName: `${card.ownerName ?? ''}`.trim() || undefined,
       ownerAvatarUrl: `${card.ownerAvatarUrl ?? ''}`.trim() || null,
       ownerReleasedAtIso: `${card.ownerReleasedAtIso ?? ''}`.trim() || null,
-      requests,
+      requests: this.normalizeRequests(card.requests),
       metrics: this.assetRequestMetrics(card.metrics),
       menuActions: Array.isArray(card.menuActions) ? [...card.menuActions] : undefined
     };
@@ -145,11 +149,7 @@ export class LocalAssetsMapper {
     return {
       ...heading,
       ...AssetCardBuilder.normalizeDetailBody(card),
-      visibility: card?.visibility === 'Friends only'
-        ? 'Friends only'
-        : card?.visibility === 'Invitation only'
-          ? 'Invitation only'
-          : 'Public',
+      visibility: this.visibility(card?.visibility),
       status: this.normalizeAssetStatus(card?.status),
       moderationStatus: card?.moderationStatus,
       ...AssetCardBuilder.normalizeOwnership(card),
@@ -157,6 +157,10 @@ export class LocalAssetsMapper {
       requests,
       metrics: this.assetRequestMetrics(card?.metrics)
     };
+  }
+
+  private static visibility(value?: AppConstants.EventVisibility): AppConstants.EventVisibility {
+    return value === 'Friends only' || value === 'Invitation only' ? value : 'Public';
   }
 
   static normalizeAssetStatus(status: string | null | undefined): string {
@@ -209,32 +213,28 @@ export class LocalAssetsMapper {
   }
 
   static toAssetAvailabilityDtoPage(page: AssetAvailabilityRecordPageResult): AppDTOs.AssetOccupancyPageResultDTO {
+    const index = this.availabilityPage();
     return {
-      items: page.records.map(record => this.toAssetAvailabilityRowDto(record)),
+      items: page.records.map(record => this.toAssetAvailabilityRowDto(record, index(record.requests))),
       total: page.total,
       nextCursor: page.nextCursor
     };
   }
 
   static toAssetAvailabilityStatDtoPage(page: AssetAvailabilityStatRecordPageResult): AppDTOs.AssetOccupancyStatsPageResultDTO {
+    const index = this.availabilityPage();
     return {
-      items: page.records.map(record => this.toAssetAvailabilityStatDto(record)),
+      items: page.records.map(record => this.toAssetAvailabilityStatDto(record, index(record.requests))),
       total: page.total,
       nextCursor: page.nextCursor
     };
   }
 
-  private static toAssetAvailabilityStatDto(record: AssetAvailabilityStatRecord): AppDTOs.AssetOccupancyStatDTO {
+  private static toAssetAvailabilityStatDto(
+    record: AssetAvailabilityStatRecord, count: ReturnType<typeof LocalAssetsMapper.availabilityIndex>
+  ): AppDTOs.AssetOccupancyStatDTO {
     const day = UiDateUtils.dateOnly(record.date);
     const nextDay = UiDateUtils.addDays(day, 1);
-    const overlapping = record.requests
-      .filter(request => this.assetRequestDateRangeOverlaps(request, day, nextDay));
-    const occupied = overlapping
-      .filter(request => this.isCommittedAssetRequest(request))
-      .reduce((sum, request) => sum + this.assetRequestOccupancyCount(request), 0);
-    const pending = overlapping
-      .filter(request => this.isPendingAssetRequest(request));
-    const pendingQuantity = pending.reduce((sum, request) => sum + this.assetRequestQuantity(request), 0);
     const dateIso = UiDateUtils.dateKey(day);
     return {
       id: `${record.assetId}:${dateIso}`,
@@ -243,37 +243,22 @@ export class LocalAssetsMapper {
       dateIso,
       startAtIso: UiDateUtils.toIsoDateTimeLocal(day),
       endAtIso: UiDateUtils.toIsoDateTimeLocal(nextDay),
-      occupied,
       capacity: Math.max(0, Math.trunc(Number(record.assetCapacity) || 0)),
-      pendingCount: pending.length,
-      pendingQuantity,
-      itemCount: overlapping.length
+      ...count({ start: day, end: nextDay })
     };
   }
 
-  private static toAssetAvailabilityRowDto(record: AssetAvailabilityRowRecord): AppDTOs.AssetOccupancyRowDTO {
+  private static toAssetAvailabilityRowDto(
+    record: AssetAvailabilityRowRecord, count: ReturnType<typeof LocalAssetsMapper.availabilityIndex>
+  ): AppDTOs.AssetOccupancyRowDTO {
     const request = record.request;
     const requestRange = this.assetRequestDateRange(request);
     const status = request.requestKind === 'manual' ? 'assigned' : request.status;
-    const overlappingCommitted = record.requests
-      .filter(other => this.isCommittedAssetRequest(other))
-      .filter(other => {
-        if (record.dateRange) {
-          return this.assetRequestDateRangeOverlaps(other, record.dateRange.start, record.dateRange.end);
-        }
-        return this.assetRequestsOverlap(request, other);
-      })
-      .reduce((sum, other) => sum + this.assetRequestOccupancyCount(other), 0);
+    const { occupied, pendingCount, pendingQuantity } = record.dateRange
+      ? count(record.dateRange)
+      : count(requestRange ?? this.assetRequestWindowKey(request), request);
     const pendingCurrentQuantity = this.isCommittedAssetRequest(request) ? 0 : this.assetRequestQuantity(request);
     const capacity = Math.max(0, Math.trunc(Number(request.assetCapacity) || 0));
-    const pendingForWindow = record.requests
-      .filter(other => this.isPendingAssetRequest(other))
-      .filter(other => {
-        if (record.dateRange) {
-          return this.assetRequestDateRangeOverlaps(other, record.dateRange.start, record.dateRange.end);
-        }
-        return this.assetRequestsOverlap(request, other);
-      });
     return {
       id: this.sourceAssetRequestId(request),
       assetId: request.assetId,
@@ -295,11 +280,11 @@ export class LocalAssetsMapper {
       status,
       requestKind: request.requestKind ?? 'borrow',
       quantity: this.assetRequestQuantity(request),
-      occupied: overlappingCommitted,
+      occupied,
       capacity,
-      remaining: capacity - overlappingCommitted - pendingCurrentQuantity,
-      pendingCount: pendingForWindow.length,
-      pendingQuantity: pendingForWindow.reduce((sum, other) => sum + this.assetRequestQuantity(other), 0),
+      remaining: capacity - occupied - pendingCurrentQuantity,
+      pendingCount,
+      pendingQuantity,
       eventId: `${request.booking?.eventId ?? ''}`.trim() || undefined,
       eventTitle: `${request.booking?.eventTitle ?? ''}`.trim() || undefined,
       subEventId: `${request.booking?.subEventId ?? ''}`.trim() || undefined,
@@ -322,29 +307,82 @@ export class LocalAssetsMapper {
       : projectionId;
   }
 
-  private static assetRequestsOverlap(left: AssetRequestRecord, right: AssetRequestRecord): boolean {
-    if (left.id === right.id) {
-      return true;
-    }
-    const leftRange = this.assetRequestDateRange(left);
-    const rightRange = this.assetRequestDateRange(right);
-    if (leftRange && rightRange) {
-      return leftRange.start.getTime() < rightRange.end.getTime()
-        && rightRange.start.getTime() < leftRange.end.getTime();
-    }
-    const leftWindow = this.assetRequestWindowKey(left);
-    const rightWindow = this.assetRequestWindowKey(right);
-    return Boolean(leftWindow && rightWindow && leftWindow === rightWindow);
+  // A page shares one request array across its rows. Count intervals that
+  // started before the end, less those that finished at or before the start.
+  private static availabilityIndex(requests: readonly AssetRequestRecord[]) {
+    const starts: AvailabilityPoint[] = [];
+    const ends: AvailabilityPoint[] = [];
+    const byWindow = new Map<string, AvailabilityCounts>();
+    const undated = new Map<string, AvailabilityCounts>();
+    const add = (bucket: Map<string, AvailabilityCounts>, key: string, value: AvailabilityCounts) => {
+      const current = bucket.get(key);
+      if (current) this.addCounts(current, value);
+      else bucket.set(key, { ...value });
+    };
+    requests.forEach(request => {
+      const range = this.assetRequestDateRange(request);
+      const pending = this.isPendingAssetRequest(request);
+      const counts = {
+        itemCount: 1,
+        occupied: this.isCommittedAssetRequest(request) ? this.assetRequestOccupancyCount(request) : 0,
+        pendingCount: pending ? 1 : 0,
+        pendingQuantity: pending ? this.assetRequestQuantity(request) : 0
+      };
+      const key = this.assetRequestWindowKey(request);
+      add(byWindow, key, counts);
+      if (range) {
+        starts.push({ time: range.start.getTime(), ...counts });
+        ends.push({ time: range.end.getTime(), ...counts });
+      } else {
+        add(undated, key, counts);
+      }
+    });
+    const before = this.cumulativeAvailability(starts);
+    const through = this.cumulativeAvailability(ends);
+    return (range: { start: Date; end: Date } | string, request?: AssetRequestRecord) => {
+      if (typeof range === 'string') return byWindow.get(range) ?? EMPTY_COUNTS;
+      const left = before(range.end.getTime());
+      const right = through(range.start.getTime() + 1);
+      const counts = {
+        itemCount: left.itemCount - right.itemCount,
+        occupied: left.occupied - right.occupied,
+        pendingCount: left.pendingCount - right.pendingCount,
+        pendingQuantity: left.pendingQuantity - right.pendingQuantity
+      };
+      const missing = request && undated.get(this.assetRequestWindowKey(request));
+      if (missing) this.addCounts(counts, missing);
+      return counts;
+    };
   }
 
-  private static assetRequestDateRangeOverlaps(request: AssetRequestRecord, start: Date, end: Date): boolean {
-    const range = this.assetRequestDateRange(request);
-    return range
-      ? range.start.getTime() < end.getTime() && start.getTime() < range.end.getTime()
-      : false;
+  private static addCounts(total: AvailabilityCounts, value: AvailabilityCounts): void {
+    total.itemCount += value.itemCount;
+    total.occupied += value.occupied;
+    total.pendingCount += value.pendingCount;
+    total.pendingQuantity += value.pendingQuantity;
   }
 
-  private static assetRequestDateRange(
+  private static cumulativeAvailability(points: AvailabilityPoint[]) {
+    points.sort((a, b) => a.time - b.time);
+    points.forEach((point, index) => {
+      if (index) this.addCounts(point, points[index - 1]);
+    });
+    return (time: number): AvailabilityCounts => lastBeforeTime(points, time) ?? EMPTY_COUNTS;
+  }
+
+  private static availabilityPage() {
+    const indexes = new Map<readonly AssetRequestRecord[], ReturnType<typeof LocalAssetsMapper.availabilityIndex>>();
+    return (requests: readonly AssetRequestRecord[]) => {
+      let index = indexes.get(requests);
+      if (!index) {
+        index = this.availabilityIndex(requests);
+        indexes.set(requests, index);
+      }
+      return index;
+    };
+  }
+
+  static assetRequestDateRange(
     request: Pick<AssetRequestRecord, 'requestedAtIso' | 'booking'>
   ): { start: Date; end: Date } | null {
     const start = this.parseAssetRequestDate(request.booking?.startAtIso ?? request.requestedAtIso);
@@ -359,27 +397,31 @@ export class LocalAssetsMapper {
   }
 
   private static assetRequestWindowKey(request: AssetRequestRecord): string {
-    return [
+    const window = [
       `${request.booking?.eventId ?? ''}`.trim(),
       `${request.booking?.subEventId ?? ''}`.trim(),
       `${request.booking?.slotLabel ?? ''}`.trim(),
       `${request.booking?.timeframe ?? ''}`.trim()
     ].filter(Boolean).join('|');
+    return window ? 'window:' + window : 'id:' + request.id;
   }
 
-  private static parseAssetRequestDate(value: string | null | undefined): Date | null {
+  static parseAssetRequestDate(value: string | null | undefined): Date | null {
     const normalized = `${value ?? ''}`.trim();
     if (!normalized) {
       return null;
     }
-    return UiDateUtils.isoLocalDateTimeToDate(normalized) ?? UiDateUtils.parseDate(normalized);
+    // Date-only bookings share the local midnight boundaries used for calendar pages.
+    return /^\d{4}-\d{2}-\d{2}$/.test(normalized)
+      ? UiDateUtils.parseDateOnlyLocal(normalized)
+      : UiDateUtils.parseDate(normalized);
   }
 
-  private static isCommittedAssetRequest(request: AssetRequestRecord): boolean {
+  static isCommittedAssetRequest(request: AssetRequestRecord): boolean {
     return request.status === 'accepted' || request.requestKind === 'manual';
   }
 
-  private static isPendingAssetRequest(request: AssetRequestRecord): boolean {
+  static isPendingAssetRequest(request: AssetRequestRecord): boolean {
     return request.status === 'pending' && request.requestKind !== 'manual';
   }
 
@@ -418,31 +460,26 @@ export class LocalAssetsMapper {
 
   private static formatAssetRequestDateRange(start: Date, end: Date): string {
     const sameDay = UiDateUtils.dateKey(start) === UiDateUtils.dateKey(end);
-    const startDate = start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const endDate = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    const startTime = start.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-    const endTime = end.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const startDate = UiDateUtils.shortMonthDayLabel(start);
+    const startTime = UiDateUtils.clockTimeLabel(start);
+    const endTime = UiDateUtils.clockTimeLabel(end);
     return sameDay
       ? `${startDate} ${startTime} - ${endTime}`
-      : `${startDate} ${startTime} - ${endDate} ${endTime}`;
+      : `${startDate} ${startTime} - ${UiDateUtils.shortMonthDayLabel(end)} ${endTime}`;
   }
 
   private static assetRequestMenuActions(request: AssetRequestRecord): AppConstants.AssetRequestAction[] {
-    if (this.isPendingAssetRequest(request)) {
-      const scopedBorrow = request.requestKind === 'borrow'
-        && Boolean(request.booking?.eventId)
-        && Boolean(request.booking?.subEventId);
-      return !scopedBorrow && (request.menuActions ?? []).includes('makeManager')
-        ? ['accept', 'makeManager', 'remove']
-        : ['accept', 'remove'];
-    }
     if (request.requestKind === 'manual') {
       return request.booking?.eventId && request.booking?.subEventId ? ['manage'] : [];
     }
     const scopedBorrow = request.requestKind === 'borrow'
       && Boolean(request.booking?.eventId)
       && Boolean(request.booking?.subEventId);
-    return !scopedBorrow && (request.menuActions ?? []).includes('makeManager') ? ['makeManager'] : [];
+    const promote = !scopedBorrow && request.menuActions?.includes('makeManager');
+    if (request.status === 'pending') {
+      return promote ? ['accept', 'makeManager', 'remove'] : ['accept', 'remove'];
+    }
+    return promote ? ['makeManager'] : [];
   }
 
   private static normalizedCount(value: unknown): number {
@@ -451,33 +488,20 @@ export class LocalAssetsMapper {
   }
 
   static toAssetRequestMetrics(
-    requests: readonly (
-      Pick<AppDTOs.AssetMemberRequestDTO, 'status' | 'requestKind' | 'requestedAtIso'>
-      & { booking?: Pick<AppDTOs.AssetHireRequestBookingDTO, 'startAtIso' | 'endAtIso'> | null }
-    )[] | null | undefined
+    table: AssetRequestsRecordCollection, asset: Pick<AssetRecord, 'id' | 'ownerUserId'>
   ): AppDTOs.AssetRequestMetricsDTO {
-    const rows = (requests ?? []).filter(request => this.isLaterAssetRequestMetric(request));
-    const assignedItems = rows.filter(request => request.requestKind === 'manual').length;
-    const borrowedItems = rows.filter(request => request.status === 'accepted' && request.requestKind !== 'manual').length;
-    const pendingItems = rows.filter(request => request.status === 'pending' && request.requestKind !== 'manual').length;
-    const activeItems = assignedItems + borrowedItems;
-    return {
-      allItems: activeItems + pendingItems,
-      activeItems,
-      assignedItems,
-      borrowedItems,
-      pendingItems
-    };
-  }
-
-  private static isLaterAssetRequestMetric(
-    request: Pick<AppDTOs.AssetMemberRequestDTO, 'requestedAtIso'> & {
-      booking?: Pick<AppDTOs.AssetHireRequestBookingDTO, 'startAtIso' | 'endAtIso'> | null;
-    }
-  ): boolean {
-    const end = this.assetRequestDateRange(request)?.end
-      ?? this.parseAssetRequestDate(request.requestedAtIso);
-    return end !== null && end.getTime() >= Date.now();
+    const metrics = this.emptyAssetRequestMetrics();
+    const now = Date.now();
+    visitAssetRequests(table, asset.ownerUserId, asset.id, request => {
+      const end = this.assetRequestDateRange(request)?.end ?? this.parseAssetRequestDate(request.requestedAtIso);
+      if (!end || end.getTime() < now) return;
+      if (request.requestKind === 'manual') metrics.assignedItems++;
+      else if (request.status === 'accepted') metrics.borrowedItems++;
+      else if (request.status === 'pending') metrics.pendingItems++;
+    });
+    metrics.activeItems = metrics.assignedItems + metrics.borrowedItems;
+    metrics.allItems = metrics.activeItems + metrics.pendingItems;
+    return metrics;
   }
 
   static assetRequestMetrics(
@@ -509,13 +533,10 @@ export class LocalAssetsMapper {
     asset: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO,
     ownerUserId: string
   ): AssetRecord | null {
-    const summary = this.normalizeCard(asset);
-    if (!summary) {
-      return null;
-    }
-    const detail = 'details' in asset
-      ? this.normalizeDetail(asset)
-      : null;
+    const summary = 'details' in asset ? this.normalizeDetail(asset) : this.normalizeCard(asset);
+    if (!summary) return null;
+    // Both normalizers return fresh nested values, including the booking policy lists.
+    const detail = 'details' in summary ? summary : null;
     const now = new Date();
     const nowMs = now.getTime();
     return {
@@ -527,23 +548,23 @@ export class LocalAssetsMapper {
       city: summary.city,
       capacityTotal: summary.capacityTotal,
       quantity: summary.quantity,
-      details: detail?.details ?? summary.description,
+      details: 'details' in summary ? summary.details : summary.description,
       imageUrl: summary.imageUrl,
-      sourceLink: detail?.sourceLink ?? summary.sourceLink ?? '',
-      routes: detail?.routes ? [...detail.routes] : [],
-      topics: detail?.topics ? [...detail.topics] : [],
+      sourceLink: summary.sourceLink,
+      routes: detail?.routes ?? [],
+      topics: detail?.topics ?? [],
       policiesEnabled: detail?.policiesEnabled === true,
-      policies: detail?.policies ? detail.policies.map(item => ({ ...item })) : [],
-      pricing: detail?.pricing ? PricingBuilder.clonePricingConfig(detail.pricing) : detail?.pricing,
-      visibility: summary.visibility ?? 'Public',
-      status: summary.status ?? 'A',
+      policies: detail?.policies ?? [],
+      pricing: detail?.pricing,
+      visibility: this.visibility(summary.visibility),
+      status: summary.status,
       moderationStatus: summary.moderationStatus,
       statusBeforeSuppression: null,
       ownerUserId: `${summary.ownerUserId ?? ''}`.trim() || ownerUserId.trim(),
       ownerName: summary.ownerName,
       ownerReleasedAtIso: summary.ownerReleasedAtIso ?? null,
-      requests: this.normalizeRequests(summary.requests) as AssetMemberRequestRecord[],
-      menuActions: [...(summary.menuActions ?? [])],
+      requests: summary.requests,
+      menuActions: summary.menuActions,
       createdAtIso: now.toISOString(),
       updatedAtIso: now.toISOString(),
       createdMs: nowMs,
@@ -596,47 +617,26 @@ export class LocalAssetTicketsMapper {
     creatorsByUserId: Readonly<Record<string, WorkspaceUserRecord>> = {},
     groupsById: Readonly<Record<string, { name: string }>> = {}
   ): AssetContracts.AssetTicketDTO[] {
-    return this.cloneDTOs(records
+    return records
       .filter(({ ticket }) => ticket.status === 'A')
       .map(({ ticket, event }) => this.toTicketDTO(
-        ticket, LocalActivityEventsMapper.toDto(event), creatorsByUserId[event.creatorUserId ?? ''], groupsById
-      )));
+        ticket, event, creatorsByUserId[event.creatorUserId ?? ''], groupsById
+      ));
   }
 
-  static pageRows(
-    rows: readonly AssetContracts.AssetTicketDTO[],
-    query: AssetContracts.AssetTicketPageQueryDTO
-  ): AssetContracts.AssetTicketPageResultDTO {
-    const page = Math.max(0, Math.trunc(Number(query.page) || 0));
-    const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 1));
-    const orderedRows = [...rows].sort((left, right) => this.toSortableDate(left.dateIso) - this.toSortableDate(right.dateIso));
-    const visibleRows = orderedRows.filter(row => this.matchesTicketOrder(row, query.order));
-    if (query.order === 'past') {
-      visibleRows.reverse();
-    }
-    const startIndex = page * pageSize;
-    return {
-      items: this.cloneDTOs(visibleRows.slice(startIndex, startIndex + pageSize)),
-      total: visibleRows.length
-    };
-  }
-
-  static cloneDTOs(rows: readonly AssetContracts.AssetTicketDTO[]): AssetContracts.AssetTicketDTO[] {
-    return rows.map(row => ({ ...row }));
-  }
-
-  private static toTicketDTO(
+  static toTicketDTO(
     ticket: EventTicketRecord,
-    dto: ActivityContracts.ActivityEventDTO,
+    dto: ActivityContracts.ActivityEventRecord,
     creator?: WorkspaceUserRecord,
     groupsById: Readonly<Record<string, { name: string }>> = {}
   ): AssetContracts.AssetTicketDTO {
     const creatorName = creator?.name?.trim() || dto.creatorName;
     const creatorAvatarUrl = AppUtils.firstImageUrl(creator?.images);
+    const workspaceGroupName = creator?.workspaceGroupId ? groupsById[creator.workspaceGroupId]?.name : undefined;
     return {
       id: dto.id,
       workspaceGroupId: creator?.workspaceGroupId,
-      workspaceGroupName: creator?.workspaceGroupId ? groupsById[creator.workspaceGroupId]?.name : undefined,
+      workspaceGroupName,
       revision: [
         ticket.id,
         ticket.code,
@@ -652,7 +652,10 @@ export class LocalAssetTicketsMapper {
         dto.imageUrl,
         dto.visibility,
         creatorName,
-        creatorAvatarUrl
+        creatorAvatarUrl,
+        workspaceGroupName,
+        dto.creatorInitials,
+        dto.distanceKm
       ].map(value => `${value ?? ''}`).join('\u001f'),
       scanCode: ticket.code,
       holderUserId: ticket.holderUserId,
@@ -675,24 +678,5 @@ export class LocalAssetTicketsMapper {
       creatorName,
       creatorAvatarUrl
     };
-  }
-
-  private static matchesTicketOrder(row: AssetContracts.AssetTicketDTO, order: AppConstants.AssetTicketOrder): boolean {
-    const isPast = this.resolveTicketEndTimestamp(row) < Date.now();
-    return order === 'past' ? isPast : !isPast;
-  }
-
-  private static resolveTicketEndTimestamp(row: AssetContracts.AssetTicketDTO): number {
-    const endAtMs = this.toSortableDate(row.endAt ?? '');
-    if (endAtMs > 0) {
-      return endAtMs;
-    }
-    return this.toSortableDate(row.dateIso);
-  }
-
-  private static toSortableDate(dateIso: string): number {
-    const parsed = new Date(dateIso);
-    const value = parsed.getTime();
-    return Number.isNaN(value) ? 0 : value;
   }
 }

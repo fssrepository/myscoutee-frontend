@@ -102,44 +102,36 @@
               required
             ></textarea>
           </label>
-          @if (usesDurationInput()) {
-            <div class="subevent-duration-row">
-              <label data-guide-field="stage-duration" class="subevent-duration-field">
-                <span>{{ 'duration' | i18n }} <span class="required-star">*</span></span>
+          <div class="subevent-duration-row">
+            <label data-guide-field="stage-duration" class="subevent-duration-field">
+              <span>{{ 'duration' | i18n }} <span class="required-star">*</span></span>
+              <div class="subevent-duration-control">
+                <input
+                  type="number"
+                  min="1"
+                  step="5"
+                  [ngModel]="draft.durationMinutes" (ngModelChange)="changeField('durationMinutes', $event)"
+                  placeholder="60"
+                  />
+                <span>{{ 'minutes' | i18n }}</span>
+              </div>
+            </label>
+            @if (!state.showInsertControls) {
+              <label data-guide-field="stage-offset" class="subevent-duration-field subevent-offset-field">
+                <span>{{ 'offset' | i18n }}</span>
                 <div class="subevent-duration-control">
                   <input
                     type="number"
-                    min="1"
+                    min="0"
                     step="5"
-                    [ngModel]="draft.durationMinutes" (ngModelChange)="changeField('durationMinutes', $event)"
-                    placeholder="60"
+                    [ngModel]="draft.offsetMinutes" (ngModelChange)="changeField('offsetMinutes', $event)"
+                    placeholder="0"
                     />
                   <span>{{ 'minutes' | i18n }}</span>
                 </div>
               </label>
-              @if (!state.showInsertControls) {
-                <label data-guide-field="stage-offset" class="subevent-duration-field subevent-offset-field">
-                  <span>{{ 'offset' | i18n }}</span>
-                  <div class="subevent-duration-control">
-                    <input
-                      type="number"
-                      min="0"
-                      step="5"
-                      [ngModel]="draft.offsetMinutes" (ngModelChange)="changeField('offsetMinutes', $event)"
-                      placeholder="0"
-                      />
-                    <span>{{ 'minutes' | i18n }}</span>
-                  </div>
-                </label>
-              }
-            </div>
-          } @else {
-            <app-date-input
-              data-guide-field="stage-date" class="experience-description-field subevent-date-input"
-              [model]="state.dateInput ?? null"
-              [ngModel]="draft.dateRange" (ngModelChange)="changeField('dateRange', $event)"
-            ></app-date-input>
-          }
+            }
+          </div>
           <app-location-input
             data-guide-field="stage-location" class="experience-description-field subevent-location-field"
             [ngModel]="draft.location" (ngModelChange)="changeField('location', $event)"

@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -55,10 +56,10 @@ export class ServiceOfferingsPopupComponent {
  private card(item:ServiceOfferingItem):InfoCardData<ServiceOfferingItem>{return ServiceOfferingConverter.card(item,k=>this.i18n.translate(k),!!this.store.session()?.pick,this.store.selected()?.service.id===item.service.id);}
  private renderedSelectionId:string|null=null;
  private readonly guide=inject(ExplanationGuideService);
- constructor(){effect(()=>{const id=this.store.selected()?.service.id??null,previous=this.renderedSelectionId;this.renderedSelectionId=id;untracked(()=>{for(const key of new Set([previous,id]))if(key)this.list?.patchVisibleItem(card=>card.id===key,card=>this.card(card.eagerDetail!));});});
+ constructor(){effect(()=>{const id=this.store.selected()?.service.id??null,previous=this.renderedSelectionId;this.renderedSelectionId=id;untracked(()=>{for(const key of new Set([previous,id]))if(key)patchVisibleRowById(this.list, key, card=>this.card(card.eagerDetail!));});});
  effect(onCleanup=>{if(this.store.session())onCleanup(untracked(() => this.guide.registerContext('community.services')));});effect(()=>{const item=this.store.changed();if(!item)return;const s=item.service;
    if(s.status!==this.status()||this.store.session()?.pick&&this.category()&&s.category!==this.category())untracked(() => this.list?.removeVisibleItemByIdentity(s.id));
-   else{const card=untracked(()=>this.card(item));if(!untracked(() => this.list?.patchVisibleItem(c=>c.id===s.id,()=>card)))untracked(() => this.list?.reinsertVisibleItem(card,{loadedRange:'before-or-within'}));}});}
+   else{const card=untracked(()=>this.card(item));if(!untracked(() => patchVisibleRowById(this.list, s.id, ()=>card)))untracked(() => this.list?.reinsertVisibleItem(card,{loadedRange:'before-or-within'}));}});}
  protected action(e:AppMenuItemSelectEvent):void{const item=e.context as ServiceOfferingItem;
    if(e.id==='view'||e.id==='edit')this.store.edit(item,e.id==='view');else if(e.id==='author')void this.profiles.openProfileView({userId:item.ownerUserId});else void this.store.action(item,e.id as ServiceAction,e.item);}
  protected readonly model = computed<PopupModel>(() => {const selected=this.store.selected();if(this.store.session()?.providers)return {title:'case.offer.providers',subtitle:this.store.session()?.providers?.title,errorMessage:this.store.error(),size:'wide',height:'full',bodyLayout:'fill',onClose:()=>this.store.close()};return {errorMessage:this.store.editor()?null:this.store.error(),title:this.store.session()?.pick?'service.select':'service.title',size:'wide',height:'full',bodyLayout:'fill',onClose:()=>this.store.close(),showToolbar:true,

@@ -19,15 +19,18 @@ interface ResolvedEventPolicySingleRowConverterOptions extends EventPolicySingle
   optionalPreview: string;
 }
 
+type PolicyRow = SingleRowData<EventContracts.EventPolicyDTO> & { policyIndex: number };
+
 export class EventPolicySingleRowConverter {
   static convert(
     policy: EventContracts.EventPolicyDTO,
     options: EventPolicySingleRowConverterOptions
-  ): SingleRowData<EventContracts.EventPolicyDTO> {
+  ): PolicyRow {
     const resolved = this.resolveOptions(options);
     const title = `${policy.title ?? ''}`.trim() || `Policy ${resolved.index + 1}`;
     const required = policy.required !== false;
     return {
+      policyIndex: resolved.index,
       id: `${policy.id ?? ''}`.trim() || `policy-${resolved.index + 1}`,
       title,
       detail: this.preview(policy, resolved),
@@ -48,7 +51,7 @@ export class EventPolicySingleRowConverter {
   static convertList(
     policies: readonly EventContracts.EventPolicyDTO[],
     options: EventPolicySingleRowConverterOptions = {}
-  ): SingleRowData<EventContracts.EventPolicyDTO>[] {
+  ): PolicyRow[] {
     return (policies ?? []).map((policy, index) => this.convert(policy, {
       ...options,
       index

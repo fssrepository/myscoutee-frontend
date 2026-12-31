@@ -11,6 +11,7 @@ import { MINGLE_SESSIONS_TABLE_NAME, type LocalMingleSession, type LocalMingleRo
 import { USER_RATES_TABLE_NAME } from '../../entity/affinity/rate.entity';
 import { USERS_TABLE_NAME, personalBlockBetween } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import { planMingleTables } from '../../planners/events/mingle-table-planner';
+import { LocalActivityMembersRepository } from './activity-members.repository';
 import { LocalEventsRepository } from './events.repository';
 import { LocalRatesRepository } from '../affinity/rates.repository';
 import { WorkspaceNotificationsRepository } from '../notifications/workspace-notifications.repository';
@@ -18,6 +19,7 @@ import { WorkspaceNotificationsRepository } from '../notifications/workspace-not
 @Injectable({ providedIn: 'root' })
 export class LocalMingleRepository {
   private readonly db = inject(WorkspaceLocalMemoryDb);
+  private readonly members = inject(LocalActivityMembersRepository);
   private readonly events = inject(LocalEventsRepository);
   private readonly rates = inject(LocalRatesRepository);
   private readonly notifications = inject(WorkspaceNotificationsRepository);
@@ -41,7 +43,7 @@ export class LocalMingleRepository {
       const event = this.events.queryEventRecordById(userId, candidate.eventId);
       if (!event || event.mode !== 'Mingle') continue;
       const manager = this.canManage(event, userId);
-      if (!manager && !this.acceptedMembers(event.id).some(member => member.userId === userId)) continue;
+      if (!manager && !this.members.hasAcceptedParticipant('event', event.id, userId)) continue;
       let session = candidate;
       // The local adapter has no server scheduler: resume elapsed phases on the next read.
       // Phase boundaries, rather than the observation time, preserve timers after reload.
@@ -76,7 +78,7 @@ export class LocalMingleRepository {
       eventId: event.id, status: 'COMPLETED', roundNumber: 0, phaseStartedAtIso: iso,
       phaseEndsAtIso: null, pausedFromStatus: null, pausedRemainingSeconds: 0, revision: 0, updatedAtIso: iso, rounds: []
     };
-    let createdRound: LocalMingleRound | null = null;
+    let installRound: (() => void) | undefined;
     let completedRound: LocalMingleRound | null = null;
     const phase = (status: 'ROUND' | 'BREAK', minutes: number) => {
       next.status = status; next.phaseStartedAtIso = iso;
@@ -99,35 +101,55 @@ export class LocalMingleRepository {
     const startRound = () => {
       if (next.roundNumber >= config.plannedRounds) return this.fail('MINGLE_ROUND_LIMIT_REACHED');
       const members = this.acceptedMembers(event.id);
-      if (members.length < 2) return this.fail('MINGLE_MEMBERS_INSUFFICIENT', { required: 2, accepted: members.length });
+      if (members.size < 2) return this.fail('MINGLE_MEMBERS_INSUFFICIENT', { required: 2, accepted: members.size });
       const scores = new Map<string, number>();
-      const rates = this.db.read()[USER_RATES_TABLE_NAME];
-      const priorityEnabled=groupPriorityEnabled(this.db.read().communityGroups.byId[this.db.read().users.byId[event.creatorUserId??event.userId]?.workspaceGroupId??'']);
-      const summaries = Object.values(rates.campaignProjection ?? {}).flat();
-      const summarizedPairs = new Set(summaries.map(rate => [rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n')));
-      const evidence = event.campaignId ? Object.values(rates.byId).filter(rate => rate.campaignId === event.campaignId)
-        : [...Object.values(rates.byId).filter(rate => !rate.aggregated && (rate.mode !== 'single' || !summarizedPairs.has([rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n')))), ...summaries];
-      for (const rate of priorityEnabled?evidence:[]) {
-        const key = [rate.fromUserId, rate.toUserId].sort(AppUtils.compareCodeUnits).join('\n');
-        scores.set(key, Math.max(scores.get(key) ?? 0, LocalUserRatesMapper.affinityWeight(rate)));
+      const state = this.db.read();
+      const users = state[USERS_TABLE_NAME].byId;
+      const group = users[event.creatorUserId ?? event.userId]?.workspaceGroupId;
+      const priorityEnabled = groupPriorityEnabled(state.communityGroups.byId[group ?? '']);
+      const pairKey = (a: string, b: string) => a < b ? a + '\n' + b : b + '\n' + a;
+      if (priorityEnabled) {
+        const rates = state[USER_RATES_TABLE_NAME];
+        const summarizedPairs = new Set<string>();
+        // Each summary is indexed for both people. Read it once, from its source.
+        if (!event.campaignId) {
+          for (const id of members.keys()) {
+            for (const rate of rates.campaignProjection?.[id] ?? []) {
+              if (rate.fromUserId !== id || !members.has(rate.toUserId)) continue;
+              const key = pairKey(id, rate.toUserId);
+              scores.set(key, LocalUserRatesMapper.affinityWeight(rate));
+              summarizedPairs.add(key);
+            }
+          }
+        }
+        for (const id of members.keys()) {
+          for (const rateId of rates.idsByRelevantUserId[id] ?? []) {
+            const rate = rates.byId[rateId];
+            if (rate.fromUserId !== id || !members.has(rate.toUserId)) continue;
+            const key = pairKey(id, rate.toUserId);
+            if (event.campaignId ? rate.campaignId !== event.campaignId
+              : rate.aggregated || (rate.mode === 'single' && summarizedPairs.has(key))) continue;
+            scores.set(key, Math.max(scores.get(key) ?? 0, LocalUserRatesMapper.affinityWeight(rate)));
+          }
+        }
       }
-      const users = this.db.read()[USERS_TABLE_NAME].byId;
       const tables = planMingleTables({
         blocked: (left, right) => !!users[left] && !!users[right] && personalBlockBetween(users[left], users[right]),
-        userIds: members.map(member => member.userId),
-        genders: new Map(members.map(member => [member.userId, member.gender])),
+        userIds: [...members.keys()],
+        genders: new Map([...members].map(([id, member]) => [id, member.gender])),
         groupSize: config.groupSize, roundNumber: next.roundNumber + 1,
         requireGenderBalance: config.requireGenderBalance,
         previousTables: next.rounds.filter(round => round.completedAtIso).flatMap(round => round.tables),
         randomMixing:!priorityEnabled,
-        affinity: (left, right) => scores.get([left, right].sort(AppUtils.compareCodeUnits).join('\n')) ?? 0
+        affinity: (left, right) => scores.get(pairKey(left, right)) ?? 0
       });
       if (!tables.length) return this.fail(config.requireGenderBalance
         ? 'MINGLE_TABLE_ASSIGNMENT_UNAVAILABLE_GENDER_BALANCE' : 'MINGLE_TABLE_ASSIGNMENT_UNAVAILABLE',
-      { accepted: members.length, groupSize: config.groupSize });
+      { accepted: members.size, groupSize: config.groupSize });
       next.roundNumber++;
-      createdRound = { roundNumber: next.roundNumber, startedAtIso: iso, completedAtIso: null, tables };
+      const createdRound = { roundNumber: next.roundNumber, startedAtIso: iso, completedAtIso: null, tables };
       next.rounds.push(createdRound);
+      installRound = () => this.installMembers(event, createdRound, iso, actorId, members);
       phase('ROUND', config.roundDurationMinutes);
     };
     switch (action) {
@@ -158,14 +180,16 @@ export class LocalMingleRepository {
       byId: { ...state[MINGLE_SESSIONS_TABLE_NAME].byId, [event.id]: next },
       ids: [...new Set([...state[MINGLE_SESSIONS_TABLE_NAME].ids, event.id])]
     } }));
-    if (createdRound) this.installMembers(event, createdRound, iso,actorId);
+    installRound?.();
     if (completedRound) this.rates.projectMetTables((completedRound as LocalMingleRound).tables, event.title, iso);
     return next;
   }
 
-  private installMembers(event: ActivityEventRecord, round: LocalMingleRound, iso: string,actorId:string): void {
-    const members = this.acceptedMembers(event.id);
-    const byUser = new Map(members.map(member => [member.userId, member]));
+  private installMembers(
+    event: ActivityEventRecord, round: LocalMingleRound, iso: string, actorId: string,
+    byUser: Map<string, ActivityMemberRecord>
+  ): void {
+    const assignments = new Map<string, number>();
     this.db.write(state => {
       const table = state[ACTIVITY_MEMBERS_TABLE_NAME];
       const byId = { ...table.byId }, ids = new Set(table.ids), idsByOwnerKey = { ...table.idsByOwnerKey };
@@ -176,6 +200,7 @@ export class LocalMingleRepository {
         for (const userId of assignment.memberUserIds) {
           const id = `${ownerKey}:${userId}`;
           const member = byUser.get(userId)!;
+          assignments.set(userId, assignment.tableNumber);
           byId[id] = { ...member, id, ownerId, ownerKey, ownerType: 'group', role: 'Member',
             organizerOnly: false, createdAtIso: iso, updatedAtIso: iso, createdMs: Date.parse(iso), updatedMs: Date.parse(iso) };
           ids.add(id); idsByOwnerKey[ownerKey].push(id);
@@ -183,11 +208,10 @@ export class LocalMingleRepository {
       }
       return { ...state, [ACTIVITY_MEMBERS_TABLE_NAME]: { ...table, byId, ids: [...ids], idsByOwnerKey } };
     });
-    const assignments = new Map(round.tables.flatMap(table => table.memberUserIds.map(id => [id, table.tableNumber] as const)));
-    this.notifications.append(members.filter(member=>member.userId!==actorId).map(member => {
-      const table = assignments.get(member.userId);
+    this.notifications.append([...byUser.keys()].filter(id => id !== actorId).map(userId => {
+      const table = assignments.get(userId);
       return {
-        id: `mingle:${event.id}:${round.roundNumber}:${member.userId}`, recipientUserId: member.userId,
+        id: `mingle:${event.id}:${round.roundNumber}:${userId}`, recipientUserId: userId,
         kind: table ? 'mingle-table-assignment' : 'mingle-table-waiting', category: 'event',
         title: table ? 'Your Speed meeting table is ready' : 'Speed meeting round started',
         message: table ? `Go to Table ${table} for round ${round.roundNumber}.` : 'Waiting for a table assignment.',
@@ -219,7 +243,7 @@ export class LocalMingleRepository {
       remainingSeconds: session.status === 'PAUSED' ? session.pausedRemainingSeconds
         : Math.max(0, Math.ceil((Date.parse(session.phaseEndsAtIso ?? '') - Date.now()) / 1000)) || 0,
       tableNumber: own?.tableNumber ?? null, canManage: manager,
-      waitingForTable: !own && this.acceptedMembers(event.id).some(member => member.userId === actor), revision: session.revision,
+      waitingForTable: !own && this.members.hasAcceptedParticipant('event', event.id, actor), revision: session.revision,
       tables: (manager ? tables : own ? [own] : []).map(table => ({ tableNumber: table.tableNumber,
         subEventId: `mingle-round-${round!.roundNumber}`, memberOwnerId: this.groupId(event.id, round!.roundNumber, table.tableNumber),
         participants: table.memberUserIds.map(userId => { const user = users.byId[userId];
@@ -227,10 +251,10 @@ export class LocalMingleRepository {
       })) };
   }
 
-  private acceptedMembers(eventId: string): ActivityMemberRecord[] {
+  private acceptedMembers(eventId: string): Map<string, ActivityMemberRecord> {
     const members = this.db.read()[ACTIVITY_MEMBERS_TABLE_NAME];
-    return [...new Map((members.idsByOwnerKey[`event:${eventId}`] ?? []).map(id => members.byId[id])
-      .filter(member => member?.status === 'accepted' && !member.organizerOnly).map(member => [member.userId, member])).values()];
+    return new Map((members.idsByOwnerKey[`event:${eventId}`] ?? []).map(id => members.byId[id])
+      .filter(member => member?.status === 'accepted' && !member.organizerOnly).map(member => [member.userId, member]));
   }
   private canManage(event: ActivityEventRecord, userId: string): boolean {
     return event.creatorUserId === userId || (event.adminIds ?? []).includes(userId);

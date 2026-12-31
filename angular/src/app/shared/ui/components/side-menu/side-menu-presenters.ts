@@ -1,4 +1,4 @@
-import { type AppMenuModel, type AppMenuPalette } from '@fssrepository/myscoutee-components';
+import { type AppMenuItem, type AppMenuModel, type AppMenuPalette } from '@fssrepository/myscoutee-components';
 import { APP_STATIC_DATA } from '../../../core/common/app-static-data';
 import { ActivityUtils } from '../../../core/base/activity-utils';
 
@@ -12,7 +12,6 @@ export interface SideMenuPresentation {
 }
 
 export type SideMenuPresentationKind = 'hostTier' | 'trait';
-type SideMenuPresentationCatalogKind = SideMenuPresentationKind | 'title';
 
 interface SideMenuPresentationCatalog {
   entries: readonly SideMenuPresentation[];
@@ -41,13 +40,7 @@ export function resolveSideMenuPresentation(
   };
 }
 
-function sideMenuPresentationCatalog(kind: SideMenuPresentationCatalogKind): SideMenuPresentationCatalog {
-  if (kind === 'title') {
-    return {
-      entries: APP_STATIC_DATA.navigatorMemberImpressionTitlePresenters,
-      fallback: APP_STATIC_DATA.navigatorTraitPresenterDefault
-    };
-  }
+function sideMenuPresentationCatalog(kind: SideMenuPresentationKind): SideMenuPresentationCatalog {
   if (kind === 'trait') {
     return {
       entries: APP_STATIC_DATA.navigatorTraitPresenters,
@@ -61,26 +54,30 @@ function sideMenuPresentationCatalog(kind: SideMenuPresentationCatalogKind): Sid
 }
 
 function resolveMemberImpressionTitle(traitLabel: string): string {
-  const catalog = sideMenuPresentationCatalog('title');
-  const presenter = ActivityUtils.findByAlias(catalog.entries, traitLabel);
+  const presenter = ActivityUtils.findByAlias(APP_STATIC_DATA.navigatorMemberImpressionTitlePresenters, traitLabel);
   if (presenter?.memberTitle) {
     return presenter.memberTitle;
   }
-  const defaultTitle = catalog.fallback.memberTitle ?? 'Attendee';
-  const label = `${traitLabel ?? ''}`.trim();
+  const defaultTitle = APP_STATIC_DATA.navigatorTraitPresenterDefault.memberTitle;
+  const label = traitLabel.trim();
   return label
     ? `${label} ${defaultTitle}`
     : defaultTitle;
 }
 
-export function navigatorContentMenuModel(id: 'feed' | 'followed' | 'groups' | 'campaigns' | 'cases' | 'services', count: number): AppMenuModel {
+const contentActions = {
+  feed: { label: 'feed.title', icon: 'photo_library', palette: 'gemini' },
+  followed: { label: 'event.following', icon: 'rss_feed', palette: 'cyan' },
+  groups: { label: 'groups.title', icon: 'groups', palette: 'lime' },
+  campaigns: { label: 'campaign.title', icon: 'campaign', palette: 'blue' },
+  cases: { label: 'case.title', icon: 'home_repair_service', palette: 'slate' },
+  services: { label: 'service.title', icon: 'handyman', palette: 'scorpio' }
+} as const;
+
+export function navigatorContentMenuItem(id: keyof typeof contentActions, count: number): AppMenuItem {
   return {
-    layout: 'row', density: 'compact', groups: [{ id, items: [{
-      id, label: id === 'services' ? 'service.title' : id === 'cases' ? 'case.title' : id === 'campaigns' ? 'campaign.title' : id === 'feed' ? 'feed.title' : id === 'groups' ? 'groups.title' : 'event.following',
-      icon: id === 'services' ? 'handyman' : id === 'cases' ? 'home_repair_service' : id === 'campaigns' ? 'campaign' : id === 'feed' ? 'photo_library' : id === 'groups' ? 'groups' : 'rss_feed', layout: 'pill',
-      palette: id === 'services' ? 'violet' : id === 'cases' ? 'teal' : id === 'campaigns' ? 'blue' : id === 'feed' ? 'orange' : id === 'groups' ? 'lime' : 'cyan', surface: 'tinted', counterTone: 'alert',
-      counter: count > 0 ? { value: count, max: 99 } : null
-    }] }]
+    id, ...contentActions[id], layout: 'pill', surface: 'tinted', counterTone: 'alert',
+    counter: count > 0 ? { value: count, max: 99 } : null
   };
 }
 

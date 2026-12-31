@@ -1,21 +1,21 @@
+import { failedAdminJobCount, isAdminFailure } from '../../../../base/builders/administration/admin-configuration.builder';
 import { LocalAdminStatsRepository } from '../../../source/repositories/administration/admin-stats.repository';
 import { LocalAdminAffinityGraphRepository } from '../../../source/repositories/affinity/admin-affinity-graph.repository';
-import type { ChatRecord, ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
+import type { ChatRecord } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/chat/chat.entity';
 import type { WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
 import { Location } from '@angular/common';
 import { Injectable, inject } from '@angular/core';
 
-import type { AdminChatMessageDto, AdminHelpTarget, AdminMonitoringStateDto, AdminModerationStore, AdminNotificationCenterState, AdminUserDto } from '../../../../contracts/administration/admin.interface';
+import type { AdminChatMessageDto, AdminMonitoringStateDto, AdminModerationStore, AdminNotificationCenterState, AdminUserDto } from '../../../../contracts/administration/admin.interface';
 import type { ChatMessageDto } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 
 import { AdminHelpSeedBuilder, AdminModerationSeedBuilder, AdminMonitoringSeedBuilder, AdminNotificationsSeedBuilder, AdminParamsSeedBuilder, AdminProfileSeedBuilder, AdminStatsSeedBuilder } from '../../builders/admin';
 import { SeedChatsRepository } from '../chat/chats-seed.repository';
 import { WorkspaceHelpSeedRepository } from '../help/workspace-help-center-seed.repository';
 import { SeedIdeaPostsRepository } from '../content/idea-posts-seed.repository';
-import { SeedUsersRatingsRepository } from '../affinity/users-ratings-seed.repository';
 import { SeedUsersRepository } from '../accounts/users-seed.repository';
-import { SeedAdminStoreRepository, type SeedAdminMenuCounterState, type SeedAdminStores } from './admin-store-seed.repository';
-import { SeedAdminAffinityGraphRepository } from '../affinity/admin-affinity-graph-seed.repository';
+import { SeedAdminStoreRepository, type SeedAdminMenuCounterState } from './admin-store-seed.repository';
+import { BASE_GROUP_IDS } from '../../../../contracts/groups/group-type';
 import { SeedShareTokensRepository } from '../content/share-tokens-seed.repository';
 
 @Injectable({
@@ -24,8 +24,6 @@ import { SeedShareTokensRepository } from '../content/share-tokens-seed.reposito
 export class SeedAdminBootstrapRepository {
   private readonly location = inject(Location);
   private readonly usersSeed = inject(SeedUsersRepository);
-  private readonly usersRatingsSeed = inject(SeedUsersRatingsRepository);
-  private readonly affinityGraphSeed = inject(SeedAdminAffinityGraphRepository);
   private readonly chatsSeed = inject(SeedChatsRepository);
   private readonly shareTokensSeed = inject(SeedShareTokensRepository);
   private readonly storeSeed = inject(SeedAdminStoreRepository);
@@ -46,31 +44,23 @@ export class SeedAdminBootstrapRepository {
     return await this.ideaPostsSeed.seedDefaults();
   }
 
-  seedUserRatings(seedUsers?: readonly WorkspaceUserRecord[]): void {
-    this.usersRatingsSeed.seedDefaults(seedUsers);
-  }
-
-  seedChats(): void {
-    this.chatsSeed.seedDefaults();
-  }
-
   async seedDemoAdminUsers(): Promise<void> {
     for (const admin of [
       this.resolveDemoAdmin('admin-demo-ava'),
       this.resolveDemoAdmin('admin-demo-noel')
     ]) {
       const seededAdmin = AdminProfileSeedBuilder.buildDemoAdminUser(admin);
-      const existing = this.findUser(admin.id);
+      const existing = this.usersSeed.queryUserById(admin.id);
       if (existing) {
-        const seededImages = this.demoAdminImages(admin.id);
+        const seededImages = AdminProfileSeedBuilder.demoAdminImages(admin.id);
         const existingImages = existing.images ?? [];
         const shouldRefreshImages = seededImages.length > 0
-          && (existingImages.length === 0 || existingImages.some(image => this.isLegacyDemoAdminImage(image)));
+          && (existingImages.length === 0 || existingImages.some(image => AdminProfileSeedBuilder.isLegacyDemoAdminImage(image)));
         const shouldRefreshAdminFields = existing.admin !== true
           || `${existing.city ?? ''}`.trim().length === 0
           || `${existing.hostTier ?? ''}`.trim().toLowerCase() !== 'admin';
         if (shouldRefreshAdminFields || shouldRefreshImages) {
-          await this.saveUser({
+          await this.usersSeed.upsertUser({
             ...existing,
             admin: true,
             city: `${existing.city ?? ''}`.trim() || seededAdmin.city,
@@ -80,13 +70,13 @@ export class SeedAdminBootstrapRepository {
         }
         continue;
       }
-      await this.saveUser(seededAdmin);
+      await this.usersSeed.upsertUser(seededAdmin);
     }
   }
 
   async seedDemoAdminStores(): Promise<SeedAdminMenuCounterState<AdminNotificationCenterState, AdminMonitoringStateDto>> {
     const moderation = this.buildSeedDemoModerationStore();
-    return await this.resetAndSeedAdminStores({
+    return await this.storeSeed.resetAndSeedAdminStores({
       moderation,
       notificationCenter: AdminNotificationsSeedBuilder.buildScopedNotificationCenter(),
       monitoring: AdminMonitoringSeedBuilder.buildScopedMonitoringState(),
@@ -104,13 +94,13 @@ export class SeedAdminBootstrapRepository {
   ): Promise<void> {
     const notificationCenter = seedState.notificationCenter;
     const monitoringState = seedState.monitoring;
-    const adminJobs = this.countFailedNotificationRules(notificationCenter);
+    const adminJobs = failedAdminJobCount(notificationCenter);
     const adminMetrics = this.countAlertMonitoringMetrics(monitoringState);
     for (const admin of [
       this.resolveDemoAdmin('admin-demo-ava'),
       this.resolveDemoAdmin('admin-demo-noel')
     ]) {
-      const user = this.findUser(admin.id);
+      const user = this.usersSeed.queryUserById(admin.id);
       if (!user) {
         continue;
       }
@@ -132,7 +122,7 @@ export class SeedAdminBootstrapRepository {
       ) {
         continue;
       }
-      await this.saveUser({
+      await this.usersSeed.upsertUser({
         ...user,
         activities: nextActivities
       });
@@ -141,7 +131,7 @@ export class SeedAdminBootstrapRepository {
 
   async seedDemoAdminSupport(adminUserId?: string): Promise<void> {
     const admin = this.resolveDemoAdmin(adminUserId);
-    const helpUser = this.findUser('u1');
+    const helpUser = this.usersSeed.queryUserById('u1');
     if (!helpUser) {
       return;
     }
@@ -159,12 +149,8 @@ export class SeedAdminBootstrapRepository {
       ownerUserId: admin.id
     };
     const messages: ChatMessageDto[] = [];
-    for (let index = 0; index < this.demoAdminHelpTargets().length; index += 1) {
-      const target = this.demoAdminHelpTargets()[index];
-      if (!target) {
-        continue;
-      }
-      const token = this.ensureAdminHelpToken({
+    for (const [index, target] of AdminHelpSeedBuilder.demoAdminHelpTargets().entries()) {
+      const token = this.shareTokensSeed.ensureAdminHelpToken({
         adminId: admin.id,
         userId: helpUser.id,
         targetKey: target.key,
@@ -201,39 +187,31 @@ export class SeedAdminBootstrapRepository {
       };
       messages.push(message);
     }
-    this.seedChatMessages(chat, messages);
+    this.chatsSeed.seedChatMessages(chat, messages);
   }
 
   async buildAndWriteAffinityGraphSnapshot(): Promise<void> {
-    await this.affinityGraphSeed.buildAndWriteGraphSnapshot();
-    for (const groupId of [null, 'myscoutee-work', 'myscoutee-community']) await this.statsRepository.refreshGroup(groupId, await this.graphRepository.readGroupSnapshot(groupId));
-  }
-
-  private async resetAndSeedAdminStores<
-    TModeration,
-    TNotification,
-    TMonitoring,
-    TStats,
-    TParams
-  >(
-    stores: SeedAdminStores<TModeration, TNotification, TMonitoring, TStats, TParams>
-  ): Promise<SeedAdminMenuCounterState<TNotification, TMonitoring>> {
-    return await this.storeSeed.resetAndSeedAdminStores(stores);
+    const snapshots = [];
+    for (const groupId of [null, ...BASE_GROUP_IDS]) {
+      const graph = await this.graphRepository.buildAndWriteGraphSnapshot(groupId);
+      snapshots.push({ groupId, graph });
+    }
+    for (const { groupId, graph } of snapshots) await this.statsRepository.refreshGroup(groupId, graph);
   }
 
   private buildSeedDemoModerationStore(): AdminModerationStore {
     return AdminModerationSeedBuilder.buildSeedDemoModerationStore({
-      userImageUrl: userId => this.firstUserImage(this.findUser(userId)),
+      userImageUrl: userId => this.firstUserImage(this.usersSeed.queryUserById(userId)),
       chatMessages: (ownerUserId, chatId) => this.demoChatMessages(ownerUserId, chatId)
     });
   }
 
   private demoChatMessages(ownerUserId: string, chatId: string): AdminChatMessageDto[] {
-    const chat = this.findChatById(ownerUserId, chatId);
+    const chat = this.chatsSeed.queryChatItemById(ownerUserId, chatId);
     if (!chat) {
       return [];
     }
-    return this.readChatMessagesPage(chat).map(message => ({
+    return this.chatsSeed.queryChatMessagesPage(chat, 0, 50).map(message => ({
       id: message.id,
       sender: message.sender,
       senderUserId: message.senderAvatar.id,
@@ -245,39 +223,6 @@ export class SeedAdminBootstrapRepository {
     }));
   }
 
-  private findUser(userId: string): WorkspaceUserRecord | null {
-    return this.usersSeed.queryUserById(userId);
-  }
-
-  private async saveUser(user: WorkspaceUserRecord): Promise<WorkspaceUserRecord> {
-    return this.usersSeed.upsertUser(user);
-  }
-
-  private findChatById(userId: string, chatId: string): ChatThreadRecord | null {
-    return this.chatsSeed.queryChatItemById(userId, chatId);
-  }
-
-  private readChatMessagesPage(chat: ChatRecord): ChatMessageDto[] {
-    return this.chatsSeed.queryChatMessagesPage(chat, 0, 50);
-  }
-
-  private seedChatMessages(chat: ChatRecord & { ownerUserId?: string }, messages: readonly ChatMessageDto[]): void {
-    this.chatsSeed.seedChatMessages(chat, messages);
-  }
-
-  private ensureAdminHelpToken(request: {
-    adminId: string;
-    userId: string;
-    targetKey: string;
-    targetUrl: string;
-  }): string {
-    return this.shareTokensSeed.ensureAdminHelpToken(request);
-  }
-
-  private demoAdminHelpTargets(): AdminHelpTarget[] {
-    return AdminHelpSeedBuilder.demoAdminHelpTargets();
-  }
-
   private resolveDemoAdmin(adminUserId?: string): AdminUserDto {
     const id = `${adminUserId ?? ''}`.trim();
     if (id === 'admin-demo-noel') {
@@ -286,7 +231,7 @@ export class SeedAdminBootstrapRepository {
         name: 'Noel Safety',
         initials: 'NS',
         email: 'admin2@myscoutee.local',
-        images: this.demoAdminImages('admin-demo-noel')
+        images: AdminProfileSeedBuilder.demoAdminImages('admin-demo-noel')
       };
     }
     return {
@@ -294,45 +239,25 @@ export class SeedAdminBootstrapRepository {
       name: 'Ava',
       initials: 'AM',
       email: 'admin1@myscoutee.local',
-      images: this.demoAdminImages('admin-demo-ava')
+      images: AdminProfileSeedBuilder.demoAdminImages('admin-demo-ava')
     };
-  }
-
-  private demoAdminImages(adminUserId: string): string[] {
-    return AdminProfileSeedBuilder.demoAdminImages(adminUserId);
-  }
-
-  private isLegacyDemoAdminImage(imageUrl: string | null | undefined): boolean {
-    return AdminProfileSeedBuilder.isLegacyDemoAdminImage(imageUrl);
   }
 
   private firstUserImage(user: WorkspaceUserRecord | null | undefined): string | null {
     return user?.images?.find(image => image.trim().length > 0) ?? null;
   }
 
-  private countFailedNotificationRules(state: AdminNotificationCenterState | null | undefined): number {
-    return (state?.rules ?? []).filter(rule => {
-      const current = `${rule.runState?.currentStatus ?? ''}`.trim().toLowerCase();
-      const last = `${rule.runState?.lastRunStatus ?? ''}`.trim().toLowerCase();
-      return this.isFailureStatus(current) || this.isFailureStatus(last);
-    }).length;
-  }
-
   private countAlertMonitoringMetrics(state: AdminMonitoringStateDto | null | undefined): number {
-    return (state?.categories ?? [])
-      .flatMap(category => category.nodes ?? [])
-      .flatMap(node => node.metrics ?? [])
-      .filter(metric => metric.status === 'alert' || this.isFailureStatus(metric.key) || this.isFailureStatus(metric.labelKey))
-      .reduce((total, metric) => total + Math.max(0, Math.trunc(Number(metric.value) || 0)), 0);
-  }
-
-  private isFailureStatus(value: string): boolean {
-    const normalized = `${value ?? ''}`.trim().toLowerCase();
-    return normalized.includes('failed')
-      || normalized.includes('error')
-      || normalized.includes('missed')
-      || normalized.includes('timeout')
-      || normalized.includes('hiany')
-      || normalized.includes('hiba');
+    let total = 0;
+    for (const category of state?.categories ?? []) {
+      for (const node of category.nodes ?? []) {
+        for (const metric of node.metrics ?? []) {
+          if (metric.status === 'alert' || isAdminFailure(metric.key) || isAdminFailure(metric.labelKey)) {
+            total += Math.max(0, Math.trunc(Number(metric.value) || 0));
+          }
+        }
+      }
+    }
+    return total;
   }
 }

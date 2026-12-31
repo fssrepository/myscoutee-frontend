@@ -5,9 +5,13 @@ import { SEED_PAYMENT_EXCHANGE_RATES } from '../../../seed/payment-exchange-rate
 type Amounts = Partial<Pick<PaymentEuroSummaryDto, 'outgoing' | 'incoming' | 'gross' | 'refunded'>>;
 
 export class LocalPaymentSummaryMapper {
-  static build(userId: string, rows: readonly ({ currency: string } & Amounts)[]): PaymentEuroSummaryDto {
+  static currency(userId: string): string {
     const saved = globalThis.localStorage?.getItem(`myscoutee.summary-currency.${userId}`) || 'EUR';
-    const currency = Object.hasOwn(SEED_PAYMENT_EXCHANGE_RATES, saved) ? saved : 'EUR';
+    return Object.hasOwn(SEED_PAYMENT_EXCHANGE_RATES, saved) ? saved : 'EUR';
+  }
+
+  static build(userId: string, rows: readonly ({ currency: string } & Amounts)[]): PaymentEuroSummaryDto {
+    const currency = this.currency(userId);
     const result: PaymentEuroSummaryDto = {
       currency, currencies: Object.keys(SEED_PAYMENT_EXCHANGE_RATES).sort(AppUtils.compareCodeUnits),
       outgoing: 0, incoming: 0, gross: 0, refunded: 0, net: 0, missingRates: 0

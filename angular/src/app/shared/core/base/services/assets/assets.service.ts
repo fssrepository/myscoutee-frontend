@@ -134,14 +134,17 @@ export class AssetsService extends BaseRouteModeService {
     return this.assetsService.saveOwnedAssetRequests(userId, assetId, requests);
   }
 
+  async saveOwnedAssetRequestBatch(userId: string, cards: readonly AppDTOs.AssetDTO[]): Promise<PromiseSettledResult<AppDTOs.AssetDTO>[]> {
+    if (!this.isLocalRouteEnabled(AssetsService.ASSETS_ROUTE)) {
+      return this.httpAssetsService.saveOwnedAssetRequestBatch(userId, cards);
+    }
+    return Promise.allSettled(cards.map(card => this.localAssetsService.saveOwnedAssetRequests(userId, card.id, card.requests)));
+  }
+
   async applyMemberStatusChange(
     request: AppDTOs.AssetMemberStatusChangeRequestDTO
   ): Promise<AppDTOs.AssetMemberStatusChangeDTO | null> {
     return this.assetsService.applyMemberStatusChange(request);
-  }
-
-  async replaceOwnedAssets(userId: string, assets: readonly AppDTOs.AssetDTO[]): Promise<AppDTOs.AssetDTO[]> {
-    return this.assetsService.replaceOwnedAssets(userId, assets);
   }
 
   async deleteOwnedAsset(userId: string, assetId: string): Promise<void> {

@@ -27,7 +27,7 @@ export class LocalFeedbackRepository {
   private readonly usersRepository = inject(WorkspaceUsersRepository);
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
 
-  queryMinglePeers(userId: string, events: readonly ActivityEventRecord[]): Record<string, string[]> {
+  queryMinglePeers(userId: string, events: readonly Pick<ActivityEventRecord, 'id' | 'mode'>[]): Record<string, string[]> {
     return this.mingleRepository.completedPeers(userId, events.filter(event => event.mode === 'Mingle').map(event => event.id));
   }
 
@@ -40,40 +40,50 @@ export class LocalFeedbackRepository {
     if (!normalizedUserId) {
       return [];
     }
-    return this.readFeedbackStates(normalizedUserId).map(record => ({
+    const table = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME];
+    const states: FeedbackStateDto[] = [];
+    for (const id of table.ids) {
+      const row = table.byId[id];
+      if (row?.userId === normalizedUserId) states.push(this.toState(row));
+    }
+    return states;
+  }
+
+  queryFeedbackState(userId: string, eventId: string): FeedbackStateDto | undefined {
+    const key = this.feedbackStateRecordId(userId, eventId);
+    const record = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME].byId[key];
+    return record && this.toState(record);
+  }
+
+  private toState(record: FeedbackStateRecord): FeedbackStateDto {
+    return {
       eventId: record.eventId,
       removed: record.removed,
       submittedAtIso: record.submittedAtIso ?? '',
       removedAtIso: record.removedAtIso ?? '',
       organizerNote: record.organizerNote,
-      answersByCardId: this.visibleAnswers(normalizedUserId, record)
-    }));
+      answersByCardId: this.visibleAnswers(record.userId, record)
+    };
   }
 
-  queryReceivedFeedback(userId: string, ownedEventIdsInput?: Iterable<string>): FeedbackReceivedEventDto[] {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const ownedEventIds = this.ownedEventIds(normalizedUserId, ownedEventIdsInput);
-    if (ownedEventIds.size === 0) {
-      return [];
-    }
-
+  private *received(userId: string, eventIds: ReadonlySet<string>) {
     const table = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME];
-    const byEventId = new Map<string, FeedbackReceivedEventDto['entries']>();
-
     for (const id of table.ids) {
       const record = table.byId[id];
-      if (!record || record.userId === normalizedUserId || !ownedEventIds.has(record.eventId)) {
-        continue;
-      }
-      if (this.usersRepository.isHiddenPeer(normalizedUserId, record.userId)) continue;
-      const answers = Object.values(this.visibleAnswers(normalizedUserId, record));
+      if (!record || record.userId === userId || !eventIds.has(record.eventId)) continue;
+      if (this.usersRepository.isHiddenPeer(userId, record.userId)) continue;
+      const answers = Object.values(this.visibleAnswers(userId, record));
       const organizerNote = record.organizerNote.trim();
-      if (!organizerNote && answers.length === 0) {
-        continue;
-      }
+      if (organizerNote || answers.length) yield { record, organizerNote, answers };
+    }
+  }
+
+  queryReceivedFeedback(userId: string, ownedEventIdsInput: Iterable<string>): FeedbackReceivedEventDto[] {
+    const normalizedUserId = userId.trim();
+    const ownedEventIds = new Set(ownedEventIdsInput);
+    if (!normalizedUserId || !ownedEventIds.size) return [];
+    const byEventId = new Map<string, FeedbackReceivedEventDto['entries']>();
+    for (const { record, organizerNote, answers } of this.received(normalizedUserId, ownedEventIds)) {
       const viewer = this.usersRepository.queryUserById(record.userId);
       const entries = byEventId.get(record.eventId) ?? [];
       entries.push({
@@ -94,9 +104,7 @@ export class LocalFeedbackRepository {
     return [...byEventId.entries()]
       .map(([eventId, entries]) => ({
         eventId,
-        entries: [...entries].sort((left, right) =>
-          (right.updatedAtIso || right.submittedAtIso).localeCompare(left.updatedAtIso || left.submittedAtIso)
-        )
+        entries: entries.sort((left, right) => right.updatedAtIso.localeCompare(left.updatedAtIso))
       }))
       .sort((left, right) => right.eventId.localeCompare(left.eventId));
   }
@@ -107,76 +115,55 @@ export class LocalFeedbackRepository {
     if (!normalizedUserId || !normalizedEventId) {
       return [];
     }
-    const ownedEventIds = this.ownedEventIds(normalizedUserId);
-    if (!ownedEventIds.has(normalizedEventId)) {
-      return [];
-    }
+    const owned = this.eventsRepository.queryItemsByUser(normalizedUserId, normalizedEventId)
+      .some(row => row.type !== 'invitations' && row.status !== 'T'
+        && (row.creatorUserId === normalizedUserId || row.adminIds?.includes(normalizedUserId)));
+    if (!owned) return [];
 
-    const table = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME];
     const records: FeedbackStatRecord[] = [];
-    for (const id of table.ids) {
-      const record = table.byId[id];
-      if (!record || record.userId === normalizedUserId || record.eventId !== normalizedEventId) {
-        continue;
-      }
-      if (this.usersRepository.isHiddenPeer(normalizedUserId, record.userId)) continue;
-      const answers = Object.values(this.visibleAnswers(normalizedUserId, record));
-      const organizerNote = record.organizerNote.trim();
-      if (!organizerNote && answers.length === 0) {
-        continue;
-      }
-      const eventAnswer = answers.find(answer => answer.kind === 'event') ?? null;
+    for (const { record, answers } of this.received(normalizedUserId, new Set([normalizedEventId]))) {
+      const eventAnswer = answers.find(answer => answer.kind === 'event');
+      const submittedAtIso = record.submittedAtIso ?? eventAnswer?.submittedAtIso ?? '';
       records.push({
         eventId: normalizedEventId,
         viewerUserId: record.userId,
-        submittedAtIso: record.submittedAtIso ?? eventAnswer?.submittedAtIso ?? '',
-        updatedAtIso: record.submittedAtIso ?? eventAnswer?.submittedAtIso ?? '',
-        overallValue: eventAnswer?.primaryValue?.trim() ?? '',
-        improveValue: eventAnswer?.secondaryValue?.trim() ?? '',
-        personalityTraitIds: (eventAnswer?.personalityTraitIds ?? [])
-          .map(traitId => traitId.trim())
-          .filter(Boolean)
+        submittedAtIso,
+        updatedAtIso: submittedAtIso,
+        overallValue: eventAnswer?.primaryValue ?? '',
+        improveValue: eventAnswer?.secondaryValue ?? '',
+        personalityTraitIds: eventAnswer?.personalityTraitIds ?? []
       });
     }
-
-    return records.sort((left, right) =>
-      (right.updatedAtIso || right.submittedAtIso).localeCompare(left.updatedAtIso || left.submittedAtIso)
-    );
+    return records.sort((left, right) => right.updatedAtIso.localeCompare(left.updatedAtIso));
   }
 
   submitFeedback(userId: string, request: FeedbackDetailDto): void {
-    const feedback = new FeedbackDetailDto(request);
-    const normalizedUserId = userId.trim();
-    const normalizedEventId = feedback.eventId.trim();
-    if (!normalizedUserId || !normalizedEventId) {
-      return;
-    }
-    const submittedAtIso = feedback.submittedAtIso || new Date().toISOString();
+    const cards = FeedbackDetailDto.cloneCards(request.cards);
+    if (!cards.length) return;
+    const normalizedEventId = request.eventId.trim();
+    const submittedAtIso = request.submittedAtIso.trim() || new Date().toISOString();
     const nextAnswersByCardId: Record<string, FeedbackStateRecord['answersByCardId'][string]> = {};
-    for (const card of feedback.cards) {
-      const cardId = card.id.trim();
-      if (!cardId) {
-        continue;
-      }
-      const eventComment = card.kind === 'event' ? card.eventComment?.trim() ?? '' : '';
+    for (const card of cards) {
+      const cardId = card.id;
+      const eventComment = card.eventComment;
       if ([...eventComment].length > 160) {
         throw new Error('Event feedback comments may contain at most 160 characters.');
       }
       nextAnswersByCardId[cardId] = {
         cardId,
         eventId: normalizedEventId,
-        kind: card.kind === 'attendee' ? 'attendee' : 'event',
-        targetUserId: card.targetUserId?.trim() || null,
-        targetRole: card.targetRole === 'Admin' || card.targetRole === 'Manager' ? card.targetRole : 'Member',
-        primaryValue: card.answerPrimary?.trim() ?? '',
-        secondaryValue: card.answerSecondary?.trim() ?? '',
+        kind: card.kind,
+        targetUserId: card.targetUserId ?? null,
+        targetRole: card.targetRole ?? 'Member',
+        primaryValue: card.answerPrimary,
+        secondaryValue: card.answerSecondary,
         eventComment,
-        personalityTraitIds: (card.selectedTraitIds ?? []).map(traitId => traitId.trim()).filter(Boolean),
+        personalityTraitIds: card.selectedTraitIds,
         tags: [],
         submittedAtIso
       };
     }
-    this.updateFeedbackState(normalizedUserId, normalizedEventId, current => ({
+    this.updateFeedbackState(userId, normalizedEventId, current => ({
       ...current,
       removed: false,
       removedAtIso: null,
@@ -189,24 +176,14 @@ export class LocalFeedbackRepository {
   }
 
   saveFeedbackNote(request: FeedbackNoteRequestDto): void {
-    const normalizedUserId = request.userId.trim();
-    const normalizedEventId = request.eventId.trim();
-    if (!normalizedUserId || !normalizedEventId) {
-      return;
-    }
-    this.updateFeedbackState(normalizedUserId, normalizedEventId, current => ({
+    this.updateFeedbackState(request.userId, request.eventId, current => ({
       ...current,
       organizerNote: request.text.trim()
     }));
   }
 
   removeFeedbackEvent(userId: string, eventId: string): void {
-    const normalizedUserId = userId.trim();
-    const normalizedEventId = eventId.trim();
-    if (!normalizedUserId || !normalizedEventId) {
-      return;
-    }
-    this.updateFeedbackState(normalizedUserId, normalizedEventId, current => ({
+    this.updateFeedbackState(userId, eventId, current => ({
       ...current,
       removed: true,
       removedAtIso: new Date().toISOString()
@@ -214,50 +191,11 @@ export class LocalFeedbackRepository {
   }
 
   restoreFeedbackEvent(userId: string, eventId: string): void {
-    const normalizedUserId = userId.trim();
-    const normalizedEventId = eventId.trim();
-    if (!normalizedUserId || !normalizedEventId) {
-      return;
-    }
-    this.updateFeedbackState(normalizedUserId, normalizedEventId, current => ({
+    this.updateFeedbackState(userId, eventId, current => ({
       ...current,
       removed: false,
       removedAtIso: null
     }));
-  }
-
-  private readFeedbackStates(userId: string): FeedbackStateRecord[] {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const table = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME];
-    return table.ids
-      .map(id => table.byId[id])
-      .filter((record): record is FeedbackStateRecord => Boolean(record) && record.userId === normalizedUserId);
-  }
-
-  private ownedEventIds(userId: string, ownedEventIdsInput?: Iterable<string>): Set<string> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return new Set<string>();
-    }
-    if (ownedEventIdsInput) {
-      return new Set([...ownedEventIdsInput].map(eventId => eventId.trim()).filter(Boolean));
-    }
-    return new Set(
-      this.eventsRepository.queryItemsByUser(normalizedUserId)
-        .filter(record =>
-          record.type !== 'invitations'
-          && record.status !== 'T'
-          && (
-            record.creatorUserId === normalizedUserId
-            || (record.adminIds ?? []).includes(normalizedUserId)
-          )
-        )
-        .map(record => record.id.trim())
-        .filter(Boolean)
-    );
   }
 
   private updateFeedbackState(
@@ -274,10 +212,7 @@ export class LocalFeedbackRepository {
       const table = current[FEEDBACK_STATES_TABLE_NAME];
       const recordId = this.feedbackStateRecordId(normalizedUserId, normalizedEventId);
       const existing = table.byId[recordId] ?? this.createEmptyFeedbackState(normalizedUserId, normalizedEventId);
-      const nextRecord = updater({
-        ...existing,
-        answersByCardId: this.cloneFeedbackAnswersByCardId(existing.answersByCardId)
-      });
+      const nextRecord = updater(existing);
       const feedbackDeltas = new Map<string, FeedbackCounterDelta>();
       const previousBucket = this.feedbackBucket(existing);
       const nextBucket = this.feedbackBucket(nextRecord);
@@ -289,7 +224,7 @@ export class LocalFeedbackRepository {
       const isActiveSubmission = Boolean(nextRecord.submittedAtIso?.trim()) && !nextRecord.removed;
       if (wasActiveSubmission !== isActiveSubmission) {
         const ownEventDelta = isActiveSubmission ? 1 : -1;
-        for (const ownerUserId of this.feedbackAdminUserIds(normalizedEventId)) {
+        for (const ownerUserId of this.eventsRepository.feedbackAdminUserIds(normalizedEventId)) {
           this.addFeedbackCounterDelta(feedbackDeltas, ownerUserId, 'ownEvents', ownEventDelta);
         }
       }
@@ -300,11 +235,11 @@ export class LocalFeedbackRepository {
             ...table.byId,
             [recordId]: nextRecord
           },
-          ids: table.ids.includes(recordId) ? table.ids : [...table.ids, recordId]
+          ids: table.byId[recordId] ? table.ids : [...table.ids, recordId]
         },
         [USERS_TABLE_NAME]: this.applyFeedbackCounterDeltas(current[USERS_TABLE_NAME], feedbackDeltas)
       };
-      if (nextRecord.submittedAtIso && !nextRecord.removed) {
+      if (isActiveSubmission && (nextRecord.answersByCardId !== existing.answersByCardId || existing.removed)) {
         const targets = Object.values(nextRecord.answersByCardId).map(answer => answer.targetUserId ?? '').filter(Boolean);
         const scores = impressionScores(next, [normalizedUserId, ...targets]);
         const table = next[USERS_TABLE_NAME];
@@ -326,10 +261,6 @@ export class LocalFeedbackRepository {
     return record.submittedAtIso?.trim() ? 'feedbacked' : 'pending';
   }
 
-  private feedbackAdminUserIds(eventId: string): string[] {
-    return this.eventsRepository.feedbackAdminUserIds(eventId);
-  }
-
   private addFeedbackCounterDelta(
     deltas: Map<string, FeedbackCounterDelta>,
     userId: string,
@@ -337,7 +268,7 @@ export class LocalFeedbackRepository {
     amount: number
   ): void {
     const normalizedUserId = userId.trim();
-    if (!normalizedUserId || amount === 0) {
+    if (!normalizedUserId) {
       return;
     }
     const current = deltas.get(normalizedUserId) ?? this.emptyFeedbackCounterDelta();
@@ -415,17 +346,12 @@ export class LocalFeedbackRepository {
   }
 
   private visibleAnswers(userId: string, record: FeedbackStateRecord): FeedbackStateRecord['answersByCardId'] {
-    const answers = this.cloneFeedbackAnswersByCardId(record.answersByCardId);
-    for (const [key, answer] of Object.entries(answers)) {
+    const answers = FeedbackPageResultDto.cloneFeedbackAnswersByCardId(record.answersByCardId);
+    for (const key of Object.keys(answers)) {
+      const answer = answers[key];
       if (answer.targetUserId && this.usersRepository.isHiddenPeer(userId, answer.targetUserId)) delete answers[key];
     }
     return answers;
-  }
-
-  private cloneFeedbackAnswersByCardId(
-    answersByCardId: FeedbackStateRecord['answersByCardId'] | undefined
-  ): FeedbackStateRecord['answersByCardId'] {
-    return FeedbackPageResultDto.cloneFeedbackAnswersByCardId(answersByCardId);
   }
 }
 

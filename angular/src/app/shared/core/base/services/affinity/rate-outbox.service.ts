@@ -9,6 +9,7 @@ import type { UserRateOutboxRecord } from '../../../local/source/entity/affinity
 import { LocalRatesRepository } from '../../../local/source/repositories/affinity/rates.repository';
 import {
   BaseUserRatesMapper,
+  type UserRateRecordDTO,
   type UserRateGameCardPairRecordDTO,
   type UserRateGameCardRecordDTO
 } from '../../mappers/affinity/rate.mapper';
@@ -24,18 +25,19 @@ export class RateOutboxService extends BaseRouteModeService {
   private readonly localRatesRepository = inject(LocalRatesRepository);
   private readonly httpRatesService = this.transportAdapters.reference(HTTP_ADAPTER.RATES);
 
-  enqueueGameCardRatingOutbox(input: UserRateGameCardRecordDTO): void {
+  private enqueueRating(input: UserRateRecordDTO): boolean {
     const nextRecord = BaseUserRatesMapper.toRecord(input);
-    if (nextRecord) {
-      this.rateOutboxRepository.enqueueUserRateOutbox(nextRecord);
-    }
+    if (!nextRecord) return false;
+    this.rateOutboxRepository.enqueueUserRateOutbox(nextRecord);
+    return true;
   }
 
-  enqueueGameCardPairRatingOutbox(input: UserRateGameCardPairRecordDTO): void {
-    const nextRecord = BaseUserRatesMapper.toRecord(input);
-    if (nextRecord) {
-      this.rateOutboxRepository.enqueueUserRateOutbox(nextRecord);
-    }
+  enqueueGameCardRatingOutbox(input: UserRateGameCardRecordDTO): boolean {
+    return this.enqueueRating(input);
+  }
+
+  enqueueGameCardPairRatingOutbox(input: UserRateGameCardPairRecordDTO): boolean {
+    return this.enqueueRating(input);
   }
 
   enqueueActivityRateOutbox(
@@ -44,8 +46,8 @@ export class RateOutboxService extends BaseRouteModeService {
     rating: number,
     direction?: ActivityRateDTO['direction'] | null,
     ratingSnapshot?: RatingSnapshot
-  ): void {
-    const nextRecord = BaseUserRatesMapper.toRecord({
+  ): boolean {
+    return this.enqueueRating({
       kind: 'activity-rate',
       ownerUserId,
       item,
@@ -53,9 +55,6 @@ export class RateOutboxService extends BaseRouteModeService {
       direction,
       ratingSnapshot
     });
-    if (nextRecord) {
-      this.rateOutboxRepository.enqueueUserRateOutbox(nextRecord);
-    }
   }
 
   queryPendingRatedGameCardUserIds(raterUserId: string, mode: UserGameMode = 'single'): string[] {
@@ -67,21 +66,9 @@ export class RateOutboxService extends BaseRouteModeService {
     if (!normalizedOwnerUserId) {
       return [];
     }
-    const pairKeys = new Set<string>();
-    for (const record of this.rateOutboxRepository.queryPendingUserRateRecords()) {
-      if (record.ownerUserId?.trim() !== normalizedOwnerUserId) {
-        continue;
-      }
-      const item = BaseUserRatesMapper.toDto(record);
-      if (!this.shouldExcludePendingItemFromHome(item) || item.mode !== 'pair') {
-        continue;
-      }
-      const pairKey = this.toSortedPairKey(item.userId, item.secondaryUserId ?? '');
-      if (pairKey) {
-        pairKeys.add(pairKey);
-      }
-    }
-    return [...pairKeys];
+    return [...BaseUserRatesMapper.pendingRatedGameCardPairKeys(
+      this.rateOutboxRepository.queryPendingUserRateRecords(), normalizedOwnerUserId
+    )];
   }
 
   queryPendingUserRatesOutbox(limit = 50): UserRateOutboxRecord[] {
@@ -125,26 +112,5 @@ export class RateOutboxService extends BaseRouteModeService {
     }
     return [...itemsById.values()]
       .sort((left, right) => right.happenedAt.localeCompare(left.happenedAt) || left.id.localeCompare(right.id));
-  }
-
-  private shouldExcludePendingItemFromHome(item: ActivityRateDTO | null): item is ActivityRateDTO {
-    if (!item) {
-      return false;
-    }
-    if (item.direction === 'met') {
-      return true;
-    }
-    return Number.isFinite(item.scoreGiven) && item.scoreGiven > 0;
-  }
-
-  private toSortedPairKey(leftUserId: string, rightUserId: string): string | null {
-    const normalizedLeftUserId = leftUserId.trim();
-    const normalizedRightUserId = rightUserId.trim();
-    if (!normalizedLeftUserId || !normalizedRightUserId || normalizedLeftUserId === normalizedRightUserId) {
-      return null;
-    }
-    return [normalizedLeftUserId, normalizedRightUserId]
-      .sort((left, right) => left.localeCompare(right))
-      .join(':');
   }
 }

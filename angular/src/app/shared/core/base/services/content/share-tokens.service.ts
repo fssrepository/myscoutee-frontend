@@ -21,6 +21,17 @@ export class ShareTokensService extends BaseRouteModeService {
     return this.shareTokensService.createToken(request);
   }
 
+  async createAdminHelpTokens(ownerUserId: string, member: string, source: string): Promise<string[]> {
+    const request = { kind: 'adminHelp' as const, ownerUserId, entityId: member };
+    if (source && !this.isLocalRouteEnabled('/share-tokens')) {
+      return this.httpShareTokensService.createReportTokens(request, source);
+    }
+    const token = await this.createToken(request).catch(() => '');
+    if (!source) return [token, ''];
+    const sourceToken = await this.createToken({ ...request, entityId: source }).catch(() => '');
+    return [token, sourceToken];
+  }
+
   resolveToken(token: string, userId: string): Promise<ShareTokenResolvedItem | null> {
     return this.shareTokensService.resolveToken(token, userId);
   }

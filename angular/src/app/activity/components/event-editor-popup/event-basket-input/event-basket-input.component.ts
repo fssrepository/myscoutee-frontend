@@ -15,28 +15,13 @@ import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 
-import type { EventEditorCheckoutSurfaceTone } from '../../../../shared/ui/context/stores/event/event-editor-popup.store';
+import type {
+  EventEditorCheckoutSurfaceTone,
+  EventEditorBasketPresentationItem as EventBasketInputItem,
+  EventEditorBasketPricingSummaryRow as EventBasketInputPricingSummaryRow
+} from '../../../../shared/ui/context/stores/event/event-editor-popup.store';
 
-export interface EventBasketInputPricingSummaryRow {
-  key: string;
-  label: string;
-  detail?: string | null;
-  amount?: number | null;
-  currency?: string | null;
-  multiplier?: number | null;
-}
-
-export interface EventBasketInputItem {
-  id: string;
-  title: string;
-  meta: string;
-  detail?: string | null;
-  amount: number;
-  currency: string;
-  quantity?: number | null;
-  status?: string | null;
-  pricingSummaryRows?: readonly EventBasketInputPricingSummaryRow[] | null;
-}
+export type { EventBasketInputItem, EventBasketInputPricingSummaryRow };
 
 export interface EventBasketInputItemMenuEvent {
   item: EventBasketInputItem;
@@ -53,6 +38,16 @@ export interface EventBasketInputConfig {
   addIcon?: string;
   addAriaLabel?: string;
   emptyLabel?: string;
+}
+
+interface BasketRow {
+  item: EventBasketInputItem;
+  tone: TextCardTone;
+  menu: CardMenuConfig | null;
+  subtitle: string;
+  detail: string;
+  meta: string;
+  amountLabel: string;
 }
 
 @Component({
@@ -119,15 +114,8 @@ export class EventBasketInputComponent implements OnChanges {
     this.addSelect.emit(event.sourceEvent);
   }
 
-  protected rows: {
-    item: EventBasketInputItem;
-    tone: TextCardTone;
-    menu: CardMenuConfig | null;
-    subtitle: string;
-    detail: string;
-    meta: string;
-    amountLabel: string;
-  }[] = [];
+  protected rows: BasketRow[] = [];
+  private rowsById = new Map<string, BasketRow>();
   private readonly itemMenuItems: readonly AppMenuItem[] = [
     { id: 'view', label: 'view', icon: 'visibility', palette: 'teal', surface: 'tinted' },
     { id: 'remove', label: 'remove', icon: 'delete', palette: 'danger', surface: 'tinted' }
@@ -151,7 +139,7 @@ export class EventBasketInputComponent implements OnChanges {
     }
     if (changes['items'] || changes['pricingSummaryRows'] || changes['currency'] || changes['config']) {
       this.summaryRows = this.config.showPricingSummary
-        ? this.visiblePricingSummaryRows().map(row => ({ ...row, amountLabel: this.pricingSummaryAmountLabel(row) }))
+        ? this.visiblePricingSummaryRows()
         : [];
     }
     this.hasPricingSummary = this.config.showPricingSummary === true
@@ -163,14 +151,18 @@ export class EventBasketInputComponent implements OnChanges {
     }
     if (!changes['config'] && !changes['items'] && !changes['currency']) return;
     const showMenu = !this.config.readOnly && this.config.showItemMenu !== false;
-    const previous = new Map(this.rows.map(row => [row.item, row]));
+    const previous = this.rowsById;
+    const current = new Map<string, BasketRow>();
     this.rows = this.items.map(item => {
-      const existing = previous.get(item);
-      if (existing && !!existing.menu === showMenu && !changes['currency']) return existing;
+      const existing = previous.get(item.id);
+      if (existing?.item === item && !!existing.menu === showMenu && !changes['currency']) {
+        current.set(item.id, existing);
+        return existing;
+      }
       const quantity = Math.max(1, Math.trunc(Number(item.quantity) || 1));
       const amount = (Number(item.amount) || 0) * quantity;
       const tone = item.status === 'pay' ? 'violet' : item.status === 'waiting' ? 'amber' : 'slot';
-      return {
+      const row: BasketRow = {
         item, tone,
         subtitle: this.itemSubtitle(item, quantity),
         detail: UiDateUtils.normalizeDateTimeRangeText(item.detail, ''),
@@ -180,14 +172,17 @@ export class EventBasketInputComponent implements OnChanges {
           items: this.itemMenuItems, trigger: { palette: tone === 'slot' ? 'blue' : tone }, context: item.id
         } : null
       };
+      current.set(item.id, row);
+      return row;
     });
+    this.rowsById = current;
   }
 
   protected onItemMenuSelect(menuEvent: AppMenuItemSelectEvent<string, unknown>): void {
     if (this.config.readOnly || this.config.showItemMenu === false) {
       return;
     }
-    const item = this.items.find(entry => entry.id === menuEvent.context);
+    const item = this.rowsById.get(menuEvent.context as string)?.item;
     if (item) this.itemMenuSelect.emit({ item, menuEvent });
   }
 
@@ -205,28 +200,23 @@ export class EventBasketInputComponent implements OnChanges {
     return quantity > 1 ? `${status} · ${quantity} items` : status;
   }
 
-  private visiblePricingSummaryRows(): EventBasketInputPricingSummaryRow[] {
+  private visiblePricingSummaryRows(): typeof this.summaryRows {
     const rows = this.pricingSummaryRows.length > 0
       ? this.pricingSummaryRows
       : this.items.flatMap(item => item.pricingSummaryRows ?? []);
-    return rows
-      .map(row => ({
-        key: `${row.key ?? row.label ?? ''}`.trim() || 'pricing',
+    return rows.map(row => {
+      const key = `${row.key ?? row.label ?? ''}`.trim() || 'pricing';
+      const amount = Number.isFinite(row.amount) ? Number(row.amount) : null;
+      const currency = `${row.currency ?? this.currency ?? ''}`.trim() || 'USD';
+      const sign = amount === null ? '' : amount < 0 ? '-' : amount > 0 && !key.startsWith('base') ? '+' : '';
+      return {
+        key,
         label: `${row.label ?? ''}`.trim() || 'Pricing',
         detail: `${row.detail ?? ''}`.trim() || null,
-        amount: Number.isFinite(row.amount) ? Number(row.amount) : null,
-        currency: `${row.currency ?? this.currency ?? 'USD'}`.trim() || 'USD',
-        multiplier: Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : null
-      }))
-      .filter(row => row.label);
-  }
-
-  private pricingSummaryAmountLabel(row: EventBasketInputPricingSummaryRow): string {
-    if (row.amount === null || row.amount === undefined) {
-      return '';
-    }
-    const amount = Number(row.amount) || 0;
-    const sign = amount < 0 ? '-' : amount > 0 && !`${row.key ?? ''}`.startsWith('base') ? '+' : '';
-    return `${sign}${PricingBuilder.formatMoney(Math.abs(amount), row.currency || this.currency)}`;
+        amount, currency,
+        multiplier: Number.isFinite(row.multiplier) ? Math.max(1, Math.trunc(Number(row.multiplier))) : null,
+        amountLabel: amount === null ? '' : sign + PricingBuilder.formatMoney(Math.abs(amount), currency)
+      };
+    });
   }
 }

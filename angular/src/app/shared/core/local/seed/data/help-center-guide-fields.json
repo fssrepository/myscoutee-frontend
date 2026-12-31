@@ -318,41 +318,6 @@
       "order": 1.5
     },
     {
-      "id": "home-mode",
-      "screenKey": "home.game",
-      "group": "menus",
-      "i18nKey": "guide.home.game.home-mode",
-      "order": 2
-    },
-    {
-      "id": "home-mode:single",
-      "screenKey": "home.game",
-      "group": "menus",
-      "i18nKey": "guide.home.game.home-mode.single",
-      "order": 3
-    },
-    {
-      "id": "home-mode:friends-in-common",
-      "screenKey": "home.game",
-      "group": "menus",
-      "i18nKey": "guide.home.game.home-mode.friends-in-common",
-      "order": 4
-    },
-    {
-      "id": "home-mode:separated-friends",
-      "screenKey": "home.game",
-      "group": "menus",
-      "i18nKey": "guide.home.game.home-mode.separated-friends",
-      "order": 5
-    },
-    {
-      "id": "home-mode:outside-network",
-      "screenKey": "home.game",
-      "group": "menus",
-      "i18nKey": "guide.home.game.home-mode.outside-network",
-      "order": 6
-    },
-    {
       "id": "home-filter",
       "screenKey": "home.game",
       "group": "menus",
@@ -5215,6 +5180,13 @@
     }
   ],
   "home.filters": [
+    {
+      "id": "home-mode",
+      "screenKey": "home.filters",
+      "group": "form",
+      "i18nKey": "guide.home.game.home-mode",
+      "order": -1
+    },
     {
       "id": "home-filter-basics",
       "screenKey": "home.filters",

@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { UserDto } from '../../shared/core/contracts/accounts/workspace-user.interface';
 import { APP_STATIC_DATA } from '../../shared/core/common/app-static-data';
 import { SeedUserBuilder } from '../../shared/core/local/seed/builders/accounts/user-seed.builder';
-import { LocalGameService } from '../../shared/core/local/source/services/accounts/game.service';
+import { getGameUserFacet, matchesGameFilter, resolvePersonalityTraitId } from '../../shared/core/common/game-user-facet';
 import { WorkspaceUsersMapper } from '../../shared/core/local/source/mappers/accounts/workspace-user.mapper';
 import { defaultUserGameFilterPreferences } from '../../shared/core/contracts/common/activity.interface';
-import { countGameFilterSelections, createInitialGameFilter, getGameUserFacet, getGameUserInterests, getGameUserValues } from './home-game-filter.shared';
+import { countGameFilterSelections, createInitialGameFilter } from './home-game-filter.shared';
 
 function profile(value: string, id = 'configured-account'): UserDto {
   const user = new UserDto();
@@ -28,6 +28,17 @@ describe('saved game-filter profile facets', () => {
       expect(getGameUserFacet(profile(stored)).children).toBe(expected);
     }
   );
+  it('handles incomplete imported rows and keeps the first value for repeated fields', () => {
+    expect(resolvePersonalityTraitId(undefined)).toBeNull();
+    const person = profile('Yes');
+    Object.assign(person, { gender: undefined, traitLabel: undefined });
+    person.profileDetails!.unshift({ title: 'Missing rows' } as NonNullable<UserDto['profileDetails']>[number]);
+    const rows = person.profileDetails![1].rows;
+    rows.push({ ...rows[0], value: 'No' }, Object.assign({ ...rows[0], labelKey: 'profile.details.pets' }, { value: undefined }));
+    expect(getGameUserFacet(person)).toMatchObject({ children: 'yes', pets: '', gender: '' });
+    expect(matchesGameFilter(person, { ...createInitialGameFilter(), traitLabels: ['unknown'] })).toBe(false);
+  });
+
   it('uses edited demo profile values and preserves an explicit clear', () => {
     expect(getGameUserFacet(profile('Yes', 'u1')).children).toBe('yes');
     expect(getGameUserFacet(profile('', 'u1')).children).toBe('');
@@ -57,18 +68,15 @@ describe('saved game-filter profile facets', () => {
     }
   });
   it('local filtering uses the same saved values after edits and clears', () => {
-    const service = Object.create(LocalGameService.prototype) as {
-      matchesFilterPreferences(user: UserDto, preferences: {children: string[]}): boolean;
-    };
     for (const record of SeedUserBuilder.buildExpandedDemoUsers(50)) {
       const user = WorkspaceUsersMapper.toDto(record);
-      expect(service.matchesFilterPreferences(user, {children: [getGameUserFacet(user).children]})).toBe(true);
-      expect(service.matchesFilterPreferences(user, {children: ['unmatched']})).toBe(false);
+      expect(matchesGameFilter(user, {children: [getGameUserFacet(user).children]})).toBe(true);
+      expect(matchesGameFilter(user, {children: ['unmatched']})).toBe(false);
     }
-    expect(service.matchesFilterPreferences(profile('Yes', 'u1'), {children: ['no']})).toBe(false);
-    expect(service.matchesFilterPreferences(profile('Yes', 'u1'), {children: ['yes']})).toBe(true);
-    expect(service.matchesFilterPreferences(profile('', 'u1'), {children: ['no']})).toBe(false);
-    expect(service.matchesFilterPreferences(profile('', 'u1'), {children: []})).toBe(true);
+    expect(matchesGameFilter(profile('Yes', 'u1'), {children: ['no']})).toBe(false);
+    expect(matchesGameFilter(profile('Yes', 'u1'), {children: ['yes']})).toBe(true);
+    expect(matchesGameFilter(profile('', 'u1'), {children: ['no']})).toBe(false);
+    expect(matchesGameFilter(profile('', 'u1'), {children: []})).toBe(true);
   });
   it('reads saved multi-select values and lifestyle details', () => {
     const user = profile('No');
@@ -77,8 +85,24 @@ describe('saved game-filter profile facets', () => {
       { labelKey: 'profile.details.values', value: 'Family-first, Community-driven', privacy: 'Public', options: [] },
       { labelKey: 'profile.details.smoking', value: 'Occasionally', privacy: 'Public', options: [] }
     );
-    expect(getGameUserInterests(user)).toEqual(['#Travel', '#Sports']);
-    expect(getGameUserValues(user)).toEqual(['Family-first', 'Community-driven']);
+    expect(getGameUserFacet(user).interests).toEqual(['#Travel', '#Sports']);
+    expect(getGameUserFacet(user).values).toEqual(['Family-first', 'Community-driven']);
     expect(getGameUserFacet(user).smoking).toBe('occasionally');
   });
+});
+
+it('counts narrowed height and age ranges independently and handles missing heights', () => {
+  const filter = createInitialGameFilter();
+  expect(countGameFilterSelections(filter)).toBe(0);
+  const user = profile('Yes');
+  user.height = '182 cm';
+  expect(matchesGameFilter(user, { heightMinCm: 183 })).toBe(false);
+  user.height = '';
+  expect(matchesGameFilter(user, { heightMinCm: 183 })).toBe(true);
+  user.height = '251';
+  expect(matchesGameFilter(user, { heightMaxCm: 250 })).toBe(true);
+  user.height = '39';
+  expect(matchesGameFilter(user, { heightMinCm: 40 })).toBe(true);
+  expect(countGameFilterSelections({ ...filter, heightMinCm: 150 })).toBe(1);
+  expect(countGameFilterSelections({ ...filter, heightMaxCm: 190, ageMax: 40 })).toBe(2);
 });

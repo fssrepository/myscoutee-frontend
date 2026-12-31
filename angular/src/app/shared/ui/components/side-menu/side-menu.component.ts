@@ -72,17 +72,13 @@ import {
 } from '@angular/material/icon';
 import {
   NavigationEnd,
-  Router
+  Router,
+  type UrlTree
 } from '@angular/router';
 import type { Subscription } from 'rxjs';
 
-import type { ActivityCounters, ActivityCounterKey } from '../..';
-
 import { WorkspaceProfileHeaderCardConverter } from '../../converters/profile/workspace-profile-header-card.converter';
-import {
-  cloneEventCounters,
-  cloneSupportCaseCounters
-} from '../../context/stores/app/workspace-profile.utils';
+import { actionableSupportCount } from '../../context/stores/app/workspace-profile.utils';
 import {
   ActivityUtils
 } from '../../../core/base/activity-utils';
@@ -126,7 +122,7 @@ import {
 } from '../../context/stores/profile/workspace-profile.store';
 import {
   impressionBadge,
-  navigatorContentMenuModel,
+  navigatorContentMenuItem,
   navigatorTableMenuModel
 } from './side-menu-presenters';
 
@@ -167,27 +163,9 @@ interface SideMenuUiState {
   showWorkspaceSelector: boolean;
 }
 
-interface AdminNavigatorBadgeActivities {
-  chat?: {
-    supportCases?: {
-      pending?: number | null;
-      warned?: number | null;
-      picked?: number | null;
-      blocked?: number | null;
-    } | null;
-  } | null;
-  adminJobs: number;
-  adminMetrics: number;
-}
-
 type NavigatorAvatarMenuItemId = 'navigator-avatar';
 type NavigatorAvatarMenuContext = { kind: 'toggle-menu' };
 type NavigatorOperatorCommunityMenuItemId = 'operator-community';
-type NotificationAttentionMenuItemId = 'notification-attention';
-interface NavigatorMenuUser extends UserDto {
-  activities: ActivityCounters;
-}
-
 type NavigatorMenuShortcutId =
   | 'feedback'
   | 'events'
@@ -262,11 +240,6 @@ export class SideMenuComponent implements OnDestroy {
   private readonly moderationService = inject(ContentModerationService);
   private readonly adminNotificationsService = inject(AdminNotificationsService);
   protected readonly followingStore = inject(FollowingStore);
-  protected openFollowedEvents(event: Event): void {
-    event.stopPropagation();
-    this.memberMenuStore.requestActivitiesNavigation({ type: 'eventExplore', followedOnly: true });
-  }
-
   private static readonly ACCOUNT_REACTIVATION_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
   private static readonly ADMIN_SESSION_STORAGE_KEY = APP_STORAGE_KEYS.adminSession;
   private static readonly USER_MENU_LOAD_DURATION_MS = 3000;
@@ -297,8 +270,8 @@ export class SideMenuComponent implements OnDestroy {
     this.closeSideMenu();
     this.appSetupStore.open();
   }
-  protected openCurrentMingleTable(event?: Event): void {
-    event?.stopPropagation();
+  protected openCurrentMingleTable(event: Event): void {
+    event.stopPropagation();
     void this.mingleStore.openCurrentTable();
   }
   protected readonly mingleTableLabel = computed(() => {
@@ -331,7 +304,7 @@ export class SideMenuComponent implements OnDestroy {
     const user = this.menuUser();
     if (!user || this.isAdminMode() || this.isOperatorMode()) return null;
     this.i18n.revision();
-    const score = user.impressions?.score ?? 0;
+    const score = (this.userProfileStore.getUserImpressions(user.id) ?? user.impressions)?.score ?? 0;
     const badge = impressionBadge(score);
     const label = this.i18n.translate('open.impressions') + ' · ' + this.i18n.translate(badge.labelKey) + ' · ' + score;
     return { ...badge, label, disabled: this.isPrimaryMenuDisabled(user) };
@@ -344,8 +317,9 @@ export class SideMenuComponent implements OnDestroy {
   protected async changeInterfaceMode(value: number): Promise<void> {
     if (this.modeDisabled()) return;
     this.modeSaveFailed.set(false);
+    const profileId = this.userProfileStore.activeUserId();
     const saved = await this.usersService.saveInterfaceMode(value === 1 ? 'advanced' : 'lite', this.connectionOffline());
-    this.modeSaveFailed.set(!saved);
+    if (!saved && this.userProfileStore.activeUserId() === profileId) this.modeSaveFailed.set(true);
   }
 
   protected selectWorkspace(event: AppMenuItemSelectEvent): void {
@@ -366,30 +340,29 @@ export class SideMenuComponent implements OnDestroy {
   protected readonly assetPopupStore = inject(AssetPopupStore);
   private readonly assetStore = inject(AssetStore);
   protected readonly campaigns = inject(CampaignsStore);
-  protected readonly announcements = inject(CommunityAnnouncementsStore);
+  private readonly announcements = inject(CommunityAnnouncementsStore);
   protected readonly services = inject(ServiceOfferingsStore);
   protected readonly caseSlotPicker = inject(EventCheckoutSlotPickerStore);
   protected readonly feedbackStore=inject(FeedbackStore);
   protected readonly cases = inject(CommunityCasesStore);
   protected readonly communityGroups = inject(CommunityGroupsStore);
-  protected readonly navigatorGroupsMenuModel = computed(() => navigatorContentMenuModel('groups',
-    this.communityGroups.counters().hosting + this.communityGroups.counters().participation));
   protected readonly photoFeedStore = inject(PhotoFeedStore);
-  protected readonly navigatorFeedMenuModel = computed(() =>
-    navigatorContentMenuModel('feed', this.photoFeedStore.count()));
-  protected readonly navigatorFollowedMenuModel = computed(() =>
-    navigatorContentMenuModel('followed', this.followingStore.state().eventCount));
-  protected readonly navigatorCommunityMenuModel = computed<AppMenuModel>(() => ({
-    groups: [{
-      id: 'community', label: 'navigator.community', icon: 'diversity_2', palette: 'lime',
-      items: [
-        this.navigatorFeedMenuModel(), this.navigatorFollowedMenuModel(), this.navigatorGroupsMenuModel(),
-        ...(this.groupWorkspaces.context.isWork() ? [navigatorContentMenuModel('campaigns', this.campaigns.count())] : []),
-        ...(this.groupWorkspaces.context.isCommunity() ? [navigatorContentMenuModel('cases', this.cases.count()), navigatorContentMenuModel('services', 0)] : [])
-      ].flatMap(model => model.groups?.flatMap(group => group.items ?? []) ?? [])
-    }]
-  }));
-  protected readonly navigatorCommunityColumnCount = computed(() => this.navigatorCommunityMenuModel().groups?.[0]?.items?.length ?? 3);
+  protected readonly navigatorCommunityMenuModel = computed(() => {
+    const groups = this.communityGroups.counters();
+    const items = [
+      navigatorContentMenuItem('feed', this.photoFeedStore.count()),
+      navigatorContentMenuItem('followed', this.followingStore.state().eventCount),
+      navigatorContentMenuItem('groups', groups.hosting + groups.participation)
+    ];
+    if (this.groupWorkspaces.context.isWork()) items.push(navigatorContentMenuItem('campaigns', this.campaigns.count()));
+    if (this.groupWorkspaces.context.isCommunity()) {
+      items.push(navigatorContentMenuItem('cases', this.cases.count()), navigatorContentMenuItem('services', 0));
+    }
+    return {
+      groups: [{ id: 'community', label: 'navigator.community', icon: 'diversity_2', palette: 'lime', items }]
+    } satisfies AppMenuModel;
+  });
+  protected readonly navigatorCommunityColumnCount = computed(() => this.navigatorCommunityMenuModel().groups[0].items.length);
   protected readonly imageGalleryStore = inject(ImageGalleryStore);
   protected readonly eventEditorStore = inject(EventEditorPopupStore);
   protected readonly subEventResourceStore = inject(SubEventResourcePopupStore);
@@ -425,7 +398,6 @@ export class SideMenuComponent implements OnDestroy {
     pollCoordinator: this.pollCoordinator,
     pollPriority: 'notification'
   });
-  private reactivationPromptUserId = '';
   private privacyConsentCheckToken = 0;
   private userMenuLoadOverdueTimer: ReturnType<typeof setTimeout> | null = null;
   protected readonly avatarState = computed<NavigatorAvatarState>(() => {
@@ -438,7 +410,7 @@ export class SideMenuComponent implements OnDestroy {
       ? session.avatarImageDataUrl ?? session.avatarImageUrl
       : undefined;
     return {
-      badgeCount: user ? this.resolveUserBadgeCount(user) : 0,
+      badgeCount: this.resolveUserBadgeCount(user),
       imageUrl: ActivityUtils.mediaImageVariantUrl(previewImage ?? profileImage, 'small') || null
     };
   });
@@ -446,7 +418,7 @@ export class SideMenuComponent implements OnDestroy {
     open: this.menuOpenRef(),
     showWorkspaceSelector: this.groupWorkspaces.context.interfaceModeSwitchEnabled()
       && !this.isOperatorMode() && !this.datingLite()
-      && (this.groupWorkspaces.context.enabledTypes().length > 1 || this.workspaceItems().length > 1)
+      && this.workspaceItems().length > 1
   }));
   protected readonly floatingLauncherZIndex = computed(() =>
     Math.max(24060, this.popupPresenceStore.topLayer() + 2)
@@ -613,56 +585,7 @@ export class SideMenuComponent implements OnDestroy {
       ariaLabel: this.notificationLauncherAriaLabel(unreadCount, false) + (offline ? ' — Offline' : '')
     };
   });
-  protected readonly menuUser = computed<NavigatorMenuUser | null>(() => {
-    const activeUser = this.userProfileStore.activeUserProfile();
-    if (!activeUser) {
-      return null;
-    }
-    const activityOverrides = this.activityStore.getUserCounterOverrides(activeUser.id);
-    const eventCounters = activityOverrides.event ?? activeUser.activities?.event;
-    const mergedActivities: ActivityCounters = {
-      game: activityOverrides.game ?? activeUser.activities?.game ?? 0,
-      chats: this.userProfileStore.liteChatCount() ?? activityOverrides.chats ?? activeUser.activities?.chats ?? 0,
-      invitations: activityOverrides.invitations ?? activeUser.activities?.invitations ?? 0,
-      events: activityOverrides.events ?? activeUser.activities?.events ?? 0,
-      hosting: activityOverrides.hosting ?? activeUser.activities?.hosting ?? 0,
-      cars: activityOverrides.cars ?? activeUser.activities?.cars ?? 0,
-      accommodation: activityOverrides.accommodation ?? activeUser.activities?.accommodation ?? 0,
-      supplies: activityOverrides.supplies ?? activeUser.activities?.supplies ?? 0,
-      tickets: activityOverrides.tickets ?? activeUser.activities?.tickets ?? 0,
-      contacts: activityOverrides.contacts ?? activeUser.activities?.contacts ?? 0,
-      contactRequestsPending: activityOverrides.contactRequestsPending ?? activeUser.activities?.contactRequestsPending ?? 0,
-      feedback: activeUser.admin
-        ? activityOverrides.feedback ?? activeUser.activities?.feedback ?? 0
-        : this.feedbackStore.counters().attention,
-      notifications: activityOverrides.notifications ?? activeUser.activities?.notifications ?? 0,
-      paymentRefundsPending: activityOverrides.paymentRefundsPending ?? activeUser.activities?.paymentRefundsPending ?? 0,
-      chat: {
-        all: activityOverrides.chat?.all ?? activeUser.activities?.chat?.all ?? 0,
-        event: activityOverrides.chat?.event ?? activeUser.activities?.chat?.event ?? 0,
-        subEvent: activityOverrides.chat?.subEvent ?? activeUser.activities?.chat?.subEvent ?? 0,
-        group: activityOverrides.chat?.group ?? activeUser.activities?.chat?.group ?? 0,
-        service: activityOverrides.chat?.service ?? activeUser.activities?.chat?.service ?? 0,
-        appSupport: activityOverrides.chat?.appSupport ?? activeUser.activities?.chat?.appSupport ?? 0,
-        contacts: activityOverrides.chat?.contacts ?? activeUser.activities?.chat?.contacts ?? 0,
-        campaign: activityOverrides.chat?.campaign ?? activeUser.activities?.chat?.campaign ?? 0,
-        cases: activityOverrides.chat?.cases ?? activeUser.activities?.chat?.cases ?? 0,
-        groupSupport: activityOverrides.chat?.groupSupport ?? activeUser.activities?.chat?.groupSupport ?? 0,
-        supportCases: cloneSupportCaseCounters(
-          activityOverrides.chat?.supportCases ?? activeUser.activities?.chat?.supportCases
-        )
-      },
-      ...(eventCounters ? { event: cloneEventCounters(eventCounters) } : {}),
-      adminJobs: activityOverrides.adminJobs ?? activeUser.activities?.adminJobs ?? 0,
-      adminMetrics: activityOverrides.adminMetrics ?? activeUser.activities?.adminMetrics ?? 0
-    };
-    return {
-      ...activeUser,
-      completion: this.resolveCompletionPercent(activeUser),
-      impressions: this.userProfileStore.getUserImpressions(activeUser.id) ?? activeUser.impressions,
-      activities: mergedActivities
-    };
-  });
+  protected readonly menuUser = this.userProfileStore.activeUserProfile;
   private readonly settingsMenuItems = computed(() => this.buildSettingsMenuItems());
 
   private buildSettingsMenuItems(): readonly AppMenuItem<NavigatorHeaderActionMenuItemId>[] {
@@ -745,7 +668,7 @@ export class SideMenuComponent implements OnDestroy {
   }
 
   private readonly accountLocationMissing = computed(() => {
-    const user = this.userProfileStore.getUserProfile(this.groupWorkspaces.context.accountId(this.userProfileStore.activeUserId()));
+    const user = this.userProfileStore.getUserProfile(this.settingsAccountId());
     return !!user && !this.isPrivilegedWorkspaceMode() && (!Number.isFinite(user.locationCoordinates?.latitude) || !Number.isFinite(user.locationCoordinates?.longitude));
   });
   protected readonly navigatorHeaderActionMenuModel = computed(() => this.buildNavigatorHeaderActionMenuModel());
@@ -809,49 +732,31 @@ export class SideMenuComponent implements OnDestroy {
     if (!user) {
       return {};
     }
+    const overrides = this.activityStore.getUserCounterOverrides(user.id);
+    const counts = this.userProfileStore.activityMenuCounts();
     return {
-      feedback: user.activities.feedback,
-      events: user.activities.event?.all ?? 0,
-      assets: this.userProfileStore.activityMenuCounts().assets,
-      tickets: user.activities.tickets
+      feedback: user.admin ? overrides.feedback ?? user.activities?.feedback ?? 0 : this.feedbackStore.counters().attention,
+      events: counts.events,
+      assets: counts.assets,
+      tickets: overrides.tickets ?? user.activities?.tickets ?? 0
     };
   });
-  protected readonly adminNavigatorMenuValues = computed<AppMenuValueMap<NavigatorAdminMenuShortcutId>>(() => {
+
+  protected readonly adminNavigatorMenuValues = computed(() => {
     const user = this.menuUser();
-    if (!user) {
-      return {};
-    }
-    const reviewCounts = this.adminWorkspaceStore.menuReviewCounts();
+    if (!user) return null;
+    const reviews = this.adminWorkspaceStore.menuReviewCounts();
+    const overrides = this.activityStore.getUserCounterOverrides(user.id);
+    const counters = user.activities;
     return {
       adminModeration: this.moderationStore.forScope(this.groupWorkspaces.context.active()?.groupId)?.pendingCount ?? 0,
-      adminReports: reviewCounts.reports,
-      adminFeedback: reviewCounts.feedback,
-      adminChat: this.adminSupportCaseMenuCount(user.activities.chat),
-      adminJobs: user.activities.adminJobs,
-      adminMetrics: user.activities.adminMetrics
+      adminReports: reviews.reports,
+      adminFeedback: reviews.feedback,
+      adminChat: actionableSupportCount(overrides.chat?.supportCases ?? counters?.chat?.supportCases),
+      adminJobs: overrides.adminJobs ?? counters?.adminJobs ?? 0,
+      adminMetrics: overrides.adminMetrics ?? counters?.adminMetrics ?? 0
     };
   });
-
-  private adminSupportCaseMenuCount(chat: AdminNavigatorBadgeActivities['chat']): number {
-    const counters = chat?.supportCases;
-    const count = (value: unknown): number => Math.max(0, Math.trunc(Number(value) || 0));
-    return count(counters?.pending)
-      + count(counters?.warned)
-      + count(counters?.picked)
-      + count(counters?.blocked);
-  }
-
-  private adminNavigatorBadgeCount(
-    activities: AdminNavigatorBadgeActivities
-  ): number {
-    const reviewCounts = this.adminWorkspaceStore.menuReviewCounts();
-    return (this.moderationStore.forScope(this.groupWorkspaces.context.active()?.groupId)?.pendingCount ?? 0)
-      + reviewCounts.reports
-      + reviewCounts.feedback
-      + this.adminSupportCaseMenuCount(activities.chat)
-      + activities.adminJobs
-      + activities.adminMetrics;
-  }
 
   protected readonly navigatorMenuModel = computed<AppMenuModel<NavigatorMenuShortcutId>>(() => {
     const user = this.menuUser();
@@ -859,6 +764,7 @@ export class SideMenuComponent implements OnDestroy {
       return { groups: [] };
     }
     const primaryDisabled = this.isPrimaryMenuDisabled(user);
+    const refunds = this.activityStore.getUserCounterOverrides(user.id).paymentRefundsPending ?? user.activities?.paymentRefundsPending;
     const model: AppMenuModel<NavigatorMenuShortcutId> = {
       groups: [
         {
@@ -869,7 +775,7 @@ export class SideMenuComponent implements OnDestroy {
           items: [
             this.navigatorMenuItem('events', 'events', activitySections.events.icon, activitySections.events.palette, 'open.events', primaryDisabled),
             this.navigatorMenuItem('assets', 'assets', activitySections.assets.icon, activitySections.assets.palette, 'assets', primaryDisabled),
-            this.navigatorMenuItem('tickets', 'ticket', 'qr_code_2', 'sky', 'ticket', this.isBlockedUser(user)),
+            this.navigatorMenuItem('tickets', 'ticket', 'qr_code_2', 'neutral-strong', 'ticket', this.isBlockedUser(user)),
             {
               id: 'feedback',
               label: 'feedback.list.title',
@@ -883,8 +789,8 @@ export class SideMenuComponent implements OnDestroy {
               id: 'payment-history',
               label: 'payment.history.menu',
               icon: 'receipt_long',
-              palette: 'rose',
-              counter: this.menuUser()?.activities?.paymentRefundsPending || undefined,
+              palette: 'red',
+              counter: refunds || undefined,
               ariaLabel: 'payment.history.open',
               disabled: primaryDisabled
             }
@@ -980,28 +886,14 @@ export class SideMenuComponent implements OnDestroy {
     );
 
     effect(() => {
-      const session = this.sessionService.session();
-      const activeUserId = this.userProfileStore.activeUserId().trim();
+      const requestKey = this.sessionService.identity();
       const routeUrl = this.currentRoutePathRef();
-
-      if (!session) {
+      if (!requestKey || !this.isNavigatorHydrationRoute(routeUrl)) {
         this.clearHydrationState();
         return;
       }
-      if (this.isAdminWorkspaceRoute(routeUrl) || !this.isNavigatorHydrationRoute(routeUrl)) {
-        this.clearHydrationState();
-        return;
-      }
-
-      const requestKey = session.kind === 'authenticated'
-        ? `firebase:${session.profile.id}`
-
-          : `demo:${session.userId}`;
-
-      if (!requestKey || this.hydrationRequestKeyRef() === requestKey) {
-        return;
-      }
-
+      if (this.hydrationRequestKeyRef() === requestKey) return;
+      this.profileStore.setDeletedAccountReactivationPending(false);
       this.hydrationRequestKeyRef.set(requestKey);
       void this.hydrateUserAfterLogin(this.sessionService.activeUserId() || undefined);
     });
@@ -1039,10 +931,12 @@ export class SideMenuComponent implements OnDestroy {
         this.notificationCenterStore.reset();
         return;
       }
+      const accountId = this.settingsAccountId();
+      const account = this.userProfileStore.getUserProfile(accountId) ?? user;
       void this.notificationCenterStore.initialize(
-        this.groupWorkspaces.context.accountId(activeUserId),
-        Math.max(0, Math.trunc(Number((this.userProfileStore.getUserProfile(this.groupWorkspaces.context.accountId(activeUserId)) ?? user).activities?.notifications) || 0)),
-        (this.userProfileStore.getUserProfile(this.groupWorkspaces.context.accountId(activeUserId)) ?? user).notificationPreferences?.muted === true
+        accountId,
+        Math.max(0, Math.trunc(Number(account.activities?.notifications) || 0)),
+        account.notificationPreferences?.muted === true
       );
     });
 
@@ -1244,7 +1138,7 @@ export class SideMenuComponent implements OnDestroy {
       }
       this.lastHandledActivitiesRequestMs = request.updatedMs;
       this.campaigns.activityCampaign.set(null);
-      this.activitiesStore.openActivities(request.primaryFilter, request.eventScope, undefined, false, {
+      this.activitiesStore.openActivities(request.primaryFilter, request.eventScope, undefined, {
         adminServiceOnly: request.adminServiceOnly === true
       });
       this.memberMenuStore.clearNavigatorActivitiesRequest();
@@ -1267,7 +1161,7 @@ export class SideMenuComponent implements OnDestroy {
         return;
       }
       this.lastHandledFeedbackRequestMs = request.updatedMs;
-      void this.openFeedbackPopupFromNavigatorRequest();
+      void this.activitiesStore.ensureFeedbackPopupLoaded();
     });
 
   }
@@ -1354,10 +1248,8 @@ export class SideMenuComponent implements OnDestroy {
         this.openSettingsPopup(event.id);
         return;
       case 'delete-account':
-        this.openDeleteAccountConfirm();
-        return;
       case 'logout':
-        this.openLogoutConfirm();
+        this.openAccountConfirmation(event.id);
         return;
       case 'report-bugs':
         return;
@@ -1368,7 +1260,9 @@ export class SideMenuComponent implements OnDestroy {
     event.sourceEvent.stopPropagation();
     switch (event.id) {
       case 'feed': this.photoFeedStore.open(); return;
-      case 'followed': this.openFollowedEvents(event.sourceEvent); return;
+      case 'followed':
+        this.memberMenuStore.requestActivitiesNavigation({ type: 'eventExplore', followedOnly: true });
+        return;
       case 'campaigns': void this.campaigns.open(); return;
       case 'services': void this.services.open(); return;
       case 'cases': void this.cases.open(); return;
@@ -1376,67 +1270,40 @@ export class SideMenuComponent implements OnDestroy {
     }
   }
 
-  protected onNavigatorMenuSelect(event: AppMenuItemSelectEvent<NavigatorMenuShortcutId>): void {
-    switch (event.id) {
-      case 'feedback':
-        this.openFeedbackPopup(event.sourceEvent);
-        return;
-      case 'events':
-        this.openEventShortcut(event.sourceEvent);
-        return;
+  protected onNavigatorMenuSelect({ id, sourceEvent }: AppMenuItemSelectEvent<NavigatorMenuShortcutId>): void {
+    sourceEvent.stopPropagation();
+    if (this.isBlockedUser() || (id !== 'tickets' && this.serverActionsUnavailable())) return;
+    switch (id) {
+      case 'feedback': this.memberMenuStore.openNavigatorFeedbackRequest(); return;
+      case 'events': this.memberMenuStore.openNavigatorActivitiesRequest('events', 'all'); return;
+      case 'assets': this.memberMenuStore.openNavigatorAssetRequest(AppConstants.ASSET_TYPE_TRANSPORT); return;
+      case 'tickets': this.memberMenuStore.openNavigatorAssetRequest(AppConstants.ASSET_FILTER_TICKET); return;
       case 'payment-history':
-        this.openPaymentHistoryShortcut(event.sourceEvent);
-        return;
-      case 'assets':
-        this.openAssetsPopup(event.sourceEvent);
-        return;
-      case 'tickets':
-        this.openAssetTicketsPopup(event.sourceEvent);
-        return;
+        sourceEvent.preventDefault();
+        this.closeSideMenu();
+        void this.paymentMethodsPopupStore.openHistory();
     }
   }
 
-  protected onAdminNavigatorMenuSelect(event: AppMenuItemSelectEvent<NavigatorAdminMenuShortcutId>): void {
-    switch (event.id) {
-      case 'adminModeration':
-        this.adminMenuStore.openContentModeration();
-        return;
-      case 'adminReports':
-        this.openAdminReportsShortcut(event.sourceEvent);
-        return;
-      case 'adminFeedback':
-        this.openAdminFeedbackShortcut(event.sourceEvent);
-        return;
+  protected onAdminNavigatorMenuSelect({ id, sourceEvent }: AppMenuItemSelectEvent<NavigatorAdminMenuShortcutId>): void {
+    sourceEvent.stopPropagation();
+    if (this.serverActionsUnavailable()) return;
+    switch (id) {
+      case 'adminModeration': this.adminMenuStore.openContentModeration(); return;
+      case 'adminReports': this.adminMenuStore.openReports(); return;
+      case 'adminFeedback': this.adminMenuStore.openFeedback(); return;
       case 'adminChat':
-        this.openAdminChatShortcut(event.sourceEvent);
+        this.memberMenuStore.openNavigatorActivitiesRequest('chats', undefined, { adminServiceOnly: true });
         return;
-      case 'adminJobs':
-        this.openAdminNotificationsShortcut(event.sourceEvent);
-        return;
-      case 'adminParams':
-        this.openAdminParamsShortcut(event.sourceEvent);
-        return;
-      case 'adminPaymentSimulator':
-        this.openAdminPaymentSimulatorShortcut(event.sourceEvent);
-        return;
-      case 'adminPaymentAuthorizations':
-        this.openAdminPaymentAuthorizationsShortcut(event.sourceEvent);
-        return;
-      case 'adminContent':
-        this.openAdminHelpEditorShortcut(event.sourceEvent);
-        return;
-      case 'adminArticle':
-        this.openAdminIdeaEditorShortcut(event.sourceEvent);
-        return;
-      case 'adminStats':
-        this.openAdminStatsShortcut(event.sourceEvent);
-        return;
-      case 'adminMetrics':
-        this.openAdminMonitoringShortcut(event.sourceEvent);
-        return;
-      case 'adminGraph':
-        this.openAdminAffinityGraphShortcut(event.sourceEvent);
-        return;
+      case 'adminJobs': this.adminMenuStore.openNotifications(); return;
+      case 'adminParams': this.adminMenuStore.openParams(); return;
+      case 'adminPaymentSimulator': this.adminMenuStore.openPaymentSimulator(); return;
+      case 'adminPaymentAuthorizations': this.adminMenuStore.openPaymentAuthorizations(); return;
+      case 'adminContent': this.adminMenuStore.openHelpEditor(); return;
+      case 'adminArticle': this.adminMenuStore.openIdeaEditor(); return;
+      case 'adminStats': this.adminMenuStore.openStats(); return;
+      case 'adminMetrics': this.adminMenuStore.openMonitoring(); return;
+      case 'adminGraph': this.adminMenuStore.openAffinityGraph(); return;
     }
   }
 
@@ -1488,6 +1355,7 @@ export class SideMenuComponent implements OnDestroy {
     }
     return WorkspaceProfileHeaderCardConverter.convert(user, {
       admin,
+      completionPercent: this.resolveCompletionPercent(user),
       showEdit: !this.serverActionsUnavailable(),
       editDisabled: admin ? this.serverActionsUnavailable() : this.serverActionsUnavailable() || this.isBlockedUser(user),
       editAriaLabel: admin ? 'open.admin.profile' : 'open.profile.editor',
@@ -1498,83 +1366,33 @@ export class SideMenuComponent implements OnDestroy {
   });
 
   protected openNavigatorHeaderProfile(event: Event): void {
+    event.stopPropagation();
+    if (this.serverActionsUnavailable()) return;
     if (this.isOperatorMode()) {
-      event.stopPropagation();
-      if (this.serverActionsUnavailable()) {
-        return;
-      }
       this.operatorMenuStore.closePopup();
       this.closeSideMenu();
-      this.profileStore.openProfileEditor();
-      return;
-    }
-    if (this.isAdminMode()) {
-      this.openAdminProfileShortcut(event);
-      return;
-    }
-    this.openProfileEditor(event);
-  }
-
-  protected isBlockedUser(user: NavigatorMenuUser | UserDto | null = this.menuUser()): boolean {
-    return user?.profileStatus === 'blocked';
-  }
-
-  protected isPrimaryMenuDisabled(user: NavigatorMenuUser): boolean {
-    return this.serverActionsUnavailable() || this.isBlockedUser(user);
-  }
-
-  protected openProfileEditor(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable() || this.isBlockedUser()) {
-      return;
-    }
-    if (this.isAdminMode()) {
-      this.profileStore.openProfileEditor();
+    } else if (!this.isAdminMode() && this.isBlockedUser()) {
       return;
     }
     this.profileStore.openProfileEditor();
   }
 
-  protected openImpressions(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable() || this.isBlockedUser()) {
-      return;
-    }
-    this.openImpressionsPopup();
+  protected isBlockedUser(user: UserDto | null = this.menuUser()): boolean {
+    return user?.profileStatus === 'blocked';
   }
 
-  protected openEventShortcut(event?: Event): void {
-    event?.stopPropagation();
+  protected isPrimaryMenuDisabled(user: UserDto): boolean {
+    return this.serverActionsUnavailable() || this.isBlockedUser(user);
+  }
+
+  protected openImpressions(event: Event): void {
+    event.stopPropagation();
     if (this.serverActionsUnavailable() || this.isBlockedUser()) return;
-    this.memberMenuStore.openNavigatorActivitiesRequest('events', 'all');
-  }
-
-  protected openPaymentHistoryShortcut(event?: Event): void {
-    event?.preventDefault();
-    event?.stopPropagation();
-    this.closeSideMenu();
-    void this.paymentMethodsPopupStore.openHistory();
-  }
-
-  protected openAssetsPopup(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable() || this.isBlockedUser()) {
-      return;
+    const id = this.userProfileStore.activeUserId().trim();
+    if (id && !this.userProfileStore.getUserProfile(id) && !this.userProfileStore.activeUserProfile()) {
+      void this.usersService.loadUserById(id);
     }
-    this.memberMenuStore.openNavigatorAssetRequest(AppConstants.ASSET_TYPE_TRANSPORT);
-  }
-
-  protected openAssetTicketsPopup(event?: Event): void {
-    event?.stopPropagation();
-    this.memberMenuStore.openNavigatorAssetRequest(AppConstants.ASSET_FILTER_TICKET);
-  }
-
-  protected openFeedbackPopup(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable() || this.isBlockedUser()) {
-      return;
-    }
-    this.memberMenuStore.openNavigatorFeedbackRequest();
+    this.profileStore.openImpressionsPopup(id, { contextLabel: 'My Impressions' });
   }
 
   protected readonly isAdminMode = computed<boolean>(() => this.currentRoutePathRef().startsWith('/admin'));
@@ -1583,110 +1401,6 @@ export class SideMenuComponent implements OnDestroy {
 
   protected isPrivilegedWorkspaceMode(): boolean {
     return this.isAdminMode() || this.isOperatorMode();
-  }
-
-  protected openAdminReportsShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openReports();
-  }
-
-  protected openAdminFeedbackShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openFeedback();
-  }
-
-  protected openAdminChatShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.memberMenuStore.openNavigatorActivitiesRequest('chats', undefined, { adminServiceOnly: true });
-  }
-
-  protected openAdminProfileShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.profileStore.openProfileEditor();
-  }
-
-  protected openAdminHelpEditorShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openHelpEditor();
-  }
-
-  protected openAdminIdeaEditorShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openIdeaEditor();
-  }
-
-  protected openAdminNotificationsShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openNotifications();
-  }
-
-  protected openAdminParamsShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openParams();
-  }
-
-  protected openAdminPaymentSimulatorShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openPaymentSimulator();
-  }
-
-  protected openAdminPaymentAuthorizationsShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openPaymentAuthorizations();
-  }
-
-  protected openAdminStatsShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openStats();
-  }
-
-  protected openAdminAffinityGraphShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openAffinityGraph();
-  }
-
-  protected openAdminMonitoringShortcut(event?: Event): void {
-    event?.stopPropagation();
-    if (this.serverActionsUnavailable()) {
-      return;
-    }
-    this.adminMenuStore.openMonitoring();
   }
 
   ngOnDestroy(): void {
@@ -1708,7 +1422,7 @@ export class SideMenuComponent implements OnDestroy {
       serverIdentifiedSession ? undefined : userId
     );
     const loadedUser = loadedProfileExt?.profile ?? null;
-    if (!loadedUser || requestVersion !== this.hydrationRequestVersion) {
+    if (!loadedUser?.id.trim() || requestVersion !== this.hydrationRequestVersion) {
       return null;
     }
     if (this.shouldPromptDeletedAccountReactivation(loadedUser)) {
@@ -1743,11 +1457,8 @@ export class SideMenuComponent implements OnDestroy {
   }
 
   private openDeletedAccountReactivationPrompt(user: UserDto, requestVersion: number): void {
-    const userId = user.id.trim();
-    if (!userId || this.reactivationPromptUserId === userId) {
-      return;
-    }
-    this.reactivationPromptUserId = userId;
+    const session = this.sessionService.identity();
+    const current = () => requestVersion === this.hydrationRequestVersion && session === this.sessionService.identity();
     this.dialogStore.open({
       title: 'reactivate.account.question',
       message: this.i18n.translateParams(
@@ -1762,12 +1473,12 @@ export class SideMenuComponent implements OnDestroy {
       allowEscapeClose: false,
       failureMessage: 'account.reactivate.error',
       onCancel: async () => {
-        this.reactivationPromptUserId = '';
-        this.profileStore.setDeletedAccountReactivationPending(false);
-        this.clearHydratedUser();
+        if (!current()) return;
+        this.clearHydrationState();
         await this.sessionService.logout().finally(() => this.router.navigate(['/entry']));
       },
       onConfirm: async () => {
+        if (!current()) return;
         const restoredProfileStatus = this.resolveReactivatedProfileStatus(user);
         const reactivatedUser: UserDto = {
           ...user,
@@ -1776,14 +1487,13 @@ export class SideMenuComponent implements OnDestroy {
           deletedAtIso: null
         };
         const saved = await this.usersService.saveUserProfile(reactivatedUser);
+        if (!current()) return;
         if (!saved) {
           throw new Error('Unable to reactivate account.');
         }
-        this.reactivationPromptUserId = '';
         setTimeout(() => {
-          if (requestVersion === this.hydrationRequestVersion) {
-            this.syncHydratedUser(saved);
-          }
+          if (!current()) return;
+          this.syncHydratedUser(saved);
           this.profileStore.setDeletedAccountReactivationPending(false);
         }, 0);
       }
@@ -1881,10 +1591,6 @@ export class SideMenuComponent implements OnDestroy {
     this.profileStore.setDeletedAccountReactivationPending(false);
   }
 
-  private clearHydratedUser(): void {
-    this.clearHydrationState();
-  }
-
   private closeSettingsPopup(): void {
     this.profileStore.closeSettingsPopup({
       keepPrivacyOpen: this.isActivePrivacyConsentRequired()
@@ -1895,99 +1601,48 @@ export class SideMenuComponent implements OnDestroy {
     this.menuOpenRef.set(false);
   }
 
-  private openImpressionsPopup(userId?: string): void {
-    const normalizedUserId = `${userId ?? ''}`.trim() || this.userProfileStore.activeUserId().trim();
-    const activeUserId = this.userProfileStore.activeUserId().trim();
-    const cachedUser = normalizedUserId
-      ? (this.userProfileStore.getUserProfile(normalizedUserId)
-        ?? (normalizedUserId === activeUserId ? this.userProfileStore.activeUserProfile() : null))
-      : null;
-    if (normalizedUserId && !cachedUser) {
-      void this.usersService.loadUserById(normalizedUserId);
-    }
-    this.profileStore.openImpressionsPopup(normalizedUserId, {
-      contextLabel: 'My Impressions'
-    });
-  }
-
-  private openDeleteAccountConfirm(): void {
-    const activeUserName = this.userProfileStore.getUserProfile(this.groupWorkspaces.context.accountId(this.userProfileStore.activeUserId()))?.name?.trim() || 'this account';
+  private openAccountConfirmation(action: 'logout' | 'delete-account'): void {
+    const deleting = action === 'delete-account';
+    const accountId = this.settingsAccountId();
+    const session = this.sessionService.identity();
+    const admin = this.isAdminMode();
+    const current = () => accountId === this.settingsAccountId()
+      && session === this.sessionService.identity() && admin === this.isAdminMode();
     this.dialogStore.open({
-      title: 'delete.account.question',
-      message: activeUserName,
-      warningMessage: 'You can reactivate within 30 days. After that, the account is permanently purged.',
+      title: deleting ? 'delete.account.question' : 'logout.question',
+      message: this.userProfileStore.getUserProfile(accountId)?.name?.trim() || (deleting ? 'this account' : ''),
+      warningMessage: deleting ? 'You can reactivate within 30 days. After that, the account is permanently purged.' : undefined,
       cancelLabel: 'cancel',
-      confirmLabel: 'delete',
-      confirmTone: 'danger',
+      confirmLabel: deleting ? 'delete' : 'logout',
+      confirmTone: deleting ? 'danger' : 'accent',
       onConfirm: async () => {
+        if (!current()) return;
         this.closeSideMenu();
         this.closeSettingsPopup();
         this.profileStore.closeProfileEditor();
         this.closeImpressionsPopup();
         this.profileStore.closeContactsPopup();
-        if (ActivityUtils.normalizeRoutePath(this.router.url).startsWith('/admin')) {
-          this.clearHydratedUser();
-          if (typeof localStorage !== 'undefined') {
-            localStorage.removeItem(SideMenuComponent.ADMIN_SESSION_STORAGE_KEY);
-          }
-          window.dispatchEvent(new CustomEvent('adminLogoutRequested'));
-          await this.sessionService.logout().finally(() => this.router.navigate(['/']));
-          return;
-        }
-        const activeUserId = this.groupWorkspaces.context.accountId(this.userProfileStore.activeUserId());
-        if (activeUserId) {
-          const result = await this.usersService.deleteUser(activeUserId);
+        if (accountId && !(deleting && admin)) {
+          const result = deleting
+            ? await this.usersService.deleteUser(accountId)
+            : await this.usersService.logoutUser(accountId);
+          if (!current()) return;
           if (!result.submitted) {
-            this.dialogStore.openInfo(
-              result.message ?? 'Unable to delete account.',
-              {
-                title: 'delete.account',
-                confirmLabel: 'OK',
-                confirmTone: 'danger'
-              }
-            );
+            this.dialogStore.openInfo(deleting ? result.message ?? 'Unable to delete account.' : 'account.logout.error', {
+              title: deleting ? 'delete.account' : 'logout',
+              confirmLabel: 'OK',
+              confirmTone: deleting ? 'danger' : 'neutral'
+            });
             return;
           }
         }
-        this.clearHydratedUser();
-        await this.sessionService.logout().finally(() => this.router.navigate(['/entry']));
-      }
-    });
-  }
-
-  private openLogoutConfirm(): void {
-    const activeUserName = this.userProfileStore.getUserProfile(this.groupWorkspaces.context.accountId(this.userProfileStore.activeUserId()))?.name?.trim() || '';
-    this.dialogStore.open({
-      title: 'logout.question',
-      message: activeUserName,
-      cancelLabel: 'cancel',
-      confirmLabel: 'logout',
-      confirmTone: 'accent',
-      onConfirm: async () => {
-        this.closeSideMenu();
-        this.closeSettingsPopup();
-        this.profileStore.closeProfileEditor();
-        this.closeImpressionsPopup();
-        this.profileStore.closeContactsPopup();
-        const activeUserId = this.groupWorkspaces.context.accountId(this.userProfileStore.activeUserId());
-        if (activeUserId && !(await this.usersService.logoutUser(activeUserId)).submitted) {
-          this.dialogStore.openInfo('account.logout.error', {
-            title: 'logout',
-            confirmLabel: 'OK',
-            confirmTone: 'neutral'
-          });
-          return;
-        }
-        this.clearHydratedUser();
-        if (ActivityUtils.normalizeRoutePath(this.router.url).startsWith('/admin')) {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.removeItem(SideMenuComponent.ADMIN_SESSION_STORAGE_KEY);
-          }
+        this.clearHydrationState();
+        if (admin) {
+          if (typeof localStorage !== 'undefined') localStorage.removeItem(SideMenuComponent.ADMIN_SESSION_STORAGE_KEY);
           window.dispatchEvent(new CustomEvent('adminLogoutRequested'));
-          await this.sessionService.logout({ sessionAlreadyRevoked: !!activeUserId }).finally(() => this.router.navigate(['/']));
-          return;
         }
-        await this.sessionService.logout({ sessionAlreadyRevoked: !!activeUserId }).finally(() => this.router.navigate(['/entry']));
+        const logout = deleting ? this.sessionService.logout() : this.sessionService.logout({ sessionAlreadyRevoked: !!accountId });
+        await logout.finally(() => this.router.navigate([admin ? '/' : '/entry']));
       }
     });
   }
@@ -2062,18 +1717,10 @@ export class SideMenuComponent implements OnDestroy {
       this.userProfileStore.applyUserRealtimeProfileStatus(snapshot.userId, snapshot.profileStatus);
       this.userProfileStore.applyUserRealtimeLocation(snapshot.userId, snapshot.locationCoordinates, locationSyncToken);
       this.userProfileStore.applyUserRealtimeNotificationDevices(snapshot.userId, snapshot.notificationDevices);
-      const nextNotificationCount = Number(snapshot.counters?.notifications);
-      const {
-        notifications: _notificationCount,
-        ...nonNotificationCounters
-      } = snapshot.counters;
-      const nonNotificationSnapshot = {
-        ...snapshot,
-        counters: nonNotificationCounters
-      };
+      const { notifications, ...nonNotificationCounters } = snapshot.counters;
       if (shouldApplyUserRealtimeDomainSnapshot(this.popupPresenceStore.visible())) {
         this.userProfileStore.applyUserRealtimeSnapshot(userId, {
-          ...nonNotificationSnapshot
+          ...snapshot, counters: nonNotificationCounters
         }, counterSyncToken);
       } else if (this.activitiesStore.activitiesOpen()) {
         this.activityStore.applyInactiveActivitiesCounterSnapshot(
@@ -2081,11 +1728,8 @@ export class SideMenuComponent implements OnDestroy {
           nonNotificationCounters,
           this.activitiesStore.activitiesPrimaryFilter()
         );
-      } else if (this.communityGroups.openUserId()) {
-        this.activityStore.applyRealtimeCounterOverrides(counterSyncToken, { menuCounters: Object.fromEntries(
-          Object.entries(nonNotificationCounters.menuCounters ?? {}).filter(([key]) => key.startsWith('groups_'))
-        ) });
       }
+      const nextNotificationCount = Number(notifications);
       if (Number.isFinite(nextNotificationCount)) {
         this.notificationCenterStore.applyRealtimeUnreadCount(
           notificationSyncToken,
@@ -2124,16 +1768,11 @@ export class SideMenuComponent implements OnDestroy {
     this.userMenuLoadOverdueRef.set(true);
   }
 
-  private resolveUserBadgeCount(user: UserDto): number {
-    if (this.userProfileStore.isAdminUserProfile(user)) {
-      const activityOverrides = this.activityStore.getUserCounterOverrides(user.id);
-      return this.adminNavigatorBadgeCount({
-        chat: activityOverrides.chat ?? user.activities?.chat,
-        adminJobs: this.resolveActivityBadge(user, 'adminJobs'),
-        adminMetrics: this.resolveActivityBadge(user, 'adminMetrics')
-      });
-    }
-    return this.groupWorkspaces.avatarBadgeCount();
+  private resolveUserBadgeCount(user: UserDto | null): number {
+    if (user && !this.userProfileStore.isAdminUserProfile(user)) return this.groupWorkspaces.avatarBadgeCount();
+    const counts = this.adminNavigatorMenuValues();
+    return counts ? counts.adminModeration + counts.adminReports + counts.adminFeedback
+      + counts.adminChat + counts.adminJobs + counts.adminMetrics : 0;
   }
 
   private notificationLauncherAriaLabel(unreadCount: number, muted: boolean): string {
@@ -2144,27 +1783,16 @@ export class SideMenuComponent implements OnDestroy {
     return muted ? 'Open notifications, alerts muted' : 'Open notifications';
   }
 
-  private openNotificationCenter(event?: Event): void {
-    event?.preventDefault();
-    event?.stopPropagation();
+  private openNotificationCenter(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
     if (this.serverActionsUnavailable() || this.accountLocationMissing()) return;
     this.closeSideMenu();
     this.notificationCenterStore.open();
   }
 
-  private resolveActivityBadge(user: UserDto, key: ActivityCounterKey): number {
-    const override = this.activityStore.getUserCounterOverride(user.id, key);
-    if (override !== null) {
-      return override;
-    }
-    return user.activities?.[key] ?? 0;
-  }
-
-  private openSettingsPopup(popup: NavigatorSettingsMenuItemId): void {
+  private openSettingsPopup(popup: 'help' | 'feedback' | 'privacy' | 'terms'): void {
     if (popup === 'help' && !this.helpCenterService.hasActiveRevision()) {
-      return;
-    }
-    if (popup === 'permissions' || popup === 'report-bugs' || popup === 'delete-account' || popup === 'logout') {
       return;
     }
     if (popup === 'privacy') {
@@ -2183,7 +1811,9 @@ export class SideMenuComponent implements OnDestroy {
   private async openNotificationRoute(url: string): Promise<void> {
     if (this.openingNotificationRoute === url) return;
     const route = ActivityUtils.normalizeRoutePath(url);
-    const roleTarget = this.router.parseUrl(url).queryParams['notificationTarget'];
+    const tree = this.router.parseUrl(url);
+    const params = tree.queryParams;
+    const roleTarget = params['notificationTarget'];
     if (roleTarget && (route === '/operator' || route === '/admin')) {
       if (route === '/operator' && this.isOperatorMode() && roleTarget === 'updates') this.operatorMenuStore.open('updates');
       else if (route === '/admin' && this.isAdminMode()) {
@@ -2194,23 +1824,21 @@ export class SideMenuComponent implements OnDestroy {
       } else return;
       this.openingNotificationRoute = url;
       try {
-        const tree = this.router.parseUrl(url);
-        delete tree.queryParams['notificationTarget'];
+        delete params['notificationTarget'];
         if (this.router.url === url) await this.router.navigateByUrl(tree, { replaceUrl: true });
       } finally { if (this.openingNotificationRoute === url) this.openingNotificationRoute = ''; }
       return;
     }
     if (route !== '/game') return;
-    const params = this.router.parseUrl(url).queryParams;
     if (!params['chatId'] && !params['mingleEventId'] && !params['communityGroupId'] && !params['caseId'] && !params['announcementId'] && !params['payments'] && !params['ratings'] && !params['feedback']) return;
     const accountId = this.groupWorkspaces.context.accountUserId();
     this.openingNotificationRoute = url;
     try {
       if (params['communityGroupId']) {
         await this.communityGroups.openInvitation(`${params['communityGroupId']}`);
-        if (this.router.url === url) {
-          const tree = this.router.parseUrl(url);
-          delete tree.queryParams['communityGroupId']; delete tree.queryParams['workspaceGroupId'];
+        if (this.router.url === url && this.groupWorkspaces.context.accountUserId() === accountId) {
+          delete params['communityGroupId'];
+          delete params['workspaceGroupId'];
           await this.router.navigateByUrl(tree, { replaceUrl: true });
         }
         return;
@@ -2220,34 +1848,38 @@ export class SideMenuComponent implements OnDestroy {
           || this.groupWorkspaces.context.accountUserId() !== accountId) return;
       const userId = this.userProfileStore.activeUserId();
       if (params['caseId'] || params['announcementId'] || params['payments'] || params['ratings'] || params['feedback']) {
-        if(params['feedback'])await this.feedbackStore.open();
-        else if(params['payments'])await this.paymentMethodsPopupStore.openHistory();
+        const current = () => this.router.url === url && this.userProfileStore.activeUserId() === userId;
+        if (params['feedback']) await this.feedbackStore.open();
+        else if (params['payments']) await this.paymentMethodsPopupStore.openHistory();
         else if (params['announcementId']) await this.announcements.openReference(`${params['announcementId']}`);
         else if (params['caseId']) await this.cases.openReference(`${params['caseId']}`);
         else {
           const id = `${params['campaignId'] ?? ''}`;
-          if (id) await this.campaigns.loadReference(id);
-          this.campaigns.activityCampaign.set(id ? this.campaigns.known()[id] ?? null : null);
+          if (id) {
+            await this.campaigns.loadReference(id);
+            if (!current()) return;
+          }
           await this.activitiesStore.ensureActivitiesPopupLoaded();
+          if (!current()) return;
+          this.campaigns.activityCampaign.set(id ? this.campaigns.known()[id] ?? null : null);
           this.activitiesStore.openActivities('rates');
         }
-        if (this.router.url === url && this.userProfileStore.activeUserId() === userId) {
-          const tree = this.router.parseUrl(url);
-          for (const key of ['feedbackEvaluations', 'caseId', 'announcementId', 'payments', 'ratings', 'campaignId', 'workspaceGroupId']) delete tree.queryParams[key];
+        if (current()) {
+          for (const key of ['feedback', 'caseId', 'announcementId', 'payments', 'ratings', 'campaignId', 'workspaceGroupId']) delete params[key];
           await this.router.navigateByUrl(tree, { replaceUrl: true });
         }
         return;
       }
-      await this.openNotificationChatTarget(url, userId);
-      await this.openNotificationMingleTarget(url, userId);
+      await this.openNotificationChatTarget(url, userId, tree);
+      if (this.router.url === url && this.userProfileStore.activeUserId() === userId) {
+        await this.openNotificationMingleTarget(url, userId, tree);
+      }
     } finally {
       if (this.openingNotificationRoute === url) this.openingNotificationRoute = '';
     }
   }
 
-  private async openNotificationChatTarget(url: string, userId: string): Promise<void> {
-    if (ActivityUtils.normalizeRoutePath(url) !== '/game') return;
-    const tree = this.router.parseUrl(url);
+  private async openNotificationChatTarget(url: string, userId: string, tree: UrlTree): Promise<void> {
     const chatId = `${tree.queryParams['chatId'] ?? ''}`.trim();
     const targetMessageId = `${tree.queryParams['messageId'] ?? ''}`.trim();
     if (!chatId) return;
@@ -2286,10 +1918,10 @@ export class SideMenuComponent implements OnDestroy {
       if (this.router.url !== url || this.userProfileStore.activeUserId() !== userId) return;
       if (!item || item.kind !== 'asset' || !AppConstants.isAssetType(item.assetType)) throw new Error('Unavailable');
       delete tree.queryParams['sharedAsset']; delete tree.queryParams['affiliate'];
-      await this.router.navigateByUrl(tree, {replaceUrl: true});
+      if (!await this.router.navigateByUrl(tree, { replaceUrl: true }) || this.userProfileStore.activeUserId() !== userId) return;
       this.memberMenuStore.requestActivitiesNavigation({type: 'assetExplore', assetId: item.entityId, assetType: item.assetType, viewOnly: true});
     } catch {
-      if (this.router.url === url) this.dialogStore.open({title: 'invite.external.title', message: 'invite.external.failed', confirmLabel: 'OK'});
+      if (this.router.url === url && this.userProfileStore.activeUserId() === userId) this.dialogStore.open({title: 'invite.external.title', message: 'invite.external.failed', confirmLabel: 'OK'});
     } finally { if (this.openingSharedAsset === url) this.openingSharedAsset = ''; }
   }
 
@@ -2324,7 +1956,7 @@ export class SideMenuComponent implements OnDestroy {
   }
 
   private async claimAndOpenPartnerInviteTarget(
-    url: string, userId: string, accountId: string, token: string, tree: ReturnType<Router['parseUrl']>
+    url: string, userId: string, accountId: string, token: string, tree: UrlTree
   ): Promise<void> {
     try {
       const claim = await this.usersService.claimPartnerInvite(accountId, token);
@@ -2360,9 +1992,7 @@ export class SideMenuComponent implements OnDestroy {
     }
   }
 
-  private async openNotificationMingleTarget(url: string, userId: string): Promise<void> {
-    if (ActivityUtils.normalizeRoutePath(url) !== '/game') return;
-    const tree = this.router.parseUrl(url);
+  private async openNotificationMingleTarget(url: string, userId: string, tree: UrlTree): Promise<void> {
     const eventId = `${tree.queryParams['mingleEventId'] ?? ''}`.trim();
     if (!eventId) return;
     const key = `${userId}:${eventId}`;
@@ -2383,25 +2013,13 @@ export class SideMenuComponent implements OnDestroy {
     return Number.isFinite(user?.completion) ? Math.max(0, Math.trunc(Number(user?.completion))) : 0;
   }
 
-  private async openFeedbackPopupFromNavigatorRequest(): Promise<void> {
-    await this.activitiesStore.ensureFeedbackPopupLoaded();
-  }
-
   @HostListener('window:openFeaturePopup', ['$event'])
   protected onGlobalPopupRequest(event: Event): void {
-    const popupEvent = event as CustomEvent<{ type?: 'eventEditor' | 'eventExplore' }>;
-    if (popupEvent.detail?.type === 'eventExplore') {
-      this.memberMenuStore.requestActivitiesNavigation({ type: 'eventExplore' });
-      void this.activitiesStore.ensureEventExplorePopupLoaded();
-      return;
+    const type = (event as CustomEvent<{ type?: string }>).detail?.type;
+    if (type === 'eventExplore') {
+      this.memberMenuStore.requestActivitiesNavigation({ type });
+    } else if (type === 'eventEditor') {
+      this.memberMenuStore.requestActivitiesNavigation({ type: 'eventEditorCreate', target: 'events' });
     }
-    if (popupEvent.detail?.type !== 'eventEditor') {
-      return;
-    }
-    this.memberMenuStore.requestActivitiesNavigation({
-      type: 'eventEditorCreate',
-      target: 'events'
-    });
-    void this.eventEditorStore.ensureEventEditorPopupLoaded();
   }
 }

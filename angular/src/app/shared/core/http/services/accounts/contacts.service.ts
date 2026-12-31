@@ -1,12 +1,11 @@
 import { ProfileExperiencesMapper } from '../../../base/mappers/accounts/profile-experiences.mapper';
-import { HttpParams } from '@angular/common/http';
+import { ContactsMapper } from '../../../base/mappers/accounts/contacts.mapper';
 import { Injectable } from '@angular/core';
 
 import { HttpContactsService as SharedHttpContactsService } from '@fssrepository/myscoutee-base/app/shared/core/http/services/accounts/contacts.service';
 import type { ProfileViewData } from '../../../contracts/accounts/profile.interface';
 import type { UserDto } from '../../../contracts/accounts/workspace-user.interface';
 import type * as ContactContracts from '../../../contracts/accounts/contact.interface';
-import type * as ProfileContracts from '../../../contracts/accounts/profile.interface';
 
 interface ContactsSaveRequest {
   userId: string;
@@ -17,19 +16,6 @@ interface ContactsSaveRequest {
   providedIn: 'root'
 })
 export class HttpContactsService extends SharedHttpContactsService {
-  async loadContacts(userId: string): Promise<ContactContracts.StoredContact[]> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const response = await this.http
-      .get<Array<Partial<ContactContracts.StoredContact>> | null>(`${this.apiBaseUrl}/navigator/contacts`, {
-        params: new HttpParams().set('userId', normalizedUserId)
-      })
-      .toPromise();
-    return this.normalizeContacts(response);
-  }
-
   async loadContactProfile(userId: string): Promise<ProfileViewData> {
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
@@ -49,12 +35,12 @@ export class HttpContactsService extends SharedHttpContactsService {
   ): Promise<ContactContracts.StoredContact[]> {
     const request: ContactsSaveRequest = {
       userId: userId.trim(),
-      contacts: this.cloneContacts(contacts)
+      contacts: ContactsMapper.cloneContacts(contacts)
     };
     const response = await this.http
       .put<Array<Partial<ContactContracts.StoredContact>> | null>(`${this.apiBaseUrl}/navigator/contacts`, request)
       .toPromise();
-    return this.normalizeContacts(response);
+    return ContactsMapper.toStoredContacts(response);
   }
 
   async deleteContact(userId: string, contactId: string): Promise<ContactContracts.StoredContact[]> {
@@ -65,82 +51,13 @@ export class HttpContactsService extends SharedHttpContactsService {
         { body: { userId: userId.trim() } }
       )
       .toPromise();
-    return this.normalizeContacts(response);
-  }
-
-  private normalizeContacts(value: Array<Partial<ContactContracts.StoredContact>> | null | undefined): ContactContracts.StoredContact[] {
-    return (Array.isArray(value) ? value : [])
-      .map(contact => this.normalizeContact(contact))
-      .filter((contact): contact is ContactContracts.StoredContact => Boolean(contact));
-  }
-
-  private normalizeContact(value: Partial<ContactContracts.StoredContact> | null | undefined): ContactContracts.StoredContact | null {
-    if (!value) {
-      return null;
-    }
-    const id = `${value.id ?? ''}`.trim();
-    const userId = `${value.userId ?? ''}`.trim();
-    if (!id && !userId) {
-      return null;
-    }
-    const name = `${value.name ?? ''}`.trim() || 'Contact';
-    return {
-      id: id || userId,
-      userId,
-      name,
-      initials: `${value.initials ?? ''}`.trim(),
-      gender: value.gender === 'woman' ? 'woman' : 'man',
-      city: `${value.city ?? ''}`.trim(),
-      avatarUrl: `${value.avatarUrl ?? ''}`.trim(),
-      headline: `${value.headline ?? ''}`.trim(),
-      createdAtIso: `${value.createdAtIso ?? ''}`.trim(),
-      updatedAtIso: `${value.updatedAtIso ?? ''}`.trim(),
-      methods: (value.methods ?? [])
-        .map(method => this.normalizeMethod(method))
-        .filter((method): method is ContactContracts.ContactMethodDraft => Boolean(method))
-    };
-  }
-
-  private normalizeMethod(
-    value: Partial<ContactContracts.ContactMethodDraft> | null | undefined
-  ): ContactContracts.ContactMethodDraft | null {
-    if (!value) {
-      return null;
-    }
-    const type = `${value.type ?? ''}`.trim() as ContactContracts.ContactMethodType;
-    const methodType: ContactContracts.ContactMethodType = [
-      'phone',
-      'sms',
-      'whatsapp',
-      'email',
-      'facebook',
-      'instagram',
-      'telegram',
-      'linkedin',
-      'website'
-    ].includes(type) ? type : 'phone';
-    const methodValue = `${value.value ?? ''}`.trim();
-    if (!methodValue) {
-      return null;
-    }
-    return {
-      id: `${value.id ?? ''}`.trim(),
-      type: methodType,
-      value: methodValue
-    };
-  }
-
-  private cloneContacts(contacts: readonly ContactContracts.StoredContact[]): ContactContracts.StoredContact[] {
-    return contacts.map(contact => ({
-      ...contact,
-      methods: contact.methods.map(method => ({ ...method }))
-    }));
+    return ContactsMapper.toStoredContacts(response);
   }
 
   private normalizeProfileView(value: Partial<ProfileViewData> | null | undefined): ProfileViewData {
     return {
       user: value?.user ? this.cloneUser(value.user) : null,
-      experiences: this.normalizeExperienceEntries(value?.experiences),
+      experiences: ProfileExperiencesMapper.toEntries(Array.isArray(value?.experiences) ? value.experiences : []),
       hiddenFields: (value?.hiddenFields ?? []).filter(key => typeof key === 'string')
     };
   }
@@ -173,15 +90,5 @@ export class HttpContactsService extends SharedHttpContactsService {
         feedbackCounts: user.activities?.feedbackCounts ? { ...user.activities.feedbackCounts } : undefined
       }
     };
-  }
-
-  private normalizeExperienceEntries(entries: readonly Partial<ProfileContracts.ExperienceEntry>[] | null | undefined): ProfileContracts.ExperienceEntry[] {
-    return (Array.isArray(entries) ? entries : [])
-      .map(entry => this.normalizeExperienceEntry(entry))
-      .filter((entry): entry is ProfileContracts.ExperienceEntry => Boolean(entry));
-  }
-
-  private normalizeExperienceEntry(entry: Partial<ProfileContracts.ExperienceEntry> | null | undefined): ProfileContracts.ExperienceEntry | null {
-    return ProfileExperiencesMapper.toEntry(entry);
   }
 }

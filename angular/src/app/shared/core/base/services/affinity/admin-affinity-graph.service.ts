@@ -6,7 +6,6 @@ import {
   type AdminAffinityGraphEdgeDto,
   type AdminAffinityGraphForestDto,
   type AdminAffinityGraphForestsDto,
-  type AdminAffinityGraphMetaDto,
   type AdminAffinityGraphNeighborhoodDto,
   type AdminAffinityGraphNodeDto,
   type AdminAffinityGraphTileDto
@@ -43,22 +42,17 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
 
   async loadInitialGraph(adminUserId?: string | null, signal?: AbortSignal): Promise<AdminAffinityGraphDto> {
     if (this.isLocalAffinityGraph()) {
-      return this.normalizeSnapshot(await this.readLocalGraphSnapshot(true, signal, adminUserId), 'demo');
+      return this.demoSnapshot(undefined, signal, adminUserId);
     }
-    return this.normalizeSnapshot(await this.loadHttpInitialGraph(adminUserId, signal), 'http');
-  }
-
-  async loadMeta(adminUserId?: string | null, range?: AdminAffinityGraphRangeParams, signal?: AbortSignal): Promise<AdminAffinityGraphMetaDto> {
-    return this.isLocalAffinityGraph()
-      ? this.metaFromSnapshot(await this.demoSnapshot(range, false, signal, adminUserId))
-      : await this.httpService.loadMeta(adminUserId, range, signal);
+    const graph = await this.httpService.loadInitialGraph(adminUserId, AFFINITY_GRAPH_FOREST_BASE_BUDGET + 4, signal);
+    return this.normalizeSnapshot({ ...graph, source: 'http' }, 'http');
   }
 
   async loadForests(adminUserId?: string | null, range?: AdminAffinityGraphRangeParams, signal?: AbortSignal): Promise<AdminAffinityGraphForestsDto> {
     if (!this.isLocalAffinityGraph()) {
       return await this.httpService.loadForests(adminUserId, range, signal);
     }
-    const snapshot = await this.demoSnapshot(range, true, signal, adminUserId);
+    const snapshot = await this.demoSnapshot(range, signal, adminUserId);
     const components = this.components(snapshot.nodes, snapshot.edges);
     const forests = components.map((component, index) => this.forestFromComponent(component, index));
     const page = this.forestPage(forests, range);
@@ -79,7 +73,7 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
     if (!this.isLocalAffinityGraph()) {
       return await this.httpService.loadTile(adminUserId, tile, signal);
     }
-    const snapshot = await this.demoSnapshot(tile, true, signal, adminUserId);
+    const snapshot = await this.demoSnapshot(tile, signal, adminUserId);
     return {
       generatedAtIso: snapshot.generatedAtIso,
       source: snapshot.source,
@@ -105,163 +99,95 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
     if (!this.isLocalAffinityGraph()) {
       return await this.httpService.loadNeighborhood(userId, depth, adminUserId, range, signal);
     }
-    const snapshot = await this.demoSnapshot(range, true, signal, adminUserId);
+    const snapshot = await this.demoSnapshot(range, signal, adminUserId);
     const normalizedUserId = `${userId ?? ''}`.trim();
-    const selectedIds = this.neighborhoodIds(snapshot.edges, normalizedUserId, Math.max(1, Math.min(3, Math.trunc(Number(depth ?? 1)))));
-    if (snapshot.nodes.some(node => node.id === normalizedUserId)) {
-      selectedIds.add(normalizedUserId);
-    }
+    const boundedDepth = Math.max(1, Math.min(3, Math.trunc(Number(depth ?? 1))));
+    const selectedIds = this.neighborhoodIds(snapshot.edges, normalizedUserId, boundedDepth);
     return {
       generatedAtIso: snapshot.generatedAtIso,
       source: snapshot.source,
       layoutVersion: snapshot.layoutVersion,
       centerUserId: normalizedUserId,
-      depth: Math.max(1, Math.min(3, Math.trunc(Number(depth ?? 1)))),
+      depth: boundedDepth,
       nodes: snapshot.nodes.filter(node => selectedIds.has(node.id)),
       edges: snapshot.edges.filter(edge => selectedIds.has(edge.source) && selectedIds.has(edge.target))
     };
-  }
-
-  async rebuildLayout(adminUserId?: string | null, signal?: AbortSignal): Promise<AdminAffinityGraphMetaDto> {
-    return this.isLocalAffinityGraph()
-      ? this.metaFromSnapshot(await this.demoSnapshot(undefined, false, signal, adminUserId))
-      : await this.httpService.rebuildLayout(adminUserId, signal);
   }
 
   private isLocalAffinityGraph(): boolean {
     return this.isLocalRouteEnabled(ADMIN_AFFINITY_GRAPH_ROUTE);
   }
 
-  private async loadHttpInitialGraph(adminUserId?: string | null, signal?: AbortSignal): Promise<AdminAffinityGraphDto> {
-    const [meta, forests, firstTile] = await Promise.all([
-      this.httpService.loadMeta(adminUserId, undefined, signal),
-      this.httpService.loadForests(adminUserId, { forestLevel: 0, limit: AFFINITY_GRAPH_FOREST_BASE_BUDGET + 4, offset: 0 }, signal),
-      this.httpService.loadTile(adminUserId, { z: 0, x: 0, y: 0, minWeight: 0, maxWeight: 1 }, signal)
-    ]);
-    const nodesById = new Map<string, AdminAffinityGraphNodeDto>();
-    for (const node of firstTile.nodes ?? []) {
-      nodesById.set(node.id, node);
-    }
-    return this.normalizeSnapshot({
-      generatedAtIso: meta.generatedAtIso ?? forests.generatedAtIso ?? firstTile.generatedAtIso,
-      source: 'http',
-      layoutVersion: meta.layoutVersion ?? forests.layoutVersion ?? firstTile.layoutVersion,
-      memberCount: meta.memberCount,
-      linkCount: meta.linkCount,
-      componentCount: meta.componentCount,
-      isolatedCount: meta.isolatedCount,
-      forestCount: forests.forestCount ?? meta.componentCount,
-      maxForestLevel: forests.maxForestLevel,
-      maxZoom: meta.maxZoom,
-      nodes: [...nodesById.values()],
-      edges: firstTile.edges ?? [],
-      forests: forests.forests ?? []
-    }, 'http');
-  }
-
   private async demoSnapshot(
     range?: AdminAffinityGraphRangeParams | null,
-    waitForRouteDelay = false,
     signal?: AbortSignal,
     adminUserId?: string | null
   ): Promise<AdminAffinityGraphDto> {
-    const snapshot = await this.readLocalGraphSnapshot(waitForRouteDelay, signal, adminUserId);
-    this.throwIfAborted(signal);
-    return {
-      ...snapshot,
-      edges: this.filterEdges(snapshot.edges, range)
-    };
-  }
-
-  private async readLocalGraphSnapshot(waitForRouteDelay = false, signal?: AbortSignal, adminUserId?: string | null): Promise<AdminAffinityGraphDto> {
-    const snapshot = await this.localService.readGraphSnapshot({ waitForRouteDelay, signal, adminUserId });
-    this.throwIfAborted(signal);
+    const snapshot = await this.localService.readGraphSnapshot(adminUserId, signal);
     if (!snapshot) {
       throw new Error('Demo affinity graph snapshot is not bootstrapped.');
     }
-    return this.normalizeSnapshot(snapshot, 'demo');
-  }
-
-  private throwIfAborted(signal?: AbortSignal): void {
-    if (signal?.aborted) {
-      const error = new Error('Request aborted.');
-      error.name = 'AbortError';
-      throw error;
-    }
-  }
-
-  private metaFromSnapshot(snapshot: AdminAffinityGraphDto): AdminAffinityGraphMetaDto {
-    const components = this.components(snapshot.nodes, snapshot.edges);
-    return {
-      generatedAtIso: snapshot.generatedAtIso,
-      source: snapshot.source,
-      layoutVersion: snapshot.layoutVersion,
-      memberCount: snapshot.nodes.length,
-      linkCount: snapshot.edges.length,
-      componentCount: components.length,
-      isolatedCount: components.filter(component => component.nodes.length === 1 && component.edges.length === 0).length,
-      maxZoom: 6,
-      tileSize: 256,
-      nodeRenderBudget: 1000,
-      edgeRenderBudget: 5000,
-      materialized: false
-    };
+    const graph = this.normalizeSnapshot(snapshot, 'demo');
+    if (range) graph.edges = this.filterEdges(graph.edges, range);
+    return graph;
   }
 
   private components(nodes: AdminAffinityGraphNodeDto[], edges: AdminAffinityGraphEdgeDto[]): AffinityGraphComponentGroup[] {
     const parent = new Map(nodes.map(node => [node.id, node.id]));
+    const weights = new Map(nodes.map(node => [node.id, 0]));
+    // Normalization has removed every link with an unknown endpoint.
     const find = (id: string): string => {
-      const parentId = parent.get(id) ?? id;
-      if (parentId === id) {
-        return id;
+      while (parent.get(id) !== id) {
+        const next = parent.get(parent.get(id)!)!;
+        parent.set(id, next);
+        id = next;
       }
-      const root = find(parentId);
-      parent.set(id, root);
-      return root;
+      return id;
     };
-    const union = (left: string, right: string): void => {
-      const leftRoot = find(left);
-      const rightRoot = find(right);
-      if (leftRoot !== rightRoot) {
-        parent.set(rightRoot, leftRoot);
-      }
-    };
-    edges.forEach(edge => union(edge.source, edge.target));
-    const nodesByRoot = new Map<string, AdminAffinityGraphNodeDto[]>();
-    nodes.forEach(node => {
+    for (const { source, target, weight } of edges) {
+      parent.set(find(target), find(source));
+      weights.set(source, weights.get(source)! + weight);
+      weights.set(target, weights.get(target)! + weight);
+    }
+    const groups = new Map<string, AffinityGraphComponentGroup>();
+    for (const node of nodes) {
       const root = find(node.id);
-      nodesByRoot.set(root, [...(nodesByRoot.get(root) ?? []), node]);
-    });
-    return [...nodesByRoot.entries()]
-      .map(([root, componentNodes], index) => ({
-        id: `c${index}`,
-        nodes: componentNodes,
-        edges: edges.filter(edge => find(edge.source) === root && find(edge.target) === root)
-      }))
-      .sort((left, right) => right.nodes.length - left.nodes.length || left.id.localeCompare(right.id));
+      const group = groups.get(root);
+      if (!group) {
+        groups.set(root, { id: `c${groups.size}`, representative: node, memberCount: 1, edgeCount: 0, weightedDegree: 0 });
+        continue;
+      }
+      group.memberCount++;
+      const current = group.representative;
+      const order = weights.get(current.id)! - weights.get(node.id)!
+        || node.name.localeCompare(current.name) || node.id.localeCompare(current.id);
+      if (order < 0) group.representative = node;
+    }
+    for (const edge of edges) {
+      const group = groups.get(find(edge.source))!;
+      group.edgeCount++;
+      group.weightedDegree += edge.weight;
+    }
+    return [...groups.values()].sort((left, right) => right.memberCount - left.memberCount || left.id.localeCompare(right.id));
   }
 
   private forestFromComponent(component: AffinityGraphComponentGroup, index: number): AdminAffinityGraphForestDto {
-    const representative = [...component.nodes].sort((left, right) => {
-      const leftWeight = this.nodeWeight(left.id, component.edges);
-      const rightWeight = this.nodeWeight(right.id, component.edges);
-      return rightWeight - leftWeight || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
-    })[0] ?? component.nodes[0];
+    const { representative, memberCount } = component;
     const angle = index * 2.399963229728653;
     const distance = index === 0 ? 0 : 70 + Math.sqrt(index) * 42;
     return {
       componentId: component.id,
-      representativeUserId: representative?.id ?? '',
-      representativeName: representative?.name ?? '',
-      representativeInitials: representative?.initials ?? '',
-      gender: representative?.gender ?? null,
-      memberCount: component.nodes.length,
-      edgeCount: component.edges.length,
-      weightedDegree: this.round(component.edges.reduce((total, edge) => total + edge.weight, 0)),
+      representativeUserId: representative.id,
+      representativeName: representative.name,
+      representativeInitials: representative.initials,
+      gender: representative.gender,
+      memberCount,
+      edgeCount: component.edgeCount,
+      weightedDegree: this.round(component.weightedDegree),
       x: this.round(Math.cos(angle) * distance),
       y: this.round((index % 3 - 1) * 10),
       z: this.round(Math.sin(angle) * distance),
-      radius: this.round(Math.max(3, Math.sqrt(component.nodes.length) * 5.5))
+      radius: this.round(Math.max(3, Math.sqrt(memberCount) * 5.5))
     };
   }
 
@@ -296,24 +222,26 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
   }
 
   private neighborhoodIds(edges: AdminAffinityGraphEdgeDto[], userId: string, depth: number): Set<string> {
-    const adjacency = new Map<string, AdminAffinityGraphEdgeDto[]>();
-    edges.forEach(edge => {
-      adjacency.set(edge.source, [...(adjacency.get(edge.source) ?? []), edge]);
-      adjacency.set(edge.target, [...(adjacency.get(edge.target) ?? []), edge]);
-    });
-    const selected = new Set<string>();
-    const queue: Array<{ id: string; depth: number }> = [{ id: userId, depth: 0 }];
-    selected.add(userId);
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (!current || current.depth >= depth) {
-        continue;
-      }
-      for (const edge of adjacency.get(current.id) ?? []) {
-        const nextId = edge.source === current.id ? edge.target : edge.source;
-        if (!selected.has(nextId)) {
-          selected.add(nextId);
-          queue.push({ id: nextId, depth: current.depth + 1 });
+    const adjacency = new Map<string, string[]>();
+    const connect = (from: string, to: string) => {
+      const neighbors = adjacency.get(from);
+      if (neighbors) neighbors.push(to);
+      else adjacency.set(from, [to]);
+    };
+    for (const edge of edges) {
+      connect(edge.source, edge.target);
+      connect(edge.target, edge.source);
+    }
+    const selected = new Set([userId]);
+    const queue = [userId];
+    let head = 0;
+    for (let level = 0; level < depth; level++) {
+      const end = queue.length;
+      while (head < end) {
+        for (const id of adjacency.get(queue[head++]) ?? []) {
+          if (selected.has(id)) continue;
+          selected.add(id);
+          queue.push(id);
         }
       }
     }
@@ -328,10 +256,6 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
     return edges.filter(edge => edge.weight >= min && edge.weight <= max);
   }
 
-  private nodeWeight(nodeId: string, edges: AdminAffinityGraphEdgeDto[]): number {
-    return edges.reduce((total, edge) => total + (edge.source === nodeId || edge.target === nodeId ? edge.weight : 0), 0);
-  }
-
   private edgeKey(source: string, target: string): string {
     return source.localeCompare(target) <= 0 ? `${source}:${target}` : `${target}:${source}`;
   }
@@ -341,20 +265,15 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
     fallbackSource: 'demo' | 'http'
   ): AdminAffinityGraphDto {
     const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
-    const nodeIds = new Set<string>();
-    const normalizedNodes = nodes
-      .map(node => this.normalizeNode(node))
-      .filter((node): node is AdminAffinityGraphNodeDto => {
-        if (!node || nodeIds.has(node.id)) {
-          return false;
-        }
-        nodeIds.add(node.id);
-        return true;
-      });
+    const nodesById = new Map<string, AdminAffinityGraphNodeDto>();
+    nodes.forEach(raw => {
+      const node = this.normalizeNode(raw);
+      if (node && (fallbackSource === 'http' || !nodesById.has(node.id))) nodesById.set(node.id, node);
+    });
     const normalizedEdges = (Array.isArray(snapshot?.edges) ? snapshot.edges : [])
       .map(edge => this.normalizeEdge(edge))
       .filter((edge): edge is AdminAffinityGraphEdgeDto =>
-        Boolean(edge && nodeIds.has(edge.source) && nodeIds.has(edge.target) && edge.source !== edge.target)
+        Boolean(edge && nodesById.has(edge.source) && nodesById.has(edge.target))
       );
     const normalizedForests = (Array.isArray(snapshot?.forests) ? snapshot.forests : [])
       .map(forest => this.normalizeForest(forest))
@@ -363,7 +282,7 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
       generatedAtIso: snapshot?.generatedAtIso ?? new Date().toISOString(),
       source: snapshot?.source ?? fallbackSource,
       layoutVersion: snapshot?.layoutVersion ?? `${fallbackSource}-${snapshot?.generatedAtIso ?? Date.now()}`,
-      memberCount: this.positiveInteger(snapshot?.memberCount, normalizedNodes.length),
+      memberCount: this.positiveInteger(snapshot?.memberCount, nodesById.size),
       linkCount: this.positiveInteger(snapshot?.linkCount, normalizedEdges.length),
       componentCount: this.positiveInteger(snapshot?.componentCount ?? snapshot?.forestCount, normalizedForests.length),
       isolatedCount: this.positiveInteger(snapshot?.isolatedCount, 0),
@@ -372,7 +291,7 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
       maxForestLevel: this.positiveInteger(snapshot?.maxForestLevel, 0),
       maxZoom: this.positiveInteger(snapshot?.maxZoom, 0),
       labels: this.affinityGraphLabels(),
-      nodes: normalizedNodes,
+      nodes: [...nodesById.values()],
       edges: normalizedEdges,
       forests: normalizedForests
     };
@@ -385,6 +304,13 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
         this.i18n.translate(i18nKey)
       ])
     );
+  }
+
+  private nodeNumber(value: number | null | undefined, integer = false): number | null {
+    if (value == null) return null;
+    const number = Number(value);
+    if (!Number.isFinite(number)) return null;
+    return integer ? Math.trunc(number) : number;
   }
 
   private normalizeNode(node: AdminAffinityGraphNodeDto | null | undefined): AdminAffinityGraphNodeDto | null {
@@ -401,7 +327,7 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
       initials: `${node?.initials ?? ''}`.trim().slice(0, 3).toUpperCase() || 'M',
       gender: node?.gender ?? null,
       city: node?.city ?? null,
-      age: Number.isFinite(Number(node?.age)) ? Math.trunc(Number(node?.age)) : null,
+      age: this.nodeNumber(node?.age, true),
       headline: node?.headline ?? null,
       traitLabel: node?.traitLabel ?? null,
       statusText: node?.statusText ?? null,
@@ -409,14 +335,14 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
       image: image || null,
       images,
       componentId: node?.componentId ?? null,
-      x: Number.isFinite(Number(node?.x)) ? Number(node?.x) : null,
-      y: Number.isFinite(Number(node?.y)) ? Number(node?.y) : null,
-      z: Number.isFinite(Number(node?.z)) ? Number(node?.z) : null,
-      degree: Number.isFinite(Number(node?.degree)) ? Math.trunc(Number(node?.degree)) : null,
-      weightedDegree: Number.isFinite(Number(node?.weightedDegree)) ? Number(node?.weightedDegree) : null,
-      centrality: Number.isFinite(Number(node?.centrality)) ? Number(node?.centrality) : null,
-      forestMemberCount: Number.isFinite(Number(node?.forestMemberCount)) ? Math.trunc(Number(node?.forestMemberCount)) : null,
-      forestEdgeCount: Number.isFinite(Number(node?.forestEdgeCount)) ? Math.trunc(Number(node?.forestEdgeCount)) : null
+      x: this.nodeNumber(node?.x),
+      y: this.nodeNumber(node?.y),
+      z: this.nodeNumber(node?.z),
+      degree: this.nodeNumber(node?.degree, true),
+      weightedDegree: this.nodeNumber(node?.weightedDegree),
+      centrality: this.nodeNumber(node?.centrality),
+      forestMemberCount: this.nodeNumber(node?.forestMemberCount, true),
+      forestEdgeCount: this.nodeNumber(node?.forestEdgeCount, true)
     };
   }
 
@@ -454,8 +380,7 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
       representativeUserId,
       representativeName,
       representativeInitials: `${forest?.representativeInitials ?? ''}`.trim().slice(0, 3).toUpperCase()
-        || representativeName.split(/\s+/).map(part => part[0]).join('').slice(0, 3).toUpperCase()
-        || 'F',
+        || representativeName.split(/\s+/).map(part => part[0]).join('').slice(0, 3).toUpperCase(),
       gender: forest?.gender ?? null,
       memberCount,
       edgeCount,
@@ -486,6 +411,8 @@ export class AdminAffinityGraphService extends BaseRouteModeService {
 
 interface AffinityGraphComponentGroup {
   id: string;
-  nodes: AdminAffinityGraphNodeDto[];
-  edges: AdminAffinityGraphEdgeDto[];
+  representative: AdminAffinityGraphNodeDto;
+  memberCount: number;
+  edgeCount: number;
+  weightedDegree: number;
 }

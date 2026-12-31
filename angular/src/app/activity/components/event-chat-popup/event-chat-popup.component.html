@@ -227,7 +227,7 @@
           <mat-icon>reply</mat-icon>
           {{ message.mine ? ('chat.reply.own.label' | i18n) : message.sender + ' replied' }} to {{ message.replyTo.sender }}
         </span>
-        @if (replyPreviews().get(message.id); as replyPreview) {
+        @if (replyPreviewParts(message.replyTo); as replyPreview) {
           <span class="chat-message-reply-quote" [class.chat-message-reply-quote--structured]="replyPreview.meta">
             <span class="chat-message-reply-title">{{ replyPreview.title }}</span>
             @if (replyPreview.meta) {
@@ -507,7 +507,7 @@
             class="chat-poll-vote-option"
             data-motion="none"
             [class.is-selected]="pollContext.selected === option.id"
-            (click)="selectPollOption(pollContext.message, pollContext.attachment, option, $event)"
+            (click)="selectPollOption(option, $event)"
           >
             <span class="chat-poll-check">
               @if (pollContext.selected === option.id) {
@@ -524,7 +524,7 @@
         kind="inline"
         layout="row"
         [items]="pollContext.actions"
-        (itemSelect)="onPollVoteActionSelect(pollContext.message, pollContext.attachment, $event)"
+        (itemSelect)="onPollVoteActionSelect($event)"
       ></app-menu>
     </footer>
   </app-popup>

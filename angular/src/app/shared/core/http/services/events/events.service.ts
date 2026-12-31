@@ -3,7 +3,6 @@ import { EventJoinOptions } from '../../../contracts/common/activity.interface';
 import { requestWithAbort } from '@fssrepository/myscoutee-base/app/shared/core/http/request-lifecycle';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
 import { PricingBuilder } from '../../../base/builders';
@@ -81,29 +80,9 @@ export class HttpEventsService implements IEventsService {
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
 
   exportCalendar(signal?: AbortSignal): Promise<string> {
-    return this.requestWithAbort(this.http.get(`${this.apiBaseUrl}/activities/events/calendar/export`, {
+    return requestWithAbort(this.http.get(`${this.apiBaseUrl}/activities/events/calendar/export`, {
       responseType: 'text'
     }), signal);
-  }
-
-  async queryItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.getRecords('/activities/events', userId);
-  }
-
-  peekItemsByUser(_userId: string): ActivityEventRecord[] {
-    return [];
-  }
-
-  async queryInvitationItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.getRecords('/activities/events/invitations', userId);
-  }
-
-  async queryEventItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.getRecords('/activities/events/attending', userId);
-  }
-
-  async queryTrashedItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.getRecords('/activities/events/trash', userId);
   }
 
   async queryActivitiesEventDTOPage(
@@ -119,44 +98,35 @@ export class HttpEventsService implements IEventsService {
         nextCursor: null
       };
     }
-    try {
-      const response = await this.requestWithAbort(
-        this.http.post<HttpActivityEventPageResponse>(
-          `${this.apiBaseUrl}/activities/events/filter`,
-          this.toHttpEventsFilterRequest(normalizedUserId, query)
-        ),
-        signal
-      );
-      if (Array.isArray(response)) {
-        const items = this.cloneDTOs(response);
-        return {
-          items,
-          total: items.length,
-          nextCursor: null
-        };
-      }
-      const responseItems = Array.isArray(response?.items)
-        ? response.items
-        : Array.isArray(response?.records)
-          ? response.records
-          : [];
-      const items = this.cloneDTOs(responseItems);
-      const eventCounters = this.normalizeEventCounterSnapshot(response?.eventCounters);
+    // Let SmartList retain its last page on a transport failure.
+    const response = await requestWithAbort(
+      this.http.post<HttpActivityEventPageResponse>(
+        `${this.apiBaseUrl}/activities/events/filter`,
+        this.toHttpEventsFilterRequest(normalizedUserId, query)
+      ),
+      signal
+    );
+    if (Array.isArray(response)) {
+      const items = this.cloneDTOs(response);
       return {
         items,
-        total: Number.isFinite(response?.total) ? Math.max(0, Math.trunc(Number(response?.total))) : items.length,
-        nextCursor: typeof response?.nextCursor === 'string' ? response.nextCursor : null,
-        ...(eventCounters ? { eventCounters } : {})
+        total: items.length,
+        nextCursor: null
       };
-    } catch (error) {
-      if (this.isAbortError(error)) {
-        throw error;
-      }
-      // A transport/server failure is not an authoritative empty page. Let
-      // SmartList's poll scheduler retain its last successful snapshot and
-      // retry on the next interval.
-      throw error;
     }
+    const responseItems = Array.isArray(response?.items)
+      ? response.items
+      : Array.isArray(response?.records)
+        ? response.records
+        : [];
+    const items = this.cloneDTOs(responseItems);
+    const eventCounters = this.normalizeEventCounterSnapshot(response?.eventCounters);
+    return {
+      items,
+      total: Number.isFinite(response?.total) ? Math.max(0, Math.trunc(Number(response?.total))) : items.length,
+      nextCursor: typeof response?.nextCursor === 'string' ? response.nextCursor : null,
+      ...(eventCounters ? { eventCounters } : {})
+    };
   }
 
   private normalizeEventCounterSnapshot(
@@ -246,6 +216,17 @@ export class HttpEventsService implements IEventsService {
       return 'distance';
     }
     return secondaryFilter === 'relevant' ? 'relevance' : 'date';
+  }
+
+  async queryKnownRecordById(userId: string, eventId: string): Promise<ActivityEventRecord | null> {
+    const viewer = userId.trim();
+    const id = eventId.trim();
+    if (!viewer || !id) return null;
+    const record = await this.http.get<ActivityEventRecord | null>(
+      `${this.apiBaseUrl}/activities/events/detail`,
+      { params: new HttpParams().set('userId', viewer).set('eventId', id).set('view', 'card') }
+    ).toPromise();
+    return record?.id === id ? this.cloneRecords([record])[0] : null;
   }
 
   async loadEventDetailById(userId: string, eventId: string): Promise<ActivityEventDetailDTO | null> {
@@ -345,41 +326,6 @@ export class HttpEventsService implements IEventsService {
     } catch {
       return null;
     }
-  }
-
-  private requestWithAbort<T>(request$: Observable<T>, signal?: AbortSignal): Promise<T> {
-    return requestWithAbort(request$, signal);
-  }
-
-  private createAbortError(): Error {
-    const error = new Error('Request aborted.');
-    error.name = 'AbortError';
-    return error;
-  }
-
-  private isAbortError(error: unknown): boolean {
-    return error instanceof Error && error.name === 'AbortError';
-  }
-
-  async queryExploreItems(userId: string): Promise<ActivityEventRecord[]> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    try {
-      const response = await this.http
-        .post<ActivityEventRecord[] | null>(`${this.apiBaseUrl}/activities/events/explore`, {
-          userId: normalizedUserId
-        })
-        .toPromise();
-      return this.cloneRecords(response);
-    } catch {
-      return [];
-    }
-  }
-
-  peekExploreItems(_userId: string): ActivityEventRecord[] {
-    return [];
   }
 
   peekKnownItemById(_userId: string, _itemId: string): ActivityEventDTO | null {
@@ -570,94 +516,61 @@ export class HttpEventsService implements IEventsService {
         nextCursor: null
       };
     }
-    try {
-      const response = await this.http
-        .post<ActivityEventRecord[] | ActivityEventExploreQueryResult | null>(
-          `${this.apiBaseUrl}/activities/events/explore`,
-          {
-            ...query,
-            userId: normalizedUserId,
-            excludedSourceIds: this.normalizeSourceIds(query.excludedSourceIds)
-          }
-        )
-        .toPromise();
-      if (Array.isArray(response)) {
-        const records = this.cloneRecords(response);
-        return {
-          records,
-          total: records.length,
-          nextCursor: null
-        };
-      }
-      const records = this.cloneRecords(response?.records).map(record => ({
-        ...record,
-        exploreSortKey: response?.sortKeys?.[record.id]
-      }));
+    // Let SmartList retain its last page on a transport failure.
+    const response = await this.http
+      .post<ActivityEventRecord[] | ActivityEventExploreQueryResult | null>(
+        `${this.apiBaseUrl}/activities/events/explore`,
+        {
+          ...query,
+          userId: normalizedUserId,
+          excludedSourceIds: this.normalizeSourceIds(query.excludedSourceIds)
+        }
+      )
+      .toPromise();
+    if (Array.isArray(response)) {
+      const records = this.cloneRecords(response);
       return {
         records,
-        total: Number.isFinite(response?.total) ? Math.max(0, Math.trunc(Number(response?.total))) : records.length,
-        nextCursor: typeof response?.nextCursor === 'string' ? response.nextCursor : null
+        total: records.length,
+        nextCursor: null
       };
-    } catch (error) {
-      // Preserve the distinction between a successful empty Explore page and
-      // an unavailable backend so a background poll cannot erase good data.
-      throw error;
     }
-  }
-
-  peekEventExplorePage(_query: ActivityEventExploreQuery): ActivityEventExploreQueryResult {
+    const records = this.cloneRecords(response?.records).map(record => ({
+      ...record,
+      exploreSortKey: response?.sortKeys?.[record.id]
+    }));
     return {
-      records: [],
-      total: 0,
-      nextCursor: null
+      records,
+      total: Number.isFinite(response?.total) ? Math.max(0, Math.trunc(Number(response?.total))) : records.length,
+      nextCursor: typeof response?.nextCursor === 'string' ? response.nextCursor : null
     };
   }
 
-  async cancelItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
+  private async changeEvent(action: 'cancel' | 'trash' | 'publish' | 'unpublish' | 'restore', userId: string, sourceId: string) {
     const response = await this.http.post<EventParticipationActionResultDTO | null>(
-      `${this.apiBaseUrl}/activities/events/cancel`, { userId: userId.trim(), sourceId: sourceId.trim() }
+      `${this.apiBaseUrl}/activities/events/${action}`, { userId: userId.trim(), sourceId: sourceId.trim() }
     ).toPromise();
     return this.normalizeParticipationActionResult(response);
   }
 
-  async trashItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
-    const response = await this.http
-      .post<EventParticipationActionResultDTO | null>(
-        `${this.apiBaseUrl}/activities/events/trash`,
-        { userId: userId.trim(), sourceId: sourceId.trim() }
-      )
-      .toPromise();
-    return this.normalizeParticipationActionResult(response);
+  cancelItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
+    return this.changeEvent('cancel', userId, sourceId);
   }
 
-  async publishItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
-    const response = await this.http
-      .post<EventParticipationActionResultDTO | null>(
-        `${this.apiBaseUrl}/activities/events/publish`,
-        { userId: userId.trim(), sourceId: sourceId.trim() }
-      )
-      .toPromise();
-    return this.normalizeParticipationActionResult(response);
+  trashItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
+    return this.changeEvent('trash', userId, sourceId);
   }
 
-  async unpublishItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
-    const response = await this.http
-      .post<EventParticipationActionResultDTO | null>(
-        `${this.apiBaseUrl}/activities/events/unpublish`,
-        { userId: userId.trim(), sourceId: sourceId.trim() }
-      )
-      .toPromise();
-    return this.normalizeParticipationActionResult(response);
+  publishItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
+    return this.changeEvent('publish', userId, sourceId);
   }
 
-  async restoreItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
-    const response = await this.http
-      .post<EventParticipationActionResultDTO | null>(
-        `${this.apiBaseUrl}/activities/events/restore`,
-        { userId: userId.trim(), sourceId: sourceId.trim() }
-      )
-      .toPromise();
-    return this.normalizeParticipationActionResult(response);
+  unpublishItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
+    return this.changeEvent('unpublish', userId, sourceId);
+  }
+
+  restoreItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
+    return this.changeEvent('restore', userId, sourceId);
   }
 
   async watchEvent(userId: string, sourceId: string): Promise<EventWatchActionResultDTO | null> {
@@ -696,11 +609,9 @@ export class HttpEventsService implements IEventsService {
   }
 
   async takeOverItem(userId: string, sourceId: string): Promise<void> {
-    await this.postVoid('/activities/events/take-over', { userId: userId.trim(), sourceId: sourceId.trim() });
-  }
-
-  waitForEventMutationDelay(): Promise<void> {
-    return Promise.resolve();
+    await this.http.post<void>(`${this.apiBaseUrl}/activities/events/take-over`, {
+      userId: userId.trim(), sourceId: sourceId.trim()
+    }).toPromise();
   }
 
   async applyStageAction(request: ActivityEventStageActionRequestDTO): Promise<ActivityEventStageActionResultDTO | null> {
@@ -753,46 +664,42 @@ export class HttpEventsService implements IEventsService {
     return this.normalizeTournamentGroupsState(response, normalizedEventId);
   }
 
+  private tournamentStageParams(query: EventTournamentStageGroupsQueryDTO): HttpParams | null {
+    const eventId = query.eventId.trim();
+    const stageId = query.stageId.trim();
+    if (!eventId || !stageId) return null;
+    let params = new HttpParams().set('eventId', eventId).set('stageId', stageId);
+    const slot = query.slotId?.trim();
+    const user = query.userId?.trim();
+    if (slot) params = params.set('slotId', slot);
+    if (user) params = params.set('userId', user);
+    return params;
+  }
+
   async queryTournamentStageGroups(query: EventTournamentStageGroupsQueryDTO): Promise<EventTournamentGroupDTO[]> {
-    const normalizedEventId = query.eventId.trim();
-    const normalizedSlotId = `${query.slotId ?? ''}`.trim();
-    const normalizedStageId = query.stageId.trim();
-    if (!normalizedEventId || !normalizedStageId) {
-      return [];
-    }
-    let params = new HttpParams()
-      .set('eventId', normalizedEventId)
-      .set('stageId', normalizedStageId);
-    const normalizedUserId = `${query.userId ?? ''}`.trim();
-    if (normalizedSlotId) {
-      params = params.set('slotId', normalizedSlotId);
-    }
-    if (normalizedUserId) {
-      params = params.set('userId', normalizedUserId);
-    }
+    const params = this.tournamentStageParams(query);
+    if (!params) return [];
     const response = await this.http
-      .get<EventTournamentGroupDTO[] | null>(`${this.apiBaseUrl}/activities/events/tournament-groups/stage-groups`, {
-        params
-      })
+      .get<EventTournamentGroupDTO[] | null>(`${this.apiBaseUrl}/activities/events/tournament-groups/stage-groups`, { params })
       .toPromise();
-    return this.normalizeTournamentGroupList(response, normalizedStageId);
+    return this.normalizeTournamentGroupList(response, query.stageId.trim());
   }
 
   async queryTournamentStageSnapshot(
     query: EventTournamentStageGroupsQueryDTO
   ): Promise<EventTournamentStageSnapshotDTO> {
-    const normalizedEventId = query.eventId.trim();
-    const normalizedSlotId = `${query.slotId ?? ''}`.trim();
-    const normalizedStageId = query.stageId.trim();
-    if (!normalizedEventId || !normalizedStageId) {
-      return { groups: [], leaderboard: null };
-    }
-    const leaderboardOwnerId = normalizedSlotId || normalizedEventId;
-    const [groups, leaderboard] = await Promise.all([
-      this.queryTournamentStageGroups(query),
-      this.querySubEventLeaderboard(leaderboardOwnerId, normalizedStageId).catch(() => null)
-    ]);
-    return { groups, leaderboard };
+    const params = this.tournamentStageParams(query);
+    if (!params) return { groups: [], leaderboard: null };
+    const response = await this.http
+      .get<EventTournamentStageSnapshotDTO>(`${this.apiBaseUrl}/activities/events/tournament-groups/stage-groups`, {
+        params: params.set('view', 'snapshot')
+      })
+      .toPromise();
+    const stage = query.stageId.trim();
+    return {
+      groups: this.normalizeTournamentGroupList(response?.groups, stage),
+      leaderboard: this.normalizeLeaderboardState(response?.leaderboard, params.get('slotId') || query.eventId.trim(), stage)
+    };
   }
 
   async queryMingleState(
@@ -991,15 +898,6 @@ export class HttpEventsService implements IEventsService {
     return this.normalizeParticipationActionResult(response);
   }
 
-  async createCheckoutSession(request: EventCheckoutRequest): Promise<EventCheckoutSession | null> {
-    return await this.http
-      .post<EventCheckoutSession | null>(
-        `${this.apiBaseUrl}/activities/events/checkout`,
-        request
-      )
-      .toPromise() ?? null;
-  }
-
   async authorizeCheckout(request: EventCheckoutRequest): Promise<EventCheckoutSession | null> {
     return await this.routeDelay.withRequestTimeout(
       HttpEventsService.PAYMENT_AUTHORIZATION_ROUTE,
@@ -1010,42 +908,6 @@ export class HttpEventsService implements IEventsService {
       'Payment provider request timed out.',
       120000
     ) ?? null;
-  }
-
-  async payCheckoutSession(
-    request: EventCheckoutRequest,
-    paymentSessionId: string
-  ): Promise<EventCheckoutSession | null> {
-    const normalizedPaymentSessionId = paymentSessionId.trim();
-    if (!normalizedPaymentSessionId) {
-      return this.createCheckoutSession(request);
-    }
-    return await this.http
-      .post<EventCheckoutSession | null>(
-        `${this.apiBaseUrl}/activities/events/pay`,
-        request,
-        {
-          params: {
-            paymentSessionId: normalizedPaymentSessionId
-          }
-        }
-      )
-      .toPromise() ?? null;
-  }
-
-  async syncEventSnapshot(payload: ActivityEventDetailDTO): Promise<ActivityEventRecord | null> {
-    try {
-      const persistencePayload = payload.toPersistencePayload();
-      const response = await this.http
-        .post<ActivityEventRecord | null>(`${this.apiBaseUrl}/activities/events/sync`, persistencePayload)
-        .toPromise();
-      const detail = await this.loadSavedEventDetail(payload, response);
-      return detail
-        ? this.cloneRecords([detail as ActivityEventRecord])[0] ?? null
-        : this.cloneRecords(response ? [response] : [])[0] ?? null;
-    } catch {
-      return null;
-    }
   }
 
   async saveActivityEvent(payload: ActivityEventDetailDTO): Promise<ActivityEventDTO | null> {
@@ -1059,41 +921,6 @@ export class HttpEventsService implements IEventsService {
         : null;
     } catch {
       return null;
-    }
-  }
-
-  /**
-   * Snapshot callers require a canonical stored detail record. Interactive
-   * editor saves merge the compact response into their complete submitted DTO
-   * instead, avoiding a redundant read on the save-critical path.
-   */
-  private async loadSavedEventDetail(
-    payload: ActivityEventDetailDTO,
-    response: Pick<ActivityEventDTO, 'id'> | null | undefined
-  ): Promise<ActivityEventDetailDTO | null> {
-    const userId = payload.userId?.trim() || payload.creatorUserId?.trim();
-    const eventId = response?.id?.trim() || payload.id?.trim();
-    return userId && eventId ? this.loadEventDetailById(userId, eventId) : null;
-  }
-
-  private async getRecords(route: string, userId: string): Promise<ActivityEventRecord[]> {
-    const normalizedUserId = userId.trim();
-    if (!normalizedUserId) {
-      return [];
-    }
-    const response = await this.http
-      .get<ActivityEventRecord[] | null>(`${this.apiBaseUrl}${route}`, {
-        params: new HttpParams().set('userId', normalizedUserId)
-      })
-      .toPromise();
-    return this.cloneRecords(response);
-  }
-
-  private async postVoid(route: string, payload: unknown): Promise<void> {
-    try {
-      await this.http.post<void>(`${this.apiBaseUrl}${route}`, payload).toPromise();
-    } catch {
-      // Keep UI optimistic until concrete backend endpoints land.
     }
   }
 
@@ -1243,7 +1070,7 @@ export class HttpEventsService implements IEventsService {
     const capacityMin = Math.max(0, Math.trunc(Number(group?.capacityMin) || 0));
     const capacityMax = Math.max(capacityMin, Math.trunc(Number(group?.capacityMax) || capacityMin));
     return {
-      id: `${group?.id ?? `${fallbackStageId || 'stage'}-group-${groupIndex + 1}`}`.trim(),
+      id: `${group?.id ?? `${fallbackStageId}-group-${groupIndex + 1}`}`.trim(),
       name: `${group?.name ?? `Group ${groupIndex + 1}`}`.trim() || `Group ${groupIndex + 1}`,
       source: `${group?.source ?? 'generated'}`.trim() || 'generated',
       capacityMin,
@@ -1292,7 +1119,8 @@ export class HttpEventsService implements IEventsService {
       acceptedMembers,
       pendingMembers,
       capacityTotal,
-      full: result.full === true || (capacityTotal > 0 && acceptedMembers >= capacityTotal),
+      // For slot actions the counts describe the slot, but full describes its parent.
+      full: result.full ?? (capacityTotal > 0 && acceptedMembers >= capacityTotal),
       paymentSessionId: `${result.paymentSessionId ?? ''}`.trim() || null,
       changed: result.changed !== false && membershipStatus !== 'unchanged',
       reason: `${result.reason ?? ''}`.trim() || null,
@@ -1515,16 +1343,13 @@ export class HttpEventsService implements IEventsService {
         capacityMin: record.capacityMin ?? null,
         capacityMax: record.capacityMax ?? null,
         capacityTotal: Math.max(0, Math.trunc(Number(record.capacityTotal) || 0)),
-        full: record.full === true || (
-          Math.max(0, Math.trunc(Number(record.capacityTotal) || 0)) > 0
-          && Math.max(0, Math.trunc(Number(record.acceptedMembers) || 0)) >= Math.max(0, Math.trunc(Number(record.capacityTotal) || 0))
-        ),
+        full: this.isFull(record),
         autoInviter: record.autoInviter === true,
         frequency: record.frequency ?? '',
         ticketing: record.ticketing === true,
         approvalRequired: record.approvalRequired === true,
-      paymentDeadlineHours: record.paymentDeadlineHours ?? 4,
-      paymentDeadlineEnabled: record.paymentDeadlineEnabled ?? true,
+        paymentDeadlineHours: record.paymentDeadlineHours ?? 4,
+        paymentDeadlineEnabled: record.paymentDeadlineEnabled ?? true,
         pricing: record.pricing ? PricingBuilder.clonePricingConfig(record.pricing) : undefined,
         policiesEnabled: record.policiesEnabled === true,
         policies: (record.policies ?? []).map(item => ({ ...item })),
@@ -1566,17 +1391,17 @@ export class HttpEventsService implements IEventsService {
     });
   }
 
-  private cloneDTOs(items: readonly ActivityEventDTO[] | null | undefined): ActivityEventDTO[] {
-    if (!Array.isArray(items)) {
-      return [];
-    }
+  private isFull(item: Pick<ActivityEventDTO, 'full' | 'capacityTotal' | 'acceptedMembers'>): boolean {
+    if (item.full === true) return true;
+    const capacity = Math.trunc(Number(item.capacityTotal));
+    return capacity > 0 && Math.trunc(Number(item.acceptedMembers)) >= capacity;
+  }
+
+  private cloneDTOs(items: readonly ActivityEventDTO[]): ActivityEventDTO[] {
     return items.map(item => ({
       ...item,
       adminIds: [...(item.adminIds ?? [])],
-      full: item.full === true || (
-        Math.max(0, Math.trunc(Number(item.capacityTotal) || 0)) > 0
-        && Math.max(0, Math.trunc(Number(item.acceptedMembers) || 0)) >= Math.max(0, Math.trunc(Number(item.capacityTotal) || 0))
-      ),
+      full: this.isFull(item),
       acceptedMemberUserIds: [...(item.acceptedMemberUserIds ?? [])],
       pendingMemberUserIds: [...(item.pendingMemberUserIds ?? [])],
       invitedMemberUserIds: [...(item.invitedMemberUserIds ?? [])],

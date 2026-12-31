@@ -26,6 +26,10 @@ export interface IdeaPostDto {
   updatedByUserId: string;
 }
 
+export function ideaPostContentKey(id: string | null | undefined, explicit?: string | null): string {
+  return explicit?.trim() || (id ?? '').trim().replace(/-(?:hu|de|es)$/, '');
+}
+
 export interface IdeaPostPublicPageQueryDto {
   contentKey?: string;
   groupId?: string | null;
@@ -41,6 +45,23 @@ export interface IdeaPostPublicPageResultDto {
 }
 
 export type IdeaPostAdminFilter = 'all' | 'featured' | 'published' | 'drafts' | 'trashed';
+
+export function ideaPostAdminFilter(value: string | null | undefined): IdeaPostAdminFilter {
+  const status = value?.trim().toLowerCase();
+  switch (status) {
+    case 'featured':
+    case 'published':
+    case 'drafts':
+    case 'trashed':
+      return status;
+    case 'draft':
+      return 'drafts';
+    case 'trash':
+      return 'trashed';
+    default:
+      return 'all';
+  }
+}
 
 export interface IdeaPostAdminCountsDto {
   all: number;

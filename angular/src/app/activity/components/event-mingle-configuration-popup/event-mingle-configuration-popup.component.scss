@@ -44,10 +44,6 @@
   background: rgba(255, 255, 255, 0.86);
 }
 
-.mingle-configuration__field--wide {
-  grid-column: span 2;
-}
-
 .mingle-configuration__label {
   display: inline-flex;
   align-items: center;
@@ -139,9 +135,5 @@
 
   .mingle-configuration__grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .mingle-configuration__field--wide {
-    grid-column: auto;
   }
 }

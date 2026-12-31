@@ -12,7 +12,8 @@ import {
   type FormFlowModel
 } from '@fssrepository/myscoutee-components';
 import type { ActivityMemberDTO } from '../../../core/contracts/common/activity.interface';
-import type { CashReceiptRequestDto, PaymentHistoryMutationDto } from '../../../core/contracts/payments/payment-method.interface';
+import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
+import { isValidCashReceipt, type CashReceiptRequestDto, type PaymentHistoryMutationDto } from '../../../core/contracts/payments/payment-method.interface';
 
 @Component({
   selector: 'app-cash-receipt-popup', standalone: true,
@@ -40,26 +41,50 @@ export class CashReceiptPopupComponent implements OnInit, OnDestroy {
   protected readonly loading = signal(false);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
-  protected readonly form = signal<Omit<CashReceiptRequestDto, 'payerUserId'>>({ requestId: crypto.randomUUID(), method:'cash', amount: 0, currency: 'EUR', note: '' });
+  protected readonly form = signal<Omit<CashReceiptRequestDto, 'payerUserId'>>({ requestId: secureRandomUuid(), method: 'cash', amount: 0, currency: 'EUR', note: '' });
+
+  private recipientId = '';
+  private applyPayer?: (members: readonly ActivityMemberDTO[]) => void;
 
   ngOnInit(): void {
+    this.recipientId = this.userId;
     this.form.update(form => ({ ...form, currency: this.currency }));
     this.unregisterExplanationContext = this.explanationGuide.registerContext('payment.cash.receipt');
   }
 
   ngOnDestroy(): void {
+    this.releaseReceipt();
     this.unregisterExplanationContext?.();
     this.unregisterExplanationContext = null;
   }
 
-  protected readonly popupModel = computed<PopupModel>(() => {
+  private releaseReceipt(): void {
+    this.recipientId = '';
+    if (this.applyPayer && this.memberPicker.activityInvitePopup()?.onApply === this.applyPayer) {
+      this.memberPicker.closeActivityInvitePopup();
+    }
+    this.applyPayer = undefined;
+  }
+
+  private isCurrent(): boolean {
+    return !!this.recipientId && this.recipientId === this.userId;
+  }
+
+  private receiptRequest(): CashReceiptRequestDto | null {
+    if (!this.isCurrent() || this.busy() || this.loading()) return null;
+    const payerUserId = this.payer()?.userId?.trim();
+    if (!payerUserId) return null;
     const form = this.form();
+    const request = { ...form, payerUserId, currency: form.currency.trim().toUpperCase() };
+    return isValidCashReceipt(this.userId, request) ? request : null;
+  }
+
+  protected readonly popupModel = computed<PopupModel>(() => {
     return { errorMessage: this.error(), title: 'payment.cash.record', size: 'default', backdropTone: 'dim',
-      onClose: () => { if (!this.busy()) this.closed.emit(); },
+      onClose: () => { if (this.isCurrent() && !this.busy()) { this.releaseReceipt(); this.closed.emit(); } },
       headerControls: [{ id: 'cash-save', kind: 'menu', menuKind: 'inline', items: [{
         id: 'cash-save', icon: 'done', palette: this.error() ? 'danger' : 'success',
-        ariaLabel: 'payment.cash.save', disabled: this.busy() || this.loading() || !this.payer()?.userId
-          || !Number.isFinite(form.amount) || form.amount <= 0 || !/^[A-Z]{3}$/i.test(form.currency.trim()),
+        ariaLabel: 'payment.cash.save', disabled: !this.receiptRequest(),
         progress: this.busy() ? { state: 'loading', shape: 'circle' } : null
       }] }], onMenuSelect: () => { void this.save(); } };
   });
@@ -84,31 +109,47 @@ export class CashReceiptPopupComponent implements OnInit, OnDestroy {
       ] }] };
   });
 
-  protected selectMember(event: FormFlowActionEvent): void {
-    if (event.control.id !== 'payer' || this.busy()) return;
-    this.memberPicker.openActivityInvitePopup({
-      ownerId: this.userId, ownerType: 'asset', purpose:'payment', headerTitle: 'payment.cash.select.member', selectionLimit: 1,
-      initialSelection: this.payer() ? [this.payer()!] : [],
-      parentZIndex: 22600, closeOwnerPopupOnClose: false,
-      onApply: selected => {
+  protected async selectMember(event: FormFlowActionEvent): Promise<void> {
+    if (event.control.id !== 'payer' || !this.isCurrent() || this.busy() || this.loading()) return;
+    this.loading.set(true);
+    this.error.set('');
+    try {
+      await this.memberPicker.ensureAssetMemberPickerPopupLoaded();
+      if (!this.isCurrent()) return;
+      const payer = this.payer();
+      const onApply = (selected: readonly ActivityMemberDTO[]) => {
+        if (!this.isCurrent() || this.applyPayer !== onApply || this.busy()) return;
         const member = selected[0];
         if (member?.userId === this.userId) return;
         this.payer.set(member ?? null);
-      }
-    });
-    void this.memberPicker.ensureAssetMemberPickerPopupLoaded();
+      };
+      this.applyPayer = onApply;
+      this.memberPicker.openActivityInvitePopup({
+        ownerId: this.userId, ownerType: 'asset', purpose: 'payment', headerTitle: 'payment.cash.select.member',
+        selectionLimit: 1, initialSelection: payer ? [payer] : [],
+        parentZIndex: 22600, closeOwnerPopupOnClose: false, onApply
+      });
+    } catch {
+      if (this.isCurrent()) this.error.set('payment.cash.failed');
+    } finally {
+      this.loading.set(false);
+    }
   }
 
   private async save(): Promise<void> {
-    const form = this.form();
-    const payerUserId = this.payer()?.userId;
-    if (this.busy() || this.loading() || !payerUserId) return;
-    this.busy.set(true); this.error.set('');
+    const request = this.receiptRequest();
+    if (!request) return;
+    this.busy.set(true);
+    this.error.set('');
     try {
-      const mutation = await this.payments.recordCashReceipt(this.userId, { ...form, payerUserId, currency: form.currency.trim().toUpperCase() });
+      const mutation = await this.payments.recordCashReceipt(this.userId, request);
+      if (!this.isCurrent()) return;
+      this.releaseReceipt();
       this.recorded.emit(mutation);
       this.closed.emit();
-    } catch { this.error.set('payment.cash.failed'); }
+    } catch {
+      if (this.isCurrent()) this.error.set('payment.cash.failed');
+    }
     finally { this.busy.set(false); }
   }
 }

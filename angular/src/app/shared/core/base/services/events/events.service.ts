@@ -7,9 +7,6 @@ import {
   inject
 } from '@angular/core';
 
-import {
-  AppUtils
-} from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import type {
   EventTournamentGroupDeleteRequestDTO,
   EventTournamentGroupsQueryDTO,
@@ -22,12 +19,10 @@ import type {
   SubEventLeaderboardEntryUpsertRequestDTO,
   SubEventLeaderboardState
 } from '../../../contracts/events/event.interface';
-import type { ActivityPendingReason } from '../../../common/workspace-constants';
 
 import type { ActivitiesFeedFilters } from '../../../contracts';
 import type { UserEventCountersDto } from '../../../contracts/accounts/workspace-user.interface';
-import type { EventCheckoutAssetSelection, EventCheckoutBasket, EventCheckoutBasketItem, EventCheckoutLineItem, EventCheckoutPaymentAudit, EventCheckoutPricingSummaryRow, EventCheckoutPromoCodeValidationRequest, EventCheckoutPromoCodeValidationResult, EventCheckoutRequest, EventCheckoutResultState, EventCheckoutState, EventCheckoutStateChangeRequest, EventCheckoutSession, EventCheckoutSlotsQuery, EventCheckoutSlotsResult, EventParticipationActionResultDTO, EventWatchActionResultDTO } from '../../../contracts/common/activity.interface';
-import type { FeedbackQueryDto, FeedbackDetailDto, FeedbackReceivedEventDto, FeedbackNoteRequestDto, FeedbackPageQueryDto, FeedbackPageResultDto, FeedbackStatDto, FeedbackStatQueryDto, FeedbackStateDto } from '../../../contracts/feedback/feedback.interface';
+import type { EventCheckoutBasket, EventCheckoutPaymentAudit, EventCheckoutPromoCodeValidationRequest, EventCheckoutPromoCodeValidationResult, EventCheckoutRequest, EventCheckoutStateChangeRequest, EventCheckoutSession, EventCheckoutSlotsQuery, EventCheckoutSlotsResult, EventParticipationActionResultDTO, EventWatchActionResultDTO } from '../../../contracts/common/activity.interface';
 
 import type {
   ActivityEventDetailDTO,
@@ -78,35 +73,12 @@ export class EventsService extends BaseRouteModeService implements IEventsServic
     return this.resolveRouteService('/activities/events', this.localEventsService, this.httpEventsService);
   }
 
-  queryItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.eventsService.queryItemsByUser(userId);
-  }
-
-  peekItemsByUser(userId: string): ActivityEventRecord[] {
-    return this.eventsService.peekItemsByUser(userId);
-  }
-
-  queryInvitationItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.eventsService.queryInvitationItemsByUser(userId);
-  }
-
-  queryEventItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.eventsService.queryEventItemsByUser(userId);
-  }
-
-  queryTrashedItemsByUser(userId: string): Promise<ActivityEventRecord[]> {
-    return this.eventsService.queryTrashedItemsByUser(userId);
-  }
-
   async queryActivitiesEventDTOPage(
     userId: string,
     query: ListQuery<ActivitiesFeedFilters>,
     signal?: AbortSignal
   ): Promise<ActivityEventPageResultDTO> {
-    if (this.isLocalRouteEnabled('/activities/events')) {
-      return this.localEventsService.queryActivitiesEventDTOPage(userId, query, signal);
-    }
-    return this.httpEventsService.queryActivitiesEventDTOPage(userId, query, signal);
+    return this.eventsService.queryActivitiesEventDTOPage(userId, query, signal);
   }
 
   async loadActivityEvents(
@@ -147,30 +119,12 @@ export class EventsService extends BaseRouteModeService implements IEventsServic
     return this.eventsService.saveActivityEvent(payload);
   }
 
-  queryExploreItems(userId: string): Promise<ActivityEventRecord[]> {
-    return this.eventsService.queryExploreItems(userId);
-  }
-
-  peekExploreItems(userId: string): ActivityEventRecord[] {
-    return this.eventsService.peekExploreItems(userId);
-  }
-
   async queryEventExplorePage(query: ActivityEventExploreQuery): Promise<ActivityEventExploreQueryResult> {
-    if (this.isLocalRouteEnabled('/activities/events')) {
-      return this.localEventsService.queryEventExplorePage(query);
-    }
-    return this.httpEventsService.queryEventExplorePage(query);
+    return this.eventsService.queryEventExplorePage(query);
   }
 
   explorePollIntervalMs(): number {
     return this.routeDelay.resolveIntervalMs(EventsService.EVENTS_EXPLORE_ROUTE);
-  }
-
-  peekEventExplorePage(query: ActivityEventExploreQuery): ActivityEventExploreQueryResult {
-    if (this.isLocalRouteEnabled('/activities/events')) {
-      return this.localEventsService.peekEventExplorePage(query);
-    }
-    return this.httpEventsService.peekEventExplorePage(query);
   }
 
   peekKnownItemById(userId: string, itemId: string): ActivityEventDTO | null {
@@ -186,11 +140,7 @@ export class EventsService extends BaseRouteModeService implements IEventsServic
     if (!normalizedItemId) {
       return null;
     }
-    const known = [
-      ...this.eventsService.peekItemsByUser(userId),
-      ...this.eventsService.peekExploreItems(userId)
-    ];
-    return known.find(record => record.id === normalizedItemId) ?? null;
+    return this.localModeEnabled ? this.localEventsService.peekKnownRecordById(userId, normalizedItemId) : null;
   }
 
   async queryKnownRecordById(userId: string, itemId: string): Promise<ActivityEventRecord | null> {
@@ -198,15 +148,10 @@ export class EventsService extends BaseRouteModeService implements IEventsServic
     if (!normalizedItemId) {
       return null;
     }
-    const cached = this.peekKnownRecordById(userId, normalizedItemId);
-    if (cached) {
-      return cached;
+    if (this.localModeEnabled) {
+      return this.localEventsService.peekKnownRecordById(userId, normalizedItemId);
     }
-    const [owned, explore] = await Promise.all([
-      this.eventsService.queryItemsByUser(userId),
-      this.eventsService.queryExploreItems(userId)
-    ]);
-    return [...owned, ...explore].find(record => record.id === normalizedItemId) ?? null;
+    return this.httpEventsService.queryKnownRecordById(userId, normalizedItemId);
   }
 
   async loadEventDetailById(userId: string, eventId: string): Promise<ActivityEventDetailDTO | null> {
@@ -294,48 +239,27 @@ export class EventsService extends BaseRouteModeService implements IEventsServic
   }
 
   async saveCheckoutBasket(request: EventCheckoutRequest): Promise<EventCheckoutBasket | null> {
-    const normalizedUserId = request.userId?.trim();
-    const normalizedSourceId = request.sourceId?.trim();
-    if (!normalizedUserId || !normalizedSourceId) {
-      return null;
-    }
-    return this.eventsService.saveCheckoutBasket({
-      ...request,
-      userId: normalizedUserId,
-      sourceId: normalizedSourceId
-    });
+    const basket = this.normalizeCheckoutRequest(request);
+    return basket ? this.eventsService.saveCheckoutBasket(basket) : null;
   }
 
   async updateCheckoutBasketState(request: EventCheckoutStateChangeRequest): Promise<EventCheckoutBasket | null> {
-    const normalizedUserId = request.userId?.trim();
-    const normalizedSourceId = request.sourceId?.trim();
-    if (!normalizedUserId || !normalizedSourceId) {
-      return null;
-    }
-    return this.eventsService.updateCheckoutBasketState({
-      ...request,
-      userId: normalizedUserId,
-      sourceId: normalizedSourceId
-    });
+    const change = this.normalizeCheckoutRequest(request);
+    return change ? this.eventsService.updateCheckoutBasketState(change) : null;
   }
 
   async payEventCheckout(
     request: EventCheckoutStateChangeRequest,
     provider?: string | null
   ): Promise<EventParticipationActionResultDTO | null> {
-    const normalizedUserId = request.userId?.trim();
-    const normalizedSourceId = request.sourceId?.trim();
-    if (!normalizedUserId || !normalizedSourceId) {
-      return null;
-    }
-    return this.eventsService.payEventCheckout(
-      {
-        ...request,
-        userId: normalizedUserId,
-        sourceId: normalizedSourceId
-      },
-      provider
-    );
+    const payment = this.normalizeCheckoutRequest(request);
+    return payment ? this.eventsService.payEventCheckout(payment, provider) : null;
+  }
+
+  private normalizeCheckoutRequest<T extends EventCheckoutRequest | EventCheckoutStateChangeRequest>(request: T): T | null {
+    const userId = request.userId?.trim();
+    const sourceId = request.sourceId?.trim();
+    return userId && sourceId ? { ...request, userId, sourceId } : null;
   }
 
   cancelItem(userId: string, sourceId: string): Promise<EventParticipationActionResultDTO | null> {
@@ -368,10 +292,6 @@ export class EventsService extends BaseRouteModeService implements IEventsServic
 
   takeOverItem(userId: string, sourceId: string): Promise<void> {
     return this.eventsService.takeOverItem(userId, sourceId);
-  }
-
-  waitForEventMutationDelay(): Promise<void> {
-    return this.eventsService.waitForEventMutationDelay();
   }
 
   applyStageAction(request: ActivityEventStageActionRequestDTO): Promise<ActivityEventStageActionResultDTO | null> {
@@ -434,20 +354,8 @@ export class EventsService extends BaseRouteModeService implements IEventsServic
     return this.eventsService.leaveEvent(userId, sourceId, options);
   }
 
-  createCheckoutSession(request: EventCheckoutRequest): Promise<EventCheckoutSession | null> {
-    return this.eventsService.createCheckoutSession(request);
-  }
-
   authorizeCheckout(request: EventCheckoutRequest): Promise<EventCheckoutSession | null> {
     return this.eventsService.authorizeCheckout(request);
-  }
-
-  payCheckoutSession(request: EventCheckoutRequest, paymentSessionId: string): Promise<EventCheckoutSession | null> {
-    return this.eventsService.payCheckoutSession(request, paymentSessionId);
-  }
-
-  async syncEventSnapshot(payload: ActivityEventDetailDTO): Promise<ActivityEventRecord | null> {
-    return this.eventsService.syncEventSnapshot(payload);
   }
 
   private resolveActiveUserId(): string {

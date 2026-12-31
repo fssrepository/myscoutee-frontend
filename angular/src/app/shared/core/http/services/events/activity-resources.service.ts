@@ -1,9 +1,9 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import type { Observable } from 'rxjs';
+import { requestWithAbort } from '@fssrepository/myscoutee-base/app/shared/core/http/request-lifecycle';
 
 import { environment } from '../../../../../../environments/environment';
-import { ActivityResourceBuilder } from '../../../base/builders';
+import { ActivityResourceBuilder } from '../../../base/builders/events/activity-resource.builder';
 import type * as AppDTOs from '../../../contracts';
 @Injectable({
   providedIn: 'root'
@@ -11,51 +11,28 @@ import type * as AppDTOs from '../../../contracts';
 export class HttpActivityResourcesService {
   private readonly http = inject(HttpClient);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-  private readonly cachedStateByRecordId: Record<string, AppDTOs.ActivitySubEventResourceStateDTO> = {};
-  private readonly cachedScopeById: Record<string, AppDTOs.ActivitySubEventResourceScopeDTO> = {};
+  private readonly statesByStage = new Map<string, Map<string, AppDTOs.ActivitySubEventResourceStateDTO>>();
+
+  private stageKey(ref: AppDTOs.ActivitySubEventResourceStateRefDTO): string {
+    return JSON.stringify([ref.ownerId, ref.subEventId]);
+  }
 
   peekSubEventResourceState(
     ref: AppDTOs.ActivitySubEventResourceStateRefDTO
   ): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    const normalizedRef = this.normalizeRef(ref);
+    const normalizedRef = ActivityResourceBuilder.normalizeRef(ref);
     if (!normalizedRef) {
       return null;
     }
     return ActivityResourceBuilder.cloneState(
-      this.cachedStateByRecordId[ActivityResourceBuilder.recordId(normalizedRef)]
+      this.statesByStage.get(this.stageKey(normalizedRef))?.get(normalizedRef.assetOwnerUserId)
     );
-  }
-
-  async querySubEventResourceState(
-    ref: AppDTOs.ActivitySubEventResourceStateRefDTO
-  ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
-    const normalizedRef = this.normalizeRef(ref);
-    if (!normalizedRef) {
-      return null;
-    }
-    try {
-      const response = await this.http
-        .get<AppDTOs.ActivitySubEventResourceStateDTO | null>(`${this.apiBaseUrl}/activities/events/subevent-resources`, {
-          params: new HttpParams()
-            .set('ownerId', normalizedRef.ownerId)
-            .set('subEventId', normalizedRef.subEventId)
-            .set('assetOwnerUserId', normalizedRef.assetOwnerUserId)
-        })
-        .toPromise();
-      const normalizedState = ActivityResourceBuilder.normalizeState(response, normalizedRef);
-      if (normalizedState) {
-        this.cachedStateByRecordId[ActivityResourceBuilder.recordId(normalizedRef)] = normalizedState;
-      }
-      return ActivityResourceBuilder.cloneState(normalizedState);
-    } catch {
-      return this.peekSubEventResourceState(normalizedRef);
-    }
   }
 
   async querySubEventResourceScope(
     ref: AppDTOs.ActivitySubEventResourceStateRefDTO
   ): Promise<AppDTOs.ActivitySubEventResourceScopeDTO | null> {
-    const normalizedRef = this.normalizeRef(ref);
+    const normalizedRef = ActivityResourceBuilder.normalizeRef(ref);
     if (!normalizedRef) {
       return null;
     }
@@ -71,22 +48,11 @@ export class HttpActivityResourcesService {
       )
       .toPromise();
     const scope = ActivityResourceBuilder.normalizeScope(response, normalizedRef);
-    for (const state of [scope.viewerState, ...scope.visibleStates]) {
-      this.cachedStateByRecordId[ActivityResourceBuilder.recordId(state)] = state;
-    }
-    this.cachedScopeById[ActivityResourceBuilder.scopeId(normalizedRef)] = scope;
+    // A scope response is the full stage snapshot. A missing provider is no longer assigned.
+    const states = new Map(scope.visibleStates.map(state => [state.assetOwnerUserId, state]));
+    states.set(scope.viewerState.assetOwnerUserId, scope.viewerState);
+    this.statesByStage.set(this.stageKey(normalizedRef), states);
     return ActivityResourceBuilder.normalizeScope(scope, normalizedRef);
-  }
-
-  peekSubEventResourceScope(
-    ref: AppDTOs.ActivitySubEventResourceStateRefDTO
-  ): AppDTOs.ActivitySubEventResourceScopeDTO | null {
-    const normalizedRef = this.normalizeRef(ref);
-    if (!normalizedRef) {
-      return null;
-    }
-    const cached = this.cachedScopeById[ActivityResourceBuilder.scopeId(normalizedRef)];
-    return cached ? ActivityResourceBuilder.normalizeScope(cached, normalizedRef) : null;
   }
 
   async markResourceTypeRead(
@@ -112,7 +78,7 @@ export class HttpActivityResourcesService {
     page: number,
     pageSize: number
   ): Promise<AppDTOs.SubEventSupplyContributionPageDTO> {
-    const normalizedRef = this.normalizeRef(ref);
+    const normalizedRef = ActivityResourceBuilder.normalizeRef(ref);
     const normalizedAssetId = assetId.trim();
     const normalizedPage = Math.max(0, Math.trunc(page) || 0);
     const normalizedPageSize = Math.max(1, Math.trunc(pageSize) || 1);
@@ -141,11 +107,11 @@ export class HttpActivityResourcesService {
     signal?: AbortSignal,
     _actorUserId?: string | null
   ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
-    const normalizedState = ActivityResourceBuilder.normalizeState(state, state);
+    const normalizedState = ActivityResourceBuilder.normalizeState(state);
     if (!normalizedState) {
       return null;
     }
-    const response = await this.requestWithAbort(
+    const response = await requestWithAbort(
       this.http
         .post<AppDTOs.ActivitySubEventResourceStateDTO | null>(
           `${this.apiBaseUrl}/activities/events/subevent-resources/replace`,
@@ -153,115 +119,38 @@ export class HttpActivityResourcesService {
         ),
       signal
     );
-    const savedState = ActivityResourceBuilder.normalizeState(response, null);
-    if (!savedState) {
-      throw new Error('Activity resource assignment was not persisted.');
-    }
-    const savedRecordId = ActivityResourceBuilder.recordId(savedState);
-    const resourceIsActive = ActivityResourceBuilder.hasResourceData(savedState);
-    if (resourceIsActive) {
-      this.cachedStateByRecordId[savedRecordId] = savedState;
-    } else {
-      delete this.cachedStateByRecordId[savedRecordId];
-    }
-    for (const [scopeId, cachedScope] of Object.entries(this.cachedScopeById)) {
-      if (
-        cachedScope.viewerState.ownerId !== savedState.ownerId
-        || cachedScope.viewerState.subEventId !== savedState.subEventId
-      ) {
-        continue;
-      }
-      const viewerState = cachedScope.viewerState.assetOwnerUserId === savedState.assetOwnerUserId
-        ? (resourceIsActive ? savedState : ActivityResourceBuilder.createEmptyState(savedState))
-        : cachedScope.viewerState;
-      this.cachedScopeById[scopeId] = ActivityResourceBuilder.normalizeScope({
-        viewerState,
-        visibleStates: [
-          ...cachedScope.visibleStates.filter(state => (
-            ActivityResourceBuilder.recordId(state) !== savedRecordId
-          )),
-          ...(resourceIsActive ? [savedState] : [])
-        ]
-      }, viewerState);
-    }
-    return ActivityResourceBuilder.cloneState(savedState);
+    return this.applyAssignment(response, 'persisted');
   }
 
   async removeSubEventResourceAssignment(
     request: AppDTOs.ActivitySubEventAssetRemovalRequestDTO,
     signal?: AbortSignal
   ): Promise<AppDTOs.ActivitySubEventResourceStateDTO | null> {
-    const response = await this.requestWithAbort(
+    const response = await requestWithAbort(
       this.http.post<AppDTOs.ActivitySubEventResourceStateDTO | null>(
         `${this.apiBaseUrl}/activities/events/subevent-resources/remove-assignment`,
         request
       ),
       signal
     );
-    const savedState = ActivityResourceBuilder.normalizeState(response);
-    if (!savedState) {
-      throw new Error('Activity resource assignment was not removed.');
-    }
-    const savedRecordId = ActivityResourceBuilder.recordId(savedState);
-    if (ActivityResourceBuilder.hasResourceData(savedState)) {
-      this.cachedStateByRecordId[savedRecordId] = savedState;
+    return this.applyAssignment(response, 'removed');
+  }
+
+  private applyAssignment(
+    response: AppDTOs.ActivitySubEventResourceStateDTO | null,
+    action: 'persisted' | 'removed'
+  ): AppDTOs.ActivitySubEventResourceStateDTO {
+    const saved = ActivityResourceBuilder.normalizeState(response);
+    if (!saved) throw new Error(`Activity resource assignment was not ${action}.`);
+    const key = this.stageKey(saved);
+    const states = this.statesByStage.get(key);
+    if (ActivityResourceBuilder.hasResourceData(saved)) {
+      if (states) states.set(saved.assetOwnerUserId, saved);
+      else this.statesByStage.set(key, new Map([[saved.assetOwnerUserId, saved]]));
     } else {
-      delete this.cachedStateByRecordId[savedRecordId];
+      states?.delete(saved.assetOwnerUserId);
+      if (!states?.size) this.statesByStage.delete(key);
     }
-    return ActivityResourceBuilder.cloneState(savedState);
-  }
-
-  private createAbortError(): Error {
-    const error = new Error('Activity resources request aborted.');
-    error.name = 'AbortError';
-    return error;
-  }
-
-  private requestWithAbort<T>(request$: Observable<T>, signal?: AbortSignal): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(this.createAbortError());
-        return;
-      }
-
-      const subscription = request$.subscribe({
-        next: value => {
-          cleanup();
-          resolve(value);
-        },
-        error: error => {
-          cleanup();
-          reject(error);
-        }
-      });
-
-      const onAbort = () => {
-        subscription.unsubscribe();
-        cleanup();
-        reject(this.createAbortError());
-      };
-
-      const cleanup = () => {
-        signal?.removeEventListener('abort', onAbort);
-      };
-
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
-  }
-
-  private normalizeRef(
-    ref: AppDTOs.ActivitySubEventResourceStateRefDTO | null | undefined
-  ): AppDTOs.ActivitySubEventResourceStateRefDTO | null {
-    const ownerId = `${ref?.ownerId ?? ''}`.trim();
-    const subEventId = `${ref?.subEventId ?? ''}`.trim();
-    const assetOwnerUserId = `${ref?.assetOwnerUserId ?? ''}`.trim();
-    if (!ownerId || !subEventId || !assetOwnerUserId) {
-      return null;
-    }
-    return {
-      ownerId,
-      subEventId,
-      assetOwnerUserId
-    };
+    return ActivityResourceBuilder.cloneState(saved)!;
   }
 }

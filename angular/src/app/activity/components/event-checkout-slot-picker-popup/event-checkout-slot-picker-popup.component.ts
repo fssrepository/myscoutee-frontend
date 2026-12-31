@@ -1,5 +1,5 @@
+import { patchVisibleRowByKey, type KeyedSmartList } from '../../../shared/ui/smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
-import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import {
   I18nPipe,
   UI_TRANSLATIONS,
@@ -26,15 +26,16 @@ import {
 } from '@fssrepository/myscoutee-components';
 
 import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, effect, inject, ViewChild } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, computed, effect, inject, signal, untracked, ViewChild } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { from, map } from 'rxjs';
 
 import { PricingBuilder } from '../../../shared/core/base/builders/payments/pricing.builder';
-import { EventsService, type EventCheckoutBasket, type EventCheckoutBasketItem, type EventCheckoutLineItem, type EventCheckoutOptionalSubEvent, type EventCheckoutPricingSummaryRow, type EventCheckoutSlot, type EventCheckoutSlotDay, type EventCheckoutState, type EventCheckoutSlotsResult } from '../../../shared/core';
+import { EventsService, type EventCheckoutBasket, type EventCheckoutBasketItem, type EventCheckoutOptionalSubEvent, type EventCheckoutPricingSummaryRow, type EventCheckoutSlot, type EventCheckoutSlotDay, type EventCheckoutState, type EventCheckoutSlotsResult } from '../../../shared/core';
 
-import { EventCheckoutDraftStore, EventCheckoutSlotPickerStore } from '../../../shared/ui';
-import type { SlotPickerRecord } from '../../../shared/ui/context/stores/event/event-checkout-slot-picker.store';
+import { EventCheckoutDraftStore } from '../../../shared/ui/context/stores/event/event-checkout-draft.store';
+import type { EventSlotOccurrenceDTO } from '../../../shared/core/contracts/events/event.interface';
+import { EventCheckoutSlotPickerStore, formatCheckoutSlotDate, type SlotPickerRecord } from '../../../shared/ui/context/stores/event/event-checkout-slot-picker.store';
 import type { EventCheckoutSlotsQuery } from '../../../shared/core/contracts/common/activity.interface';
 import {
   EventBasketInputComponent,
@@ -60,10 +61,21 @@ interface SlotPickerRow {
   menu: CardMenuConfig | null;
 }
 
+interface TimedSlot {
+  slot: EventCheckoutSlot;
+  time: number;
+}
+
+interface BasketPage {
+  server: TimedSlot[];
+  local: TimedSlot[];
+  cursor: string | null;
+  total: number;
+}
+
 interface SlotSelection {
   slot: EventCheckoutSlot;
-  optionalSubEventIds: string[];
-  countedOptionalSubEventIds: string[];
+  optionalSubEventIds: ReadonlySet<string>;
   occupancyCounted: boolean;
 }
 
@@ -96,19 +108,31 @@ export class EventCheckoutSlotPickerPopupComponent {
   protected selectedDateKey = this.todayKey();
   protected basketMode = false;
   protected monthOverlayOpen = false;
-  @ViewChild('slotList') private slotList?: SmartListComponent<SlotPickerRow, SlotPickerFilters>;
-  protected saving = false;
+  @ViewChild('slotList') private slotList?: KeyedSmartList<SlotPickerRow, SlotPickerFilters>;
+  protected readonly saving = signal(false);
+  protected readonly selectionControls = computed(() => {
+    this.i18n.revision();
+    const disabled = this.saving();
+    return {
+      add: { selected: false, disabled, ariaLabel: this.i18n.translate('checkout.slot.basket.add.aria') },
+      remove: { selected: true, disabled, ariaLabel: this.i18n.translate('checkout.slot.basket.remove.aria') }
+    };
+  });
   protected errorMessage = '';
   protected pricingSummary: ReturnType<EventCheckoutSlotPickerPopupComponent['buildPricingSummary']> | null = null;
   protected header!: PopupModel;
   protected monthAnchor = this.monthStart(this.selectedDateKey);
   protected monthListQuery: Partial<ListQuery<SlotPickerMonthFilters>> = this.buildMonthListQuery();
   private queryRevision = 0;
-  private selectionRevision = 0;
+  private readonly slotsWithOptions = new Set<string>();
+  private readonly upcomingSlotsById = new Map<string, EventSlotOccurrenceDTO>();
+  private readonly originalOptionsBySlot = new Map<string, ReadonlySet<string>>();
+  private readonly changedSlotIds = new Set<string>();
+  private readonly optionsById = new Map<string, { option: EventCheckoutOptionalSubEvent; order: number }>();
   private readonly selectionsBySlotId = new Map<string, SlotSelection>();
   private readonly removedCountedSlotIds = new Set<string>();
-  private baselineSelectionSignature = '';
   private optionalSubEvents: readonly EventCheckoutOptionalSubEvent[] = [];
+  private basketPage?: BasketPage;
   private checkoutBasketHydrated = false;
 
   protected slotListQuery: Partial<ListQuery<SlotPickerFilters>> = this.buildSlotListQuery();
@@ -147,6 +171,16 @@ export class EventCheckoutSlotPickerPopupComponent {
       ? 'No basket items yet.'
       : 'No available slots for this date.',
     trackBy: (_index, row) => row.slot.id,
+    menuItems: ({ menu }) => {
+      const context = menu.context as { menu: 'slot'; slot: EventCheckoutSlot } | undefined;
+      if (context?.menu !== 'slot') return menu.items;
+      const slot = this.menuSlot(context.slot);
+      if (!slot) return [];
+      if (this.activeSlotMenu?.slot !== slot) {
+        this.activeSlotMenu = { slot, items: this.slotMenuItems(slot, this.slotPrice(slot)) };
+      }
+      return this.activeSlotMenu.items;
+    },
     groupBy: row => this.formatDateGroup(row.slot.startAtIso),
     showGroupMarker: ({ groupIndex }) => groupIndex > 0,
     containerClass: {
@@ -201,7 +235,8 @@ export class EventCheckoutSlotPickerPopupComponent {
       if (!state) {
         return;
       }
-      this.initializeFromState(state.record, state.checkoutBasket ?? null, state.selectedDateKey ?? null);
+      // Header updates during save must not reinitialize the active selection.
+      untracked(() => this.initializeFromState(state.record, state.checkoutBasket ?? null, state.selectedDateKey ?? null));
     });
   }
 
@@ -214,7 +249,7 @@ export class EventCheckoutSlotPickerPopupComponent {
       subtitle: this.formatRecordRange(state?.record ?? null),
       ariaLabel: 'checkout.slots.select.aria',
       closeAriaLabel: 'checkout.slots.close.aria',
-      closeOnBackdrop: !this.saving,
+      closeOnBackdrop: !this.saving(),
       showClose: true,
       size: 'wide',
       height: 'full',
@@ -283,11 +318,11 @@ export class EventCheckoutSlotPickerPopupComponent {
         icon: 'done',
         kind: 'action',
         palette: this.errorMessage || hasSelectionChanges ? 'danger' : 'success',
-        disabled: this.saving || !hasSelectionChanges,
+        disabled: this.saving() || !hasSelectionChanges,
         closeOnSelect: false,
         ariaLabel: 'checkout.basket.save.aria',
         progress: {
-          state: () => this.saving ? 'loading' : (this.errorMessage ? 'error' : null),
+          state: () => this.saving() ? 'loading' : (this.errorMessage ? 'error' : null),
           shape: 'circle'
         }
       }
@@ -300,7 +335,7 @@ export class EventCheckoutSlotPickerPopupComponent {
 
   protected onDateChange(value: DateInputValue): void {
     const dateKey = typeof value === 'string' ? value.slice(0, 10) : '';
-    if (!dateKey) {
+    if (!UiDateUtils.isIsoDate(dateKey)) {
       return;
     }
     this.selectedDateKey = dateKey;
@@ -348,15 +383,7 @@ export class EventCheckoutSlotPickerPopupComponent {
   protected selectMonthSummaryDay(day: EventCheckoutSlotDay | null, event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
-    if (!day) {
-      return;
-    }
-    this.selectedDateKey = day.dateKey;
-    this.monthAnchor = this.monthStart(day.dateKey);
-    this.basketMode = false;
-    this.monthOverlayOpen = false;
-    this.refreshSlotQuery();
-    this.refreshMonthQuery();
+    if (day) this.onDateChange(day.dateKey);
   }
 
   protected isSelected(slot: EventCheckoutSlot): boolean {
@@ -378,6 +405,16 @@ export class EventCheckoutSlotPickerPopupComponent {
     return this.isSlotBooked(slot) || this.isSlotUnavailable(slot);
   }
 
+  private activeSlotMenu?: { slot: EventCheckoutSlot; items: readonly AppMenuItem[] };
+
+  private menuSlot(slot: EventCheckoutSlot): EventCheckoutSlot | undefined {
+    return this.slotList?.visibleItemByKey ? this.slotList.visibleItemByKey(slot.id)?.slot : slot;
+  }
+
+  private slotPrice(slot: EventCheckoutSlot, extras = this.selectedOptionalSubEvents(slot)): string {
+    return PricingBuilder.formatMoney(this.slotTotalAmount(slot, extras), this.slotCurrency(slot, extras));
+  }
+
   private slotRow(slot: EventCheckoutSlot): SlotPickerRow {
     const current = this.selectionsBySlotId.get(slot.id);
     const selected = !!current;
@@ -387,53 +424,41 @@ export class EventCheckoutSlotPickerPopupComponent {
     const unavailable = !selected && !this.removedCountedSlotIds.has(slot.id) && available === 0;
     const disabled = !booked && unavailable;
     const showPrice = !capacity || !unavailable;
-    const extras = showPrice ? this.selectedOptionalSubEvents(slot) : [];
-    const price = showPrice ? PricingBuilder.formatMoney(this.slotTotalAmount(slot, extras), this.slotCurrency(slot, extras)) : '';
+    const extras = current ? this.selectedOptionalSubEvents(slot) : [];
+    const price = showPrice ? this.slotPrice(slot, extras) : '';
     return {
       slot,
       card: {
         disabled,
         tone: booked ? 'orange' : disabled ? 'muted' : 'slot',
-        detail: current ? this.selectedOptionalLabel(current) : '',
+        detail: extras.length ? `Optional: ${extras.map(item => item.name || item.id).join(', ')}` : '',
         badge: { label: price, tone: 'price', interactive: showPrice, ariaLabel: 'Show price summary for ' + slot.title },
         statusBadge: { label: this.slotCapacityBadge(slot, capacity, available), tone: booked ? 'danger' : 'muted' }
       },
-      selection: this.slotSelection(selected, booked || disabled),
+      selection: { selected, readOnly: booked || disabled },
       menu: booked || disabled ? null : {
-        items: this.slotMenuItems(slot, price),
+        context: { menu: 'slot', slot },
+        items: [this.pricingMenuItem(slot, price)],
         trigger: { palette: 'muted' }
       }
     };
   }
 
-  private slotSelection(selected: boolean, readOnly: boolean): TextCardSelection {
-    return {
-      selected, readOnly, disabled: this.saving,
-      ariaLabel: this.i18n.translate(selected ? 'checkout.slot.basket.remove.aria' : 'checkout.slot.basket.add.aria')
-    };
-  }
-
   private refreshSelectionControls(): void {
     this.header = this.popupModel();
-    for (const row of this.slotList?.itemsSnapshot() ?? []) {
-      row.selection = this.slotSelection(row.selection.selected, !!row.selection.readOnly);
-    }
     this.cdr.markForCheck();
   }
 
-  private refreshSlotRows(changed?: EventCheckoutSlot, sharedCapacity = false): void {
-    if (sharedCapacity) this.updateOptionalDeltas();
+  private refreshSlotRows(changed?: EventCheckoutSlot): void {
     if (this.pricingSummary && (!changed || changed.id === this.pricingSummary.slot.id)) {
       this.pricingSummary = this.buildPricingSummary(changed ?? this.pricingSummary.slot);
     }
     this.header = this.popupModel();
-    for (const row of this.slotList?.itemsSnapshot() ?? []) {
-      if (!changed || row.slot.id === changed.id) {
-        Object.assign(row, this.slotRow(row.slot));
-      } else if (sharedCapacity && row.menu) {
-        row.menu = { ...row.menu, items: this.slotMenuItems(row.slot, row.card.badge?.label ?? '') };
-      }
-    }
+    this.activeSlotMenu = undefined;
+    const patch = (id: string) =>
+      patchVisibleRowByKey(this.slotList, id, row => row.slot.id === id, row => this.slotRow(row.slot));
+    if (changed) patch(changed.id);
+    else if (this.slotList) this.slotsWithOptions.forEach(patch);
   }
 
   private slotCapacityBadge(slot: EventCheckoutSlot, capacity: number, available: number): string {
@@ -451,40 +476,23 @@ export class EventCheckoutSlotPickerPopupComponent {
     return `${Math.max(0, Math.min(capacity, used))} / ${capacity}`;
   }
 
-  private selectedOptionalLabel(selection: SlotSelection): string {
-    const selectedIds = selection.optionalSubEventIds;
-    if (selectedIds.length === 0) {
-      return '';
-    }
-    const names = this.optionalSubEvents
-      .filter(item => selectedIds.includes(item.id))
-      .map(item => item.name || item.id);
-    return names.length ? `Optional: ${names.join(', ')}` : '';
-  }
-
   protected toggleSlot(slot: EventCheckoutSlot, event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
-    if (this.slotActionsDisabled(slot)) {
+    if (this.saving() || this.slotActionsDisabled(slot)) {
       return;
     }
     const existing = this.selectionsBySlotId.get(slot.id);
     if (existing) {
       this.selectionsBySlotId.delete(slot.id);
-      if (existing.occupancyCounted) {
-        this.removedCountedSlotIds.add(slot.id);
-      }
+      if (existing.occupancyCounted) this.removedCountedSlotIds.add(slot.id);
+      existing.optionalSubEventIds.forEach(id => this.adjustOptionalCount(id, -1));
     } else {
-      const wasCountedBeforeRemoval = this.removedCountedSlotIds.delete(slot.id);
       this.selectionsBySlotId.set(slot.id, {
-        slot,
-        optionalSubEventIds: [],
-        countedOptionalSubEventIds: [],
-        occupancyCounted: wasCountedBeforeRemoval
+        slot, optionalSubEventIds: new Set(), occupancyCounted: this.removedCountedSlotIds.delete(slot.id)
       });
     }
-    this.selectionRevision += 1;
-    this.refreshSlotRows(slot, !!(existing?.optionalSubEventIds.length || existing?.countedOptionalSubEventIds.length));
+    this.selectionChanged(slot);
     if (this.basketMode) {
       this.queryRevision += 1;
       this.refreshSlotQuery();
@@ -496,7 +504,7 @@ export class EventCheckoutSlotPickerPopupComponent {
   private slotMenuItems(slot: EventCheckoutSlot, price: string): readonly AppMenuItem<string, unknown>[] {
     const selection = this.selectionsBySlotId.get(slot.id);
     const optionalItems = this.optionalSubEvents.map(subEvent => {
-      const selected = selection?.optionalSubEventIds.includes(subEvent.id) === true;
+      const selected = selection?.optionalSubEventIds.has(subEvent.id) === true;
       const unavailable = this.isOptionalSubEventDisabled(slot, subEvent) && !selected;
       return {
         id: `optional:${subEvent.id}`,
@@ -504,7 +512,7 @@ export class EventCheckoutSlotPickerPopupComponent {
         description: subEvent.description || null,
         icon: unavailable ? 'block' : selected ? 'check_box' : 'check_box_outline_blank',
         kind: 'checkbox' as const,
-        checked: () => this.selectionsBySlotId.get(slot.id)?.optionalSubEventIds.includes(subEvent.id) === true,
+        checked: () => this.selectionsBySlotId.get(slot.id)?.optionalSubEventIds.has(subEvent.id) === true,
         showCheck: false,
         disabled: () => this.isOptionalSubEventDisabled(slot, subEvent),
         palette: unavailable ? 'muted' as const : 'mint' as const,
@@ -523,22 +531,22 @@ export class EventCheckoutSlotPickerPopupComponent {
         kind: 'divider' as const,
         context: { menu: 'slot' as const, slot }
       }] : []),
-      {
-        id: 'pricing',
-        label: 'checkout.price.summary.action',
-        icon: 'price_check',
-        palette: 'gold',
-        surface: 'tinted',
-        headerBadge: price,
-        context: { menu: 'slot', slot }
-      }
+      this.pricingMenuItem(slot, price)
     ];
+  }
+
+  private pricingMenuItem(slot: EventCheckoutSlot, price: string): AppMenuItem {
+    return {
+      id: 'pricing', label: 'checkout.price.summary.action', icon: 'price_check',
+      palette: 'gold', surface: 'tinted', headerBadge: price, context: { menu: 'slot', slot }
+    };
   }
 
   protected onSlotMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
     const context = event.context as { menu: 'slot'; slot: EventCheckoutSlot } | undefined;
     if (context?.menu !== 'slot') return;
-    const { slot } = context;
+    const slot = this.menuSlot(context.slot);
+    if (!slot) return;
     event.sourceEvent.preventDefault();
     event.sourceEvent.stopPropagation();
     if (event.id === 'pricing') {
@@ -557,38 +565,22 @@ export class EventCheckoutSlotPickerPopupComponent {
   ): void {
     this.selectionsBySlotId.clear();
     this.removedCountedSlotIds.clear();
+    this.activeSlotMenu = undefined;
     this.optionalSubEvents = [];
     this.optionalDeltas.clear();
-    this.selectionRevision = 0;
+    this.originalOptionsBySlot.clear();
+    this.slotsWithOptions.clear();
+    this.changedSlotIds.clear();
+    this.optionsById.clear();
     this.queryRevision += 1;
     this.checkoutBasketHydrated = false;
-    const activeItems = (basket?.items ?? [])
-      .filter(item => this.isActiveBasketItem(item));
-    const eventItems = activeItems.filter(item => item.kind === 'event' && item.slotSourceId?.trim());
-    for (const item of eventItems) {
-      const slot = this.slotFromBasketItem(record, item);
-      if (!slot) {
-        continue;
-      }
-      const optionalSubEventIds = activeItems
-        .filter(candidate => candidate.kind === 'sub_event' && candidate.slotSourceId === item.slotSourceId && candidate.subEventId)
-        .map(candidate => candidate.subEventId!)
-        .filter(Boolean);
-      this.selectionsBySlotId.set(slot.id, {
-        slot,
-        optionalSubEventIds,
-        countedOptionalSubEventIds: optionalSubEventIds,
-        occupancyCounted: this.checkoutItemOccupancyCounted(item)
-      });
-    }
-    this.selectedDateKey = this.initialSelectedDateKey(record, basket, eventItems, selectedDateKey);
+    this.selectedDateKey = this.hydrateInitialSelection(record, basket, selectedDateKey);
     this.monthAnchor = this.monthStart(this.selectedDateKey);
     this.basketMode = false;
     this.monthOverlayOpen = false;
     this.pricingSummary = null;
     this.errorMessage = '';
-    this.saving = false;
-    this.refreshBaselineSelection();
+    this.saving.set(false);
     this.refreshSlotQuery();
     this.refreshMonthQuery();
   }
@@ -624,96 +616,135 @@ export class EventCheckoutSlotPickerPopupComponent {
 
   private async loadBasketSlotPage(query: ListQuery<SlotPickerFilters>): Promise<PageResult<EventCheckoutSlot>> {
     const state = this.popupState();
-    if (!state) {
-      return { items: [], total: 0 };
-    }
+    if (!state) return { items: [], total: 0 };
+    const limit = query.pageSize || 15;
+    const previous = query.cursor ? this.basketPage : undefined;
+    // SmartList appends each response. Keep only the unconsumed page and unsaved picks.
+    if (previous && (previous.server.length || !previous.cursor)) return this.takeBasketPage(previous, limit);
+    const revision = this.queryRevision;
     const result = await this.loadSlots({
       userId: state.userId,
       eventId: state.record.id,
       view: 'basket',
       order: 'upcoming',
-      limit: query.pageSize || 15,
+      limit,
       cursor: query.cursor ?? null
     });
-    if (this.popupState()?.id !== state.id) return { items: [], total: 0 };
+    if (this.popupState()?.id !== state.id || revision !== this.queryRevision) return { items: [], total: 0 };
     this.applyCheckoutSlotsContext(state.record, result);
-    const mergedById = new Map<string, EventCheckoutSlot>();
-    for (const slot of result?.slots ?? []) {
-      mergedById.set(slot.id, slot);
-    }
-    for (const slot of this.selectedSlotsPage().items) {
-      mergedById.set(slot.id, mergedById.get(slot.id) ?? slot);
-    }
-    const items = [...mergedById.values()]
-      .sort((left, right) => this.sortableDateMs(left.startAtIso) - this.sortableDateMs(right.startAtIso));
-    return {
-      items,
-      total: Math.max(result?.total ?? 0, items.length),
-      nextCursor: result?.nextCursor ?? null
-    };
+    const byId = new Map<string, EventCheckoutSlot>();
+    let restored = 0;
+    result?.slots?.forEach(slot => {
+      if (!byId.has(slot.id) && this.originalOptionsBySlot.has(slot.id)) restored++;
+      byId.set(slot.id, slot);
+    });
+    const server = this.orderedBasketSlots(byId.values());
+    const cursor = result?.nextCursor ?? null;
+    const local = previous?.local ?? this.unsavedBasketSlots(byId, !cursor && restored < this.originalOptionsBySlot.size);
+    const total = previous?.total ?? (Math.max(server.length, result?.total ?? 0) + local.length);
+    this.basketPage = { server, local, cursor, total };
+    return this.takeBasketPage(this.basketPage, limit);
   }
 
-  private selectedSlotsPage(): PageResult<EventCheckoutSlot> {
-    const items = [...this.selectionsBySlotId.values()]
-      .map(selection => selection.slot)
-      .sort((left, right) => this.sortableDateMs(left.startAtIso) - this.sortableDateMs(right.startAtIso));
-    return {
-      items,
-      total: items.length
+  private unsavedBasketSlots(server: ReadonlyMap<string, EventCheckoutSlot>, missingDrafts: boolean): TimedSlot[] {
+    const pending: EventCheckoutSlot[] = [];
+    // A complete response may omit a draft which has only been restored locally.
+    const add = (id: string) => {
+      const selection = this.selectionsBySlotId.get(id);
+      if (selection && !server.has(id)) pending.push(selection.slot);
     };
+    if (missingDrafts) this.originalOptionsBySlot.forEach((_, id) => add(id));
+    this.changedSlotIds.forEach(id => {
+      if (!this.originalOptionsBySlot.has(id)) add(id);
+    });
+    return this.orderedBasketSlots(pending);
+  }
+
+  private orderedBasketSlots(slots: Iterable<EventCheckoutSlot>): TimedSlot[] {
+    return Array.from(slots, slot => ({ slot, time: this.sortableDateMs(slot.startAtIso) }))
+      .sort((a, b) => a.time - b.time).reverse();
+  }
+
+  private takeBasketPage(page: BasketPage, limit: number): PageResult<EventCheckoutSlot> {
+    const { server, local, total, cursor } = page;
+    const items: EventCheckoutSlot[] = [];
+    // The next server page can precede the remaining local picks.
+    while (items.length < limit && (server.length || (!cursor && local.length))) {
+      const takeLocal = !server.length || (local.length && local[local.length - 1].time < server[server.length - 1].time);
+      items.push((takeLocal ? local : server).pop()!.slot);
+    }
+    const buffered = server.length || (!cursor && local.length);
+    return { items, total, nextCursor: buffered ? `buffer:${server.length}:${local.length}` : cursor };
   }
 
   private applyCheckoutSlotsContext(
     record: SlotPickerRecord,
     result: EventCheckoutSlotsResult | null | undefined
   ): void {
-    const refreshRows = !this.checkoutBasketHydrated || Array.isArray(result?.optionalSubEvents);
-    if (Array.isArray(result?.optionalSubEvents)) {
-      this.optionalSubEvents = result.optionalSubEvents;
+    const options = result?.optionalSubEvents;
+    const changedOptions = Array.isArray(options) && options !== this.optionalSubEvents;
+    let refreshRows = !this.checkoutBasketHydrated;
+    if (changedOptions) {
+      const previous = this.optionalSubEvents;
+      this.optionalSubEvents = options;
+      this.activeSlotMenu = undefined;
+      this.optionsById.clear();
+      // Only labels, ordering and prices are projected onto the loaded cards.
+      refreshRows ||= previous.length !== options.length;
+      options.forEach((option, order) => {
+        const old = previous[order];
+        refreshRows ||= old.id !== option.id || old.name !== option.name
+          || old.amount !== option.amount || old.currency !== option.currency;
+        this.optionsById.set(option.id, { option, order });
+      });
+      if (!refreshRows && this.pricingSummary) this.pricingSummary = this.buildPricingSummary(this.pricingSummary.slot);
     }
     if (!this.checkoutBasketHydrated) {
       this.hydrateSelectionsFromBasket(record, result?.checkoutBasket ?? null, result?.slots ?? []);
       this.checkoutBasketHydrated = true;
-      if (this.selectionRevision === 0) {
-        this.refreshBaselineSelection();
-      }
     }
-    if (refreshRows) this.refreshSlotRows(undefined, true);
+    if (refreshRows) this.refreshSlotRows();
     this.cdr.markForCheck();
   }
 
   private hydrateSelectionsFromBasket(
     record: SlotPickerRecord,
     basket: EventCheckoutBasket | null,
-    slots: readonly EventCheckoutSlot[]
-  ): void {
-    const activeItems = (basket?.items ?? [])
-      .filter(item => this.isActiveBasketItem(item));
-    const slotsById = new Map(slots.map(slot => [slot.id, slot]));
-    for (const item of activeItems.filter(candidate => candidate.kind === 'event' && candidate.slotSourceId?.trim())) {
-      const slotId = item.slotSourceId!.trim();
-      const slot = slotsById.get(slotId) ?? this.slotFromBasketItem(record, item);
-      if (!slot) {
-        continue;
+    slots?: readonly EventCheckoutSlot[]
+  ): Set<string> {
+    const days = new Set<string>();
+    const eventItems: EventCheckoutBasketItem[] = [];
+    const optionalsBySlot = new Map<string, string[]>();
+    basket?.items?.forEach(item => {
+      const slotId = item.slotSourceId?.trim();
+      if (!slotId || !this.isActiveBasketItem(item)) return;
+      if (item.kind === 'event') {
+        eventItems.push(item);
+        const date = item.selectedDateKey?.slice(0, 10);
+        if (date && !days.has(date) && UiDateUtils.isIsoDate(date)) days.add(date);
+      } else if (item.kind === 'sub_event' && item.subEventId) {
+        const ids = optionalsBySlot.get(slotId);
+        if (ids) ids.push(item.subEventId);
+        else optionalsBySlot.set(slotId, [item.subEventId]);
       }
-      const selectedOptionalIds = activeItems
-        .filter(candidate => candidate.kind === 'sub_event' && candidate.slotSourceId === slotId && candidate.subEventId)
-        .map(candidate => candidate.subEventId!)
-        .filter(Boolean);
-      const existing = this.selectionsBySlotId.get(slot.id);
-      this.selectionsBySlotId.set(slot.id, {
-        slot,
-        optionalSubEventIds: [...new Set([
-          ...(existing?.optionalSubEventIds ?? []),
-          ...selectedOptionalIds
-        ])],
-        countedOptionalSubEventIds: [...new Set([
-          ...(existing?.countedOptionalSubEventIds ?? []),
-          ...selectedOptionalIds
-        ])],
-        occupancyCounted: existing?.occupancyCounted ?? this.checkoutItemOccupancyCounted(item)
-      });
-    }
+    });
+    if (!eventItems.length) return days;
+
+    const slotsById = new Map(slots?.map(slot => [slot.id, slot]));
+    eventItems.forEach(item => {
+      const slotId = item.slotSourceId!.trim();
+      if (this.changedSlotIds.has(slotId)) return;
+      let slot = slotsById.get(slotId);
+      if (!slot) {
+        slot = this.slotFromBasketItem(record, item, slotId, this.upcomingSlotsById.get(slotId));
+      }
+      const ids = new Set(this.originalOptionsBySlot.get(slotId));
+      optionalsBySlot.get(slotId)?.forEach(id => ids.add(id));
+      this.originalOptionsBySlot.set(slotId, ids);
+      if (ids.size) this.slotsWithOptions.add(slotId);
+      this.selectionsBySlotId.set(slotId, { slot, optionalSubEventIds: ids, occupancyCounted: true });
+    });
+    return days;
   }
 
   private async loadMonthPage(query: ListQuery<SlotPickerMonthFilters>): Promise<PageResult<EventCheckoutSlotDay>> {
@@ -807,8 +838,8 @@ export class EventCheckoutSlotPickerPopupComponent {
   private pricingSummaryPopupModel(slot: EventCheckoutSlot): PopupModel {
     return {
       title: 'checkout.price.summary.action',
-      subtitle: slot?.title ?? null,
-      secondarySubtitle: slot?.timeframe ?? null,
+      subtitle: slot.title,
+      secondarySubtitle: slot.timeframe ?? null,
       ariaLabel: 'checkout.slot.price.summary.title',
       closeAriaLabel: 'checkout.price.summary.close.aria',
       closeOnBackdrop: true,
@@ -874,27 +905,18 @@ export class EventCheckoutSlotPickerPopupComponent {
   }
 
   private toggleOptionalSlotEvent(slot: EventCheckoutSlot, subEventId: string): void {
-    const option = this.optionalSubEvents.find(item => item.id === subEventId);
-    if (option && this.isOptionalSubEventDisabled(slot, option)) {
-      return;
-    }
-    const current = this.selectionsBySlotId.get(slot.id) ?? {
-      slot,
-      optionalSubEventIds: [],
-      countedOptionalSubEventIds: [],
-      occupancyCounted: false
-    };
-    const optionalSubEventIds = current.optionalSubEventIds.includes(subEventId)
-      ? current.optionalSubEventIds.filter(item => item !== subEventId)
-      : [...current.optionalSubEventIds, subEventId];
+    const option = this.optionsById.get(subEventId)?.option;
+    if (this.saving() || !option || this.isOptionalSubEventDisabled(slot, option)) return;
+    const current = this.selectionsBySlotId.get(slot.id);
+    const ids = new Set(current?.optionalSubEventIds);
+    const removed = ids.delete(subEventId);
+    if (!removed) ids.add(subEventId);
+    this.adjustOptionalCount(subEventId, removed ? -1 : 1);
     this.selectionsBySlotId.set(slot.id, {
-      slot,
-      optionalSubEventIds,
-      countedOptionalSubEventIds: current.countedOptionalSubEventIds,
-      occupancyCounted: current.occupancyCounted
+      slot, optionalSubEventIds: ids,
+      occupancyCounted: current?.occupancyCounted ?? this.removedCountedSlotIds.delete(slot.id)
     });
-    this.selectionRevision += 1;
-    this.refreshSlotRows(slot, true);
+    this.selectionChanged(slot);
     this.cdr.markForCheck();
   }
 
@@ -933,17 +955,13 @@ export class EventCheckoutSlotPickerPopupComponent {
   }
 
   private selectedOptionalSubEvents(slot: EventCheckoutSlot): EventCheckoutOptionalSubEvent[] {
-    const selectedIds = this.selectionsBySlotId.get(slot.id)?.optionalSubEventIds ?? [];
-    if (selectedIds.length === 0) {
-      return [];
-    }
-    const selectedIdSet = new Set(selectedIds);
-    return this.optionalSubEvents.filter(item => selectedIdSet.has(item.id));
+    const ids = this.selectionsBySlotId.get(slot.id)?.optionalSubEventIds;
+    return PricingBuilder.selectedOptionsInOrder(this.optionsById, ids);
   }
 
   private slotTotalAmount(slot: EventCheckoutSlot, extras: readonly EventCheckoutOptionalSubEvent[]): number {
     const extraAmount = extras.reduce((sum, subEvent) => sum + (Number(subEvent.amount) || 0), 0);
-    return this.roundMoney((Number(slot.amount) || 0) + extraAmount);
+    return PricingBuilder.roundMoney((Number(slot.amount) || 0) + extraAmount);
   }
 
   private slotCurrency(slot: EventCheckoutSlot, extras: readonly EventCheckoutOptionalSubEvent[]): string {
@@ -953,41 +971,36 @@ export class EventCheckoutSlotPickerPopupComponent {
   // Only a changed optional allocation affects capacity on the other rows.
   private readonly optionalDeltas = new Map<string, number>();
 
-  private updateOptionalDeltas(): void {
-    const deltas = this.optionalDeltas;
-    deltas.clear();
-    for (const selection of this.selectionsBySlotId.values()) {
-      for (const id of selection.optionalSubEventIds) {
-        if (!selection.countedOptionalSubEventIds.includes(id)) deltas.set(id, (deltas.get(id) ?? 0) + 1);
-      }
-      for (const id of selection.countedOptionalSubEventIds) {
-        if (!selection.optionalSubEventIds.includes(id)) deltas.set(id, (deltas.get(id) ?? 0) - 1);
-      }
-    }
+  private adjustOptionalCount(id: string, delta: number): void {
+    const next = (this.optionalDeltas.get(id) ?? 0) + delta;
+    if (next) this.optionalDeltas.set(id, next);
+    else this.optionalDeltas.delete(id);
   }
 
   private isOptionalSubEventDisabled(slot: EventCheckoutSlot, subEvent: EventCheckoutOptionalSubEvent): boolean {
-    const selectedIds = this.selectionsBySlotId.get(slot.id)?.optionalSubEventIds ?? [];
-    if (selectedIds.includes(subEvent.id)) {
-      return false;
-    }
+    if (this.isSlotBooked(slot)) return true;
+    if (this.selectionsBySlotId.get(slot.id)?.optionalSubEventIds.has(subEvent.id)) return false;
     return this.isSlotUnavailable(slot) || this.optionalSubEventAvailableCount(subEvent) <= 0;
   }
 
+  private selectionChanged(slot: EventCheckoutSlot): void {
+    const original = this.originalOptionsBySlot.get(slot.id);
+    const current = this.selectionsBySlotId.get(slot.id)?.optionalSubEventIds;
+    if (current?.size) this.slotsWithOptions.add(slot.id);
+    else this.slotsWithOptions.delete(slot.id);
+    const unchanged = original === current || (original && current && original.size === current.size
+      && [...current].every(id => original.has(id)));
+    if (unchanged) this.changedSlotIds.delete(slot.id);
+    else this.changedSlotIds.add(slot.id);
+    this.refreshSlotRows(slot);
+  }
+
   private hasSelectionChanges(): boolean {
-    return this.selectionSignature() !== this.baselineSelectionSignature;
+    return this.changedSlotIds.size > 0;
   }
 
   private selectionOccupancyCounted(slot: EventCheckoutSlot): boolean {
     return this.selectionsBySlotId.get(slot.id)?.occupancyCounted === true;
-  }
-
-  private checkoutItemOccupancyCounted(item: EventCheckoutBasketItem): boolean {
-    return this.isActiveBasketItem(item);
-  }
-
-  private refreshBaselineSelection(): void {
-    this.baselineSelectionSignature = this.selectionSignature();
   }
 
   private isActiveBasketItem(item: EventCheckoutBasketItem): boolean {
@@ -1014,28 +1027,14 @@ export class EventCheckoutSlotPickerPopupComponent {
     return Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now();
   }
 
-  private selectionSignature(): string {
-    return [...this.selectionsBySlotId.values()]
-      .map(selection => {
-        const optionals = [...new Set(selection.optionalSubEventIds)]
-          .map(item => item.trim())
-          .filter(Boolean)
-          .sort(AppUtils.compareCodeUnits);
-        return `${selection.slot.id}::${optionals.join(',')}`;
-      })
-      .sort(AppUtils.compareCodeUnits)
-      .join('|');
-  }
-
   private async saveBasket(): Promise<void> {
     const state = this.popupState();
-    if (!state || this.saving || !this.hasSelectionChanges()) {
+    if (!state || this.saving() || !this.hasSelectionChanges()) {
       return;
     }
-    this.saving = true;
+    this.saving.set(true);
     this.errorMessage = '';
     this.refreshSelectionControls();
-    this.cdr.markForCheck();
     try {
       if (state.selectionAdapter) {
         await state.selectionAdapter.saveSlots([...this.selectionsBySlotId.keys()]);
@@ -1051,24 +1050,24 @@ export class EventCheckoutSlotPickerPopupComponent {
         eventTitle: state.record.title,
         eventTimeframe: state.record.timeframe,
         slotSourceId: request.slotSourceId ?? null,
-        selectedDateKey: request.basketItems?.[0]?.selectedDateKey ?? this.selectedDateKey,
+        selectedDateKey: request.basketItems[0]?.selectedDateKey ?? this.selectedDateKey,
         optionalSubEventIds: request.optionalSubEventIds,
         acceptedPolicyIds: [],
         appliedPromoCodes: [...request.appliedPromoCodes],
-        basketItems: request.basketItems ?? [],
-        pricingSummaryRows: request.pricingSummaryRows ?? [],
-        checkoutState: request.checkoutState ?? 'draft',
+        basketItems: request.basketItems,
+        pricingSummaryRows: request.pricingSummaryRows,
+        checkoutState: request.checkoutState,
         lineItems: request.lineItems,
         totalAmount: request.totalAmount,
         currency: request.currency,
         checkoutSessionId: null,
-        expiresAtIso: request.basketItems?.find(item => item.expiresAtIso)?.expiresAtIso ?? null,
+        expiresAtIso: request.basketItems[0]?.expiresAtIso ?? null,
         pendingReason: null,
         updatedAtMs: Date.now()
       });
-      await state.onSave?.(savedBasket, request.basketItems ?? []);
+      await state.onSave?.(savedBasket, request.basketItems);
       if (this.popupState()?.id !== state.id) return;
-      this.refreshBaselineSelection();
+      this.changedSlotIds.clear();
       this.store.close();
     } catch (error) {
       if (this.popupState()?.id !== state.id) return;
@@ -1077,36 +1076,35 @@ export class EventCheckoutSlotPickerPopupComponent {
         : 'Unable to save checkout basket.';
     } finally {
       if (!this.popupState() || this.popupState()?.id === state.id) {
-        this.saving = false;
+        this.saving.set(false);
         this.refreshSelectionControls();
-        this.cdr.markForCheck();
       }
     }
   }
 
   private buildCheckoutRequest(userId: string, record: SlotPickerRecord) {
-    const items = this.buildBasketItems(record);
-    const lineItems = this.lineItemsFromBasketItems(items);
-    const currency = items.find(item => item.currency)?.currency ?? record.pricing?.currency ?? 'USD';
+    const { items, optionalSubEventIds } = this.buildBasketItems(record);
+    const { lineItems, totalAmount, currency, pricingSummaryRows } = PricingBuilder.checkoutSummary(items, record.pricing?.currency, ':');
     return {
       userId,
       sourceId: record.id,
-      slotSourceId: items.find(item => item.slotSourceId)?.slotSourceId ?? null,
-      optionalSubEventIds: [...new Set(items.map(item => item.subEventId).filter((item): item is string => Boolean(item)))],
+      slotSourceId: items[0]?.slotSourceId ?? null,
+      optionalSubEventIds,
       assetSelections: [],
       acceptedPolicyIds: [],
       appliedPromoCodes: [...(this.popupState()?.checkoutBasket?.appliedPromoCodes ?? [])],
       basketItems: items,
-      pricingSummaryRows: this.aggregatePricingSummaryRows(items.flatMap(item => item.pricingSummaryRows ?? []), currency),
+      pricingSummaryRows,
       checkoutState: 'draft' as EventCheckoutState,
       lineItems,
-      totalAmount: this.totalAmountFromLineItems(lineItems),
+      totalAmount,
       currency,
       pendingReason: null
     };
   }
 
-  private buildBasketItems(record: SlotPickerRecord): EventCheckoutBasketItem[] {
+  private buildBasketItems(record: SlotPickerRecord) {
+    const optionalSubEventIds = new Set<string>();
     const nowIso = new Date().toISOString();
     const expiresAtIso = new Date(Date.now() + EventCheckoutSlotPickerPopupComponent.CHECKOUT_BASKET_TTL_MS).toISOString();
     const items: EventCheckoutBasketItem[] = [];
@@ -1135,7 +1133,8 @@ export class EventCheckoutSlotPickerPopupComponent {
         updatedAtIso: nowIso,
         expiresAtIso
       });
-      for (const subEvent of this.optionalSubEvents.filter(item => selection.optionalSubEventIds.includes(item.id))) {
+      for (const subEvent of this.selectedOptionalSubEvents(slot)) {
+        optionalSubEventIds.add(subEvent.id);
         const pricing = this.resolveOptionalSubEventPricing(subEvent);
         items.push({
           id: `subevent:${subEvent.id}:${slot.id}`,
@@ -1161,7 +1160,7 @@ export class EventCheckoutSlotPickerPopupComponent {
         });
       }
     }
-    return items;
+    return { items, optionalSubEventIds: [...optionalSubEventIds] };
   }
 
   private resolveOptionalSubEventPricing(
@@ -1185,65 +1184,12 @@ export class EventCheckoutSlotPickerPopupComponent {
     };
   }
 
-  private lineItemsFromBasketItems(items: readonly EventCheckoutBasketItem[]): EventCheckoutLineItem[] {
-    return items.map(item => ({
-      id: item.id,
-      kind: item.kind,
-      label: item.label,
-      detail: item.detail,
-      amount: this.roundMoney((Number(item.amount) || 0) * Math.max(1, Math.trunc(Number(item.quantity) || 1))),
-      currency: item.currency
-    }));
-  }
-
-  private aggregatePricingSummaryRows(
-    rows: readonly EventCheckoutPricingSummaryRow[],
-    fallbackCurrency: string
-  ): EventCheckoutPricingSummaryRow[] {
-    const grouped = new Map<string, EventCheckoutPricingSummaryRow>();
-    for (const row of rows) {
-      const label = `${row.label ?? ''}`.trim();
-      if (!label) {
-        continue;
-      }
-      const amount = Number.isFinite(row.amount) ? Number(row.amount) : null;
-      const currency = `${row.currency ?? fallbackCurrency ?? 'USD'}`.trim() || 'USD';
-      const detail = `${row.detail ?? ''}`.trim();
-      const key = `${row.key || label}:${detail}:${amount ?? 'none'}:${currency}`;
-      const multiplier = Math.max(1, Math.trunc(Number(row.multiplier) || 1));
-      const existing = grouped.get(key);
-      if (!existing) {
-        grouped.set(key, {
-          key,
-          label,
-          detail: detail || null,
-          amount: amount === null ? null : this.roundMoney(amount * multiplier),
-          currency,
-          multiplier
-        });
-        continue;
-      }
-      grouped.set(key, {
-        ...existing,
-        multiplier: Math.max(1, Math.trunc(Number(existing.multiplier) || 1)) + multiplier,
-        amount: existing.amount !== null && amount !== null
-          ? this.roundMoney(Number(existing.amount) + (amount * multiplier))
-          : existing.amount ?? amount
-      });
-    }
-    return [...grouped.values()];
-  }
-
-  private totalAmountFromLineItems(items: readonly EventCheckoutLineItem[]): number {
-    return this.roundMoney(items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0));
-  }
-
-  private slotFromBasketItem(record: SlotPickerRecord, item: EventCheckoutBasketItem): EventCheckoutSlot | null {
-    const slotId = item.slotSourceId?.trim();
-    if (!slotId) {
-      return null;
-    }
-    const existing = (record.upcomingSlots ?? []).find(slot => slot.id === slotId);
+  private slotFromBasketItem(
+    record: SlotPickerRecord,
+    item: EventCheckoutBasketItem,
+    slotId: string,
+    existing: EventSlotOccurrenceDTO | undefined
+  ): EventCheckoutSlot {
     if (existing) {
       return {
         id: existing.id,
@@ -1282,9 +1228,10 @@ export class EventCheckoutSlotPickerPopupComponent {
     };
   }
 
-  private refreshSlotQuery(reset = true): void {
+  private refreshSlotQuery(): void {
+    this.basketPage = undefined;
     this.header = this.popupModel();
-    this.slotListQuery = this.buildSlotListQuery(reset ? null : this.slotListQuery.cursor ?? null);
+    this.slotListQuery = this.buildSlotListQuery();
     this.cdr.markForCheck();
   }
 
@@ -1294,9 +1241,9 @@ export class EventCheckoutSlotPickerPopupComponent {
     this.cdr.markForCheck();
   }
 
-  private buildSlotListQuery(cursor: string | null = null): Partial<ListQuery<SlotPickerFilters>> {
+  private buildSlotListQuery(): Partial<ListQuery<SlotPickerFilters>> {
     return {
-      cursor,
+      cursor: null,
       filters: {
         dateKey: this.selectedDateKey,
         view: this.basketMode ? 'basket' : 'day',
@@ -1305,36 +1252,29 @@ export class EventCheckoutSlotPickerPopupComponent {
     };
   }
 
-  private initialSelectedDateKey(
+  private hydrateInitialSelection(
     record: SlotPickerRecord,
     basket: EventCheckoutBasket | null,
-    eventItems: readonly EventCheckoutBasketItem[],
     selectedDateKey: string | null
   ): string {
-    const availableDateKeys = new Set(
-      (record.upcomingSlots ?? [])
-        .map(slot => this.checkoutDateKey(slot.startAtIso))
-        .filter(Boolean)
-    );
-    const selectedItemDateKeys = new Set(
-      eventItems
-        .map(item => item.selectedDateKey?.slice(0, 10) ?? '')
-        .filter(Boolean)
-    );
-    const candidates = [
-      selectedDateKey?.slice(0, 10) ?? '',
-      basket?.selectedDateKey?.slice(0, 10) ?? '',
-      eventItems[0]?.selectedDateKey?.slice(0, 10) ?? ''
-    ];
-    for (const candidate of candidates) {
-      if (
-        candidate
-        && (availableDateKeys.size === 0 || availableDateKeys.has(candidate) || selectedItemDateKeys.has(candidate))
-      ) {
-        return candidate;
+    this.upcomingSlotsById.clear();
+    const availableDays = new Set<string>();
+    let earliest = '';
+    record.upcomingSlots?.forEach(slot => {
+      if (!this.upcomingSlotsById.has(slot.id)) this.upcomingSlotsById.set(slot.id, slot);
+      const date = this.checkoutDateKey(slot.startAtIso);
+      if (date) {
+        availableDays.add(date);
+        if (!earliest || date < earliest) earliest = date;
       }
-    }
-    return [...availableDateKeys].sort(AppUtils.compareCodeUnits)[0] ?? this.todayKey();
+    });
+    const selectedDays = this.hydrateSelectionsFromBasket(record, basket);
+    const validDay = (key?: string | null) => {
+      const day = key?.slice(0, 10);
+      return day && (availableDays.has(day) || selectedDays.has(day) || (!availableDays.size && UiDateUtils.isIsoDate(day))) ? day : '';
+    };
+    return validDay(selectedDateKey) || validDay(basket?.selectedDateKey)
+      || selectedDays.values().next().value || earliest || this.todayKey();
   }
 
   private buildMonthListQuery(): Partial<ListQuery<SlotPickerMonthFilters>> {
@@ -1353,7 +1293,7 @@ export class EventCheckoutSlotPickerPopupComponent {
   private close(event?: Event): void {
     event?.preventDefault();
     event?.stopPropagation();
-    if (this.saving) {
+    if (this.saving()) {
       return;
     }
     this.store.close();
@@ -1375,22 +1315,16 @@ export class EventCheckoutSlotPickerPopupComponent {
       return '';
     }
     if (start.toDateString() === end.toDateString()) {
-      return start.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      return formatCheckoutSlotDate(start);
     }
-    const sameYear = start.getFullYear() === end.getFullYear();
-    const startLabel = start.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      ...(sameYear ? {} : { year: 'numeric' })
-    });
-    const endLabel = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    return `${startLabel} - ${endLabel}`;
+    const startLabel = start.getFullYear() === end.getFullYear() ? UiDateUtils.shortMonthDayLabel(start) : formatCheckoutSlotDate(start);
+    return `${startLabel} - ${formatCheckoutSlotDate(end)}`;
   }
 
   private formatDateGroup(value: string): string {
     const parsed = UiDateUtils.isoLocalDateTimeToDate(value);
     return parsed
-      ? parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+      ? formatCheckoutSlotDate(parsed)
       : value.slice(0, 10);
   }
 
@@ -1409,13 +1343,12 @@ export class EventCheckoutSlotPickerPopupComponent {
   }
 
   private parseDateKey(value: string): Date | null {
-    const ms = Date.parse(`${value}T00:00:00.000Z`);
-    return Number.isFinite(ms) ? new Date(ms) : null;
+    return UiDateUtils.isIsoDate(value) ? new Date(value.trim() + 'T00:00:00Z') : null;
   }
 
   private checkoutDateKey(value: string | null | undefined): string {
-    const ms = this.sortableDateMs(value);
-    return ms ? this.dateKey(new Date(ms)) : '';
+    const date = UiDateUtils.parseDate(value);
+    return date ? this.dateKey(date) : '';
   }
 
   private dateKey(value: Date): string {
@@ -1425,9 +1358,5 @@ export class EventCheckoutSlotPickerPopupComponent {
   private sortableDateMs(value: string | null | undefined): number {
     const ms = Date.parse(`${value ?? ''}`.trim());
     return Number.isFinite(ms) ? ms : 0;
-  }
-
-  private roundMoney(value: number): number {
-    return Math.round((Number(value) || 0) * 100) / 100;
   }
 }

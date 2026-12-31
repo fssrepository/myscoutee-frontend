@@ -15,8 +15,7 @@ export class SeedHelpCenterContentBuilder {
   static explanationBootstrapContextKeys(): string[] {
     return APP_STATIC_DATA.explainableSurfaces
       .filter(surface => surface.enabled)
-      .map(surface => WorkspaceHelpContent.normalizeContextKey(APP_STATIC_DATA.explainableSurfaces, 'explanation', surface.key, false))
-      .filter((contextKey): contextKey is string => Boolean(contextKey));
+      .map(surface => surface.key);
   }
 
   static defaultRevision(
@@ -35,8 +34,10 @@ export class SeedHelpCenterContentBuilder {
       if (!revision) throw new Error(`Missing translated content seed: ${kind}:${language}`);
       return this.cloneRevision(revision as HelpCenterRevisionDto);
     }
-    const revisionsByLang = this.defaultRevisionsByLang(kind, contextKey);
-    const revision = this.cloneRevision(language === 'hu' ? revisionsByLang.hu : revisionsByLang.en);
+    const originalLanguage = language === 'hu' ? 'hu' : 'en';
+    const revision = kind === 'explanation'
+      ? this.cloneRevision(APP_STATIC_DATA.defaultExplanationHomeRevisionsByLang[originalLanguage])
+      : this.cloneRevision(APP_STATIC_DATA.defaultHelpCenterRevisionsByLang[originalLanguage]);
     if (language === 'en' || language === 'hu') return revision;
     return { ...revision, id: revision.id.replace(/-v(\d+)$/, `-${language}-v$1`), lang: language,
       languageLabel: SUPPORTED_CONTENT_LANGUAGES.find(item => item.lang === language)!.label,
@@ -82,20 +83,6 @@ export class SeedHelpCenterContentBuilder {
   }
 
   static documentLabel = WorkspaceHelpContent.documentLabel;
-
-  private static defaultRevisionsByLang(
-    kind: HelpCenterDocumentKind,
-    contextKey?: string | null
-  ): { en: HelpCenterRevisionDto; hu: HelpCenterRevisionDto } {
-    if (kind === 'explanation') {
-      const context = WorkspaceHelpContent.normalizeContextKey(APP_STATIC_DATA.explainableSurfaces, kind, contextKey, false) ?? 'home.game';
-      return {
-        en: this.explanationRevision(context, 'en', key => key),
-        hu: this.explanationRevision(context, 'hu', key => key)
-      };
-    }
-    return APP_STATIC_DATA.defaultHelpCenterRevisionsByLang;
-  }
 
   private static explanationRevision(
     context: string,

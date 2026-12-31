@@ -27,6 +27,19 @@ export interface ChatMetricsDTO {
   pendingTotal: number;
 }
 
+export function cloneChatMetrics(metrics: ChatMetricsDTO): Required<ChatMetricsDTO>;
+export function cloneChatMetrics(metrics: ChatMetricsDTO | null | undefined): Required<ChatMetricsDTO> | null | undefined;
+export function cloneChatMetrics(metrics: ChatMetricsDTO | null | undefined) {
+  return metrics && {
+    members: metrics.members ? { ...metrics.members } : null,
+    transport: metrics.transport ? { ...metrics.transport } : null,
+    accommodation: metrics.accommodation ? { ...metrics.accommodation } : null,
+    supplies: metrics.supplies ? { ...metrics.supplies } : null,
+    groupsCount: metrics.groupsCount ?? null,
+    pendingTotal: Math.max(0, Math.trunc(Number(metrics.pendingTotal) || 0))
+  };
+}
+
 export interface ChatGroupContextDTO {
   id: string;
   name: string;

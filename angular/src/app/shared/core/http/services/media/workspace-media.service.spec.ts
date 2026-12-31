@@ -26,4 +26,32 @@ describe('Workspace media uploads', () => {
     ]);
     expect(() => media.loadDocument('https://unrelated.example/file')).toThrow('Invalid media URL');
   });
+
+  it('uses the audio URL when supplied and does not report failed or incomplete uploads as successful', async () => {
+    const post = vi.fn();
+    const get = vi.fn().mockReturnValue(of(new Blob()));
+    TestBed.configureTestingModule({ providers: [
+      { provide: HttpClient, useValue: { post, get } },
+      { provide: RouteDelayService, useValue: { withRequestTimeout: (_route: string, result: Promise<unknown>) => result } }
+    ] });
+    const media = TestBed.inject(WorkspaceHttpMediaService);
+    const file = new File(['a'], 'clip.ogg');
+    const failed = { uploaded: false, audioUrl: null };
+    expect(await media.uploadAudio('', 'clip', file)).toEqual(failed);
+    expect(await media.uploadAudio('me', ' ', file)).toEqual(failed);
+    expect(post).not.toHaveBeenCalled();
+    post.mockReturnValueOnce(of({ audioUrl: ' media/audio/test ', url: 'media/old' }))
+      .mockReturnValueOnce(of({ audioUrl: ' ', url: ' ' }))
+      .mockReturnValueOnce(of(null))
+      .mockImplementationOnce(() => { throw new Error('offline'); });
+    const result = await media.uploadAudio(' me ', ' clip ', file);
+    expect(result.audioUrl).toMatch(/\/media\/audio\/test$/);
+    expect(post.mock.calls[0][1].get('ownerId')).toBe('me');
+    expect(post.mock.calls[0][1].get('entityId')).toBe('clip');
+    for (const id of ['empty', 'missing', 'offline']) {
+      expect(await media.uploadAudio('me', id, file)).toEqual(failed);
+    }
+    await media.loadDocument('/api/media/example');
+    expect(get).toHaveBeenCalledExactlyOnceWith('/api/media/example', { responseType: 'blob' });
+  });
 });

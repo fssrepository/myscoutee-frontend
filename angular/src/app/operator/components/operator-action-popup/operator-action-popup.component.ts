@@ -19,7 +19,8 @@ import {
   computed,
   effect,
   inject,
-  signal
+  signal,
+  untracked
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatIconModule } from '@angular/material/icon';
@@ -58,6 +59,7 @@ import {
   OperatorMenuStore,
   type OperatorMenuKind
 } from '../../../shared/ui/context/stores/operator/operator-menu.store';
+import { operatorHttpsLink, operatorWebsite } from '../../../shared/core/base/operator-registry-candidate';
 import { OperatorRegistryStore } from '../../../shared/ui/context/stores/operator/operator-registry.store';
 import { RegistryWorkspaceStore } from '../../../shared/ui/context/stores/operator/registry-workspace.store';
 
@@ -102,14 +104,7 @@ function claimEligibilityLabel(
 @Pipe({ name: 'safeExternalUrl', standalone: true })
 class SafeExternalUrlPipe implements PipeTransform {
   transform(value: string): string | null {
-    try {
-      const url = new URL(value);
-      return url.protocol === 'https:' && !url.username && !url.password
-        ? url.toString()
-        : null;
-    } catch {
-      return null;
-    }
+    return operatorHttpsLink(value);
   }
 }
 
@@ -671,7 +666,7 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
               maxLength: 2048,
               validationError: value => {
                 const website = `${value ?? ''}`.trim();
-                return website && !this.validClaimWebsite(website)
+                return website && !operatorWebsite(website)
                   ? translate('operator.claim.verification.error.website')
                   : null;
               }
@@ -722,7 +717,7 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
               maxLength: 254,
               validationError: value => {
                 const contactEmail = `${value ?? ''}`.trim();
-                return contactEmail && !this.validClaimEmail(contactEmail)
+                return contactEmail && !AppUtils.isEmail(contactEmail)
                   ? translate('operator.claim.verification.error.email')
                   : null;
               }
@@ -873,7 +868,6 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
     }];
   });
 
-  private loadedKind: OperatorMenuKind | null = null;
   private configurationCredentialsActive = false;
 
   constructor() {
@@ -895,18 +889,15 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
     effect(() => {
       const kind = this.kind();
       if (!kind || kind === 'registration') {
-        this.loadedKind = null;
         return;
       }
-      if (kind === this.loadedKind) {
-        return;
-      }
-      this.loadedKind = kind;
       if (kind === 'claim') {
         this.claimPath.set('company');
       }
-      this.workspace.clearFeedback();
-      void this.load(kind);
+      untracked(() => {
+        this.workspace.clearFeedback();
+        void this.load(kind);
+      });
     });
   }
 
@@ -996,7 +987,7 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
         return;
       case 'requeue-revenue-report': {
         const reportId = context.reportId?.trim() ?? '';
-        if (!reportId) {
+        if (!reportId || this.requeueingReportId()) {
           return;
         }
         this.requeueingReportId.set(reportId);
@@ -1150,62 +1141,6 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
     this.workspace.setGroupTokenInput(`${clientToken ?? ''}`);
   }
 
-  private validClaimEmail(value: string): boolean {
-    return AppUtils.isEmail(value.trim());
-  }
-
-  private validClaimWebsite(value: string): boolean {
-    try {
-      const url = new URL(value.trim());
-      return (
-        (url.protocol === 'https:' || url.protocol === 'http:')
-        && !url.username
-        && !url.password
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  protected busyLabel(): string {
-    switch (this.busyAction()) {
-      case 'issue-grouping-token':
-        return 'operator.claim.client.code.issuing';
-      case 'claim-share':
-        return 'operator.claim.applying';
-      case 'link-operator-group':
-        return 'operator.claim.client.code.redeeming';
-      case 'rollback-update':
-        return 'operator.update.rollingback';
-      case 'apply-update':
-        return 'operator.update.applying';
-      case 'synchronize-revenue':
-        return 'operator.revenue.delivery.synchronizing';
-      case 'requeue-revenue-report':
-        return 'operator.revenue.delivery.report.requeue.progress';
-      case 'test-authentication':
-      case 'test-messaging':
-      case 'test-tls-domain':
-      case 'test-tls-certificate':
-        return 'operator.configuration.testing';
-      case 'save-branding':
-      case 'save-admin-emails':
-      case 'save-privacy-contact':
-      case 'save-social-links':
-      case 'save-integration':
-      case 'save-exchange-rates':
-      case 'register-payment':
-      case 'register-firebase':
-      case 'activate-firebase':
-      case 'save-tls':
-        return 'operator.configuration.saving';
-      case 'set-community':
-        return 'operator.community.updating';
-      default:
-        return 'operator.loading';
-    }
-  }
-
   protected readonly registeredForClaim = computed<boolean>(() => {
     const status = this.registry.status();
     return Boolean(status?.enabled && status.lifecycle === 'REGISTERED');
@@ -1227,7 +1162,7 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
       return;
     }
     const token = await this.workspace.issueGroupingToken();
-    if (!token?.clientToken.trim()) {
+    if (this.destroyRef.destroyed || this.kind() !== 'claim' || !token?.clientToken.trim()) {
       return;
     }
     const clientToken = token.clientToken.trim();
@@ -1420,8 +1355,6 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
         return 'operator.action.revenue';
       case 'community':
         return 'operator.community';
-      case 'deployments':
-        return 'operator.leaderboard.deployments.title';
       default:
         return 'operator';
     }
@@ -1439,8 +1372,6 @@ export class OperatorActionPopupComponent extends OperatorConfigurationControls<
         return 'operator.revenue.subtitle';
       case 'community':
         return 'operator.community.subtitle';
-      case 'deployments':
-        return 'operator.leaderboard.deployments.subtitle';
       default:
         return '';
     }

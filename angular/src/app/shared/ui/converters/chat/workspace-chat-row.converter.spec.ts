@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ChatDTO } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import type { SubEventDTO } from '../../../core/contracts/events/event.interface';
@@ -303,6 +303,86 @@ describe('WorkspaceChatRowConverter member summaries', () => {
     });
 
     expect(row.memberCount).toBe(2);
+  });
+});
+
+describe('Workspace channel presentation',()=>{
+  const activeUser = { id: 'viewer', name: 'Viewer' } as UserDto;
+  it.each([
+    ['pending', 'warning', 'supportPick'],
+    ['warned', 'warning', 'supportUnpick'],
+    ['picked', 'info', 'supportUnpick'],
+    ['solved', 'success', 'supportReopen'],
+    ['blocked', 'danger', 'supportReopen']
+  ] as const)('uses the %s status for the badge, actions and row surface', (status, tone, action) => {
+    const translate = vi.fn((key: string) => key);
+    const [row] = WorkspaceChatRowConverter.convertList(
+      [{ ...groupChat(), channelType: 'appSupport', supportCase: { status } }],
+      { activeUser, adminServiceMode: true, translate }
+    );
+    const key = 'activities.support.case.status.' + status;
+    expect(translate).toHaveBeenCalledExactlyOnceWith(key);
+    expect(row.badges).toEqual([{ label: key, title: key, tone, position: 'top-right' }]);
+    expect(row.surfaceTone).toBe(tone);
+    expect(row.menuActions?.[0]).toBe(action);
+    expect(row.memberCount).toBe(0);
+  });
+  it.each([
+    ['groupSupport', 'success', 'group-sub-event'],
+    ['appSupport', 'danger', 'service-notification'],
+    ['serviceEvent', 'neutral', 'service-event'],
+    ['optionalSubEvent', 'warning', 'optional-sub-event'],
+    ['mainEvent', 'info', 'main-event']
+  ] as const)('keeps the channel tone for %s', (channelType, surfaceTone, suffix) => {
+    expect(
+      WorkspaceChatRowConverter.convert(
+        { ...groupChat(), channelType, distanceMetersExact: 23.9 },
+        { activeUser }
+      )
+    ).toMatchObject({ toneClass: 'activities-card-chat-' + suffix, surfaceTone, distanceMetersExact: 23 });
+  });
+  it('honours service notification and asset markers including legacy titles', () => {
+    const convert = (extra: Partial<ChatDTO>) =>
+      WorkspaceChatRowConverter.convert(
+        { ...groupChat(), channelType: 'serviceEvent', ...extra },
+        { activeUser }
+      );
+    expect(convert({ serviceContext: 'notification' }).surfaceTone).toBe('danger');
+    expect(convert({ title: 'Notify Participants' }).surfaceTone).toBe('danger');
+    expect(convert({ lastMessage: 'Notification channel' }).surfaceTone).toBe('danger');
+    expect(convert({ serviceContext: 'asset' }).toneClass).toContain('service-asset');
+    expect(convert({ id: 'c-service-asset-2' }).toneClass).toContain('service-asset');
+    expect(convert({ title: 'Asset Service' }).toneClass).toContain('service-asset');
+  });
+  it('handles missing channel and group information without duplicate context', () => {
+    const convert = (extra: Partial<ChatDTO>) =>
+      WorkspaceChatRowConverter.convert({ ...groupChat(), ...extra }, { activeUser });
+    expect(convert({ channelType: undefined, ownerId: undefined, eventId: undefined }).status).toBe(
+      'general'
+    );
+    expect(convert({ channelType: 'supportCase' }).status).toBe('general');
+    expect(convert({ channelType: 'mainEvent', eventId: undefined, ownerId: undefined }).icon).toBeNull();
+    expect(convert({ channelType: 'mainEvent', eventId: undefined, ownerId: 'random-room:1', lastSenderId:'' }).icon).toBe('auto_awesome');
+    expect(convert({ channelType: 'case' }).palette).toBe('gold');
+    expect(convert({ channelType: 'campaign' }).status).toBe('campaign');
+    expect(convert({ navigationContext: undefined }).subtitle).toBe('Group B');
+    expect(convert({ navigationContext: {} as never, title: null! }).subtitle).toBe('Group');
+    const dto = groupChat();
+    dto.navigationContext!.subEvent!.name = 'seattle wildflower meetup';
+    expect(convert(dto).detail).not.toContain('seattle wildflower meetup');
+    expect(convert({ lastMessage: '' }).metaRows).toEqual([]);
+    expect(
+      convert({ channelType: 'mainEvent', eventId: 'random-room:1', lastSenderId: null!, avatar: null! })
+        .icon
+    ).toBe('auto_awesome');
+    expect(convert({ channelType: 'contact', memberIds: [] }).menuActions).toEqual([]);
+  });
+  it('uses the fallback key only when the preferred identity is missing', () => {
+    const key = WorkspaceChatRowConverter.smartListKeyForIdentity.bind(WorkspaceChatRowConverter);
+    expect(key('mainEvent', null, 'id')).toBe('chats:mainEvent:id');
+    expect(key('case', 'owner', null)).toBe('chats:case:owner');
+    expect(key(undefined, null, null)).toBe('chats:');
+    expect(key('general', null, 'g')).toBe('chats:general:g');
   });
 });
 

@@ -1,6 +1,6 @@
 @if (popupState()) {
   <app-popup [model]="header" [zIndex]="popupState()?.zIndex ?? 4920">
-    <div class="event-checkout-slot-picker" [class.is-saving]="saving" [class.is-month-view]="monthOverlayOpen">
+    <div class="event-checkout-slot-picker" [class.is-saving]="saving()" [class.is-month-view]="monthOverlayOpen">
       @if (errorMessage) {
         <p class="event-checkout-slot-picker__error">{{ errorMessage }}</p>
       }
@@ -50,7 +50,7 @@
             [badge]="card.badge"
             [statusBadge]="card.statusBadge"
             [menu]="row.menu"
-            [selection]="selection"
+            [selection]="selection.readOnly ? selection : selection.selected ? selectionControls().remove : selectionControls().add"
             (selectionToggle)="selectItem($event)"
             (badgeClick)="openPricingSummary(slot, $event)"
           ></app-text-card>

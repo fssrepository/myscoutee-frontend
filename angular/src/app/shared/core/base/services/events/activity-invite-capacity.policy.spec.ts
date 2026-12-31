@@ -56,4 +56,15 @@ describe('partitionEventInvitesByCapacity', () => {
     expect(result.acceptedAdditions.map(entry => entry.userId)).toEqual(['nova']);
     expect(result.rejections).toEqual([{ userId: 'anna', reason: 'capacity-full' }]);
   });
+
+  it('keeps unspecified capacity open and ignores organizer-only and applicant rows', () => {
+    const guest = member('guest', 'pending', 'invite', 'admin');
+    const current = [{ ...member('host', 'accepted'), organizerOnly: true },
+      member('applicant', 'pending', null, 'member'), member('reserved', 'pending', null, 'admin')];
+    for (const limit of [NaN, 0, 2]) {
+      const result = partitionEventInvitesByCapacity(current, [guest], limit);
+      expect(result).toEqual({ acceptedAdditions: [guest], rejections: [] });
+      expect(result.acceptedAdditions[0]).not.toBe(guest);
+    }
+  });
 });

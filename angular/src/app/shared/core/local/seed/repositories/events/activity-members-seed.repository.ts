@@ -1,4 +1,6 @@
 import { CONTACTS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/profile.entity';
+import { LocalActivityMembersBuilder } from '../../../source/mappers/common/activity.mapper';
+import { eventIndex } from '../../../source/repositories/events/event-record-index';
 import { syncEventChatRequests } from '../../../source/repositories/events/event-chat-requests';
 import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { EVENTS_TABLE_NAME } from '../../../source/entity/events/event.entity';
@@ -16,26 +18,15 @@ import { ACTIVITY_MEMBERS_TABLE_NAME, type ActivityMemberRecord, type ActivityMe
 import {
   ASSETS_TABLE_NAME,
   type AssetMemberRequestRecord,
-  type AssetRecord,
-  type AssetsRecordCollection
+  type AssetRecord
 } from '../../../source/entity/assets/asset.entity';
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
 import { UserProfileState } from '../../../../common/user-profile-state';
 
-import { SeedEventBuilder, SeedEventsBuilder } from '../../builders';
+import { SeedAssetBuilder, SeedEventBuilder, SeedEventsBuilder } from '../../builders';
 import { SEED_SCHEDULE_REFERENCE_DATE } from '../../seed-constants';
 import type { ActivityMemberOwnerRef } from '../../../../contracts/common/activity.interface';
 import type * as ActivityContracts from '../../../../contracts/common/activity.interface';
-
-import type * as AppConstants from '../../../../common/workspace-constants';
-
-type ActivityMemberSourceType = 'events' | 'hosting' | 'invitations';
-
-interface ActivityMemberSourceModel {
-  id: string;
-  type: ActivityMemberSourceType;
-  isAdmin?: boolean;
-}
 
 interface ExplicitSeedMemberUserIds {
   accepted: string[];
@@ -48,7 +39,6 @@ interface ExplicitSeedMemberUserIds {
 export class SeedActivityMembersRepository {
   private static readonly MAX_BOOTSTRAP_RECORDS = 5000;
   private static readonly MAX_SEEDED_ASSETS_PER_USER = 2;
-  private static readonly MAX_SEEDED_ASSET_REQUESTS_PER_OWNER = 1;
   private static readonly MEMBER_MET_PLACES = [
     'Coffee Social',
     'Workshop',
@@ -73,7 +63,7 @@ export class SeedActivityMembersRepository {
         .filter(userId => userId.length > 0)
     ));
     const eventsTable = state[EVENTS_TABLE_NAME];
-    const currentTable = this.normalizeCollection(state[ACTIVITY_MEMBERS_TABLE_NAME]);
+    const currentTable = state[ACTIVITY_MEMBERS_TABLE_NAME];
     const seedToken = [
       eventsTable.ids.length,
       currentTable.ids.length,
@@ -85,36 +75,33 @@ export class SeedActivityMembersRepository {
       return;
     }
 
-    const usersById = new Map(users.map(user => [user.id, user] as const));
-    const existingOwnerKeys = new Set(
-      Object.keys(currentTable.idsByOwnerKey).filter(ownerKey => ownerKey.length > 0)
-    );
+    const userIndex = ActivityUtils.indexAssetRequestUsers(users);
+    const usersById = userIndex.byId;
     const desiredOwners = new Map<string, ActivityMemberRecord[]>();
     const preferredEvents = this.computePreferredEventRecords(eventsTable);
-    const explicitUserIdsByEventId = this.buildExplicitSeedMemberUserIdsByEventId();
-
-    for (const eventRecord of preferredEvents) {
-      this.setDesiredOwner(
-        desiredOwners,
-        this.buildSeededRecordsForEvent(eventRecord, users, usersById, explicitUserIdsByEventId)
-      );
+    let explicitUserIdsByEventId: Map<string, ExplicitSeedMemberUserIds> | undefined;
+    for (const event of preferredEvents) {
+      if (Object.hasOwn(currentTable.idsByOwnerKey, `event:${event.id}`)) continue;
+      explicitUserIdsByEventId ??= this.buildExplicitSeedMemberUserIdsByEventId();
+      this.setDesiredOwner(desiredOwners,
+        this.buildSeededRecordsForEvent(event, users, usersById, explicitUserIdsByEventId));
     }
-    this.setDesiredOwner(desiredOwners, this.buildSeededHomeSocialBridgeRecords(usersById));
+    this.setDesiredOwner(desiredOwners, this.buildSeededHomeSocialBridgeRecords(users, usersById));
     this.setDesiredOwner(
       desiredOwners,
-      this.buildSeededTournamentGroupMemberRecords(preferredEvents, desiredOwners)
+      this.buildSeededTournamentGroupMemberRecords(preferredEvents, desiredOwners, currentTable)
     );
     for (const userId of normalizedOwnerUserIds) {
       this.setDesiredOwner(desiredOwners, this.buildSeededAssetOwnerRecordsForUser(
         userId,
-        assetsByUserId?.get(userId) ?? this.readOwnedAssetsByUser(userId, state[ASSETS_TABLE_NAME]),
+        assetsByUserId?.get(userId) ?? SeedAssetBuilder.ownedAssets(state[ASSETS_TABLE_NAME], userId),
         users,
-        usersById
+        userIndex,
+        currentTable
       ));
     }
 
-    const merge = this.mergeDesiredOwners(currentTable, desiredOwners, existingOwnerKeys);
-    const finalTable = merge.changed ? merge.table : currentTable;
+    const finalTable = this.mergeDesiredOwners(currentTable, desiredOwners);
     this.memoryDb.write(currentState => ({
       ...currentState,
       [ACTIVITY_MEMBERS_TABLE_NAME]: finalTable,
@@ -147,10 +134,7 @@ export class SeedActivityMembersRepository {
     records: readonly ActivityMemberRecord[]
   ): void {
     for (const record of records) {
-      const ownerKey = record.ownerKey.trim();
-      if (!ownerKey) {
-        continue;
-      }
+      const ownerKey = record.ownerKey;
       const bucket = desiredOwners.get(ownerKey) ?? [];
       bucket.push(record);
       desiredOwners.set(ownerKey, bucket);
@@ -159,55 +143,26 @@ export class SeedActivityMembersRepository {
 
   private mergeDesiredOwners(
     currentTable: ActivityMembersRecordCollection,
-    desiredOwners: ReadonlyMap<string, readonly ActivityMemberRecord[]>,
-    existingOwnerKeys: ReadonlySet<string>
-  ): { table: ActivityMembersRecordCollection; changed: boolean } {
-    let nextById = { ...currentTable.byId };
-    let nextIds = [...currentTable.ids];
-    let nextIdsByOwnerKey = this.cloneOwnerKeyIndex(currentTable.idsByOwnerKey);
-    let changed = false;
-
-    for (const [ownerKey, records] of desiredOwners.entries()) {
-      // Persisted membership is authoritative, including an intentionally empty list.
-      // Event member-ID projections are omitted from IndexedDB and cannot reseed it.
-      if (existingOwnerKeys.has(ownerKey)) {
-        continue;
+    desiredOwners: ReadonlyMap<string, readonly ActivityMemberRecord[]>
+  ): ActivityMembersRecordCollection {
+    let next = currentTable;
+    for (const [ownerKey, records] of desiredOwners) {
+      // Hydration indexes every stored record, including deliberately empty owner buckets.
+      if (Object.hasOwn(currentTable.idsByOwnerKey, ownerKey)) continue;
+      if (!ownerKey.startsWith('event:')
+        && next.ids.length + records.length > SeedActivityMembersRepository.MAX_BOOTSTRAP_RECORDS) continue;
+      if (next === currentTable) {
+        next = { byId: { ...currentTable.byId }, ids: [...currentTable.ids], idsByOwnerKey: { ...currentTable.idsByOwnerKey } };
       }
-      if (
-        !ownerKey.startsWith('event:')
-        && nextIds.length + records.length > SeedActivityMembersRepository.MAX_BOOTSTRAP_RECORDS
-      ) {
-        continue;
-      }
-
-      nextById = { ...nextById };
-      nextIds = nextIds.filter(id => {
-        const existing = nextById[id];
-        if (existing?.ownerKey !== ownerKey) {
-          return true;
-        }
-        delete nextById[id];
-        return false;
-      });
-      nextIdsByOwnerKey = this.cloneOwnerKeyIndex(nextIdsByOwnerKey);
-      nextIdsByOwnerKey[ownerKey] = [];
-
+      const ids: string[] = [];
       for (const record of records) {
-        nextById[record.id] = this.cloneRecord(record);
-        nextIds.push(record.id);
-        nextIdsByOwnerKey[ownerKey].push(record.id);
+        next.byId[record.id] = this.cloneRecord(record);
+        next.ids.push(record.id);
+        ids.push(record.id);
       }
-      changed = true;
+      next.idsByOwnerKey[ownerKey] = ids;
     }
-
-    return {
-      table: {
-        byId: nextById,
-        ids: nextIds,
-        idsByOwnerKey: nextIdsByOwnerKey
-      },
-      changed
-    };
+    return next;
   }
 
   private buildSeededRecordsForEvent(
@@ -226,46 +181,36 @@ export class SeedActivityMembersRepository {
       record.creatorCity,
       record.creatorGender
     );
-    const row: ActivityMemberSourceModel = {
-      id: record.id,
-      type: 'events',
-      isAdmin: true
+    const { acceptedMemberUserIds, pendingMemberUserIds } = this.seedMemberUserIdsForEventRecord(
+      record, users, explicitUserIdsByEventId.get(record.id) ?? null
+    );
+    const admins = new Set(this.normalizeMemberUserIds([record.creatorUserId, ...(record.adminIds ?? [])]));
+    const invitations = new Set(this.normalizeMemberUserIds(record.invitedMemberUserIds));
+    const requests = new Set(this.normalizeMemberUserIds(record.pendingRequestMemberUserIds));
+    const entry = (userId: string, status: 'accepted' | 'pending') => {
+      const user = this.resolveDemoUser(userId, users, usersById);
+      const pending = status === 'pending';
+      const join = requests.has(userId) && !invitations.has(userId);
+      const id = `events:${record.id}:${user.id}`;
+      const seed = ActivityUtils.hashText(id);
+      const metAt = UiDateUtils.addDays(new Date('2026-02-24T12:00:00'), -((seed % 220) + 1));
+      const metAtIso = UiDateUtils.toIsoDateTime(metAt);
+      const places = SeedActivityMembersRepository.MEMBER_MET_PLACES;
+      return this.toRecord(owner, {
+        id, userId: user.id, name: user.name, initials: user.initials, gender: user.gender, city: user.city,
+        statusText: pending ? (join ? 'Waiting for organizer approval.' : 'Invitation pending.') : user.statusText,
+        role: admins.has(user.id) ? 'Admin' : 'Member', status,
+        pendingSource: pending ? (join ? 'member' : 'admin') : null,
+        requestKind: pending ? (join ? 'join' : 'invite') : null,
+        invitedByActiveUser: false, invitedByUserId: pending && !join ? creator.id : null,
+        metAtIso, actionAtIso: metAtIso, metWhere: places[seed % places.length],
+        avatarUrl: ActivityUtils.firstImageUrl(user.images), profile: user
+      });
     };
-    const rowKey = `${row.type}:${row.id}`;
-    const explicit = explicitUserIdsByEventId.get(record.id) ?? null;
-    const userIds = this.seedMemberUserIdsForEventRecord(record, users, explicit);
-    const adminIds = this.normalizeMemberUserIds([record.creatorUserId, ...(record.adminIds ?? [])]);
-    const invitedUserIds = new Set(this.normalizeMemberUserIds(record.invitedMemberUserIds));
-    const pendingRequestUserIds = new Set(this.normalizeMemberUserIds(record.pendingRequestMemberUserIds));
-    const entries = [
-      ...userIds.acceptedMemberUserIds.map(userId => this.toEntryForUserId(
-        owner,
-        row,
-        rowKey,
-        creator,
-        userId,
-        'accepted',
-        users,
-        usersById,
-        { adminIds }
-      )),
-      ...userIds.pendingMemberUserIds.map(userId => this.toEntryForUserId(
-        owner,
-        row,
-        rowKey,
-        creator,
-        userId,
-        'pending',
-        users,
-        usersById,
-        {
-          adminIds,
-          pendingSource: pendingRequestUserIds.has(userId) && !invitedUserIds.has(userId) ? 'member' : 'admin',
-          requestKind: pendingRequestUserIds.has(userId) && !invitedUserIds.has(userId) ? 'join' : 'invite'
-        }
-      ))
+    return [
+      ...acceptedMemberUserIds.map(id => entry(id, 'accepted')),
+      ...pendingMemberUserIds.map(id => entry(id, 'pending'))
     ];
-    return entries.map(entry => this.toRecord(owner, entry));
   }
 
   private seedMemberUserIdsForEventRecord(
@@ -333,64 +278,9 @@ export class SeedActivityMembersRepository {
     };
   }
 
-  private toEntryForUserId(
-    owner: ActivityMemberOwnerRef,
-    row: ActivityMemberSourceModel,
-    rowKey: string,
-    creator: UserDto,
-    userId: string,
-    status: AppConstants.ActivityMemberStatus,
-    users: readonly UserDto[],
-    usersById: ReadonlyMap<string, UserDto>,
-    options: {
-      adminIds?: readonly string[];
-      pendingSource?: AppConstants.ActivityPendingSource;
-      requestKind?: AppConstants.ActivityMemberRequestKind;
-    } = {}
-  ): ActivityContracts.ActivityMemberDTO {
-    void owner;
-    const user = this.resolveDemoUser(userId, users, usersById);
-    const isAdmin = this.normalizeMemberUserIds(options.adminIds).includes(user.id);
-    const pendingSource = status === 'accepted' ? null : options.pendingSource ?? 'admin';
-    const requestKind = status === 'accepted' ? null : options.requestKind ?? 'invite';
-    const seed = ActivityUtils.hashText(`${rowKey}:${user.id}`);
-    const metAt = UiDateUtils.addDays(new Date('2026-02-24T12:00:00'), -((seed % 220) + 1));
-    const place = SeedActivityMembersRepository.MEMBER_MET_PLACES[
-      seed % SeedActivityMembersRepository.MEMBER_MET_PLACES.length
-    ] ?? 'Demo event';
-    const base: ActivityContracts.ActivityMemberDTO = {
-      id: `${rowKey}:${user.id}`,
-      userId: user.id,
-      name: user.name,
-      initials: user.initials,
-      gender: user.gender,
-      city: user.city,
-      statusText: user.statusText,
-      role: row.isAdmin && user.id === creator.id ? 'Admin' : 'Member',
-      status,
-      pendingSource,
-      requestKind: status === 'pending' ? 'invite' : null,
-      invitedByActiveUser: false,
-      invitedByUserId: null,
-      metAtIso: UiDateUtils.toIsoDateTime(metAt),
-      actionAtIso: UiDateUtils.toIsoDateTime(metAt),
-      metWhere: place,
-      avatarUrl: ActivityUtils.firstImageUrl(user.images),
-      profile: user
-    };
-    return {
-      ...base,
-      role: isAdmin ? 'Admin' : 'Member',
-      requestKind,
-      pendingSource,
-      statusText: status === 'accepted'
-        ? base.statusText
-        : (requestKind === 'join' ? 'Waiting for organizer approval.' : 'Invitation pending.'),
-      invitedByUserId: requestKind === 'invite' ? creator.id : null
-    };
-  }
-
-  private buildSeededHomeSocialBridgeRecords(usersById: ReadonlyMap<string, UserDto>): ActivityMemberRecord[] {
+  private buildSeededHomeSocialBridgeRecords(
+    users: readonly UserDto[], usersById: ReadonlyMap<string, UserDto>
+  ): ActivityMemberRecord[] {
     const seedGroups: Array<{ ownerId: string; metWhere: string; userIds: [string, string] }> = [
       { ownerId: 'demo-home-fic-u1-bridge', metWhere: 'Coffee Social Bridge', userIds: ['u1', 'u2'] },
       { ownerId: 'demo-home-fic-u1-candidate', metWhere: 'Coffee Social Bridge', userIds: ['u2', 'u42'] },
@@ -400,16 +290,16 @@ export class SeedActivityMembersRepository {
       { ownerId: 'demo-home-fic-u6-candidate', metWhere: 'Gallery Social Bridge', userIds: ['u8', 'u46'] }
     ];
     const records: ActivityMemberRecord[] = [];
+    const metAtIso = UiDateUtils.rebaseDateTime(
+      '2026-03-22T18:00:00.000Z',
+      SEED_SCHEDULE_REFERENCE_DATE,
+      environment.bootstrapOffsetInDays
+    )
+      ?? '2026-03-22T18:00:00.000Z';
     for (const group of seedGroups) {
       const owner: ActivityMemberOwnerRef = { ownerType: 'group', ownerId: group.ownerId };
       for (const userId of group.userIds) {
-        const user = this.resolveDemoUser(userId, [...usersById.values()], usersById);
-        const metAtIso = UiDateUtils.rebaseDateTime(
-          '2026-03-22T18:00:00.000Z',
-          SEED_SCHEDULE_REFERENCE_DATE,
-          environment.bootstrapOffsetInDays
-        )
-          ?? '2026-03-22T18:00:00.000Z';
+        const user = this.resolveDemoUser(userId, users, usersById);
         records.push(this.toRecord(owner, {
           id: `home-fic-seed:${group.ownerId}:${user.id}`.toLowerCase().replace(/[^a-z0-9:-]+/g, '-'),
           userId: user.id,
@@ -437,12 +327,14 @@ export class SeedActivityMembersRepository {
 
   private buildSeededTournamentGroupMemberRecords(
     events: readonly ActivityEventRecord[],
-    desiredOwners: ReadonlyMap<string, readonly ActivityMemberRecord[]>
+    desiredOwners: ReadonlyMap<string, readonly ActivityMemberRecord[]>,
+    current: ActivityMembersRecordCollection
   ): ActivityMemberRecord[] {
     const records: ActivityMemberRecord[] = [];
     for (const event of events) {
-      const acceptedParentMembers = (desiredOwners.get(`event:${event.id}`) ?? [])
-        .filter(member => member.status === 'accepted');
+      const key = `event:${event.id}`;
+      const parent = desiredOwners.get(key) ?? current.idsByOwnerKey[key]?.map(id => current.byId[id]) ?? [];
+      const acceptedParentMembers = parent.filter(member => member.status === 'accepted' && !member.organizerOnly && member.userId.trim());
       if (acceptedParentMembers.length === 0) {
         continue;
       }
@@ -462,8 +354,9 @@ export class SeedActivityMembersRepository {
         acceptedParentMembers.forEach((parentMember, memberIndex) => {
           const groupId = groupIds[memberIndex % groupIds.length];
           const ownerId = `${event.id}:${subEventId}:${groupId}`;
+          if (Object.hasOwn(current.idsByOwnerKey, `group:${ownerId}`)) return;
           records.push({
-            ...this.cloneRecord(parentMember),
+            ...parentMember,
             id: `seed-tournament-group-member:${ownerId}:${parentMember.userId}`,
             ownerType: 'group',
             ownerId,
@@ -479,21 +372,30 @@ export class SeedActivityMembersRepository {
   private buildSeededAssetOwnerRecordsForUser(
     ownerUserId: string,
     assets: readonly AssetRecord[],
-    users: readonly UserDto[],
-    usersById: ReadonlyMap<string, UserDto>
+    users: UserDto[],
+    userIndex: ReturnType<typeof ActivityUtils.indexAssetRequestUsers>,
+    current: ActivityMembersRecordCollection
   ): ActivityMemberRecord[] {
-    return assets
-      .slice(0, SeedActivityMembersRepository.MAX_SEEDED_ASSETS_PER_USER)
-      .flatMap(asset => this.buildSeededEntriesForAsset(ownerUserId, asset, users, usersById)
-        .map(entry => this.toRecord({ ownerType: 'asset', ownerId: asset.id }, entry)));
+    let fallback: readonly UserDto[] | undefined;
+    return assets.slice(0, SeedActivityMembersRepository.MAX_SEEDED_ASSETS_PER_USER)
+      .filter(asset => !Object.hasOwn(current.idsByOwnerKey, `asset:${asset.id}`))
+      .flatMap(asset => {
+        const request = asset.requests[0];
+        if (!request) fallback ??= UserProfileState.friendUsersForActiveUser(users, ownerUserId, 1, userIndex.byId.get(ownerUserId));
+        const entries = this.buildSeededEntriesForAsset(ownerUserId, asset, users, userIndex, request, fallback?.[0]);
+        return entries.map(entry => this.toRecord({ ownerType: 'asset', ownerId: asset.id }, entry));
+      });
   }
 
   private buildSeededEntriesForAsset(
     ownerUserId: string,
     asset: AssetRecord,
-    users: readonly UserDto[],
-    usersById: ReadonlyMap<string, UserDto>
+    users: UserDto[],
+    userIndex: ReturnType<typeof ActivityUtils.indexAssetRequestUsers>,
+    stored: AssetMemberRequestRecord | undefined,
+    fallback: UserDto | undefined
   ): ActivityContracts.ActivityMemberDTO[] {
+    const usersById = userIndex.byId;
     const seedBaseDate = UiDateUtils.shiftDate(
       new Date('2026-02-24T12:00:00.000Z'),
       SEED_SCHEDULE_REFERENCE_DATE,
@@ -520,145 +422,75 @@ export class SeedActivityMembersRepository {
       avatarUrl: ActivityUtils.firstImageUrl(owner.images),
       profile: owner
     };
-    const requests = asset.requests.length > 0
-      ? [...asset.requests]
-      : this.buildFallbackAssetRequests(ownerUserId, asset, users);
-    const userList = [...users];
-    const requestEntries = requests
-      .slice(0, SeedActivityMembersRepository.MAX_SEEDED_ASSET_REQUESTS_PER_OWNER)
-      .map((request, index): ActivityContracts.ActivityMemberDTO => {
-        const requestUserId = ActivityUtils.resolveAssetRequestUserId(request, userList);
-        const matchedUser = usersById.get(requestUserId)
-          ?? ActivityUtils.findUserByName(userList, request.name)
-          ?? this.resolveDemoUser(requestUserId, users, usersById, request.name, request.initials, asset.city, request.gender);
-        const seed = ActivityUtils.hashText(`asset-members:${asset.id}:${request.id}:${matchedUser.id}:${index}`);
-        const actionAtIso = UiDateUtils.toIsoDateTime(UiDateUtils.addDays(seedBaseDate, -((seed % 90) + 1)));
-        const status: AppConstants.ActivityMemberStatus = request.status === 'pending' ? 'pending' : 'accepted';
-        return {
-          id: request.id?.trim() || `${asset.id}:member:${index + 1}`,
-          userId: matchedUser.id,
-          name: request.name,
-          initials: request.initials,
-          gender: request.gender,
-          city: matchedUser.city || asset.city,
-          statusText: request.note?.trim() || (status === 'pending' ? 'Waiting for owner confirmation.' : 'Accepted for this asset.'),
-          role: status === 'accepted' && index === 1 ? 'Manager' : 'Member',
-          status,
-          pendingSource: status === 'pending' ? 'admin' : null,
-          requestKind: status === 'pending' ? 'invite' : null,
-          invitedByActiveUser: false,
-          invitedByUserId: null,
-          metAtIso: actionAtIso,
-          actionAtIso,
-          metWhere: asset.title,
-          avatarUrl: ActivityUtils.firstImageUrl(matchedUser.images),
-          profile: matchedUser
-        };
-      });
-    return [ownerEntry, ...requestEntries];
-  }
-
-  private buildFallbackAssetRequests(
-    ownerUserId: string,
-    asset: AssetRecord,
-    users: readonly UserDto[]
-  ): AssetMemberRequestRecord[] {
-    const requestUsers = UserProfileState.friendUsersForActiveUser(users, ownerUserId, 2);
-    return requestUsers.map((user, index) => ({
-      id: `${asset.id}:request:${index + 1}`,
-      userId: user.id,
-      name: user.name,
-      initials: user.initials,
-      gender: user.gender,
-      status: index === 0 ? 'pending' : 'accepted',
-      note: index === 0 ? 'Waiting for owner confirmation.' : 'Accepted for this asset.'
-    }));
+    const request = stored ?? (fallback && {
+      id: `${asset.id}:request:1`, userId: fallback.id, name: fallback.name, initials: fallback.initials,
+      gender: fallback.gender, status: 'pending', note: 'Waiting for owner confirmation.'
+    });
+    if (!request) return [ownerEntry];
+    const requestUserId = ActivityUtils.resolveAssetRequestUserId(request, () => userIndex);
+    const matchedUser = usersById.get(requestUserId)
+      ?? ActivityUtils.findUserByName(users, request.name)
+      ?? this.resolveDemoUser(requestUserId, users, usersById, request.name, request.initials, asset.city, request.gender);
+    const seed = ActivityUtils.hashText(`asset-members:${asset.id}:${request.id}:${matchedUser.id}:0`);
+    const actionAtIso = UiDateUtils.toIsoDateTime(UiDateUtils.addDays(seedBaseDate, -((seed % 90) + 1)));
+    const status = request.status === 'pending' ? 'pending' : 'accepted';
+    return [ownerEntry, {
+      id: request.id?.trim() || `${asset.id}:member:1`,
+      userId: matchedUser.id,
+      name: request.name,
+      initials: request.initials,
+      gender: request.gender,
+      city: matchedUser.city || asset.city,
+      statusText: request.note?.trim() || (status === 'pending' ? 'Waiting for owner confirmation.' : 'Accepted for this asset.'),
+      role: 'Member',
+      status,
+      pendingSource: status === 'pending' ? 'admin' : null,
+      requestKind: status === 'pending' ? 'invite' : null,
+      invitedByActiveUser: false,
+      invitedByUserId: null,
+      metAtIso: actionAtIso,
+      actionAtIso,
+      metWhere: asset.title,
+      avatarUrl: ActivityUtils.firstImageUrl(matchedUser.images),
+      profile: matchedUser
+    }];
   }
 
   private syncEventSummariesFromMembers(
     eventsTable: ActivityEventRecordCollection,
     membersTable: ActivityMembersRecordCollection
   ): ActivityEventRecordCollection {
-    const nextById = { ...eventsTable.byId };
-    let changed = false;
-
-    for (const id of eventsTable.ids) {
-      const current = eventsTable.byId[id];
-      if (!current) {
-        continue;
+    let next = eventsTable;
+    for (const [eventId, keys] of eventIndex(eventsTable).byEvent) {
+      if (!Object.hasOwn(membersTable.idsByOwnerKey, `event:${eventId}`)) continue;
+      const admins = new Set<string>();
+      const projection = LocalActivityMembersBuilder.eventMembership(membersTable, eventId, admins);
+      for (const key of keys) {
+        const current = eventsTable.byId[key];
+        const capacityTotal = Math.max(projection.acceptedMembers, current.capacityTotal);
+        const adminIds = this.normalizeMemberUserIds([current.creatorUserId, ...admins]);
+        if (current.acceptedMembers === projection.acceptedMembers
+          && current.pendingMembers === projection.pendingMembers
+          && current.capacityTotal === capacityTotal
+          && this.sameUserIds(current.acceptedMemberUserIds, projection.acceptedMemberUserIds)
+          && this.sameUserIds(current.pendingMemberUserIds, projection.pendingMemberUserIds)
+          && this.sameUserIds(current.invitedMemberUserIds, projection.invitedMemberUserIds)
+          && this.sameUserIds(current.pendingRequestMemberUserIds, projection.pendingRequestMemberUserIds)
+          && this.sameUserIds(current.adminIds, adminIds)) continue;
+        if (next === eventsTable) next = { byId: { ...eventsTable.byId }, ids: eventsTable.ids };
+        next.byId[key] = { ...current, ...projection, adminIds, capacityTotal };
       }
-      const ownerKey = this.ownerKey({ ownerType: 'event', ownerId: current.id });
-      const records = (membersTable.idsByOwnerKey[ownerKey] ?? [])
-        .map(memberId => membersTable.byId[memberId])
-        .filter((record): record is ActivityMemberRecord => Boolean(record));
-      if (!Object.hasOwn(membersTable.idsByOwnerKey, ownerKey)) {
-        continue;
-      }
-      const acceptedMembers = records.filter(record => record.status === 'accepted').length;
-      const pendingMembers = records.filter(record => record.status === 'pending').length;
-      const acceptedMemberUserIds = this.normalizeMemberUserIds(records
-        .filter(record => record.status === 'accepted')
-        .map(record => record.userId));
-      const pendingMemberUserIds = this.normalizeMemberUserIds(records
-        .filter(record => record.status === 'pending')
-        .map(record => record.userId));
-      const invitedMemberUserIds = this.normalizeMemberUserIds(records
-        .filter(record => record.status === 'pending' && (record.pendingSource === 'admin' || record.requestKind === 'invite'))
-        .map(record => record.userId));
-      const pendingRequestMemberUserIds = this.normalizeMemberUserIds(records
-        .filter(record => record.status === 'pending' && (record.pendingSource === 'member' || record.requestKind === 'join'))
-        .map(record => record.userId));
-      const adminIds = this.normalizeMemberUserIds([
-        current.creatorUserId,
-        ...records
-          .filter(record => record.status === 'accepted' && record.role === 'Admin')
-          .map(record => record.userId)
-      ]);
-      const capacityTotal = Math.max(acceptedMembers, current.capacityTotal);
-      if (
-        current.acceptedMembers === acceptedMembers
-        && current.pendingMembers === pendingMembers
-        && current.capacityTotal === capacityTotal
-        && this.sameUserIds(current.acceptedMemberUserIds, acceptedMemberUserIds)
-        && this.sameUserIds(current.pendingMemberUserIds, pendingMemberUserIds)
-        && this.sameUserIds(current.invitedMemberUserIds, invitedMemberUserIds)
-        && this.sameUserIds(current.pendingRequestMemberUserIds, pendingRequestMemberUserIds)
-        && this.sameUserIds(current.adminIds, adminIds)
-      ) {
-        continue;
-      }
-      nextById[id] = {
-        ...current,
-        acceptedMembers,
-        pendingMembers,
-        acceptedMemberUserIds,
-        pendingMemberUserIds,
-        invitedMemberUserIds,
-        pendingRequestMemberUserIds,
-        adminIds,
-        capacityTotal
-      };
-      changed = true;
     }
-
-    return changed
-      ? { byId: nextById, ids: [...eventsTable.ids] }
-      : eventsTable;
+    return next;
   }
 
   private computePreferredEventRecords(table: ActivityEventRecordCollection): ActivityEventRecord[] {
-    const preferredRecordByEventId = new Map<string, ActivityEventRecord>();
-    for (const id of table.ids) {
-      const record = table.byId[id];
-      if (!record) {
-        continue;
-      }
-      const current = preferredRecordByEventId.get(record.id);
-      if (!current || this.shouldPreferRecord(record, current)) {
-        preferredRecordByEventId.set(record.id, record);
-      }
-    }
-    return [...preferredRecordByEventId.values()];
+    const { byId } = table;
+    return Array.from(eventIndex(table).byEvent.values(), keys =>
+      keys.reduce<ActivityEventRecord | undefined>((current, key) => {
+        const next = byId[key];
+        return !current || next.acceptedMembers >= current.acceptedMembers ? next : current;
+      }, undefined)!);
   }
 
   private buildExplicitSeedMemberUserIdsByEventId(): Map<string, ExplicitSeedMemberUserIds> {
@@ -744,17 +576,13 @@ export class SeedActivityMembersRepository {
     const template = users[templateSeed % Math.max(1, users.length)];
     return {
       ...(template ?? {
-        id: normalizedUserId || 'unknown-user',
-        name: fallbackName,
+
         age: 30,
         birthday: '1996-01-01',
-        city: fallbackCity,
         height: '170 cm',
         physique: '',
         languages: [],
         horoscope: '',
-        initials: fallbackInitials || 'UN',
-        gender: fallbackGender,
         statusText: 'Recently Active',
         hostTier: '',
         traitLabel: '',
@@ -772,61 +600,18 @@ export class SeedActivityMembersRepository {
     };
   }
 
-  private readOwnedAssetsByUser(
-    ownerUserId: string,
-    table: AssetsRecordCollection
-  ): AssetRecord[] {
-    return (table.idsByOwnerUserId[ownerUserId] ?? [])
-      .map(id => table.byId[id])
-      .filter((record): record is AssetRecord => Boolean(record))
-      .filter(record => !this.isSuppressedAssetStatus(record.status));
-  }
-
-  private normalizeCollection(value: unknown): ActivityMembersRecordCollection {
-    const source = value as Partial<ActivityMembersRecordCollection> | null | undefined;
-    const byId = source?.byId && typeof source.byId === 'object'
-      ? { ...(source.byId as Record<string, ActivityMemberRecord>) }
-      : {};
-    const ids = Array.isArray(source?.ids)
-      ? source.ids.map(id => String(id)).filter(Boolean)
-      : Object.keys(byId);
-    const idsByOwnerKey = this.cloneOwnerKeyIndex(source?.idsByOwnerKey);
-    for (const id of ids) {
-      const ownerKey = `${byId[id]?.ownerKey ?? ''}`.trim();
-      if (!ownerKey) {
-        continue;
-      }
-      const bucket = idsByOwnerKey[ownerKey] ?? [];
-      if (!bucket.includes(id)) {
-        bucket.push(id);
-      }
-      idsByOwnerKey[ownerKey] = bucket;
-    }
-    return { byId, ids, idsByOwnerKey };
-  }
-
-  private cloneOwnerKeyIndex(index: Record<string, string[] | readonly string[] | undefined> | undefined): Record<string, string[]> {
-    const next: Record<string, string[]> = {};
-    for (const [ownerKey, ids] of Object.entries(index ?? {})) {
-      const normalizedOwnerKey = ownerKey.trim();
-      if (!normalizedOwnerKey || !Array.isArray(ids)) {
-        continue;
-      }
-      next[normalizedOwnerKey] = ids.map(id => String(id)).filter(Boolean);
-    }
-    return next;
-  }
-
   private toRecord(owner: ActivityMemberOwnerRef, member: ActivityContracts.ActivityMemberDTO): ActivityMemberRecord {
-    const ownerKey = this.ownerKey(owner);
-    const createdMs = UiDateUtils.toSortableDate(member.actionAtIso) || Date.now();
-    const createdAtIso = member.actionAtIso || new Date(createdMs).toISOString();
+    const ownerKey = `${owner.ownerType}:${owner.ownerId}`;
+    const timestamp = UiDateUtils.toSortableDate(member.actionAtIso);
+    const createdMs = Number.isFinite(timestamp) ? timestamp : Date.now();
+    const createdAtIso = Number.isFinite(timestamp) ? member.actionAtIso : new Date(createdMs).toISOString();
     const invitedByUserId = member.status === 'pending'
       && (member.requestKind === 'invite' || member.requestKind === 'waitlist-invite')
       ? member.invitedByUserId?.trim() || null
       : null;
     return {
       ...member,
+      actionAtIso: createdAtIso,
       invitedByUserId,
       invitedByActiveUser: invitedByUserId ? member.invitedByActiveUser === true : false,
       ownerType: owner.ownerType,
@@ -844,14 +629,6 @@ export class SeedActivityMembersRepository {
       ...record,
       profile: record.profile ? { ...record.profile, images: [...(record.profile.images ?? [])] } : record.profile
     };
-  }
-
-  private ownerKey(owner: ActivityMemberOwnerRef): string {
-    return `${owner.ownerType}:${owner.ownerId}`;
-  }
-
-  private shouldPreferRecord(next: ActivityEventRecord, current: ActivityEventRecord): boolean {
-    return next.acceptedMembers >= current.acceptedMembers;
   }
 
   private sameUserIds(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
@@ -874,10 +651,5 @@ export class SeedActivityMembersRepository {
       return null;
     }
     return Math.max(0, Math.trunc(Number(value)));
-  }
-
-  private isSuppressedAssetStatus(status: string | null | undefined): boolean {
-    const normalized = `${status ?? ''}`.trim();
-    return normalized === 'UR' || normalized === 'B' || normalized === 'D' || normalized === 'I' || normalized === 'T';
   }
 }

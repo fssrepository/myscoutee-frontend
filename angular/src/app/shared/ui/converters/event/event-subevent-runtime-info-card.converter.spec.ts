@@ -139,4 +139,18 @@ describe('Speed meeting round status', () => {
       event, mingleState: { ...state, status: 'BREAK' }
     }).mediaEnd).toMatchObject({ label: 'mingle.status.break', tone: 'stage-suspended' });
   });
+
+  it('omits empty capacity and renders an unnumbered optional activity before persistence', () => {
+    const card = EventSubeventRuntimeInfoCardConverter.convert({ optional: true } as SubEventDTO);
+    expect(card.id).toBe('');
+    expect(card.metaRows).toEqual(['Date unavailable']);
+  });
+
+  it('uses the translated mode and the scheduled badge before the meeting starts', () => {
+    const card = EventSubeventRuntimeInfoCardConverter.convert(item, {
+      event, sequenceNumber: 2, translateParams: key => key, mingleState: { ...state, status: 'WAITING' }
+    });
+    expect(card.mediaSubtitle).toBe('event.mode.mingle');
+    expect(card.mediaEnd?.tone).toBe('stage-scheduled');
+  });
 });

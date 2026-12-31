@@ -23,7 +23,6 @@ import {
 import {
   I18nPipe,
   type AppMenuModel,
-  type AppMenuPalette,
   IndicatorComponent,
   PopupComponent,
   type PopupMenuSelectEvent,
@@ -37,29 +36,20 @@ import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/pro
 
 const MONITORING_POPUP_KEY = 'monitoring';
 
-const MONITORING_FILTER = {
-  all: 'all',
-  watch: 'watch',
-  domains: 'domains',
-  delivery: 'delivery',
-  workers: 'workers'
+const MONITORING_FILTERS = {
+  all: { labelKey: 'admin.monitoring.filter.all', icon: 'schema', palette: 'blue' },
+  watch: { labelKey: 'admin.monitoring.filter.watch', icon: 'error_outline', palette: 'warning' },
+  domains: { labelKey: 'admin.monitoring.filter.domains', icon: 'dashboard', palette: 'teal' },
+  delivery: { labelKey: 'admin.monitoring.filter.delivery', icon: 'outbox', palette: 'purple' },
+  workers: { labelKey: 'admin.monitoring.filter.workers', icon: 'precision_manufacturing', palette: 'slate' }
 } as const;
-type MonitoringFilter = typeof MONITORING_FILTER[keyof typeof MONITORING_FILTER];
+type MonitoringFilter = keyof typeof MONITORING_FILTERS;
+const FILTER_KEYS = Object.keys(MONITORING_FILTERS) as MonitoringFilter[];
 type MonitoringFilterMenuItemId = 'filter-menu' | `filter:${MonitoringFilter}`;
 
 interface MonitoringFilterMenuContext {
   filter: MonitoringFilter;
 }
-type MonitoringPopupMenuContext = MonitoringFilterMenuContext;
-
-const MONITORING_FILTER_OPTIONS: Array<{ key: MonitoringFilter; labelKey: string; icon: string }> = [
-  { key: MONITORING_FILTER.all, labelKey: 'admin.monitoring.filter.all', icon: 'schema' },
-  { key: MONITORING_FILTER.watch, labelKey: 'admin.monitoring.filter.watch', icon: 'error_outline' },
-  { key: MONITORING_FILTER.domains, labelKey: 'admin.monitoring.filter.domains', icon: 'dashboard' },
-  { key: MONITORING_FILTER.delivery, labelKey: 'admin.monitoring.filter.delivery', icon: 'outbox' },
-  { key: MONITORING_FILTER.workers, labelKey: 'admin.monitoring.filter.workers', icon: 'precision_manufacturing' }
-];
-
 @Component({
   selector: 'app-admin-monitoring-popup',
   standalone: true,
@@ -74,52 +64,57 @@ export class AdminMonitoringPopupComponent {
   private readonly i18n = inject(I18nService);
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   protected readonly popupKey = MONITORING_POPUP_KEY;
-  protected readonly filterOptions = MONITORING_FILTER_OPTIONS;
+  protected readonly progressWindowMs = computed(() => this.monitoringService.monitoringLoadProgressWindowMs());
   protected readonly loading = signal(false);
   protected readonly error = signal('');
   protected readonly state = signal<AdminMonitoringStateDto | null>(null);
-  protected readonly filter = signal<MonitoringFilter>(MONITORING_FILTER.all);
+  protected readonly filter = signal<MonitoringFilter>('all');
   private loadGeneration = 0;
-  private popupOpen = false;
 
-  protected readonly filteredCategories = computed(() => (this.state()?.categories ?? []).map(category => ({
-    ...category,
-    healthStyle: this.healthChipStyle(this.categoryHealthScore(category)),
-    nodes: category.nodes.map(node => ({
-      ...node,
-      metrics: node.metrics.map(metric => ({
-        ...metric, chipStyle: this.healthChipStyle(this.metricHealthScore(metric))
-      }))
-    }))
-  })));
+  protected readonly filteredCategories = computed(() => {
+    if (this.error()) return [];
+    return (this.state()?.categories ?? []).map(category => {
+      let worst = 100, sum = 0, count = 0;
+      const nodes = category.nodes.map(node => ({
+        ...node,
+        metrics: node.metrics.map(metric => {
+          const score = this.metricHealthScore(metric);
+          worst = Math.min(worst, score);
+          sum += score;
+          count++;
+          return { ...metric, chipStyle: this.healthChipStyle(score) };
+        })
+      }));
+      const score = this.categoryHealthScore(category.health, worst, sum, count);
+      return { ...category, nodes, healthStyle: this.healthChipStyle(score) };
+    });
+  });
 
   constructor() {
-    effect(() => {
-      const isOpen = this.admin.activePopup() === this.popupKey;
-      if (isOpen && !this.popupOpen) {
-        this.popupOpen = true;
-        this.resetForOpen();
-        queueMicrotask(() => void this.load());
-        return;
-      }
-      if (!isOpen && this.popupOpen) {
-        this.popupOpen = false;
-        this.cancelActiveLoad();
-      }
+    effect(onCleanup => {
+      if (this.admin.activePopup() !== this.popupKey) return;
+      const adminId = this.userProfileStore.activeUserId().trim();
+      this.state.set(null);
+      this.error.set('');
+      this.loading.set(true);
+      const generation = ++this.loadGeneration;
+      onCleanup(() => {
+        this.loadGeneration++;
+        this.loading.set(false);
+      });
+      queueMicrotask(() => {
+        if (generation === this.loadGeneration) void this.load(adminId);
+      });
     });
   }
 
-  protected close(): void {
-    this.admin.closePopup();
-  }
-
-  protected readonly monitoringPopupModel = computed<PopupModel<MonitoringPopupMenuContext>>(() => {
+  protected readonly monitoringPopupModel = computed<PopupModel<MonitoringFilterMenuContext>>(() => {
     this.i18n.revision();
     return {
-      title: this.uiText('monitoring'),
-      subtitle: `${this.uiText('metrics')} · ${this.uiText('admin.monitoring.subtitle')}`,
-      ariaLabel: this.uiText('monitoring'),
-      closeAriaLabel: this.uiText('close'),
+      title: this.i18n.translate('monitoring'),
+      subtitle: `${this.i18n.translate('metrics')} · ${this.i18n.translate('admin.monitoring.subtitle')}`,
+      ariaLabel: this.i18n.translate('monitoring'),
+      closeAriaLabel: this.i18n.translate('close'),
       size: 'wide',
       height: 'full',
       headerTone: 'accent',
@@ -135,12 +130,15 @@ export class AdminMonitoringPopupComponent {
               panelAlign: 'end'
             }
           ],
-      onClose: () => this.close(),
+      onClose: () => this.admin.closePopup(),
       onMenuSelect: event => this.onMonitoringPopupMenuSelect(event)
     };
   });
 
-  protected filterMenuModel(): AppMenuModel<MonitoringFilterMenuItemId, MonitoringFilterMenuContext> {
+  private filterMenuModel(): AppMenuModel<MonitoringFilterMenuItemId, MonitoringFilterMenuContext> {
+    const current = this.filter();
+    const counts = this.state()?.filterCounts;
+    const { labelKey, icon, palette } = MONITORING_FILTERS[current];
     return {
       groups: [
         {
@@ -149,21 +147,19 @@ export class AdminMonitoringPopupComponent {
             {
               id: 'filter-menu',
               kind: 'select-trigger',
-              label: this.filterLabelKey(),
-              icon: this.filterIcon(),
-              palette: this.filterPalette(this.filter()),
-              counter: this.filterCount(),
+              label: labelKey, icon, palette,
+              counter: this.countValue(counts?.[current]),
               ariaLabel: 'admin.monitoring.filter.aria',
-              items: this.filterOptions.map(option => ({
-                id: `filter:${option.key}`,
+              items: FILTER_KEYS.map(key => ({
+                id: `filter:${key}`,
                 kind: 'radio',
-                label: option.labelKey,
-                icon: option.icon,
-                palette: this.filterPalette(option.key),
+                label: MONITORING_FILTERS[key].labelKey,
+                icon: MONITORING_FILTERS[key].icon,
+                palette: MONITORING_FILTERS[key].palette,
                 surface: 'tinted',
-                checked: this.filter() === option.key,
-                counter: this.filterCount(option.key),
-                context: { filter: option.key }
+                checked: current === key,
+                counter: this.countValue(counts?.[key]),
+                context: { filter: key }
               }))
             }
           ]
@@ -172,7 +168,7 @@ export class AdminMonitoringPopupComponent {
     };
   }
 
-  private onMonitoringPopupMenuSelect(event: PopupMenuSelectEvent<MonitoringPopupMenuContext>): void {
+  private onMonitoringPopupMenuSelect(event: PopupMenuSelectEvent<MonitoringFilterMenuContext>): void {
     const nextFilter = event.itemSelect.context?.filter;
     if (!nextFilter) {
       return;
@@ -182,33 +178,20 @@ export class AdminMonitoringPopupComponent {
 
   protected async selectFilter(filter: MonitoringFilter, event?: Event): Promise<void> {
     event?.stopPropagation();
-    if (this.filter() === filter && this.state()) {
+    if (this.loading() || (this.filter() === filter && this.state() && !this.error())) {
       return;
     }
     this.filter.set(filter);
-    await this.load();
+    await this.load(this.userProfileStore.activeUserId().trim());
   }
 
-  protected filterCount(filter: MonitoringFilter = this.filter()): number {
-    return this.countValue(this.state()?.filterCounts?.[filter]);
-  }
-
-  protected filterLabelKey(): string {
-    return this.filterOptions.find(option => option.key === this.filter())?.labelKey ?? 'admin.monitoring.filter.all';
-  }
-
-  protected filterIcon(): string {
-    return this.filterOptions.find(option => option.key === this.filter())?.icon ?? 'schema';
-  }
-
-  private async load(): Promise<void> {
+  private async load(adminId: string): Promise<void> {
     const generation = ++this.loadGeneration;
     this.loading.set(true);
     this.error.set('');
     try {
       const state = await this.monitoringService.loadMonitoringState(
-        this.userProfileStore.activeUserId().trim(),
-        this.filter()
+        adminId, this.filter()
       );
       if (generation === this.loadGeneration) {
         this.state.set(state);
@@ -224,55 +207,18 @@ export class AdminMonitoringPopupComponent {
     }
   }
 
-  private resetForOpen(): void {
-    this.loadGeneration += 1;
-    this.state.set(null);
-    this.error.set('');
-    this.loading.set(true);
-  }
-
-  private cancelActiveLoad(): void {
-    this.loadGeneration += 1;
-    this.loading.set(false);
-  }
-
   private countValue(value: number | null | undefined): number {
     const parsed = Math.trunc(Number(value));
     return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   }
 
-  private filterPalette(filter: MonitoringFilter): AppMenuPalette {
-    switch (filter) {
-      case MONITORING_FILTER.watch:
-        return 'warning';
-      case MONITORING_FILTER.domains:
-        return 'teal';
-      case MONITORING_FILTER.delivery:
-        return 'purple';
-      case MONITORING_FILTER.workers:
-        return 'slate';
-      default:
-        return 'blue';
-    }
-  }
-
-  private uiText(key: string): string {
-    return this.i18n.translate(key);
-  }
-
-  private categoryHealthScore(category: AdminMonitoringCategoryDto): number {
-    const scores = category.nodes
-      .flatMap(node => node.metrics)
-      .map(metric => this.metricHealthScore(metric));
-    if (!scores.length) {
-      return category.health === 'alert' ? 12 : category.health === 'watch' ? 48 : 92;
-    }
-    const worst = Math.min(...scores);
-    const average = scores.reduce((sum, score) => sum + score, 0) / scores.length;
-    if (category.health === 'alert') {
+  private categoryHealthScore(health: AdminMonitoringCategoryDto['health'], worst: number, sum: number, count: number): number {
+    if (!count) return health === 'alert' ? 12 : health === 'watch' ? 48 : 92;
+    const average = sum / count;
+    if (health === 'alert') {
       return Math.min(22, worst);
     }
-    if (category.health === 'watch') {
+    if (health === 'watch') {
       return Math.min(72, Math.round(worst * 0.72 + average * 0.28));
     }
     return Math.max(82, Math.round(worst * 0.5 + average * 0.5));

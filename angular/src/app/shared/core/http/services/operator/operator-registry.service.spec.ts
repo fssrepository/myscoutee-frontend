@@ -6,7 +6,6 @@ import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 import { SessionService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/accounts/session.service';
 import type {
-  OperatorRegistryInspectionDto,
   OperatorRegistryStatusDto
 } from '../../../contracts/operator/workspace-operator.interface';
 import { HttpOperatorRegistryService } from './operator-registry.service';
@@ -95,7 +94,7 @@ describe('HttpOperatorRegistryService', () => {
     );
   });
 
-  it('posts only the normalized inspection contract and does not send a demo identity for Firebase', async () => {
+  it('posts only the normalized registration contract and does not send a demo identity for Firebase', async () => {
     currentSession = {
       kind: 'authenticated', accessToken: 'app-token', expiresAt: '2099-07-29T12:00:00Z', profile: {
         id: 'operator-real',
@@ -104,26 +103,19 @@ describe('HttpOperatorRegistryService', () => {
         initials: 'RO'
       }
     };
-    const inspection = registryInspection();
-    post.mockReturnValue(of(inspection));
-
-    const result = await TestBed.inject(HttpOperatorRegistryService).inspect({
-      baseUrl: ' https://registry.example.com ',
-      expectedScope: ' partner:europe '
+    post.mockReturnValue(of({ status: registryStatus(), leaderboardEntry: null }));
+    await TestBed.inject(HttpOperatorRegistryService).register({
+      registryBaseUrl: ' https://registry.example.com ',
+      expectedRegistryScope: ' partner:europe '
     });
-
-    expect(result).toEqual(inspection);
-    expect(post).toHaveBeenCalledWith(
-      '/api/operator/registry/inspect',
-      {
-        baseUrl: 'https://registry.example.com',
-        expectedScope: 'partner:europe'
-      },
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/operator/registry/register',
+      { registryBaseUrl: 'https://registry.example.com', expectedRegistryScope: 'partner:europe' },
       {}
     );
   });
 
-  it('uses the exact explicit register contract and null-body retry/disconnect payloads', async () => {
+  it('uses the exact explicit register contract and a null disconnect body', async () => {
     const status = registryStatus();
     const unclaimedRow = {
       rowId: 'dep_demo',
@@ -159,12 +151,10 @@ describe('HttpOperatorRegistryService', () => {
     );
     const service = TestBed.inject(HttpOperatorRegistryService);
 
-    await service.confirm(' inspection_1 ');
     const registered = await service.register({
       registryBaseUrl: ' https://registry.example.com ',
       expectedRegistryScope: ' partner:europe '
     });
-    await service.retry();
     const disconnected = await service.disconnect();
 
     expect(registered.leaderboardEntry).toEqual(expect.objectContaining({
@@ -181,12 +171,10 @@ describe('HttpOperatorRegistryService', () => {
     expect(disconnected.leaderboardTotalDelta).toBe(-1);
 
     expect(post.mock.calls.map((call: unknown[]) => [call[0], call[1]])).toEqual([
-      ['/api/operator/registry/confirm', { inspectionToken: 'inspection_1' }],
       ['/api/operator/registry/register', {
         registryBaseUrl: 'https://registry.example.com',
         expectedRegistryScope: 'partner:europe'
       }],
-      ['/api/operator/registry/retry', null],
       ['/api/operator/registry/disconnect', null]
     ]);
     for (const call of post.mock.calls as Array<[string, unknown, { headers?: HttpHeaders }]>) {
@@ -441,6 +429,14 @@ describe('HttpOperatorRegistryService', () => {
     )).toHaveLength(1);
   });
 
+  it('hydrates registry and claim from one workspace request', async () => {
+    get.mockReturnValue(of({ ...registryStatus(), claimOverview: { status: { claimed: false }, submission: null } }));
+    const result = await TestBed.inject(HttpOperatorRegistryService).loadStatus(true);
+    expect(result.claimOverview?.status.verificationCapability).toBe('BACKEND_UNAVAILABLE');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][1].params.get('view')).toBe('workspace');
+  });
+
   it('does not post structured verification to a legacy claim endpoint', async () => {
     get.mockReturnValue(of({
       status: {
@@ -474,32 +470,7 @@ describe('HttpOperatorRegistryService', () => {
   });
 
   it('maps the three Java leaderboard views into one grouped cursor stream', async () => {
-    const snapshot = {
-      snapshotId: 'lbs_0123456789abcdef0123456789abcdef',
-      formulaVersion: 'six-complete-month-average-v1',
-      rulesetVersion: 'qmau-v1',
-      throughPeriod: '2026-07',
-      throughLedgerIndex: 42,
-      throughAuditIndex: 17,
-      throughReviewIndex: 3,
-      throughEligibilityIndex: 2,
-      throughTransferEventIndex: 0,
-      ledgerHeadHash: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-      auditHeadHash: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-      reviewHeadHash: 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
-      eligibilityHeadHash: 'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
-      transferEventHeadHash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
-      founderUnitsNumerator: '100000',
-      founderUnitsDenominator: '1',
-      founderShareNumerator: '1',
-      founderShareDenominator: '2',
-      measuredWeightNumerator: '100000',
-      measuredWeightDenominator: '1',
-      claimedWeightNumerator: '0',
-      claimedWeightDenominator: '1',
-      createdAt: '2026-07-29T00:00:00.000Z',
-      snapshotHash: 'sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
-    };
+    const snapshot = leaderboardSnapshot();
     get.mockImplementation((_url: string, options: { params?: { get(name: string): string | null } }) => {
       const view = options.params?.get('view');
       if (view === 'founder') {
@@ -937,7 +908,6 @@ describe('HttpOperatorRegistryService', () => {
     [503, false, 'UNCONFIGURED', 'operator.request.failed']
   ])('translates Community errors without exposing the URL (%s, %s)', async (status, enabled, lifecycle, key) => {
     get.mockImplementation((url: string) => {
-      if (url.endsWith('/community/providers')) return of([]);
       if (url.endsWith('/announcements')) {
         return throwError(() => new HttpErrorResponse({ status: Number(status), url }));
       }
@@ -949,9 +919,7 @@ describe('HttpOperatorRegistryService', () => {
   });
 
   it('combines deployment community providers and signed announcements', async () => {
-    get.mockImplementation((url: string) => {
-      if (url === '/api/operator/community/providers') {
-        return of([
+    get.mockReturnValue(of({ page: remoteAnnouncementPage(), providers: [
           {
             id: ' discord ',
             name: ' Discord ',
@@ -968,13 +936,7 @@ describe('HttpOperatorRegistryService', () => {
             configured: false,
             available: true
           }
-        ]);
-      }
-      if (url === '/api/operator/announcements') {
-        return of(remoteAnnouncementPage());
-      }
-      throw new Error(`Unexpected GET ${url}`);
-    });
+    ] }));
 
     const community = await TestBed.inject(HttpOperatorRegistryService)
       .loadCommunityStatus();
@@ -1029,23 +991,13 @@ describe('HttpOperatorRegistryService', () => {
         })
       })
     ]);
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(get).toHaveBeenCalledWith(
-      '/api/operator/community/providers',
-      expect.objectContaining({ headers: expect.any(HttpHeaders) })
-    );
-    const announcementCall = get.mock.calls.find(
-      (call: unknown[]) => call[0] === '/api/operator/announcements'
-    ) as [
-      string,
-      { params: { get(name: string): string | null } }
-    ];
-    const [url, options] = announcementCall;
+    expect(get).toHaveBeenCalledTimes(1);
+    const [url, options] = get.mock.calls[0];
+    expect(options.params.get('view')).toBe('community');
     expect(url).toBe('/api/operator/announcements');
     expect(options.params.get('includeExpired')).toBe('false');
     expect(options.params.get('limit')).toBe('100');
     expect(withRequestTimeout.mock.calls.map(call => call[0])).toEqual([
-      '/operator/community/providers',
       '/operator/announcements'
     ]);
   });
@@ -1687,6 +1639,406 @@ describe('HttpOperatorRegistryService', () => {
       '/api/operator/updates/releases'
     ]);
   });
+
+  const page = { page: 0, pageSize: 0 };
+  const entry = {
+    view: 'founder',
+    rowId: 'one',
+    label: 'Sample',
+    eligibilityStatus: 'active',
+    weightNumerator: '2',
+    weightDenominator: '1',
+    shareNumerator: '1',
+    shareDenominator: '2'
+  };
+  const snapshot = leaderboardSnapshot();
+  const cursor = (fields: object) => 'operator-http:' + encodeURIComponent(JSON.stringify(fields));
+
+  it('handles empty reports, cancellation and rejected retries without speculative requests', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    await expect(service.requeueMeasurementReport('bad')).rejects.toThrow(
+      'operator.measurements.report.id.invalid'
+    );
+    await expect(service.requeueRevenueReport('bad')).rejects.toThrow(
+      'operator.revenue.delivery.report.id.invalid'
+    );
+    expect(post).not.toHaveBeenCalled();
+    await expect(service.measurementReportPage(page, AbortSignal.abort())).rejects.toMatchObject({
+      name: 'AbortError'
+    });
+    expect(get).not.toHaveBeenCalled();
+    get
+      .mockReturnValueOnce(of({ page: 0 }))
+      .mockReturnValueOnce(of({ page: 2 }))
+      .mockReturnValueOnce(of({ page: 1 }));
+    expect(await service.revenueReportPage(page)).toEqual({ items: [], total: 0 });
+    expect(get.mock.calls[0][1].params.get('size')).toBe('10');
+    expect(get.mock.calls[0][1].params.has('status')).toBe(false);
+    await expect(service.revenueReportPage(page)).rejects.toThrow(
+      'operator.revenue.delivery.reports.response.invalid'
+    );
+    await expect(service.measurementReportPage(page)).rejects.toThrow(
+      'operator.measurements.reports.response.invalid'
+    );
+    const controller = new AbortController();
+    get.mockReturnValueOnce(of({ page: 0 }));
+    const pending = service.measurementReportPage(page, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
+  it('omits empty scopes and normalizes legacy mutation entries', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    post
+      .mockReturnValueOnce(
+        of({
+          status: registryStatus(),
+          leaderboardEntry: entry,
+          removedLeaderboardEntryIds: [null, 'gone', 'gone']
+        })
+      )
+      .mockReturnValueOnce(
+        of({
+          status: registryStatus(),
+          leaderboardEntry: null,
+          leaderboardUpserts: [{ ...entry, rowId: '  ' }]
+        })
+      )
+      .mockReturnValueOnce(of({ status: registryStatus() }));
+    const result = await service.register({ registryBaseUrl: ' https://demo.example.test ' });
+    expect(result.leaderboardUpserts).toMatchObject([{ id: 'one' }]);
+    expect(result.removedLeaderboardEntryIds).toEqual(['gone']);
+    expect(result.leaderboardTotalDelta).toBe(0);
+    expect(post.mock.calls[0][1]).toEqual({ registryBaseUrl: 'https://demo.example.test' });
+    expect((await service.disconnect()).leaderboardUpserts).toEqual([]);
+    expect((await service.disconnect()).leaderboardUpserts).toEqual([]);
+  });
+
+  it('only attempts a registration lookup for a conflict and preserves the original timeout', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    const conflict = throwError(() => new HttpErrorResponse({ status: 409 }));
+    get
+      .mockReturnValueOnce(conflict)
+      .mockReturnValueOnce(of(registryStatus()))
+      .mockReturnValueOnce(conflict)
+      .mockReturnValueOnce(throwError(() => new Error('unreachable')))
+      .mockReturnValueOnce(throwError(() => new Error('operator.request.timeout')))
+      .mockReturnValueOnce(throwError(() => 'failed'));
+    await expect(service.leaderboardPage(page)).rejects.toThrow(
+      'operator.leaderboard.error.registration.required'
+    );
+    await expect(service.loadCommunityStatus()).rejects.toThrow('operator.request.failed');
+    await expect(service.loadClaimStatus()).rejects.toThrow('operator.request.timeout');
+    await expect(service.loadCommunityStatus()).rejects.toThrow('operator.request.failed');
+    expect(get).toHaveBeenCalledTimes(6);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('rejects repeated nonempty pages and stops malformed cursor streams', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    const response = { view: 'founder', snapshot, items: [entry], nextCursor: 'same' };
+    get.mockReturnValue(of(response));
+    await expect(service.leaderboardPage(page)).rejects.toThrow('operator.leaderboard.error.pagination');
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[1][1].params.get('cursor')).toBe('same');
+    get.mockClear();
+    get.mockImplementation(() => of({ ...response, items: [], nextCursor: String(get.mock.calls.length) }));
+    await expect(service.leaderboardPage(page)).rejects.toThrow('operator.leaderboard.error.pagination');
+    expect(get).toHaveBeenCalledTimes(100);
+    get.mockClear();
+    for (const bad of [
+      'old',
+      'operator-http:bad',
+      cursor({}),
+      cursor({ viewIndex: 3 }),
+      cursor({ viewIndex: -1 }),
+      cursor({ viewIndex: 0, throughLedgerIndex: -1 }),
+      cursor({ viewIndex: 0, ledgerHeadHash: 'unknown' }),
+      cursor({ viewIndex: 0, throughPeriod: '2026-07' })
+    ]) {
+      await expect(service.leaderboardPage({ ...page, cursor: bad })).rejects.toThrow(
+        'operator.leaderboard.error.cursor.invalid'
+      );
+    }
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('checks snapshot fields, group identity and eligibility before returning any rows', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    get.mockReturnValueOnce(of({ view: 'claimed' }));
+    await expect(service.leaderboardPage(page)).rejects.toThrow('operator.leaderboard.error.response');
+    for (const invalid of [
+      null,
+      {},
+      { ...snapshot, throughReviewIndex: -1 },
+      { ...snapshot, transferEventHeadHash: null }
+    ]) {
+      get.mockReturnValueOnce(of({ view: 'founder', snapshot: invalid }));
+      await expect(service.leaderboardPage(page)).rejects.toThrow(
+        'operator.leaderboard.error.snapshot.invalid'
+      );
+    }
+    get.mockReturnValueOnce(
+      of({ view: 'founder', items: [{ ...entry, eligibilityStatus: null }], snapshot })
+    );
+    await expect(service.leaderboardPage(page)).rejects.toThrow(
+      'operator.leaderboard.error.eligibility.invalid'
+    );
+    await expect(service.leaderboardDeploymentPage(' ', page)).rejects.toThrow(
+      'operator.leaderboard.deployments.error.group.invalid'
+    );
+    get.mockReturnValueOnce(of({ groupId: 'wrong' })).mockReturnValueOnce(of({ groupId: 'g', snapshot }));
+    await expect(service.leaderboardDeploymentPage('g', page)).rejects.toThrow(
+      'operator.leaderboard.deployments.error.response'
+    );
+    expect((await service.leaderboardDeploymentPage('g', page)).items).toEqual([]);
+  });
+
+  it('keeps status and weight fallbacks distinct for operators and group deployments', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    const claimed = { ...entry, view: 'claimed' };
+    get
+      .mockReturnValueOnce(of({ view: 'founder', snapshot, items: [] }))
+      .mockReturnValueOnce(
+        of({
+          view: 'claimed',
+          snapshot,
+          items: [
+            { ...claimed, eligibilityStatus: null, claimState: 'rejected' },
+            { ...claimed, eligibilityStatus: 'partially-suspended' },
+            { ...claimed, eligibilityStatus: 'suspended' }
+          ]
+        })
+      )
+      .mockReturnValueOnce(
+        of({
+          view: 'unclaimed',
+          snapshot,
+          items: [{ ...entry, view: 'unclaimed', eligibilityStatus: null, weightDenominator: 0 }]
+        })
+      );
+    const result = await service.leaderboardPage({ ...page, cursor: cursor({ viewIndex: 0 }) });
+    expect(result.items.map(item => item.eligibilityStatus)).toEqual([
+      'INACTIVE',
+      'PARTIALLY_SUSPENDED',
+      'SUSPENDED',
+      'INACTIVE'
+    ]);
+    expect(result.items[0].claimVerificationStatus).toBe('REJECTED');
+    expect(result.items.at(-1)?.verifiedWeight).toBe(0);
+    get.mockReturnValueOnce(
+      of({
+        groupId: 'group',
+        snapshot,
+        items: ['approved', 'withdrawn', 'previous'].map((claimState, i) => ({
+          ...entry,
+          claimState,
+          eligibilityStatus: ['active', 'suspended', null][i]
+        }))
+      })
+    );
+    const deployments = await service.leaderboardDeploymentPage('group', page);
+    expect(deployments.items.map(d => d.claimState)).toEqual(['approved', 'withdrawn', 'claimed']);
+    expect(deployments.items.map(d => d.eligibilityStatus)).toEqual(['ACTIVE', 'SUSPENDED', 'INACTIVE']);
+    expect(deployments.items[0].groupId).toBe('group');
+  });
+  it('handles localized announcements, optional manifests and provider visibility', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    vi.spyOn(TestBed.inject(I18nService), 'currentLanguage').mockReturnValue(
+      'fr-CA' as ReturnType<I18nService['currentLanguage']>
+    );
+    const first = remoteAnnouncementPage().items[0];
+    const row = (sequence: number, kind: string, severity: string, patch: object = {}) => ({
+      ...first,
+      announcementId: 'id' + sequence,
+      sequence,
+      localizations: null,
+      kind,
+      severity,
+      links: null,
+      updateManifest: null,
+      ...patch
+    });
+    const items = [
+      row(1, 'other', 'success', { expiresAt: '2020-01-01T10:00:00Z' }),
+      row(5, 'maintenance', 'warning', {
+        localizations: [
+          { locale: 'en', title: 'English' },
+          { locale: 'fr', title: 'French' }
+        ],
+        links: ['release_notes', 'project', 'contact_us', ''].map(relation => ({
+          relation,
+          url: 'https://demo.example.test/'
+        }))
+      }),
+      row(2, 'security', 'error', {
+        localizations: [{ locale: 'de', title: 'Titel' }],
+        updateManifest: { status: 'REVOKED' }
+      }),
+      row(3, 'security', 'critical', {
+        localizations: [
+          { locale: 'de', title: 'Titel' },
+          { locale: 'en', title: 'English' }
+        ],
+        updateManifest: { status: 'SUPERSEDED' }
+      }),
+      row(4, 'update', 'warn', { titleKey: 'name', bodyKey: 'body', updateManifest: { status: 'WITHDRAWN' } })
+    ];
+    get.mockReturnValueOnce(
+      of({ providers: [{ url: 'http://example.test', available: true }, {}], page: { snapshot: {}, items } })
+    );
+    const data = await service.loadCommunityStatus();
+    expect(data.updatedAt).toBeNull();
+    expect(data.providers[0]).toMatchObject({ available: false, id: '', name: '', purpose: '', url: '' });
+    expect(data.announcements.map(a => a.title)).toEqual(['French', 'name', 'English', 'Titel', 'id1']);
+    expect(data.announcements.map(a => a.status)).toEqual([
+      'PUBLISHED',
+      'WITHDRAWN',
+      'ARCHIVED',
+      'WITHDRAWN',
+      'ARCHIVED'
+    ]);
+    expect(data.announcements.map(a => a.severity)).toEqual([
+      'WARNING',
+      'WARNING',
+      'CRITICAL',
+      'CRITICAL',
+      'SUCCESS'
+    ]);
+    expect(data.announcements[0].links.map(l => l.label)).toEqual([
+      'operator.community.announcement.link.release.notes',
+      'operator.community.announcement.link.project',
+      'Contact Us',
+      'operator.community.announcement.link.open'
+    ]);
+  });
+
+  it('requires complete grouping and claim details and canonicalizes the submitted website', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    post.mockReturnValueOnce(of({})).mockReturnValueOnce(of({ clientToken: 'token' }));
+    for (let i = 0; i < 2; i++)
+      await expect(service.issueGroupingToken()).rejects.toThrow('operator.group.error.token.response');
+    const status = { claimed: false, eligibilityStatus: 'suspended', verificationCapability: 'AVAILABLE' };
+    get.mockReturnValue(of({ status, submission: {} }));
+    const input = {
+      legalName: 'Legal name',
+      registrationNumber: '123',
+      jurisdiction: 'UK',
+      registeredAddress: 'Street 1',
+      website: 'http://operator.example.test',
+      verificationContactName: 'Sam',
+      verificationContactRole: 'Owner',
+      verificationContactEmail: 'SAM@example.test',
+      authorityAttested: true
+    };
+    for (const website of [
+      undefined,
+      'x'.repeat(2049),
+      'file:///local',
+      'not a URL',
+      'https://user:pass@example.test'
+    ]) {
+      await expect(service.claimShare({ ...input, website } as typeof input)).rejects.toThrow(
+        'operator.claim.verification.error.website'
+      );
+    }
+    for (const field of Object.keys(input).filter(key => key !== 'website')) {
+      await expect(service.claimShare({ ...input, [field]: undefined })).rejects.toThrow(
+        'operator.claim.verification.error.required'
+      );
+    }
+    expect(get).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledTimes(2);
+    post.mockReturnValueOnce(of({ status: { ...status, eligibilityStatus: 'active' }, submission: {} }));
+    const claim = await service.claimShare(input);
+    expect(claim.status.eligibilityStatus).toBe('ACTIVE');
+    expect(claim.submission).toMatchObject({
+      legalName: '',
+      verificationContactEmail: '',
+      authorityAttested: false
+    });
+    expect(post.mock.calls.at(-1)![1]).toMatchObject({
+      website: 'https://operator.example.test/',
+      verificationContactEmail: 'sam@example.test'
+    });
+  });
+
+  it('rejects invalid settlement periods, cursors and revisions before displaying any rows', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    const message = 'operator.revenue.settlement.';
+    for (const filters of [
+      { fromPeriod: '2026-13' },
+      { throughPeriod: '2026-00' },
+      { fromPeriod: '2026-07', throughPeriod: '2026-06' }
+    ]) {
+      await expect(service.settlementPage({ ...page, filters })).rejects.toThrow(message + 'period.invalid');
+    }
+    await expect(service.settlementPage({ ...page, filters: { currencyCode: 'EU' } })).rejects.toThrow(
+      message + 'currency.invalid'
+    );
+    for (const cursor of [
+      'legacy',
+      'operator-settlement:bad',
+      'operator-settlement:{}',
+      'operator-settlement:{"afterPeriod":"2026-01"}'
+    ]) {
+      await expect(service.settlementPage({ ...page, cursor })).rejects.toThrow(message + 'cursor.invalid');
+    }
+    expect(get).not.toHaveBeenCalled();
+    const response = { generatedAtIso: '2026-07-02T08:00:00.000Z', items: [] };
+    for (const patch of [{ items: null }, { generatedAtIso: 'bad' }]) {
+      get.mockReturnValueOnce(of({ ...response, ...patch }));
+      await expect(service.settlementPage(page)).rejects.toThrow(message + 'response.invalid');
+    }
+    for (const patch of [
+      { nextAfterPeriod: '2026-07' },
+      { nextAfterPeriod: 'bad', nextAfterSettlementId: 'bad' },
+      { nextAfterPeriod: '2026-07', nextAfterSettlementId: 'bad' }
+    ]) {
+      get.mockReturnValueOnce(of({ ...response, ...patch }));
+      await expect(service.settlementPage(page)).rejects.toThrow(message + 'cursor.invalid');
+    }
+    for (const patch of [
+      { revision: 2 },
+      { revision: 2, supersedesSettlementId: 'wrong' },
+      { shareNumerator: 'bad' },
+      { shareDenominator: '0' },
+      { fractionDigits: 2.3 },
+      { shareNumerator: '2', shareDenominator: '4' },
+      { shareNumerator: '6', shareDenominator: '5' },
+      { earlierThreeMonthAverageMinor: 1, priorThreeMonthAverageMinor: 10, recentThreeMonthAverageMinor: 0 },
+      { priorThreeMonthAverageMinor: 0, earlierThreeMonthAverageMinor: 0 },
+      { priorThreeMonthAverageMinor: 0, earlierThreeMonthAverageMinor: 1 }
+    ]) {
+      get.mockReturnValueOnce(of({ ...response, items: [{ ...remoteSettlement(), ...patch }] }));
+      await expect(service.settlementPage(page)).rejects.toThrow(message + 'response.invalid');
+    }
+  });
+  it('recognizes a legacy verified claim without an explicit verification status', async () => {
+    get.mockReturnValueOnce(of({ status: { claimed: true }, submission: null }));
+    const result = await TestBed.inject(HttpOperatorRegistryService).loadClaimStatus();
+    expect(result.status.verificationStatus).toBe('VERIFIED');
+  });
+
+  it('reports an unrepresentable settlement share as an invalid response', async () => {
+    const service = TestBed.inject(HttpOperatorRegistryService);
+    const item = remoteSettlement();
+    get.mockReturnValueOnce(of({ generatedAtIso: item.acceptedAtIso, items: [item] }));
+    const original = BigInt;
+    const conversion = vi.spyOn(globalThis, 'BigInt').mockImplementation(value => {
+      if (value === item.shareNumerator) throw new RangeError('Maximum BigInt size exceeded');
+      return original(value);
+    });
+    try {
+      await expect(service.settlementPage(page)).rejects.toThrow(
+        'operator.revenue.settlement.response.invalid'
+      );
+      expect(conversion).toHaveBeenCalledWith(item.shareNumerator);
+    } finally {
+      conversion.mockRestore();
+    }
+  });
 });
 
 function registryStatus(): OperatorRegistryStatusDto {
@@ -1715,20 +2067,6 @@ function registryStatus(): OperatorRegistryStatusDto {
       updatedBy: null
     },
     lastError: null
-  };
-}
-
-function registryInspection(): OperatorRegistryInspectionDto {
-  return {
-    inspectionToken: 'inspection_1',
-    expiresAt: '2026-07-28T04:00:00.000Z',
-    baseUrl: 'https://registry.example.com',
-    simulation: false,
-    registryIdentity: {
-      identityEndpoint: 'https://registry.example.com/v1/registry/identity',
-      protocolVersion: '1',
-      registryScope: 'partner:europe'
-    }
   };
 }
 
@@ -1917,5 +2255,34 @@ function remoteUpdateJob(phase: string, percent: number, currentVersion: string)
     channel: 'stable',
     artifactSha256: 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
     backupPath: phase === 'COMPLETED' ? '/var/backups/myscoutee/update_job_1' : null
+  };
+}
+
+function leaderboardSnapshot() {
+  return {
+    snapshotId: 'lbs_0123456789abcdef0123456789abcdef',
+    formulaVersion: 'six-complete-month-average-v1',
+    rulesetVersion: 'qmau-v1',
+    throughPeriod: '2026-07',
+    throughLedgerIndex: 42,
+    throughAuditIndex: 17,
+    throughReviewIndex: 3,
+    throughEligibilityIndex: 2,
+    throughTransferEventIndex: 0,
+    ledgerHeadHash: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    auditHeadHash: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    reviewHeadHash: 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+    eligibilityHeadHash: 'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+    transferEventHeadHash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+    founderUnitsNumerator: '100000',
+    founderUnitsDenominator: '1',
+    founderShareNumerator: '1',
+    founderShareDenominator: '2',
+    measuredWeightNumerator: '100000',
+    measuredWeightDenominator: '1',
+    claimedWeightNumerator: '0',
+    claimedWeightDenominator: '1',
+    createdAt: '2026-07-29T00:00:00.000Z',
+    snapshotHash: 'sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
   };
 }

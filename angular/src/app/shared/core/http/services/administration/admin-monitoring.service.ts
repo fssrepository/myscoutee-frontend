@@ -13,7 +13,7 @@ const ADMIN_MONITORING_LOAD_ROUTE = '/admin/monitoring';
 export class HttpAdminMonitoringService {
   private readonly http = inject(HttpClient);
   private readonly routeDelay = inject(RouteDelayService);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
   async loadMonitoringState(adminUserId?: string | null, filter?: string | null): Promise<AdminMonitoringStateDto> {
     const state = await this.routeDelay.withRequestTimeout(ADMIN_MONITORING_LOAD_ROUTE, this.http

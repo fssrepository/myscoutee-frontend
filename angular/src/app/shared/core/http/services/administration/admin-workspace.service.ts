@@ -2,14 +2,12 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 
 import { environment } from '../../../../../../environments/environment';
-import type { AdminDashboardDto, AdminFeedbackDto, AdminReportedUserDto } from '../../../contracts/administration/admin.interface';
+import type { AdminDashboardDto, AdminReportedUserDto } from '../../../contracts/administration/admin.interface';
 import { RouteDelayService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/route-delay.service';
 import type { AdminReviewStatusFilter } from '../../../base/services/administration/admin-workspace-data.service';
 
 const ADMIN_DASHBOARD_ROUTE = '/admin/dashboard';
-const ADMIN_REPORTS_ROUTE = '/admin/reports';
 const ADMIN_BLOCKED_USERS_ROUTE = '/admin/reports/blocked-users';
-const ADMIN_FEEDBACK_ROUTE = '/admin/feedback';
 
 @Injectable({
   providedIn: 'root'
@@ -17,7 +15,7 @@ const ADMIN_FEEDBACK_ROUTE = '/admin/feedback';
 export class HttpAdminWorkspaceService {
   private readonly http = inject(HttpClient);
   private readonly routeDelay = inject(RouteDelayService);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
   async loadDashboard(
     adminUserId?: string,
@@ -26,19 +24,9 @@ export class HttpAdminWorkspaceService {
     return await this.loadDashboardForRoute(ADMIN_DASHBOARD_ROUTE, adminUserId, filters);
   }
 
-  async loadReportedUsers(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminReportedUserDto[]> {
-    const dashboard = await this.loadDashboardForRoute(ADMIN_REPORTS_ROUTE, adminUserId, { reportsStatus: status });
-    return dashboard.reportedUsers ?? [];
-  }
-
   async loadBlockedUsers(adminUserId?: string): Promise<AdminReportedUserDto[]> {
     const dashboard = await this.loadDashboardForRoute(ADMIN_BLOCKED_USERS_ROUTE, adminUserId);
     return dashboard.blockedUsers ?? [];
-  }
-
-  async loadFeedback(adminUserId?: string, status?: AdminReviewStatusFilter): Promise<AdminFeedbackDto[]> {
-    const dashboard = await this.loadDashboardForRoute(ADMIN_FEEDBACK_ROUTE, adminUserId, { feedbackStatus: status });
-    return dashboard.feedback ?? [];
   }
 
   async setReportResolved(reportId: string, resolved: boolean, adminUserId?: string): Promise<AdminDashboardDto> {

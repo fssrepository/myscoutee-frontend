@@ -20,7 +20,7 @@ const ADMIN_PARAMS_REVERT_ROUTE = '/admin/params/revert';
 export class HttpAdminParamsService {
   private readonly http = inject(HttpClient);
   private readonly routeDelay = inject(RouteDelayService);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
   async loadParamsState(adminUserId?: string | null): Promise<AdminParamsStateDto> {
     const state = await this.routeDelay.withRequestTimeout(ADMIN_PARAMS_LOAD_ROUTE, this.http

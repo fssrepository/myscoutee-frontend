@@ -1,4 +1,5 @@
-import { AdminConfigurationBuilder } from '../../../shared/core/base/builders/administration/admin-configuration.builder';
+import type { KeyedSmartList } from '../../../shared/ui/smart-list-row';
+import { AdminConfigurationBuilder, INTERVAL_UNIT, INTERVAL_UNIT_SECONDS } from '../../../shared/core/base/builders/administration/admin-configuration.builder';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import {
   CommonModule
@@ -76,6 +77,10 @@ interface ProcessFilterMenuContext {
   filter: ProcessListFilter;
 }
 
+type ProcessListState = Omit<AdminNotificationCenterState, 'rules'> & {
+  rules: readonly AdminNotificationRule[];
+};
+
 interface ProcessListFilters {
   filter: ProcessListFilter;
 }
@@ -138,15 +143,6 @@ const SCHEDULE_FREQUENCY = {
   oneTime: 'one-time'
 } as const;
 
-const INTERVAL_UNIT = {
-  seconds: 'seconds',
-  minutes: 'minutes',
-  hours: 'hours',
-  days: 'days',
-  weeks: 'weeks',
-  months: 'months',
-  years: 'years'
-} as const;
 type IntervalUnit = AdminNotificationIntervalUnit;
 
 interface ScheduleEditorFormValue {
@@ -160,16 +156,6 @@ interface ScheduleEditorBaseline {
   timing: AdminNotificationRule['timing'];
   scheduleSlots?: AdminNotificationScheduleSlot[];
 }
-
-const INTERVAL_UNIT_SECONDS: Record<IntervalUnit, number> = {
-  [INTERVAL_UNIT.seconds]: 1,
-  [INTERVAL_UNIT.minutes]: 60,
-  [INTERVAL_UNIT.hours]: 3600,
-  [INTERVAL_UNIT.days]: 86400,
-  [INTERVAL_UNIT.weeks]: 604800,
-  [INTERVAL_UNIT.months]: 2592000,
-  [INTERVAL_UNIT.years]: 31536000
-};
 
 const INTERVAL_UNIT_OPTIONS: Array<{ value: IntervalUnit; labelKey: string }> = [
   { value: INTERVAL_UNIT.seconds, labelKey: 'admin.jobs.interval.seconds' },
@@ -455,7 +441,11 @@ function canManageProcess(rule: AdminNotificationRule): boolean {
   return rule.adminManageable === true;
 }
 
-function hasJobParameters(rule: AdminNotificationRule): boolean {
+function copyJobParameter(field: AdminNotificationRuleParameter): AdminNotificationRuleParameter {
+  return { ...field, options: [...(field.options ?? [])] };
+}
+
+function hasJobParameters(rule: AdminNotificationRule): rule is AdminNotificationRule & { parameters: AdminNotificationRuleParameter[] } {
   return (rule.parameters ?? []).some(field => `${field.key ?? ''}`.trim());
 }
 
@@ -482,11 +472,11 @@ function resolveIntervalAmount(rule: AdminNotificationRule): number {
   }
   const explicitSeconds = Math.trunc(Number(rule.timing?.intervalSeconds) || 0);
   if (explicitSeconds > 0) {
-    const unit = fixedIntervalUnitForSeconds(explicitSeconds);
+    const unit = AdminConfigurationBuilder.fixedNotificationIntervalUnit(explicitSeconds);
     return Math.max(1, Math.trunc(explicitSeconds / INTERVAL_UNIT_SECONDS[unit]));
   }
   const minutes = Math.max(1, Math.trunc(Number(rule.timing?.intervalMinutes) || 1));
-  const unit = fixedIntervalUnitForSeconds(minutes * INTERVAL_UNIT_SECONDS.minutes);
+  const unit = AdminConfigurationBuilder.fixedNotificationIntervalUnit(minutes * INTERVAL_UNIT_SECONDS.minutes);
   return Math.max(1, Math.trunc((minutes * INTERVAL_UNIT_SECONDS.minutes) / INTERVAL_UNIT_SECONDS[unit]));
 }
 
@@ -500,9 +490,9 @@ function resolveIntervalUnit(rule: AdminNotificationRule): IntervalUnit {
   }
   const explicitSeconds = Math.trunc(Number(rule.timing?.intervalSeconds) || 0);
   if (explicitSeconds > 0) {
-    return fixedIntervalUnitForSeconds(explicitSeconds);
+    return AdminConfigurationBuilder.fixedNotificationIntervalUnit(explicitSeconds);
   }
-  return fixedIntervalUnitForSeconds(Math.max(1, Math.trunc(Number(rule.timing?.intervalMinutes) || 1)) * INTERVAL_UNIT_SECONDS.minutes);
+  return AdminConfigurationBuilder.fixedNotificationIntervalUnit(Math.max(1, Math.trunc(Number(rule.timing?.intervalMinutes) || 1)) * INTERVAL_UNIT_SECONDS.minutes);
 }
 
 function runWindows(rule: AdminNotificationRule): AdminNotificationScheduleSlot[] {
@@ -537,50 +527,15 @@ function runWindowIntervalUnit(rule: AdminNotificationRule): IntervalUnit | null
   return INTERVAL_UNIT.days;
 }
 
-function fixedIntervalUnitForSeconds(seconds: number): IntervalUnit {
-  const value = Math.max(1, Math.trunc(Number(seconds) || 1));
-  if (value % INTERVAL_UNIT_SECONDS.years === 0) {
-    return INTERVAL_UNIT.years;
-  }
-  if (value % INTERVAL_UNIT_SECONDS.months === 0) {
-    return INTERVAL_UNIT.months;
-  }
-  if (value % INTERVAL_UNIT_SECONDS.weeks === 0) {
-    return INTERVAL_UNIT.weeks;
-  }
-  if (value % INTERVAL_UNIT_SECONDS.days === 0) {
-    return INTERVAL_UNIT.days;
-  }
-  if (value % INTERVAL_UNIT_SECONDS.hours === 0) {
-    return INTERVAL_UNIT.hours;
-  }
-  if (value % INTERVAL_UNIT_SECONDS.minutes === 0) {
-    return INTERVAL_UNIT.minutes;
-  }
-  return INTERVAL_UNIT.seconds;
-}
-
-function intervalUnitLabelKey(unit: IntervalUnit, amount: number): string {
-  const plural = Math.max(1, Math.trunc(Number(amount) || 1)) !== 1;
-  switch (unit) {
-    case INTERVAL_UNIT.seconds:
-      return plural ? JOB_I18N.interval.seconds : JOB_I18N.interval.second;
-    case INTERVAL_UNIT.minutes:
-      return plural ? JOB_I18N.interval.minutes : JOB_I18N.interval.minute;
-    case INTERVAL_UNIT.hours:
-      return plural ? JOB_I18N.interval.hours : JOB_I18N.interval.hour;
-    case INTERVAL_UNIT.days:
-      return plural ? JOB_I18N.interval.days : JOB_I18N.interval.day;
-    case INTERVAL_UNIT.weeks:
-      return plural ? JOB_I18N.interval.weeks : JOB_I18N.interval.week;
-    case INTERVAL_UNIT.months:
-      return plural ? JOB_I18N.interval.months : JOB_I18N.interval.month;
-    case INTERVAL_UNIT.years:
-      return plural ? JOB_I18N.interval.years : JOB_I18N.interval.year;
-    default:
-      return JOB_I18N.interval.minutes;
-  }
-}
+const singularIntervalLabel: Record<IntervalUnit, string> = {
+  seconds: JOB_I18N.interval.second,
+  minutes: JOB_I18N.interval.minute,
+  hours: JOB_I18N.interval.hour,
+  days: JOB_I18N.interval.day,
+  weeks: JOB_I18N.interval.week,
+  months: JOB_I18N.interval.month,
+  years: JOB_I18N.interval.year
+};
 
 function isIntervalUnit(value: unknown): value is IntervalUnit {
   return Object.values(INTERVAL_UNIT).includes(value as IntervalUnit);
@@ -589,7 +544,8 @@ function isIntervalUnit(value: unknown): value is IntervalUnit {
 
 function processInterval(rule: AdminNotificationRule) {
   const value = resolveIntervalAmount(rule);
-  return { value, unitKey: intervalUnitLabelKey(resolveIntervalUnit(rule), value) };
+  const unit = resolveIntervalUnit(rule);
+  return { value, unitKey: value === 1 ? singularIntervalLabel[unit] : JOB_I18N.interval[unit] };
 }
 
 function processStatus(rule: AdminNotificationRule, localRun: boolean) {
@@ -649,7 +605,7 @@ export class ProcessRowPipe implements PipeTransform {
 })
 export class AdminNotificationsPopupComponent implements OnDestroy {
   @ViewChild('processSmartList')
-  private processSmartList?: SmartListComponent<AdminNotificationRule, ProcessListFilters>;
+  private processSmartList?: KeyedSmartList<AdminNotificationRule, ProcessListFilters>;
 
   protected readonly admin = inject(AdminMenuStore);
   protected readonly notificationsService = inject(AdminNotificationsService);
@@ -657,14 +613,13 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   protected readonly popupKey = ADMIN_POPUP_KEY;
   protected readonly jobI18n = JOB_I18N;
-  protected readonly defaultRunWindow = DEFAULT_RUN_WINDOW;
 
   protected readonly loading = signal(false);
   protected readonly saving = signal(false);
   protected readonly runningRuleKey = signal('');
   protected readonly rowActionKey = signal('');
   protected readonly error = signal('');
-  protected readonly state = signal<AdminNotificationCenterState | null>(null);
+  protected readonly state = signal<ProcessListState | null>(null);
   protected readonly selectedRuleKey = signal('');
   protected readonly detailOpen = signal(false);
   protected readonly detailRule = signal<AdminNotificationRule | null>(null);
@@ -676,7 +631,7 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   protected readonly processFilter = signal<ProcessListFilter>(PROCESS_LIST_FILTER.all);
   private processListLoadedOnce = false;
   private processBaselinesCaptured = false;
-  private latestProcessCenterState: AdminNotificationCenterState | null = null;
+  private latestProcessCenterState: ProcessListState | null = null;
   private unsubscribeRuntimeUpdates: (() => void) | null = null;
   private readonly timingBaselineSignatures = new Map<string, string>();
   private readonly parameterBaselineSignatures = new Map<string, string>();
@@ -735,10 +690,7 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     effect(() => {
       if (this.admin.activePopup() !== ADMIN_POPUP_KEY) {
         this.error.set('');
-        this.detailOpen.set(false);
-        this.detailRule.set(null);
-        this.scheduleEditorOpen.set(false);
-        this.scheduleEditorDraft.set(null);
+        this.closeDetail();
         this.timingDirtyKeys.set(new Set());
         this.parameterDirtyKeys.set(new Set());
         this.processListLoadedOnce = false;
@@ -885,18 +837,21 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     this.rowActionKey.set(`${rule.ruleKey}:${PROCESS_ROW_ACTION.run}`);
     this.error.set('');
     const requestStartedAtIso = new Date().toISOString();
-    this.patchRule(rule.ruleKey, current => ({
-      ...current,
-      runState: {
-        ...current.runState,
+    let previous = rule.runState;
+    let starting: AdminNotificationRule['runState'] | undefined;
+    this.patchRule(rule.ruleKey, current => {
+      previous = current.runState;
+      starting = {
+        ...previous,
         currentStatus: PROCESS_RUNTIME_STATUS.running,
         progressPercent: 0,
         progressDetail: JOB_I18N.progress.manualRunStarted,
         startedAtIso: requestStartedAtIso,
         finishedAtIso: '',
         durationMillis: 0
-      }
-    }));
+      };
+      return { ...current, runState: starting };
+    });
     try {
       const result = await this.notificationsService.runNotificationRule(rule.ruleKey, this.activeAdminId());
       const finishedAtIso = result.ranAtIso || new Date().toISOString();
@@ -943,6 +898,9 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
         };
       });
     } catch {
+      // A server event may have replaced the optimistic status during the request.
+      this.patchRule(rule.ruleKey, current => current.runState === starting
+        ? { ...current, runState: previous } : current);
       this.error.set(JOB_I18N.error.run);
     } finally {
       this.runningRuleKey.set('');
@@ -958,7 +916,7 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     this.i18n.revision();
     return {
       title: this.uiText('jobs'),
-      subtitle: `${this.processRules().length} ${this.uiText('admin.jobs.background.processes')}`,
+      subtitle: `${(this.state()?.rules.length ?? 0)} ${this.uiText('admin.jobs.background.processes')}`,
       ariaLabel: this.uiText('jobs'),
       closeAriaLabel: this.uiText('close'),
       size: 'wide',
@@ -1143,14 +1101,20 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     if (this.detailOpen() && detailRule?.ruleKey === this.selectedRuleKey()) {
       return detailRule;
     }
-    return this.processRules().find(rule => rule.ruleKey === this.selectedRuleKey())
+    const state = this.state();
+    return this.visibleRule(this.selectedRuleKey(), state?.rules)
       ?? this.processRules()[0]
       ?? null;
   });
 
   protected processRules(): AdminNotificationRule[] {
-    const rules = this.state()?.rules ?? [];
-    return this.sortProcessRules(rules.filter(rule => this.isScheduledProcess(rule)));
+    return this.processRulesFrom(this.state()?.rules ?? []);
+  }
+
+  private visibleRule(key: string, rules?: readonly AdminNotificationRule[]): AdminNotificationRule | undefined {
+    return this.processSmartList?.visibleItemByKey
+      ? this.processSmartList.visibleItemByKey(key)
+      : rules?.find(rule => rule.ruleKey === key);
   }
 
   protected processFilterLabel(filter: ProcessListFilter = this.processFilter()): string {
@@ -1167,7 +1131,7 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
       return Math.max(0, Math.trunc(count));
     }
     return filter === this.processFilter() || filter === PROCESS_LIST_FILTER.all
-      ? this.processRules().length
+      ? (this.state()?.rules.length ?? 0)
       : 0;
   }
 
@@ -1310,12 +1274,11 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   protected intervalSeconds(rule: AdminNotificationRule): number {
     const amount = resolveIntervalAmount(rule);
     const unit = resolveIntervalUnit(rule);
-    const unitSeconds = INTERVAL_UNIT_SECONDS[unit] || INTERVAL_UNIT_SECONDS.minutes;
-    return Math.max(1, amount * unitSeconds);
+    return Math.max(1, amount * INTERVAL_UNIT_SECONDS[unit]);
   }
 
   protected startTime(rule: AdminNotificationRule): string {
-    return this.normalizeTime(runWindows(rule)[0]?.time || rule.timing?.time || DEFAULT_RUN_WINDOW.time);
+    return AdminConfigurationBuilder.notificationTime(runWindows(rule)[0]?.time || rule.timing?.time || DEFAULT_RUN_WINDOW.time);
   }
 
   protected openScheduleEditor(): void {
@@ -1365,7 +1328,7 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     this.scheduleEditorDraft.set(null);
     this.parameterDraft.set({
       ruleKey: rule.ruleKey,
-      fields: (rule.parameters ?? []).map(field => ({ ...field, options: [...(field.options ?? [])] }))
+      fields: rule.parameters.map(copyJobParameter)
     });
   }
 
@@ -1381,9 +1344,9 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     if (!draft || this.saving()) {
       return;
     }
-    const nextFields = draft.fields.map(field => ({ ...field, options: [...(field.options ?? [])] }));
+    const nextFields = draft.fields.map(copyJobParameter);
     const nextSignature = this.parameterSignatureFromFields(nextFields);
-    const currentRule = this.processRules().find(rule => rule.ruleKey === draft.ruleKey);
+    const currentRule = this.visibleRule(draft.ruleKey, this.state()?.rules);
     if (!currentRule || nextSignature !== this.parameterSignature(currentRule)) {
       this.patchRule(draft.ruleKey, rule => ({
         ...rule,
@@ -1404,9 +1367,11 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     if (!rule) {
       return;
     }
-    this.syncPrimaryTiming(rule);
-    this.refreshTimingDirty(rule);
-    const saved = await this.save([rule]);
+    const updated = this.withInterval(rule, {
+      startTime: this.startTime(rule), intervalAmount: resolveIntervalAmount(rule), intervalUnit: resolveIntervalUnit(rule)
+    });
+    this.refreshTimingDirty(updated);
+    const saved = await this.save([updated]);
     if (saved) {
       this.scheduleEditorBaseline = null;
       this.closeScheduleEditor();
@@ -1418,7 +1383,7 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
       ? value as Partial<ScheduleEditorFormValue>
       : {};
     const next: ScheduleEditorFormValue = {
-      startTime: this.normalizeTime(`${input.startTime ?? this.startTime(rule)}`),
+      startTime: AdminConfigurationBuilder.notificationTime(`${input.startTime ?? this.startTime(rule)}`),
       intervalAmount: Math.max(1, Math.trunc(Number(input.intervalAmount) || 1)),
       intervalUnit: isIntervalUnit(input.intervalUnit)
         ? input.intervalUnit
@@ -1426,74 +1391,37 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     };
     this.scheduleEditorDraft.set(next);
     this.patchRule(rule.ruleKey, current => {
-      const updated = { ...current, timing: { ...current.timing, time: next.startTime } };
-      this.updateIntervalRule(updated, next.intervalAmount, next.intervalUnit);
+      const updated = this.withInterval(current, next);
+      this.refreshTimingDirty(updated);
       return updated;
     });
   }
 
-  private updateIntervalRule(rule: AdminNotificationRule, amount: number, unit: IntervalUnit): void {
-    const intervalAmount = Math.max(1, Math.trunc(Number(amount) || 1));
-    const intervalUnit = isIntervalUnit(unit) ? unit : INTERVAL_UNIT.minutes;
+  private withInterval(rule: AdminNotificationRule, input: ScheduleEditorFormValue): AdminNotificationRule {
+    const { startTime, intervalAmount, intervalUnit } = input;
     const intervalSeconds = intervalAmount * INTERVAL_UNIT_SECONDS[intervalUnit];
-    const minutes = Math.max(1, Math.ceil(intervalSeconds / 60));
-    rule.timing.mode = DEFAULT_PRIMARY_TIMING.mode;
-    rule.timing.intervalMinutes = minutes;
-    rule.timing.intervalSeconds = intervalSeconds;
-    rule.timing.intervalAmount = intervalAmount;
-    rule.timing.intervalUnit = intervalUnit;
-    rule.timing.time = this.normalizeTime(rule.timing.time);
-    rule.timing.timezone = rule.timing.timezone || DEFAULT_RUN_WINDOW.timezone;
-    rule.timing.cronExpression = this.intervalExpression(rule);
-    rule.scheduleSlots = [];
-    this.refreshTimingDirty(rule);
+    const updated: AdminNotificationRule = {
+      ...rule,
+      scheduleSlots: [],
+      timing: {
+        ...rule.timing,
+        mode: DEFAULT_PRIMARY_TIMING.mode,
+        time: startTime,
+        timezone: rule.timing.timezone || DEFAULT_RUN_WINDOW.timezone,
+        intervalAmount, intervalUnit, intervalSeconds,
+        intervalMinutes: Math.max(1, Math.ceil(intervalSeconds / 60))
+      }
+    };
+    updated.timing.cronExpression = this.intervalExpression(updated);
+    return updated;
   }
 
   protected activeRunWindows(rule: AdminNotificationRule): AdminNotificationScheduleSlot[] {
     return runWindows(rule).filter(slot => slot.enabled !== false);
   }
 
-  protected cronForSlot(slot: AdminNotificationScheduleSlot): string {
-    const [hour, minute] = this.normalizeTime(slot.time).split(':').map(value => Math.max(0, Math.trunc(Number(value) || 0)));
-    if (slot.frequency === SCHEDULE_FREQUENCY.weekly) {
-      const quartzDay = (Math.max(1, Math.min(7, Math.trunc(Number(slot.dayOfWeek) || 1))) % 7) + 1;
-      return `0 ${minute} ${hour} ? * ${quartzDay}`;
-    }
-    if (slot.frequency === SCHEDULE_FREQUENCY.biWeekly) {
-      const quartzDay = (Math.max(1, Math.min(7, Math.trunc(Number(slot.dayOfWeek) || 1))) % 7) + 1;
-      return `0 ${minute} ${hour} ? * ${quartzDay}`;
-    }
-    if (slot.frequency === SCHEDULE_FREQUENCY.monthly) {
-      return `0 ${minute} ${hour} ${this.dayOfMonth(slot.date)} * ?`;
-    }
-    if (slot.frequency === SCHEDULE_FREQUENCY.yearly) {
-      const parsed = this.monthDayParts(slot.date);
-      return `0 ${minute} ${hour} ${parsed.day} ${parsed.month} ?`;
-    }
-    if (slot.frequency === SCHEDULE_FREQUENCY.oneTime && /^\d{4}-\d{2}-\d{2}$/.test(slot.date || '')) {
-      const [, month, day] = slot.date.split('-').map(value => Math.max(1, Math.trunc(Number(value) || 1)));
-      return `0 ${minute} ${hour} ${day} ${month} ?`;
-    }
-    return `0 ${minute} ${hour} * * ?`;
-  }
-
   private intervalExpression(rule: AdminNotificationRule): string {
-    const amount = resolveIntervalAmount(rule);
-    const unit = resolveIntervalUnit(rule);
-    const [hour, minute] = this.startTime(rule).split(':').map(value => Math.max(0, Math.trunc(Number(value) || 0)));
-    if (unit === INTERVAL_UNIT.seconds) {
-      return `0/${amount} * * * * ?`;
-    }
-    if (unit === INTERVAL_UNIT.minutes) {
-      return `0 0/${amount} * * * ?`;
-    }
-    if (unit === INTERVAL_UNIT.hours) {
-      return `0 ${minute} 0/${amount} * * ?`;
-    }
-    if (unit === INTERVAL_UNIT.days) {
-      return `0 ${minute} ${hour} 1/${amount} * ?`;
-    }
-    return `@every ${amount} ${unit} @ ${this.startTime(rule)}`;
+    return AdminConfigurationBuilder.intervalExpression(resolveIntervalAmount(rule), resolveIntervalUnit(rule), this.startTime(rule));
   }
 
   protected readonly expandedHistoryKey = signal<string | null>(null);
@@ -1611,19 +1539,19 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   }
 
   private parameterSignatureFromFields(fields: readonly AdminNotificationRuleParameter[]): string {
-    return fields
-      .filter(field => `${field.key ?? ''}`.trim())
-      .filter(field => !OBSOLETE_NOTIFICATION_RULE_PARAMETER_KEYS.has(`${field.key ?? ''}`.trim()))
-      .map(field => {
-        const key = `${field.key ?? ''}`.trim();
-        const valueType = field.valueType === 'text' ? 'text' : 'number';
-        const value = valueType === 'text'
-          ? `${field.textValue ?? ''}`.trim()
-          : `${Number.isFinite(Number(field.numberValue)) ? Number(field.numberValue) : 0}`;
-        return `${key}:${valueType}:${value}`;
-      })
-      .sort(AppUtils.compareCodeUnits)
-      .join('|');
+    const signature = fields.reduce<string[]>((parts, field) => {
+      const key = `${field.key ?? ''}`.trim();
+      if (!key || OBSOLETE_NOTIFICATION_RULE_PARAMETER_KEYS.has(key)) return parts;
+      if (field.valueType === 'text') {
+        const value = `${field.textValue ?? ''}`.trim();
+        parts.push(`${key}:text:${value}`);
+      } else {
+        const value = Number(field.numberValue);
+        parts.push(`${key}:number:${Number.isFinite(value) ? value : 0}`);
+      }
+      return parts;
+    }, []);
+    return signature.sort(AppUtils.compareCodeUnits).join('|');
   }
 
   private processRulesFrom(rules: readonly AdminNotificationRule[]): AdminNotificationRule[] {
@@ -1667,9 +1595,10 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   }
 
   private lastFailedSortValue(rule: AdminNotificationRule): number {
-    const historyValue = Math.max(0, ...this.history(rule)
-      .filter(entry => PROCESS_PROBLEM_RUNTIME_STATUSES.has(`${entry.status || ''}`.trim().toLowerCase()))
-      .map(entry => this.parseDateSortValue(entry.finishedAtIso || entry.startedAtIso)));
+    const historyValue = (rule.runHistory ?? []).reduce((latest, entry) =>
+      PROCESS_PROBLEM_RUNTIME_STATUSES.has(`${entry.status || ''}`.trim().toLowerCase())
+        ? Math.max(latest, this.parseDateSortValue(entry.finishedAtIso || entry.startedAtIso))
+        : latest, 0);
     if (historyValue > 0) {
       return historyValue;
     }
@@ -1730,14 +1659,12 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   }
 
   private reconcileProcessListState(
-    visibleRules: readonly AdminNotificationRule[],
-    centerState: AdminNotificationCenterState
+    rules: readonly AdminNotificationRule[],
+    centerState: ProcessListState
   ): void {
-    const rules = [...visibleRules];
+    // SmartList publishes a new immutable array on row changes, including sort moves.
     const currentState = this.state();
-    const rulesChanged = !currentState
-      || currentState.rules.length !== rules.length
-      || currentState.rules.some((rule, index) => rule !== rules[index]);
+    const rulesChanged = currentState?.rules !== rules;
     const filterCounts = centerState.filterCounts ?? currentState?.filterCounts ?? {};
     const emailTemplates = centerState.emailTemplates ?? currentState?.emailTemplates ?? [];
     const metadataChanged = !currentState
@@ -1761,7 +1688,7 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
     }
 
     const selectedKey = this.selectedRuleKey();
-    const selectedRule = rules.find(rule => rule.ruleKey === selectedKey);
+    const selectedRule = this.visibleRule(selectedKey, rules);
     if (this.detailOpen()) {
       if (selectedRule && this.detailRule() !== selectedRule) {
         this.detailRule.set(selectedRule);
@@ -1847,35 +1774,30 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   private patchRule(ruleKey: string, update: (rule: AdminNotificationRule) => AdminNotificationRule): void {
     const state = this.state();
     const detailRule = this.detailRule();
-    const currentRule = state?.rules.find(rule => rule.ruleKey === ruleKey)
-      ?? (detailRule?.ruleKey === ruleKey ? detailRule : null);
-    if (!currentRule) {
-      return;
-    }
+    const list = this.processSmartList;
+    const visible = this.visibleRule(ruleKey, state?.rules);
+    const currentRule = visible ?? (detailRule?.ruleKey === ruleKey ? detailRule : null);
+    if (!currentRule) return;
     const updatedRule = update(currentRule);
-    if (updatedRule === currentRule) {
-      return;
-    }
-    const centerState = this.latestProcessCenterState ?? state;
-    if (centerState) {
-      this.latestProcessCenterState = {
-        ...centerState,
-        rules: centerState.rules.map(rule => rule.ruleKey === ruleKey ? updatedRule : rule),
-        updatedDate: new Date().toISOString()
-      };
-    }
-    if (this.processSmartList?.patchVisibleItem(
-      rule => rule.ruleKey === ruleKey,
-      () => updatedRule
-    )) {
-      return;
-    }
-    if (state?.rules.some(rule => rule.ruleKey === ruleKey)) {
-      this.state.set({
-        ...state,
-        rules: state.rules.map(rule => rule.ruleKey === ruleKey ? updatedRule : rule),
-        updatedDate: new Date().toISOString()
-      });
+    if (updatedRule === currentRule) return;
+
+    if (visible && state) {
+      const updatedDate = new Date().toISOString();
+      // The list emits its current rows synchronously. Keep the metadata separate
+      // so a live update does not also rewrite the previous server page.
+      this.latestProcessCenterState = { ...(this.latestProcessCenterState ?? state), updatedDate };
+      if (list?.patchVisibleItemByKey
+        ? list.patchVisibleItemByKey(ruleKey, () => updatedRule)
+        : list?.patchVisibleItem(rule => rule.ruleKey === ruleKey, () => updatedRule)) {
+        return;
+      }
+      if (!list?.patchVisibleItemByKey) {
+        this.state.set({
+          ...state,
+          rules: state.rules.map(rule => rule.ruleKey === ruleKey ? updatedRule : rule),
+          updatedDate
+        });
+      }
     }
     if (this.detailOpen() && this.selectedRuleKey() === ruleKey && this.detailRule() !== updatedRule) {
       this.detailRule.set(updatedRule);
@@ -1905,42 +1827,4 @@ export class AdminNotificationsPopupComponent implements OnDestroy {
   private activeAdminId(fallback?: string | null): string {
     return this.userProfileStore.activeUserId().trim() || `${fallback ?? ''}`.trim();
   }
-
-  private syncPrimaryTiming(rule: AdminNotificationRule): void {
-    const intervalAmount = resolveIntervalAmount(rule);
-    const intervalUnit = resolveIntervalUnit(rule);
-    const intervalSeconds = intervalAmount * INTERVAL_UNIT_SECONDS[intervalUnit];
-    const intervalMinutes = Math.max(1, Math.ceil(intervalSeconds / 60));
-    rule.timing.mode = DEFAULT_PRIMARY_TIMING.mode;
-    rule.timing.time = this.startTime(rule);
-    rule.timing.timezone = rule.timing.timezone || DEFAULT_RUN_WINDOW.timezone;
-    rule.timing.cronExpression = this.intervalExpression(rule);
-    rule.timing.intervalMinutes = intervalMinutes;
-    rule.timing.intervalSeconds = intervalSeconds;
-    rule.timing.intervalAmount = intervalAmount;
-    rule.timing.intervalUnit = intervalUnit;
-    rule.scheduleSlots = [];
-  }
-
-  protected dayOfMonth(value: string): number {
-    return this.monthDayParts(value).day;
-  }
-
-  protected monthDayLabel(value: string): string {
-    const { month, day } = this.monthDayParts(value);
-    return new Date(Date.UTC(2026, month - 1, day)).toLocaleString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
-  }
-
-  private monthDayParts(value: string): { month: number; day: number } {
-    const match = `${value || ''}`.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    const month = match ? Math.max(1, Math.min(12, Math.trunc(Number(match[2]) || 1))) : 1;
-    const day = match ? Math.max(1, Math.min(31, Math.trunc(Number(match[3]) || 1))) : 1;
-    return { month, day };
-  }
-
-  private normalizeTime(value: string): string {
-    const normalized = `${value || ''}`.trim();
-    return /^\d{2}:\d{2}$/.test(normalized) ? normalized : DEFAULT_RUN_WINDOW.time;
-  }
-
 }

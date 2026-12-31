@@ -6,37 +6,13 @@ export class SeedPricingBuilder {
   static createDefaultPricingConfig(
     context: 'event' | 'asset' | 'subevent' = 'event'
   ): ContractTypes.PricingConfig {
-    return {
-      enabled: context === 'asset',
-      mode: 'fixed',
-      basePrice: context === 'asset' ? 10 : 0,
-      currency: 'USD',
-      taxMode: 'excluded',
-      chargeType: context === 'asset' ? 'per_booking' : 'per_attendee',
-      quantityRulesEnabled: false,
-      quantityRules: [],
-      minPrice: null,
-      maxPrice: null,
-      rounding: 'none',
-      demandRulesEnabled: false,
-      demandRules: [],
-      timeRulesEnabled: false,
-      timeRules: [],
-      cancellationPolicy: {
-        enabled: false,
-        rules: []
-      },
-      slotPricingEnabled: false,
-      slotOverrides: [],
-      audience: {
-        enabled: false,
-        memberPrice: null,
-        vipPrice: null,
-        inviteOnlyDiscountPercent: null,
-        promoCodes: [],
-        soldOutLabel: 'Show "Sold Out"'
-      }
-    };
+    const pricing = PricingBuilder.createDefaultPricingConfig(context);
+    if (context === 'asset') {
+      pricing.enabled = true;
+      pricing.basePrice = 10;
+      pricing.chargeType = 'per_booking';
+    }
+    return pricing;
   }
 
   static createSamplePricingConfig(

@@ -1,12 +1,12 @@
 import { requestWithAbort } from '@fssrepository/myscoutee-base/app/shared/core/http/request-lifecycle';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import type { Observable } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
 import type {
   ActivityMemberActionResultDTO,
   ActivityMembersInviteResultDTO,
+  ActivityMemberCounts,
   ActivityMemberOwnerRef,
   ActivityMemberSyncKnownItemDTO,
   ActivityMembersQueryOptions,
@@ -15,21 +15,21 @@ import type {
 } from '../../../contracts/common/activity.interface';
 import type * as ActivityContracts from '../../../contracts/common/activity.interface';
 
+interface CachedRoster extends ActivityMemberCounts {
+  members: Map<string, ActivityContracts.ActivityMemberDTO>;
+}
+
 @Injectable({
   providedIn: 'root'
 })
 export class HttpActivityMembersService {
   private readonly http = inject(HttpClient);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-  private readonly cachedMembersByOwnerKey: Record<string, ActivityContracts.ActivityMemberDTO[]> = {};
-  private readonly cachedSummariesByOwnerKey: Record<string, ActivityMembersSummaryDto> = {};
+  private readonly cachedMembersByOwnerKey: Record<string, CachedRoster> = {};
 
   peekMembersByOwner(owner: ActivityMemberOwnerRef): ActivityContracts.ActivityMemberDTO[] {
-    const normalizedOwner = this.normalizeOwnerRef(owner);
-    if (!normalizedOwner) {
-      return [];
-    }
-    return this.cloneEntries(this.cachedMembersByOwnerKey[this.ownerKey(normalizedOwner)] ?? []);
+    const roster = this.cachedRoster(owner);
+    return roster ? Array.from(roster.members.values(), entry => this.cloneEntry(entry)) : [];
   }
 
   async queryMembersByOwner(
@@ -61,9 +61,9 @@ export class HttpActivityMembersService {
           params: pendingOnly ? params.set('pendingOnly', 'true') : params
         })
         .toPromise();
-      const members = this.cloneEntries(Array.isArray(response) ? response : []);
+      const members = Array.isArray(response) ? response : [];
       if (!pendingOnly && !options?.assetRequestId) {
-        this.cacheMembers(normalizedOwner, members, this.cachedSummariesByOwnerKey[this.ownerKey(normalizedOwner)]?.capacityTotal ?? null);
+        this.cacheMembers(normalizedOwner, members);
       }
       return this.cloneEntries(members);
     } catch (error) {
@@ -87,7 +87,7 @@ export class HttpActivityMembersService {
     if (!normalizedOwner) {
       return { upserts: [], removedIds: [], total: 0 };
     }
-    const response = await this.requestWithAbort(
+    const response = await requestWithAbort(
       this.http.post<ActivityMembersSyncResultDTO | null>(
         `${this.apiBaseUrl}/activities/events/members/sync`,
         {
@@ -110,44 +110,37 @@ export class HttpActivityMembersService {
         : [],
       total: Math.max(0, Math.trunc(Number(response?.total) || 0))
     };
-    if (!options?.assetRequestId) this.applySyncToCache(normalizedOwner, result);
-    return {
-      upserts: this.cloneEntries(result.upserts),
-      removedIds: [...result.removedIds],
-      total: result.total
-    };
+    if (!options?.assetRequestId && (result.upserts.length || result.removedIds.length)) {
+      this.applySyncToCache(normalizedOwner, result);
+    }
+    return result;
+  }
+
+  private cachedRoster(owner: ActivityMemberOwnerRef): CachedRoster | null {
+    const normalized = this.normalizeOwnerRef(owner);
+    if (!normalized) return null;
+    const key = this.ownerKey(normalized);
+    return this.cachedMembersByOwnerKey[key] ?? null;
+  }
+
+  peekCountsByOwner(owner: ActivityMemberOwnerRef): ActivityMemberCounts | null {
+    const summary = this.cachedRoster(owner);
+    if (!summary) return null;
+    const { ownerType, ownerId, acceptedMembers, pendingMembers, capacityTotal } = summary;
+    return { ownerType, ownerId, acceptedMembers, pendingMembers, capacityTotal };
   }
 
   peekSummaryByOwner(owner: ActivityMemberOwnerRef): ActivityMembersSummaryDto | null {
-    const normalizedOwner = this.normalizeOwnerRef(owner);
-    if (!normalizedOwner) {
-      return null;
+    const summary = this.cachedRoster(owner);
+    if (!summary) return null;
+    const { members, ...counts } = summary;
+    const acceptedMemberUserIds: string[] = [];
+    const pendingMemberUserIds: string[] = [];
+    for (const member of members.values()) {
+      if (member.status === 'accepted' && !member.organizerOnly) acceptedMemberUserIds.push(member.userId);
+      if (member.status === 'pending') pendingMemberUserIds.push(member.userId);
     }
-    const summary = this.cachedSummariesByOwnerKey[this.ownerKey(normalizedOwner)];
-    return summary ? this.cloneSummary(summary) : null;
-  }
-
-  async querySummariesByOwners(owners: readonly ActivityMemberOwnerRef[]): Promise<ActivityMembersSummaryDto[]> {
-    const normalizedOwners = this.normalizeOwners(owners);
-    if (normalizedOwners.length === 0) {
-      return [];
-    }
-    try {
-      const response = await this.http
-        .post<ActivityMembersSummaryDto[] | null>(`${this.apiBaseUrl}/activities/events/members/summaries`, {
-          owners: normalizedOwners
-        })
-        .toPromise();
-      const summaries = (Array.isArray(response) ? response : [])
-        .map(summary => this.normalizeSummary(summary))
-        .filter((summary): summary is ActivityMembersSummaryDto => Boolean(summary));
-      this.cacheSummaries(summaries);
-      return summaries.map(summary => this.cloneSummary(summary));
-    } catch {
-      return normalizedOwners
-        .map(owner => this.peekSummaryByOwner(owner))
-        .filter((summary): summary is ActivityMembersSummaryDto => Boolean(summary));
-    }
+    return { ...counts, acceptedMemberUserIds, pendingMemberUserIds };
   }
 
   async replaceMembersByOwner(
@@ -205,14 +198,12 @@ export class HttpActivityMembersService {
     const structuredResponse: ActivityMembersInviteResultDTO | null = response && !Array.isArray(response)
       ? response
       : null;
-    const members = this.cloneEntries(
-      legacyMembers ?? (Array.isArray(structuredResponse?.members) ? structuredResponse.members : [])
-    );
-    const memberUserIds = new Set(members.map(member => member.userId.trim()).filter(Boolean));
-    const invitedUserIds = legacyMembers
+    const members = legacyMembers ?? (Array.isArray(structuredResponse?.members) ? structuredResponse.members : []);
+    const memberUserIds = legacyMembers && new Set(legacyMembers.map(member => member.userId.trim()));
+    const invitedUserIds = memberUserIds
       ? normalizedUserIds.filter(userId => memberUserIds.has(userId))
       : this.normalizeUserIds(structuredResponse?.invitedUserIds);
-    const rejections = legacyMembers
+    const rejections = memberUserIds
       ? normalizedUserIds
         .filter(userId => !memberUserIds.has(userId))
         .map(userId => ({ userId, reason: 'unknown' as const }))
@@ -224,11 +215,7 @@ export class HttpActivityMembersService {
             : 'unknown' as const
         }))
         .filter(rejection => rejection.userId.length > 0);
-    this.cacheMembers(
-      normalizedOwner,
-      members,
-      this.cachedSummariesByOwnerKey[this.ownerKey(normalizedOwner)]?.capacityTotal ?? null
-    );
+    this.cacheMembers(normalizedOwner, members);
     return {
       members: this.cloneEntries(members),
       invitedUserIds,
@@ -286,11 +273,9 @@ export class HttpActivityMembersService {
       }
       throw error;
     }
-    const members = this.cloneEntries(Array.isArray(response)
-      ? response
-      : (Array.isArray(response?.members) ? response.members : []));
+    const members = Array.isArray(response) ? response : (Array.isArray(response?.members) ? response.members : []);
     if (!options?.assetRequestId) {
-      this.cacheMembers(normalizedOwner, members, this.cachedSummariesByOwnerKey[this.ownerKey(normalizedOwner)]?.capacityTotal ?? null);
+      this.cacheMembers(normalizedOwner, members);
     }
     return {
       members: this.cloneEntries(members),
@@ -317,144 +302,59 @@ export class HttpActivityMembersService {
     };
   }
 
-  private normalizeOwners(owners: readonly ActivityMemberOwnerRef[]): ActivityMemberOwnerRef[] {
-    const next: ActivityMemberOwnerRef[] = [];
-    const seen = new Set<string>();
-    for (const owner of owners) {
-      const normalizedOwner = this.normalizeOwnerRef(owner);
-      if (!normalizedOwner) {
-        continue;
-      }
-      const key = this.ownerKey(normalizedOwner);
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      next.push(normalizedOwner);
-    }
-    return next;
-  }
-
   private cacheMembers(
     owner: ActivityMemberOwnerRef,
     members: readonly ActivityContracts.ActivityMemberDTO[],
     capacityTotal?: number | null
   ): void {
-    const normalizedOwner = this.normalizeOwnerRef(owner);
-    if (!normalizedOwner) {
-      return;
-    }
-    const ownerKey = this.ownerKey(normalizedOwner);
-    const clonedMembers = this.cloneEntries(members);
-    this.cachedMembersByOwnerKey[ownerKey] = clonedMembers;
-    this.cachedSummariesByOwnerKey[ownerKey] = this.buildSummary(
-      normalizedOwner,
-      clonedMembers,
-      capacityTotal ?? this.cachedSummariesByOwnerKey[ownerKey]?.capacityTotal ?? null
-    );
+    this.applySyncToCache(owner, { upserts: members, removedIds: [] }, true, capacityTotal);
   }
 
   private applySyncToCache(
     owner: ActivityMemberOwnerRef,
-    result: ActivityMembersSyncResultDTO
-  ): void {
-    const current = this.peekMembersByOwner(owner);
-    const removedIds = new Set(result.removedIds);
-    const upsertsById = new Map(result.upserts.map(member => [member.id, member] as const));
-    const next = current
-      .filter(member => !removedIds.has(member.id))
-      .map(member => upsertsById.get(member.id) ?? member);
-    const knownIds = new Set(next.map(member => member.id));
-    for (const upsert of result.upserts) {
-      if (!knownIds.has(upsert.id)) {
-        next.push(upsert);
-        knownIds.add(upsert.id);
-      }
-    }
-    this.cacheMembers(
-      owner,
-      next,
-      this.cachedSummariesByOwnerKey[this.ownerKey(owner)]?.capacityTotal ?? null
-    );
-  }
-
-  private cacheSummaries(summaries: readonly ActivityMembersSummaryDto[]): void {
-    for (const summary of summaries) {
-      const normalizedSummary = this.normalizeSummary(summary);
-      if (!normalizedSummary) {
-        continue;
-      }
-      this.cachedSummariesByOwnerKey[this.ownerKey(normalizedSummary)] = normalizedSummary;
-    }
-  }
-
-  private buildSummary(
-    owner: ActivityMemberOwnerRef,
-    members: readonly ActivityContracts.ActivityMemberDTO[],
+    result: { upserts: readonly ActivityContracts.ActivityMemberDTO[]; removedIds: readonly string[] },
+    replace = false,
     capacityTotal?: number | null
-  ): ActivityMembersSummaryDto {
-    const acceptedMemberUserIds = members
-      .filter(member => member.status === 'accepted' && member.organizerOnly !== true)
-      .map(member => member.userId);
-    const pendingMemberUserIds = members
-      .filter(member => member.status === 'pending')
-      .map(member => member.userId);
-    const acceptedMembers = acceptedMemberUserIds.length;
-    const pendingMembers = pendingMemberUserIds.length;
-    return {
-      ownerType: owner.ownerType,
-      ownerId: owner.ownerId,
-      acceptedMembers,
-      pendingMembers,
-      capacityTotal: Math.max(
-        acceptedMembers,
-        this.normalizeCount(capacityTotal)
-          ?? acceptedMembers
-      ),
-      acceptedMemberUserIds: [...acceptedMemberUserIds],
-      pendingMemberUserIds: [...pendingMemberUserIds]
+  ): void {
+    const key = this.ownerKey(owner);
+    // Polls contain only changes. Preserve Map order and touch only changed membership IDs.
+    const current = this.cachedMembersByOwnerKey[key];
+    const capacity = capacityTotal ?? current?.capacityTotal;
+    const roster: CachedRoster = !replace && current ? current : {
+      ...owner, members: new Map(), acceptedMembers: 0, pendingMembers: 0, capacityTotal: 0
     };
+    const count = (member: ActivityContracts.ActivityMemberDTO, delta: number) => {
+      if (member.status === 'accepted' && !member.organizerOnly) roster.acceptedMembers += delta;
+      if (member.status === 'pending') roster.pendingMembers += delta;
+    };
+    for (const id of result.removedIds) {
+      const previous = roster.members.get(id);
+      if (previous) {
+        count(previous, -1);
+        roster.members.delete(id);
+      }
+    }
+    for (const member of result.upserts) {
+      const previous = roster.members.get(member.id);
+      if (previous) count(previous, -1);
+      roster.members.set(member.id, this.cloneEntry(member));
+      count(member, 1);
+    }
+    roster.capacityTotal = Math.max(roster.acceptedMembers, this.normalizeCount(capacity) ?? 0);
+    this.cachedMembersByOwnerKey[key] = roster;
   }
 
-  private cloneEntries(entries: readonly ActivityContracts.ActivityMemberDTO[]): ActivityContracts.ActivityMemberDTO[] {
-    return entries.map(entry => ({
+  private cloneEntry(entry: ActivityContracts.ActivityMemberDTO): ActivityContracts.ActivityMemberDTO {
+    return {
       ...entry,
       involvements: Array.isArray(entry.involvements)
         ? entry.involvements.map(involvement => ({ ...involvement }))
         : []
-    }));
-  }
-
-  private cloneSummary(summary: ActivityMembersSummaryDto): ActivityMembersSummaryDto {
-    return {
-      ...summary,
-      acceptedMemberUserIds: [...summary.acceptedMemberUserIds],
-      pendingMemberUserIds: [...summary.pendingMemberUserIds]
     };
   }
 
-  private normalizeSummary(summary: ActivityMembersSummaryDto | null | undefined): ActivityMembersSummaryDto | null {
-    const normalizedOwner = this.normalizeOwnerRef(summary);
-    if (!normalizedOwner) {
-      return null;
-    }
-    const acceptedMemberUserIds = this.normalizeUserIds(summary?.acceptedMemberUserIds);
-    const pendingMemberUserIds = this.normalizeUserIds(summary?.pendingMemberUserIds);
-    const acceptedMembers = this.normalizeCount(summary?.acceptedMembers) ?? acceptedMemberUserIds.length;
-    const pendingMembers = this.normalizeCount(summary?.pendingMembers) ?? pendingMemberUserIds.length;
-    return {
-      ownerType: normalizedOwner.ownerType,
-      ownerId: normalizedOwner.ownerId,
-      acceptedMembers,
-      pendingMembers,
-      capacityTotal: Math.max(
-        acceptedMembers,
-        this.normalizeCount(summary?.capacityTotal)
-          ?? acceptedMembers
-      ),
-      acceptedMemberUserIds,
-      pendingMemberUserIds
-    };
+  private cloneEntries(entries: readonly ActivityContracts.ActivityMemberDTO[]): ActivityContracts.ActivityMemberDTO[] {
+    return entries.map(entry => this.cloneEntry(entry));
   }
 
   private normalizeUserIds(userIds: readonly string[] | undefined): string[] {
@@ -472,15 +372,4 @@ export class HttpActivityMembersService {
     }
     return Math.max(0, Math.trunc(Number(value)));
   }
-
-  private requestWithAbort<T>(request$: Observable<T>, signal?: AbortSignal): Promise<T> {
-    return requestWithAbort(request$, signal);
-  }
-
-  private createAbortError(): Error {
-    const error = new Error('Request aborted.');
-    error.name = 'AbortError';
-    return error;
-  }
-
 }

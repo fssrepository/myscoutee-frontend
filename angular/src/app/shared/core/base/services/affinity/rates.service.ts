@@ -3,7 +3,7 @@ import { type RatingSnapshot, type ListQuery } from '@fssrepository/myscoutee-co
 import { Injectable, inject } from '@angular/core';
 
 import type { ActivitiesFeedFilters } from '../../../contracts';
-import type { ActivityRateDTO, ActivityRatePageResultDTO } from '../../../contracts/common/activity.interface';
+import type { ActivityRateCounters, ActivityRateDTO, ActivityRatePageResultDTO } from '../../../contracts/common/activity.interface';
 import type { IRatesService } from '../../../contracts/common/activity.interface';
 
 import { BaseRouteModeService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/base-route-mode.service';
@@ -31,9 +31,17 @@ export class RatesService extends BaseRouteModeService implements IRatesService 
     direction?: ActivityRateDTO['direction'] | null,
     ratingSnapshot?: RatingSnapshot
   ): void {
-    this.rateOutboxService.enqueueActivityRateOutbox(ownerUserId, item, rating, direction, ratingSnapshot);
+    if (!this.rateOutboxService.enqueueActivityRateOutbox(ownerUserId, item, rating, direction, ratingSnapshot)) return;
     this.gameService.resetUserGameCardsStack(ownerUserId);
     this.gameService.kickUserRatesOutboxSync();
+  }
+
+  peekRateCounters(userId: string, campaignId?: string | null): ActivityRateCounters {
+    return this.ratesService.peekRateCounters(userId, campaignId);
+  }
+
+  peekRateItem(userId: string, id: string, campaignId?: string | null, suggestedPeerId?: string): ActivityRateDTO | null {
+    return this.ratesService.peekRateItem(userId, id, campaignId, suggestedPeerId);
   }
 
   peekRateItemsByUser(userId: string, campaignId?: string | null): ActivityRateDTO[] {

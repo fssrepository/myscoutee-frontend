@@ -224,13 +224,13 @@
                       class="motion-static"
                       viewBox="0 0 300 108"
                       role="img"
-                      [class.is-dragging]="graphTimelineDragging()"
+                      [class.is-dragging]="graphTimeline.dragging()"
                       [attr.aria-label]="'stats.graph.timeline.title' | i18n"
-                      (pointerdown)="startGraphTimelineDrag($event, socialGraph.timeline)"
-                      (pointermove)="moveGraphTimelineDrag($event, socialGraph.timeline)"
-                      (pointerup)="endGraphTimelineDrag($event)"
-                      (pointercancel)="endGraphTimelineDrag($event)"
-                      (lostpointercapture)="endGraphTimelineDrag()">
+                      (pointerdown)="graphTimeline.start($event, socialGraph.timeline)"
+                      (pointermove)="graphTimeline.move($event, socialGraph.timeline)"
+                      (pointerup)="graphTimeline.end($event)"
+                      (pointercancel)="graphTimeline.end($event)"
+                      (lostpointercapture)="graphTimeline.end()">
                       <line x1="12" y1="94" x2="288" y2="94" class="stats-timeline-axis"></line>
                       <line x1="12" y1="58" x2="288" y2="58" class="stats-timeline-gridline"></line>
                       <line x1="12" y1="22" x2="288" y2="22" class="stats-timeline-gridline"></line>
@@ -270,7 +270,7 @@
                           width="16"
                           height="92"
                           tabindex="0"
-                          (focus)="selectGraphTimelinePoint(point)">
+                          (focus)="graphTimeline.selected.set(point)">
                         </rect>
                       }
                     </svg>
@@ -302,13 +302,13 @@
                   class="motion-static"
                   viewBox="0 0 300 108"
                   role="img"
-                  [class.is-dragging]="timelineDragging()"
+                  [class.is-dragging]="timeline.dragging()"
                   [attr.aria-label]="'stats.timeline.title' | i18n"
-                  (pointerdown)="startTimelineDrag($event, dashboard.timeline)"
-                  (pointermove)="moveTimelineDrag($event, dashboard.timeline)"
-                  (pointerup)="endTimelineDrag($event)"
-                  (pointercancel)="endTimelineDrag($event)"
-                  (lostpointercapture)="endTimelineDrag()">
+                  (pointerdown)="timeline.start($event, dashboard.timeline)"
+                  (pointermove)="timeline.move($event, dashboard.timeline)"
+                  (pointerup)="timeline.end($event)"
+                  (pointercancel)="timeline.end($event)"
+                  (lostpointercapture)="timeline.end()">
                   <line x1="12" y1="94" x2="288" y2="94" class="stats-timeline-axis"></line>
                   <line x1="12" y1="58" x2="288" y2="58" class="stats-timeline-gridline"></line>
                   <line x1="12" y1="22" x2="288" y2="22" class="stats-timeline-gridline"></line>
@@ -348,7 +348,7 @@
                       width="16"
                       height="92"
                       tabindex="0"
-                      (focus)="selectTimelinePoint(point)">
+                      (focus)="timeline.selected.set(point)">
                     </rect>
                   }
                 </svg>

@@ -1,3 +1,4 @@
+import { environment } from '../../../../../../environments/environment';
 import { HttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
@@ -151,5 +152,30 @@ describe('HttpPaymentMethodsService', () => {
     remove.mockReturnValue(of({ item }));
     expect(await service.deleteCashReceipt('member', item.id)).toMatchObject({ items: [item], pendingRefundCount: 0 });
     expect(remove.mock.calls[0][0]).toMatch(/\/history\/cash\/cash%2Fid$/);
+  });
+
+  it('rejects a registration that completes without a response and releases the first response immediately', async () => {
+    post.mockReturnValueOnce(new Observable(subscriber => subscriber.complete()));
+    await expect(service.beginRegistration('member', {})).rejects.toMatchObject({ name: 'EmptyError' });
+    const teardown = vi.fn();
+    post.mockReturnValueOnce(new Observable(subscriber => {
+      subscriber.next({ id: 'first' });
+      return teardown;
+    }));
+    expect(await service.beginRegistration('member', {})).toMatchObject({ id: 'first' });
+    expect(teardown).toHaveBeenCalledOnce();
+  });
+
+  it('uses the relative API when the deployment omits the endpoint', async () => {
+    const original = environment.apiBaseUrl;
+    try {
+      Reflect.deleteProperty(environment, 'apiBaseUrl');
+      const relative = TestBed.runInInjectionContext(() => new HttpPaymentMethodsService());
+      get.mockReturnValue(of(null));
+      await relative.queryPage('member', page);
+      expect(get).toHaveBeenCalledWith('/api/payment-methods', expect.anything());
+    } finally {
+      environment.apiBaseUrl = original;
+    }
   });
 });

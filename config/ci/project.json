@@ -10,7 +10,7 @@
   },
   "release_notes": "guides/releases/v{version}.md",
   "release_name": "MyScoutee Frontend",
-  "base_snapshot": "aca40d65446e8d6a7fea9bf121de0c07c4fb04de",
+  "base_snapshot": "2c3ee51429b6beebb063cd2e4570f51caeb0bf2e",
   "matrix": {
     "server": "go",
     "frontend": "angular",

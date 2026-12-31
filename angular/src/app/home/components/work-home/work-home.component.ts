@@ -3,23 +3,25 @@ import { ratingCriteriaFor } from '../../../shared/core/contracts/affinity/ratin
 import {
   SmartListComponent,
   SingleCardComponent,
-  type SingleCardData,
   type SmartListConfig,
   type SmartListLoadPage,
   type AppMenuItem,
   type AppMenuItemSelectEvent
 } from '@fssrepository/myscoutee-components';
-import { ChangeDetectionStrategy, Component, OnDestroy, inject, computed } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnDestroy, ViewChild, inject, computed, output } from '@angular/core';
 import { defer, map } from 'rxjs';
 import { HomeHeaderComponent } from '@fssrepository/myscoutee-base/app/home/components/home-header/home-header.component';
 import { WorkHomeStore } from '../../../shared/ui/context/stores/services/work-home.store';
 import { CampaignsStore } from '../../../shared/ui/context/stores/activity/campaigns.store';
-import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { ActivitiesPopupStore } from '../../../shared/ui/context/stores/activity/activities-popup.store';
-import { CampaignConverter, CAMPAIGN_CATEGORY_STYLE, CAMPAIGN_KIND_STYLE } from '../../../shared/ui/converters/activity/campaign.converter';
-import { CAMPAIGN_CATEGORIES, CAMPAIGN_KINDS, type Campaign, type CampaignFilters, type CampaignCategory, type CampaignKind } from '../../../shared/core/contracts/campaigns/campaign.interface';
+import { homeFilterItem } from '../../shared/home-game-filter.shared';
+import { CampaignConverter } from '../../../shared/ui/converters/activity/campaign.converter';
+import type { Campaign, CampaignFilters } from '../../../shared/core/contracts/campaigns/campaign.interface';
 
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
+
+type WorkCard = ReturnType<typeof CampaignConverter.imageCard> & { viewerId: string };
+type WorkFilters = CampaignFilters & { userId: string };
 
 @Component({ selector: 'app-work-home', standalone: true,
   imports: [HomeHeaderComponent, SmartListComponent, SingleCardComponent],
@@ -29,7 +31,7 @@ import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/
       <app-smart-list class="home-smart-list" data-guide-field="work-campaigns" [config]="config" [query]="store.query()" [loadPage]="loadPage" [fullscreenItemTemplate]="cardTemplate"
         presentation="fullscreen"></app-smart-list>
       <ng-template #cardTemplate let-card>
-        @if (card) { <app-single-card [card]="card" (detailClick)="openDetails(card.eagerDetail)"></app-single-card> }
+        <app-single-card [card]="card" (detailClick)="openDetails(card.eagerDetail)"></app-single-card>
       </ng-template>
     </div></section>
   </div>
@@ -41,41 +43,43 @@ export class WorkHomeComponent implements OnDestroy {
   ngOnDestroy(): void { this.unregisterGuide(); }
   protected readonly store = inject(WorkHomeStore);
   private readonly campaigns = inject(CampaignsStore);
-  private readonly profile = inject(WorkspaceUserProfileStore);
   private readonly activities = inject(ActivitiesPopupStore);
   private readonly i18n = inject(I18nService);
-  protected readonly config: SmartListConfig<SingleCardData & {id:string;eagerDetail:Campaign}, CampaignFilters & { userId: string }> = {
+  @ViewChild(SmartListComponent) private list!: SmartListComponent<WorkCard, WorkFilters>;
+  protected readonly config: SmartListConfig<WorkCard, WorkFilters> = {
     pageSize: 10, mobilePageSizeCap: null,
     showBackgroundLoadingProgress: true, headerProgress: { enabled: true }, trackBy: (_index, card) => card.id,
     groupBy: card => this.i18n.translate(`campaign.category.${card.eagerDetail.category}`),
     emptyLabel: 'campaign.empty', emptyDescription: 'campaign.empty.description',
-    pagination: { mode: 'rating-stars', ratingBarValue: card => card ? this.store.score(card.id) : 0,
-      ratingBarConfig: card => card ? { guideFields:{slider:'rating-input',action:'rating-save'},criteriaDefinition: ratingCriteriaFor(card.ratingDomain), ratingSnapshot: this.store.snapshot(card.id), subjectKey: `${this.profile.activeUserId()}:${card.id}`, scale: [1,2,3,4,5,6,7,8,9,10],
+    pagination: { mode: 'rating-stars', ratingBarValue: card => card?.eagerDetail.viewerRating ?? 0,
+      ratingBarConfig: card => card ? { guideFields:{slider:'rating-input',action:'rating-save'},criteriaDefinition: ratingCriteriaFor(card.ratingDomain), ratingSnapshot: card.eagerDetail.viewerRatingSnapshot, subjectKey: `${card.viewerId}:${card.id}`, scale: [1,2,3,4,5,6,7,8,9,10],
         label: 'campaign.interest', actionLabel: 'go', presentation: 'fullscreen', blinkOnSelect: false } : null,
-      onRatingSelect: (card, score, _query, snapshot) => { if (card?.eagerDetail) this.store.rate(card.eagerDetail, score, snapshot); } }
+      onRatingSelect: (card, score, _query, snapshot) => {
+        if (!card) return;
+        const eagerDetail = this.store.rate(card.viewerId, card.eagerDetail, score, snapshot);
+        if (eagerDetail) this.list.patchVisibleItemByKey(card.id, { eagerDetail });
+      } }
   };
-  protected readonly loadPage: SmartListLoadPage<SingleCardData & {id:string;eagerDetail:Campaign}, CampaignFilters & { userId: string }> = (query, context) =>
-    defer(() => this.store.page(query, context?.signal)).pipe(map(page => ({ ...page, items: page.items.map(c =>
-      CampaignConverter.imageCard(c,key=>this.i18n.translate(key))) })));
+  protected readonly loadPage: SmartListLoadPage<WorkCard, WorkFilters> = (query, context) =>
+    defer(() => this.store.page(query, context?.signal)).pipe(map(({ viewerId, ...page }) => ({ ...page, items: page.items.map(c => ({
+      ...CampaignConverter.imageCard(c, key => this.i18n.translate(key)), viewerId
+    })) })));
+  readonly filterRequested = output<void>();
   protected readonly headerItems = computed<AppMenuItem[]>(() => {
-    const kind = this.store.filters().kind ?? 'both';
-    return [{ id: 'kind', guideId: 'work-kind', label: `campaign.kind.${kind}`, ...CAMPAIGN_KIND_STYLE[kind], kind: 'select-trigger', layout: 'pill',
-      items: CAMPAIGN_KINDS.map(id => ({ id, label: `campaign.kind.${id}`, ...CAMPAIGN_KIND_STYLE[id], surface:'tinted', kind: 'radio', checked: id === kind, active: id === kind, showCheck: true })) },
-      {id:'category',compactOnMobile:true,label:this.store.filters().category?`campaign.category.${this.store.filters().category}`:'groups.category.all',
-        ...(this.store.filters().category?CAMPAIGN_CATEGORY_STYLE[this.store.filters().category!]:{icon:'category',palette:'teal' as const}),kind:'select-trigger',layout:'pill',
-        items:([{id:'all',label:'groups.category.all',icon:'category',palette:'teal' as const},
-          ...CAMPAIGN_CATEGORIES.map(id=>({id,label:`campaign.category.${id}`,...CAMPAIGN_CATEGORY_STYLE[id]}))]).map(item=>({...item,kind:'radio',surface:'tinted',
-            checked:item.id===(this.store.filters().category??'all'),active:item.id===(this.store.filters().category??'all')}))},
-      { ...this.activities.homeRatingsItem(), compactOnMobile: true },
-      { ...this.activities.homeChatItem(), compactOnMobile: true }];
+    const { kind, category } = this.store.query().filters;
+    const count = Number(kind !== 'both') + Number(!!category);
+    return [
+      { ...homeFilterItem(count), guideId: 'work-kind' },
+      this.activities.homeRatingsItem(),
+      this.activities.homeChatItem()
+    ];
   });
   protected headerAction(event: AppMenuItemSelectEvent): void {
-    if (CAMPAIGN_KINDS.includes(event.id as CampaignKind)) this.store.filters.update(filters => ({ ...filters, kind: event.id as CampaignKind }));
-    if(event.id==='all'||CAMPAIGN_CATEGORIES.includes(event.id as CampaignCategory))this.store.filters.update(filters=>({...filters,category:event.id==='all'?null:event.id as CampaignCategory}));
+    if (event.id === 'home-filter') this.filterRequested.emit();
     if (event.id === 'home-chat') this.activities.openActivities('chats');
     if (event.id === 'rates') {
       this.campaigns.activityCampaign.set(null);
-      this.activities.openActivities('rates', undefined, 'individual-given', false);
+      this.activities.openActivities('rates', undefined, 'individual-given');
     }
   }
   protected openDetails(campaign:Campaign):void{void this.campaigns.edit(campaign,true);}

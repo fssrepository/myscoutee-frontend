@@ -3,8 +3,7 @@ import {
   type CardContextBadgeConfig,
   type ImageCardData,
   type ImageCardPerson,
-  type PairCardSlot,
-  type UiListConverter
+  type PairCardSlot
 } from '@fssrepository/myscoutee-components';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import type { ActivityRateDTO } from '../../../core/contracts/common/activity.interface';
@@ -19,14 +18,24 @@ export interface ActivityRateImageCardConverterOptions {
   order?: ActivityRateOrder;
 }
 
+interface RateCardContext {
+  usersById: ReadonlyMap<string, UserDto>;
+  availableUsers: readonly ImageCardPerson[];
+  order?: ActivityRateOrder;
+}
+
 export class ActivityRateImageCardConverter {
   static convert(
     dto: ActivityRateDTO,
     options: ActivityRateImageCardConverterOptions
   ): ImageCardData {
+    return this.card(dto, this.context(options));
+  }
+
+  private static card(dto: ActivityRateDTO, options: RateCardContext): ImageCardData {
     const direction = dto.direction;
     const pairCard = dto.mode === 'pair' && direction !== 'received';
-    const primaryUser = this.resolvePrimaryUser(dto, options);
+    const primaryUser = this.resolveRatedUserById(dto.userId, options);
     const ownScore = this.rateOwnScore(dto);
     const distanceMetersExact = this.exactDistanceMeters(dto);
     const sortScore = direction === 'mutual' ? ownScore + Math.max(dto.scoreReceived, 0) : ownScore;
@@ -54,7 +63,7 @@ export class ActivityRateImageCardConverter {
       happenedOnLabel: this.formatMonthDayLabel(dto.happenedAt),
       primaryUser: primaryUser ? this.toImageCardPerson(primaryUser) : null,
       pairUsers: pairCard ? this.buildPairUsers(dto, options) : [],
-      availableUsers: this.buildAvailableUsers(options),
+      availableUsers: options.availableUsers,
       singleImageUrls: this.buildSingleImageUrls(dto, primaryUser),
       pairSlots: pairCard ? this.buildPairSlots(dto, options) : [],
       contextBadge: this.buildContextBadge(dto, options),
@@ -76,40 +85,25 @@ export class ActivityRateImageCardConverter {
     dtos: readonly ActivityRateDTO[],
     options: ActivityRateImageCardConverterOptions
   ): ImageCardData[] {
-    return dtos.map(dto => this.convert(dto, options));
+    if (!dtos.length) return [];
+    const context = this.context(options);
+    return dtos.map(dto => this.card(dto, context));
   }
 
-  private static resolvePrimaryUser(
-    dto: ActivityRateDTO,
-    options: ActivityRateImageCardConverterOptions
-  ): UserDto | null {
-    return this.resolveRatedUserById(dto.userId, options);
+  private static context(options: ActivityRateImageCardConverterOptions): RateCardContext {
+    const usersById = new Map<string, UserDto>();
+    options.ratedUsers?.forEach(user => {
+      const id = user.id.trim();
+      if (id && !usersById.has(id)) usersById.set(id, user);
+    });
+    return { usersById, availableUsers: Array.from(usersById.values(), user => this.toImageCardPerson(user)), order: options.order };
   }
 
   private static resolveRatedUserById(
     userId: string | undefined,
-    options: ActivityRateImageCardConverterOptions
+    options: RateCardContext
   ): UserDto | null {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    if (!normalizedUserId) {
-      return null;
-    }
-    return (options.ratedUsers ?? [])
-      .find(user => user.id.trim() === normalizedUserId) ?? null;
-  }
-
-  private static buildAvailableUsers(
-    options: ActivityRateImageCardConverterOptions
-  ): ImageCardPerson[] {
-    const usersById = new Map<string, UserDto>();
-    for (const user of options.ratedUsers ?? []) {
-      const normalizedUserId = user.id.trim();
-      if (!normalizedUserId || usersById.has(normalizedUserId)) {
-        continue;
-      }
-      usersById.set(normalizedUserId, user);
-    }
-    return [...usersById.values()].map(user => this.toImageCardPerson(user));
+    return options.usersById.get(userId?.trim() ?? '') ?? null;
   }
 
   private static toImageCardPerson(user: UserDto): ImageCardPerson {
@@ -125,7 +119,7 @@ export class ActivityRateImageCardConverter {
 
   private static buildPairUsers(
     dto: ActivityRateDTO,
-    options: ActivityRateImageCardConverterOptions
+    options: RateCardContext
   ): ImageCardPerson[] {
     return [dto.userId, dto.secondaryUserId]
       .filter((userId): userId is string => typeof userId === 'string' && userId.trim().length > 0)
@@ -146,7 +140,7 @@ export class ActivityRateImageCardConverter {
 
   private static buildPairSlots(
     dto: ActivityRateDTO,
-    options: ActivityRateImageCardConverterOptions
+    options: RateCardContext
   ): PairCardSlot[] {
     return ([0, 1] as const).map(index => {
       const slot = index === 0 ? 'woman' : 'man';
@@ -176,7 +170,7 @@ export class ActivityRateImageCardConverter {
 
   private static buildContextBadge(
     dto: ActivityRateDTO,
-    options: ActivityRateImageCardConverterOptions
+    options: RateCardContext
   ): CardContextBadgeConfig | null {
     const social = dto.mode === 'individual' ? dto.socialContext === 'friends-in-common'
       : dto.direction === 'received' && dto.socialContext === 'separated-friends';
@@ -190,7 +184,7 @@ export class ActivityRateImageCardConverter {
     const bridgeCount = Math.max(0, Math.trunc(Number(dto.bridgeCount) || 0));
     return {
       label: AppUtils.initialsFromText(bridgeUser.name),
-      imageUrl: this.firstProfileImageUrl(bridgeUser),
+      imageUrl: AppUtils.firstImageUrl(bridgeUser.images) || null,
       counterLabel: bridgeCount > 1 ? `+${bridgeCount - 1}` : null,
       title: this.contextBadgeTitle(bridgeUser.name, bridgeCount),
       ariaLabel: `View ${bridgeUser.name} profile`,
@@ -206,12 +200,6 @@ export class ActivityRateImageCardConverter {
     return extraCount > 0
       ? `Shown via ${bridgeName} and ${extraCount} more`
       : `Shown via ${bridgeName}`;
-  }
-
-  private static firstProfileImageUrl(user: UserDto): string | null {
-    return user.images
-      ?.map(image => `${image ?? ''}`.trim())
-      .find(image => image.length > 0) ?? null;
   }
 
   private static buildPairSlotSlides(
@@ -273,10 +261,3 @@ export class ActivityRateImageCardConverter {
     return date ? UiDateUtils.shortMonthDayLabel(date) : 'Activity date';
   }
 }
-
-export const activityRateImageCardConverter =
-  ActivityRateImageCardConverter satisfies UiListConverter<
-    ActivityRateDTO,
-    ImageCardData,
-    ActivityRateImageCardConverterOptions
-  >;

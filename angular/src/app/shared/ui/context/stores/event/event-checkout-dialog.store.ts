@@ -14,11 +14,7 @@ export interface EventCheckoutDialogConfig {
   requiresApprovalBeforePayment?: boolean;
   approvalGranted?: boolean;
   pendingReason?: ActivityPendingReason;
-  title?: string | null;
-  subtitle?: string | null;
-  confirmLabel?: string | null;
   busyConfirmLabel?: string | null;
-  allowBackdropClose?: boolean;
   allowEscapeClose?: boolean;
   readOnlySummary?: boolean;
   invitationContext?: EventInvitationContextDTO;
@@ -41,11 +37,7 @@ export interface EventCheckoutDialogState {
   requiresApprovalBeforePayment: boolean;
   approvalGranted: boolean;
   pendingReason: ActivityPendingReason;
-  title: string;
-  subtitle: string;
-  confirmLabel: string;
   busyConfirmLabel: string;
-  allowBackdropClose: boolean;
   allowEscapeClose: boolean;
   readOnlySummary: boolean;
   invitationContext?: EventInvitationContextDTO;
@@ -110,11 +102,7 @@ export class EventCheckoutDialogStore {
         : config.pendingReason === 'approval'
           ? 'approval'
           : null,
-      title: config.title?.trim() || (config.mode === 'invitation' ? 'accept.invitation' : 'join.event'),
-      subtitle: config.subtitle?.trim() || config.record.title,
-      confirmLabel: config.confirmLabel?.trim() || 'confirm',
       busyConfirmLabel: config.busyConfirmLabel?.trim() || 'working',
-      allowBackdropClose: config.allowBackdropClose !== false,
       allowEscapeClose: config.allowEscapeClose !== false,
       readOnlySummary: config.readOnlySummary === true,
       invitationContext: config.invitationContext,

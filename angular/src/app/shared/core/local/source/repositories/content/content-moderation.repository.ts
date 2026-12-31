@@ -1,8 +1,9 @@
 import { Injectable, inject } from '@angular/core';
+import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
 import { CONTENT_MODERATION_TABLE_NAME, contentModerationSnapshot, type ContentModerationTable } from '../../entity/content/content-moderation.entity';
 import { changeModerationItem } from '../../builders/content/content-moderation.builder';
-import type { ContentModerationDecision, ContentModerationSettings, ContentModerationSnapshot, ModerationCategoryFilter, ModerationStatus } from '../../../../contracts/content/content-moderation.interface';
+import type { ContentModerationItem, ContentModerationDecision, ContentModerationSettings, ContentModerationSnapshot, ModerationCategoryFilter, ModerationStatus } from '../../../../contracts/content/content-moderation.interface';
 import { moderationCount, moderationDecisionAllowed } from '../../../../contracts/content/content-moderation.interface';
 import type { ListQuery } from '@fssrepository/myscoutee-components';
 @Injectable({ providedIn: 'root' })
@@ -12,14 +13,52 @@ export class LocalContentModerationRepository {
   state(): ContentModerationTable { return this.db.read()[CONTENT_MODERATION_TABLE_NAME]; }
   snapshot(groupId?: string | null): ContentModerationSnapshot { return contentModerationSnapshot(this.state(), groupId); }
   item(id: string) { return this.state().items[id]; }
+  // The write hook replaces items on a decision. A poll or settings change keeps the same index.
+  private readonly queueIndexes = new WeakMap<ContentModerationTable['items'], Map<string, Partial<Record<ModerationStatus, string[]>>>>();
+
+  private queue(items: ContentModerationTable['items'], groupId: string | null | undefined, status: ModerationStatus) {
+    let index = this.queueIndexes.get(items);
+    if (!index) {
+      index = new Map();
+      for (const id of Object.keys(items).sort(AppUtils.compareCodeUnits)) {
+        const item = items[id];
+        if (item.deleted) continue;
+        const scope = item.workspaceGroupId ?? '';
+        let queues = index.get(scope);
+        if (!queues) {
+          queues = {};
+          index.set(scope, queues);
+        }
+        (queues[item.status] ??= []).push(id);
+      }
+      this.queueIndexes.set(items, index);
+    }
+    return index.get(groupId ?? '')?.[status] ?? [];
+  }
+
   page(category: ModerationCategoryFilter, status: ModerationStatus, query: ListQuery, groupId?: string | null) {
     const snapshot = this.snapshot(groupId);
-    const rows = Object.values(this.state().items).filter(item => !item.deleted && (item.workspaceGroupId ?? null) === (groupId ?? null) && (category === 'all' || item.category === category) && item.status === status && (!query.cursor || item.id > query.cursor))
-      .sort((a,b) => a.id.localeCompare(b.id));
+    const total = moderationCount(snapshot, category, status);
+    const records = this.state().items;
+    const ids = this.queue(records, groupId, status);
     const limit = Math.max(1, Math.min(50, query.pageSize || 10));
-    const items = rows.slice(0, limit);
-    return { items, total: moderationCount(snapshot, category, status), snapshot, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
+    // IDs are category:sourceId. Use the same binary ordering for sorting and the exclusive cursor.
+    const prefix = category === 'all' ? '' : category + ':';
+    const cursor = query.cursor ?? '';
+    let start = 0, end = ids.length;
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      if (ids[mid] <= cursor || ids[mid] < prefix) start = mid + 1;
+      else end = mid;
+    }
+    const items: ContentModerationItem[] = [];
+    while (start < ids.length && ids[start].startsWith(prefix)) {
+      if (items.length === limit) return { items, total, snapshot, nextCursor: items.at(-1)!.id };
+      items.push(records[ids[start++]]);
+    }
+    return { items, total, snapshot, nextCursor: null };
   }
+
   async saveSettings(settings: ContentModerationSettings, revision: number, groupId?: string | null) {
     this.db.write(state => {
       const current = state[CONTENT_MODERATION_TABLE_NAME];
@@ -55,21 +94,29 @@ export class LocalContentModerationRepository {
     await this.db.flushToIndexedDb();
   }
   async approveDue(now = Date.now(), groupId: string | null = null): Promise<number> {
-    let changed = 0;
+    const decisions: ContentModerationItem[] = [];
     this.db.write(state => {
-      let table = state[CONTENT_MODERATION_TABLE_NAME];
-      for (const item of Object.values(table.items)) {
-        if (item.deleted || (item.workspaceGroupId ?? null) !== groupId) continue;
-        if (changed >= 100) break;
-        const settings = contentModerationSnapshot(table, item.workspaceGroupId).settings;
-        if (settings.enabled && !settings.autoApprove) continue;
-        if (settings.enabled ? item.status !== 'under-review' || !settings.categories.includes(item.category)
-          || Date.parse(item.submittedAtIso) + settings.delayMinutes * 60000 > now : item.status === 'accepted') continue;
-        table = changeModerationItem(table, { ...item, status: 'accepted', version: item.version + 1,
-          commandId: `${settings.enabled ? 'auto' : 'disable'}:${item.id}:${item.version}`, reviewedBy: settings.enabled ? 'content-auto-approve' : 'content-moderation-disabled', reviewedAtIso: new Date(now).toISOString() }); changed++;
+      const table = state[CONTENT_MODERATION_TABLE_NAME];
+      const settings = contentModerationSnapshot(table, groupId).settings;
+      if (settings.enabled && (!settings.autoApprove || !settings.categories.length)) return state;
+      const pending = this.queue(table.items, groupId, 'under-review');
+      const candidates = settings.enabled
+        ? pending.filter(id => {
+            const item = table.items[id];
+            return settings.categories.includes(item.category)
+              && Date.parse(item.submittedAtIso) + settings.delayMinutes * 60000 <= now;
+          }).sort((a, b) => table.items[a].submittedAtIso.localeCompare(table.items[b].submittedAtIso))
+        : pending.concat(this.queue(table.items, groupId, 'blocked'), this.queue(table.items, groupId, 'rejected')).sort(AppUtils.compareCodeUnits);
+      for (const id of candidates) {
+        const item = table.items[id];
+        decisions.push({ ...item, status: 'accepted', version: item.version + 1,
+          commandId: `${settings.enabled ? 'auto' : 'disable'}:${item.id}:${item.version}`,
+          reviewedBy: settings.enabled ? 'content-auto-approve' : 'content-moderation-disabled', reviewedAtIso: new Date(now).toISOString() });
+        if (decisions.length === 100) break;
       }
-      return changed ? { ...state, [CONTENT_MODERATION_TABLE_NAME]: table } : state;
+      return decisions.length ? { ...state, [CONTENT_MODERATION_TABLE_NAME]: { ...table, decisions } } : state;
     });
-    if (changed) await this.db.flushToIndexedDb(); return changed;
+    if (decisions.length) await this.db.flushToIndexedDb();
+    return decisions.length;
   }
 }

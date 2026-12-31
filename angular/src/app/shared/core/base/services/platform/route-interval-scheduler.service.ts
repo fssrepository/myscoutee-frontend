@@ -14,35 +14,14 @@ export class RouteIntervalSchedulerService {
   startInterval(
     route: string,
     task: RouteIntervalTask,
-    options: { fallbackIntervalMs?: number; signal?: AbortSignal } = {}
+    options: { fallbackIntervalMs?: number } = {}
   ): RouteIntervalStop {
     const intervalMs = this.routeDelay.resolveIntervalMs(route, options.fallbackIntervalMs);
     if (intervalMs <= 0) {
       return () => undefined;
     }
 
-    let active = true;
-    const run = () => {
-      if (!active) {
-        return;
-      }
-      void task();
-    };
-    const timer = setInterval(run, intervalMs);
-    const stop = () => {
-      if (!active) {
-        return;
-      }
-      active = false;
-      clearInterval(timer);
-      options.signal?.removeEventListener('abort', stop);
-    };
-
-    if (options.signal?.aborted) {
-      stop();
-      return stop;
-    }
-    options.signal?.addEventListener('abort', stop, { once: true });
-    return stop;
+    const timer = setInterval(task, intervalMs);
+    return () => clearInterval(timer);
   }
 }

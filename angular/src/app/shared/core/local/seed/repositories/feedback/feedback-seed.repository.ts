@@ -5,10 +5,15 @@ import { Injectable, inject } from '@angular/core';
 
 import { APP_STATIC_DATA } from '../../../../common/app-static-data';
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
-import { ACTIVITY_MEMBERS_TABLE_NAME, type ActivityMemberRecord } from '../../../source/entity/common/activity.entity';
+import { ACTIVITY_MEMBERS_TABLE_NAME } from '../../../source/entity/common/activity.entity';
 import type { WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
 import type { ActivityEventRecord } from '../../../../contracts/common/activity.interface';
 import { SeedFeedbackBuilder } from '../../builders';
+
+interface EventMemberIds {
+  acceptedMemberUserIds: string[];
+  pendingMemberUserIds: string[];
+}
 
 @Injectable({
   providedIn: 'root'
@@ -17,54 +22,54 @@ export class SeedFeedbackRepository {
   private static readonly FEEDBACK_UNLOCK_DELAY_MS = 2 * 60 * 60 * 1000;
   private static readonly ORGANIZER_FEEDBACK_SHOWCASE_TARGET_COUNT = 3;
 
+  private static readonly feedbackOptions = {
+    feedbackUnlockDelayMs: SeedFeedbackRepository.FEEDBACK_UNLOCK_DELAY_MS,
+    eventOverallOptions: APP_STATIC_DATA.feedbackEventOverallOptions,
+    hostImproveOptions: APP_STATIC_DATA.feedbackHostImproveOptions,
+    attendeeCollabOptions: APP_STATIC_DATA.feedbackAttendeeCollabOptions,
+    attendeeRejoinOptions: APP_STATIC_DATA.feedbackAttendeeRejoinOptions,
+    personalityTraitOptions: APP_STATIC_DATA.feedbackPersonalityTraitOptions
+  };
+
   private readonly memoryDb = inject(WorkspaceLocalMemoryDb);
 
   seedDefaults(
     seedUsers: readonly WorkspaceUserRecord[],
-    eventItemsByUserId: ReadonlyMap<string, readonly ActivityEventRecord[]>,
     itemsByUserId: ReadonlyMap<string, readonly ActivityEventRecord[]>
   ): boolean {
-    const users = [...seedUsers];
-    if (users.length === 0) {
+    if (seedUsers.length === 0) {
       return false;
     }
 
+    const usersById = new Map(seedUsers.map(user => [user.id, user]));
     const currentTable = this.memoryDb.read()[FEEDBACK_STATES_TABLE_NAME];
     const nextById = { ...currentTable.byId };
     const nextIds = [...currentTable.ids];
     let changed = false;
 
-    for (const activeUser of users) {
-      const eventRecords = [...(eventItemsByUserId.get(activeUser.id) ?? [])];
+    for (const activeUser of seedUsers) {
+      const eventRecords = itemsByUserId.get(activeUser.id)?.filter(record => record.type === 'events') ?? [];
       if (eventRecords.length === 0) {
         continue;
       }
       const seededRecords = SeedFeedbackBuilder.buildSeededPersistedStates({
         eventRecords,
-        users,
+        users: usersById,
         activeUser,
-        feedbackUnlockDelayMs: SeedFeedbackRepository.FEEDBACK_UNLOCK_DELAY_MS,
-        eventOverallOptions: APP_STATIC_DATA.feedbackEventOverallOptions,
-        hostImproveOptions: APP_STATIC_DATA.feedbackHostImproveOptions,
-        attendeeCollabOptions: APP_STATIC_DATA.feedbackAttendeeCollabOptions,
-        attendeeRejoinOptions: APP_STATIC_DATA.feedbackAttendeeRejoinOptions,
-        personalityTraitOptions: APP_STATIC_DATA.feedbackPersonalityTraitOptions
+        ...SeedFeedbackRepository.feedbackOptions
       });
 
       for (const record of seededRecords) {
         if (nextById[record.id]) {
           continue;
         }
-        nextById[record.id] = {
-          ...record,
-          answersByCardId: { ...(record.answersByCardId ?? {}) }
-        };
+        nextById[record.id] = record;
         nextIds.push(record.id);
         changed = true;
       }
     }
 
-    if (this.seedOrganizerFeedbackShowcaseRecords(users, nextById, nextIds, itemsByUserId)) {
+    if (this.seedOrganizerFeedbackShowcaseRecords(usersById, nextById, nextIds, itemsByUserId)) {
       changed = true;
     }
 
@@ -83,19 +88,18 @@ export class SeedFeedbackRepository {
   }
 
   private seedOrganizerFeedbackShowcaseRecords(
-    users: WorkspaceUserRecord[],
+    usersById: ReadonlyMap<string, WorkspaceUserRecord>,
     nextById: Record<string, FeedbackStateRecord>,
     nextIds: string[],
     itemsByUserId: ReadonlyMap<string, readonly ActivityEventRecord[]>
   ): boolean {
-    const usersById = new Map(users.map(user => [user.id, user]));
     const hostedEventById = new Map<string, ActivityEventRecord>();
     let changed = false;
 
-    for (const user of users) {
+    for (const user of usersById.values()) {
       for (const record of itemsByUserId.get(user.id) ?? []) {
         const eventId = record.id?.trim() ?? '';
-        if (!eventId || !this.isEventAdminRecord(record, user.id) || record.status === 'T') {
+        if (!eventId || !ActivityMembersBuilder.isEventAdminRecord(record, user.id) || record.status === 'T') {
           continue;
         }
         const current = hostedEventById.get(eventId);
@@ -115,7 +119,8 @@ export class SeedFeedbackRepository {
         continue;
       }
 
-      const viewerUserIds = this.organizerFeedbackShowcaseViewerUserIds(record, users, hostUser.id, usersById);
+      const summary = this.activityMemberSummaryByOwner('event', record.id);
+      const viewerUserIds = this.organizerFeedbackShowcaseViewerUserIds(record, hostUser.id, usersById, summary);
       if (viewerUserIds.length === 0) {
         continue;
       }
@@ -127,7 +132,7 @@ export class SeedFeedbackRepository {
         continue;
       }
 
-      const feedbackEventSnapshot = this.toFeedbackEventSnapshotForViewers(record, viewerUserIds);
+      const feedbackEventSnapshot = this.toFeedbackEventSnapshotForViewers(record, viewerUserIds, summary);
       for (const viewerUserId of viewerUserIds) {
         if (visibleEntryCount >= SeedFeedbackRepository.ORGANIZER_FEEDBACK_SHOWCASE_TARGET_COUNT) {
           break;
@@ -136,30 +141,18 @@ export class SeedFeedbackRepository {
         if (this.hasOrganizerVisibleFeedback(existingRecord)) {
           continue;
         }
-        const viewer = usersById.get(viewerUserId);
-        if (!viewer) {
-          continue;
-        }
         const seededRecord = SeedFeedbackBuilder.buildSeededSubmittedState({
           eventRecord: feedbackEventSnapshot,
-          users,
-          activeUser: viewer,
-          feedbackUnlockDelayMs: SeedFeedbackRepository.FEEDBACK_UNLOCK_DELAY_MS,
-          eventOverallOptions: APP_STATIC_DATA.feedbackEventOverallOptions,
-          hostImproveOptions: APP_STATIC_DATA.feedbackHostImproveOptions,
-          attendeeCollabOptions: APP_STATIC_DATA.feedbackAttendeeCollabOptions,
-          attendeeRejoinOptions: APP_STATIC_DATA.feedbackAttendeeRejoinOptions,
-          personalityTraitOptions: APP_STATIC_DATA.feedbackPersonalityTraitOptions,
+          users: usersById,
+          activeUser: usersById.get(viewerUserId)!,
+          ...SeedFeedbackRepository.feedbackOptions,
           seedKey: `organizer-showcase:${record.id}:${viewerUserId}`
         });
         if (!seededRecord) {
           continue;
         }
-        nextById[seededRecord.id] = {
-          ...seededRecord,
-          answersByCardId: { ...(seededRecord.answersByCardId ?? {}) }
-        };
-        if (!nextIds.includes(seededRecord.id)) {
+        nextById[seededRecord.id] = seededRecord;
+        if (!existingRecord) {
           nextIds.push(seededRecord.id);
         }
         visibleEntryCount += 1;
@@ -179,22 +172,21 @@ export class SeedFeedbackRepository {
 
   private organizerFeedbackShowcaseViewerUserIds(
     record: ActivityEventRecord,
-    users: readonly WorkspaceUserRecord[],
     hostUserId: string,
-    usersById: ReadonlyMap<string, WorkspaceUserRecord>
+    usersById: ReadonlyMap<string, WorkspaceUserRecord>,
+    summary: EventMemberIds
   ): string[] {
-    const summary = this.activityMemberSummaryByOwner('event', record.id);
     const memberUserIds = [...new Set([
-      ...(summary.acceptedMemberUserIds ?? []),
-      ...(summary.pendingMemberUserIds ?? [])
+      ...summary.acceptedMemberUserIds,
+      ...summary.pendingMemberUserIds
     ].map(userId => `${userId}`.trim()).filter(Boolean))]
       .filter(userId => userId !== hostUserId && usersById.has(userId));
     if (memberUserIds.length > 0) {
       return memberUserIds;
     }
 
-    const candidates = users
-      .map(user => user.id.trim())
+    const candidates = [...usersById.keys()]
+      .map(id => id.trim())
       .filter(userId => userId && userId !== hostUserId);
     if (candidates.length === 0) {
       return [];
@@ -204,7 +196,7 @@ export class SeedFeedbackRepository {
     const selected: string[] = [];
     for (let index = 0; index < candidates.length && selected.length < SeedFeedbackRepository.ORGANIZER_FEEDBACK_SHOWCASE_TARGET_COUNT; index += 1) {
       const candidate = candidates[(seed + (index * 5)) % candidates.length];
-      if (!candidate || selected.includes(candidate)) {
+      if (selected.includes(candidate)) {
         continue;
       }
       selected.push(candidate);
@@ -212,14 +204,12 @@ export class SeedFeedbackRepository {
     return selected;
   }
 
-  private toFeedbackEventSnapshotForViewers(record: ActivityEventRecord, viewerUserIds: readonly string[] = []): ActivityEventRecord {
-    const summary = this.activityMemberSummaryByOwner('event', record.id);
-    const acceptedMemberUserIds = [...new Set([
-      ...(summary.acceptedMemberUserIds ?? []),
-      ...viewerUserIds
-    ].map(userId => `${userId}`.trim()).filter(Boolean))];
-    const pendingMemberUserIds = (summary.pendingMemberUserIds ?? [])
-      .filter(userId => !acceptedMemberUserIds.includes(userId));
+  private toFeedbackEventSnapshotForViewers(
+    record: ActivityEventRecord, viewerUserIds: readonly string[], summary: EventMemberIds
+  ): ActivityEventRecord {
+    const accepted = new Set(ActivityMembersBuilder.normalizeUserIds([...summary.acceptedMemberUserIds, ...viewerUserIds]));
+    const acceptedMemberUserIds = [...accepted];
+    const pendingMemberUserIds = summary.pendingMemberUserIds.filter(userId => !accepted.has(userId));
     return {
       ...record,
       activity: 0,
@@ -230,23 +220,16 @@ export class SeedFeedbackRepository {
     };
   }
 
-  private activityMemberSummaryByOwner(ownerType: 'event' | 'asset', ownerId: string): {
-    acceptedMemberUserIds: string[];
-    pendingMemberUserIds: string[];
-  } {
+  private activityMemberSummaryByOwner(ownerType: 'event' | 'asset', ownerId: string): EventMemberIds {
     const ownerKey = `${ownerType}:${ownerId.trim()}`;
     const table = this.memoryDb.read()[ACTIVITY_MEMBERS_TABLE_NAME];
-    const records = (table.idsByOwnerKey[ownerKey] ?? [])
-      .map(id => table.byId[id])
-      .filter((record): record is ActivityMemberRecord => Boolean(record));
-    return {
-      acceptedMemberUserIds: records
-        .filter(record => record.status === 'accepted')
-        .map(record => record.userId),
-      pendingMemberUserIds: records
-        .filter(record => record.status === 'pending')
-        .map(record => record.userId)
-    };
+    const summary: EventMemberIds = { acceptedMemberUserIds: [], pendingMemberUserIds: [] };
+    for (const id of table.idsByOwnerKey[ownerKey] ?? []) {
+      const record = table.byId[id];
+      if (record?.status === 'accepted') summary.acceptedMemberUserIds.push(record.userId);
+      else if (record?.status === 'pending') summary.pendingMemberUserIds.push(record.userId);
+    }
+    return summary;
   }
 
   private hashText(value: string): number {
@@ -260,13 +243,5 @@ export class SeedFeedbackRepository {
 
   private isPublishedEventStatus(status: ActivityEventRecord['status'] | null | undefined): boolean {
     return `${status ?? 'A'}`.trim() === 'A';
-  }
-
-  private isEventAdminRecord(record: ActivityEventRecord, userId: string): boolean {
-    return ActivityMembersBuilder.isEventAdminRecord(record, userId);
-  }
-
-  private normalizeUserIds(userIds: readonly string[] | undefined): string[] {
-    return ActivityMembersBuilder.normalizeUserIds(userIds);
   }
 }

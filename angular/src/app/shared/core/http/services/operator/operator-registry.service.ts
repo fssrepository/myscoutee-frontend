@@ -2,6 +2,7 @@ import {
   HttpOperatorDeploymentService, OPERATOR_NETWORK_ROUTE,
   type RemoteOperatorAnnouncement, type RemoteOperatorAnnouncementLocalization
 } from '@fssrepository/myscoutee-base/app/shared/core/http/services/operator/operator-deployment.service';
+import { normalizeOperatorWebsite, operatorHttpsLink } from '../../../base/operator-registry-candidate';
 import { OperatorSettlementBuilder } from '../../../base/builders/operator/operator-settlement.builder';
 import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
 import { HttpErrorResponse, HttpParams } from '@angular/common/http';
@@ -19,7 +20,6 @@ import type {
   OperatorCommunityAnnouncementKind,
   OperatorCommunityAnnouncementSeverity,
   OperatorCommunityAnnouncementStatus,
-  OperatorCommunityAvailability,
   OperatorCommunityProviderDto,
   OperatorCommunityStatusDto,
   OperatorConfigurationDto,
@@ -49,9 +49,6 @@ import type {
   OperatorSettlementPageDto,
   OperatorRegistryMutationResultDto,
   OperatorRegistryRegisterRequestDto,
-  OperatorRegistryConfirmRequestDto,
-  OperatorRegistryInspectRequestDto,
-  OperatorRegistryInspectionDto,
   OperatorRegistryServiceContract,
   OperatorRegistryStatusDto
 } from '../../../contracts/operator/workspace-operator.interface';
@@ -60,7 +57,6 @@ import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/
 
 const OPERATOR_REGISTRY_ROUTE = '/operator/registry';
 const OPERATOR_ANNOUNCEMENTS_ROUTE = '/operator/announcements';
-const OPERATOR_COMMUNITY_PROVIDERS_ROUTE = '/operator/community/providers';
 const OPERATOR_REVENUE_ROUTE = '/operator/revenue';
 const OPERATOR_MEASUREMENTS_ROUTE = '/operator/measurements';
 const LEADERBOARD_VIEWS = ['founder', 'claimed', 'unclaimed'] as const;
@@ -213,12 +209,10 @@ interface RemoteOperatorCommunityProvider {
   available: boolean;
 }
 
-interface RemoteOperatorRevenueReportPage {
-  items: OperatorRevenueReportDto[];
+interface RemoteOperatorReportPage<T> {
+  items: T[];
   page: number;
-  size: number;
   totalElements: number;
-  totalPages: number;
 }
 
 type RemoteOperatorSettlement = {
@@ -232,14 +226,6 @@ interface RemoteOperatorSettlementPage {
   generatedAtIso: string;
 }
 
-interface RemoteOperatorMeasurementReportPage {
-  items: OperatorMeasurementReportDto[];
-  page: number;
-  size: number;
-  totalElements: number;
-  totalPages: number;
-}
-
 @Injectable({
   providedIn: 'root'
 })
@@ -247,19 +233,39 @@ export class HttpOperatorRegistryService
   extends HttpOperatorDeploymentService<OperatorConfigurationDto, OperatorConfigurationSaveRequestDto>
   implements OperatorRegistryServiceContract {
 
-  private reportPageParams(query: ListQuery<{
-    status?: string;
-  }>) {
+  private async reportPage<T>(
+    route: string, errorKey: string, query: ListQuery<{status?: string}>, signal?: AbortSignal
+  ) {
+    this.throwIfAborted(signal);
     const page = Math.max(0, Math.min(1000000, Math.trunc(Number(query.page) || 0)));
     const size = Math.max(1, Math.min(100, Math.trunc(Number(query.pageSize) || 10)));
-    let params = new HttpParams()
-      .set('page', page)
-      .set('size', size);
-    const status = query.filters?.status;
-    if (status) {
-      params = params.set('status', status);
+    let params = new HttpParams().set('page', page).set('size', size);
+    if (query.filters?.status) params = params.set('status', query.filters.status);
+    const path = `${route}/reports`;
+    const result = await this.requireResponse(path,
+      this.http.get<RemoteOperatorReportPage<T>>(`${this.apiBaseUrl}${path}`, this.requestOptions(params)).toPromise());
+    this.throwIfAborted(signal);
+    if (Math.trunc(Number(result.page)) !== page) throw new Error(`${errorKey}.reports.response.invalid`);
+    return { items: result.items ?? [], total: Math.max(0, Math.trunc(Number(result.totalElements) || 0)) };
+  }
+
+  private async requeueReport<T>(route: string, errorKey: string, reportId: string): Promise<T> {
+    const id = reportId.trim();
+    if (!/^[0-9a-f]{24}$/.test(id)) throw new Error(`${errorKey}.report.id.invalid`);
+    const path = `${route}/reports/${id}/requeue`;
+    return this.requireResponse(path, this.http.post<T>(`${this.apiBaseUrl}${path}`, null, this.requestOptions()).toPromise());
+  }
+
+  private async registrationError(error: unknown, area: 'leaderboard' | 'claim' | 'community'): Promise<never> {
+    // Older servers omit the domain code. Only an unregistered status confirms this conflict.
+    if (error instanceof HttpErrorResponse && error.status === 409) {
+      const registry = await this.loadStatus().catch(() => null);
+      if (registry && (!registry.enabled || registry.lifecycle !== 'REGISTERED')) {
+        throw new Error(`operator.${area}.error.registration.required`);
+      }
     }
-    return { page, params };
+    throw new Error(error instanceof Error && error.message === 'operator.request.timeout'
+      ? 'operator.request.timeout' : 'operator.request.failed');
   }
 
   readonly source = 'http' as const;
@@ -267,40 +273,16 @@ export class HttpOperatorRegistryService
   private readonly endpoint = `${this.apiBaseUrl}${OPERATOR_REGISTRY_ROUTE}`;
   private claimVerificationAvailable: boolean | null = null;
 
-  async loadStatus(): Promise<OperatorRegistryStatusDto> {
-    return await this.requireResponse(
+  async loadStatus(workspace = false): Promise<OperatorRegistryStatusDto> {
+    const params = workspace ? new HttpParams().set('view', 'workspace') : undefined;
+    const remote = await this.requireResponse(
       OPERATOR_REGISTRY_ROUTE,
-      this.http.get<OperatorRegistryStatusDto>(this.endpoint, this.requestOptions()).toPromise()
-    );
-  }
-
-  async inspect(request: OperatorRegistryInspectRequestDto): Promise<OperatorRegistryInspectionDto> {
-    const payload: OperatorRegistryInspectRequestDto = {
-      baseUrl: request.baseUrl.trim(),
-      ...(request.expectedScope?.trim() ? { expectedScope: request.expectedScope.trim() } : {})
-    };
-    return await this.requireResponse(
-      `${OPERATOR_REGISTRY_ROUTE}/inspect`,
-      this.http.post<OperatorRegistryInspectionDto>(
-        `${this.endpoint}/inspect`,
-        payload,
-        this.requestOptions()
+      this.http.get<Omit<OperatorRegistryStatusDto, 'claimOverview'> & { claimOverview?: RemoteOperatorClaimOverview | null }>(
+        this.endpoint, this.requestOptions(params)
       ).toPromise()
     );
-  }
-
-  async confirm(inspectionToken: string): Promise<OperatorRegistryStatusDto> {
-    const payload: OperatorRegistryConfirmRequestDto = {
-      inspectionToken: inspectionToken.trim()
-    };
-    return await this.requireResponse(
-      `${OPERATOR_REGISTRY_ROUTE}/confirm`,
-      this.http.post<OperatorRegistryStatusDto>(
-        `${this.endpoint}/confirm`,
-        payload,
-        this.requestOptions()
-      ).toPromise()
-    );
+    const { claimOverview, ...status } = remote;
+    return claimOverview ? { ...status, claimOverview: this.claimOverview(claimOverview) } : status;
   }
 
   async register(
@@ -321,17 +303,6 @@ export class HttpOperatorRegistryService
       ).toPromise()
     );
     return this.toRegistryMutationResult(response);
-  }
-
-  async retry(): Promise<OperatorRegistryStatusDto> {
-    return await this.requireResponse(
-      `${OPERATOR_REGISTRY_ROUTE}/retry`,
-      this.http.post<OperatorRegistryStatusDto>(
-        `${this.endpoint}/retry`,
-        null,
-        this.requestOptions()
-      ).toPromise()
-    );
   }
 
   async disconnect(): Promise<OperatorRegistryMutationResultDto> {
@@ -357,37 +328,12 @@ export class HttpOperatorRegistryService
     );
   }
 
-  async measurementReportPage(query: ListQuery<OperatorMeasurementReportFilters>, signal?: AbortSignal): Promise<OperatorMeasurementReportPageDto> {
-    this.throwIfAborted(signal);
-    const { page, params } = this.reportPageParams(query);
-    const result = await this.requireResponse(`${OPERATOR_MEASUREMENTS_ROUTE}/reports`, this.http.get<RemoteOperatorMeasurementReportPage>(`${this.apiBaseUrl}${OPERATOR_MEASUREMENTS_ROUTE}/reports`, this.requestOptions(params)).toPromise());
-    this.throwIfAborted(signal);
-    if (Math.trunc(Number(result.page)) !== page) {
-      throw new Error('operator.measurements.reports.response.invalid');
-    }
-    return {
-      items: result.items ?? [],
-      total: Math.max(0, Math.trunc(Number(result.totalElements) || 0))
-    };
+  measurementReportPage(query: ListQuery<OperatorMeasurementReportFilters>, signal?: AbortSignal): Promise<OperatorMeasurementReportPageDto> {
+    return this.reportPage<OperatorMeasurementReportDto>(OPERATOR_MEASUREMENTS_ROUTE, 'operator.measurements', query, signal);
   }
 
-  async requeueMeasurementReport(
-    reportId: string
-  ): Promise<OperatorMeasurementReportDto> {
-    const normalizedReportId = reportId.trim();
-    if (!/^[0-9a-f]{24}$/.test(normalizedReportId)) {
-      throw new Error('operator.measurements.report.id.invalid');
-    }
-    return await this.requireResponse(
-      `${OPERATOR_MEASUREMENTS_ROUTE}/reports/${normalizedReportId}/requeue`,
-      this.http.post<OperatorMeasurementReportDto>(
-        `${this.apiBaseUrl}${OPERATOR_MEASUREMENTS_ROUTE}/reports/${
-          encodeURIComponent(normalizedReportId)
-        }/requeue`,
-        null,
-        this.requestOptions()
-      ).toPromise()
-    );
+  requeueMeasurementReport(reportId: string): Promise<OperatorMeasurementReportDto> {
+    return this.requeueReport<OperatorMeasurementReportDto>(OPERATOR_MEASUREMENTS_ROUTE, 'operator.measurements', reportId);
   }
 
   async leaderboardPage(
@@ -405,7 +351,7 @@ export class HttpOperatorRegistryService
     let snapshotBoundary = this.cursorSnapshotBoundary(state);
     let requestCount = 0;
 
-    while (items.length < pageSize && viewIndex < LEADERBOARD_VIEWS.length) {
+    do {
       requestCount += 1;
       if (requestCount > 100) {
         throw new Error('operator.leaderboard.error.pagination');
@@ -427,16 +373,7 @@ export class HttpOperatorRegistryService
           `${this.operatorEndpoint}/leaderboard`,
           this.requestOptions(params)
         ).toPromise()
-      ).catch(async (error: unknown) => {
-        if (error instanceof HttpErrorResponse && error.status === 409) {
-          const registry = await this.loadStatus().catch(() => null);
-          if (registry && (!registry.enabled || registry.lifecycle !== 'REGISTERED')) {
-            throw new Error('operator.leaderboard.error.registration.required');
-          }
-        }
-        throw new Error(error instanceof Error && error.message === 'operator.request.timeout'
-          ? 'operator.request.timeout' : 'operator.request.failed');
-      });
+      ).catch(error => this.registrationError(error, 'leaderboard'));
       this.throwIfAborted(signal);
       if (remote.view !== view) {
         throw new Error('operator.leaderboard.error.response');
@@ -454,7 +391,7 @@ export class HttpOperatorRegistryService
       items.push(...remote.items.map(row => this.toLeaderboardEntry(row)));
 
       if (remote.nextCursor) {
-        if (remote.nextCursor === viewCursor && remote.items.length === 0) {
+        if (remote.nextCursor === viewCursor) {
           throw new Error('operator.leaderboard.error.pagination');
         }
         viewCursor = remote.nextCursor;
@@ -462,27 +399,14 @@ export class HttpOperatorRegistryService
         viewIndex += 1;
         viewCursor = null;
       }
-    }
+    } while (items.length < pageSize && viewIndex < LEADERBOARD_VIEWS.length);
 
     const emitted = state.emitted + items.length;
     const nextCursor = viewIndex < LEADERBOARD_VIEWS.length
       ? this.encodeLeaderboardCursor({
           viewIndex,
           viewCursor,
-          throughPeriod,
-          throughLedgerIndex: snapshotBoundary?.throughLedgerIndex ?? null,
-          throughAuditIndex: snapshotBoundary?.throughAuditIndex ?? null,
-          throughReviewIndex: snapshotBoundary?.throughReviewIndex ?? null,
-          throughEligibilityIndex:
-            snapshotBoundary?.throughEligibilityIndex ?? null,
-          throughTransferEventIndex:
-            snapshotBoundary?.throughTransferEventIndex ?? null,
-          ledgerHeadHash: snapshotBoundary?.ledgerHeadHash ?? null,
-          auditHeadHash: snapshotBoundary?.auditHeadHash ?? null,
-          reviewHeadHash: snapshotBoundary?.reviewHeadHash ?? null,
-          eligibilityHeadHash: snapshotBoundary?.eligibilityHeadHash ?? null,
-          transferEventHeadHash:
-            snapshotBoundary?.transferEventHeadHash ?? null,
+          ...snapshotBoundary!,
           emitted
         })
       : null;
@@ -558,18 +482,11 @@ export class HttpOperatorRegistryService
         `${this.operatorEndpoint}/claim`,
         this.requestOptions()
       ).toPromise()
-    ).catch(async (error: unknown) => {
-      if (error instanceof HttpErrorResponse && error.status === 409) {
-        // The older API sends no domain error code. Confirm the registration
-        // prerequisite rather than labelling every conflict as unregistered.
-        const registry = await this.loadStatus().catch(() => null);
-        if (registry && (!registry.enabled || registry.lifecycle !== 'REGISTERED')) {
-          throw new Error('operator.claim.error.registration.required');
-        }
-      }
-      throw new Error(error instanceof Error && error.message === 'operator.request.timeout'
-        ? 'operator.request.timeout' : 'operator.request.failed');
-    });
+    ).catch(error => this.registrationError(error, 'claim'));
+    return this.claimOverview(remote);
+  }
+
+  private claimOverview(remote: RemoteOperatorClaimOverview): OperatorClaimOverviewDto {
     const status = this.toClaimStatus(remote.status);
     this.claimVerificationAvailable =
       status.verificationCapability === 'AVAILABLE';
@@ -671,35 +588,12 @@ export class HttpOperatorRegistryService
     );
   }
 
-  async revenueReportPage(query: ListQuery<OperatorRevenueReportFilters>, signal?: AbortSignal): Promise<OperatorRevenueReportPageDto> {
-    this.throwIfAborted(signal);
-    const { page, params } = this.reportPageParams(query);
-    const result = await this.requireResponse(`${OPERATOR_REVENUE_ROUTE}/reports`, this.http.get<RemoteOperatorRevenueReportPage>(`${this.apiBaseUrl}${OPERATOR_REVENUE_ROUTE}/reports`, this.requestOptions(params)).toPromise());
-    this.throwIfAborted(signal);
-    if (Math.trunc(Number(result.page)) !== page) {
-      throw new Error('operator.revenue.delivery.reports.response.invalid');
-    }
-    return {
-      items: result.items ?? [],
-      total: Math.max(0, Math.trunc(Number(result.totalElements) || 0))
-    };
+  revenueReportPage(query: ListQuery<OperatorRevenueReportFilters>, signal?: AbortSignal): Promise<OperatorRevenueReportPageDto> {
+    return this.reportPage<OperatorRevenueReportDto>(OPERATOR_REVENUE_ROUTE, 'operator.revenue.delivery', query, signal);
   }
 
-  async requeueRevenueReport(reportId: string): Promise<OperatorRevenueReportDto> {
-    const normalizedReportId = reportId.trim();
-    if (!/^[0-9a-f]{24}$/.test(normalizedReportId)) {
-      throw new Error('operator.revenue.delivery.report.id.invalid');
-    }
-    return await this.requireResponse(
-      `${OPERATOR_REVENUE_ROUTE}/reports/${normalizedReportId}/requeue`,
-      this.http.post<OperatorRevenueReportDto>(
-        `${this.apiBaseUrl}${OPERATOR_REVENUE_ROUTE}/reports/${
-          encodeURIComponent(normalizedReportId)
-        }/requeue`,
-        null,
-        this.requestOptions()
-      ).toPromise()
-    );
+  requeueRevenueReport(reportId: string): Promise<OperatorRevenueReportDto> {
+    return this.requeueReport<OperatorRevenueReportDto>(OPERATOR_REVENUE_ROUTE, 'operator.revenue.delivery', reportId);
   }
 
   async settlementPage(query: ListQuery<OperatorSettlementFilters>, signal?: AbortSignal): Promise<OperatorSettlementPageDto> {
@@ -737,7 +631,7 @@ export class HttpOperatorRegistryService
       throw new Error('operator.revenue.settlement.cursor.invalid');
     }
     const nextCursor = nextAfterPeriod
-      ? this.encodeSettlementCursor(nextAfterPeriod, nextAfterSettlementId)
+      ? OperatorSettlementBuilder.encodeSettlementCursor(nextAfterPeriod, nextAfterSettlementId)
       : null;
     const items = result.items.map(item => this.toSettlement(item));
     const pageOffset = Math.max(0, Math.trunc(Number(query.page) || 0)) * limit;
@@ -750,88 +644,30 @@ export class HttpOperatorRegistryService
   }
 
   async loadCommunityStatus(): Promise<OperatorCommunityStatusDto> {
-    const [providers, page] = await Promise.all([
-      this.loadCommunityProviders(),
-      this.loadAnnouncements({
-        includeExpired: false,
-        limit: 100
-      })
-    ]).catch(async (error: unknown) => {
-      if (error instanceof HttpErrorResponse && error.status === 409) {
-        const registry = await this.loadStatus().catch(() => null);
-        if (registry && (!registry.enabled || registry.lifecycle !== 'REGISTERED')) {
-          throw new Error('operator.community.error.registration.required');
-        }
-      }
-      throw new Error(error instanceof Error && error.message === 'operator.request.timeout'
-        ? 'operator.request.timeout' : 'operator.request.failed');
-    });
+    const params = new HttpParams().set('view', 'community').set('includeExpired', false).set('limit', 100);
+    const { providers, page } = await this.requireResponse(
+      OPERATOR_ANNOUNCEMENTS_ROUTE,
+      this.http.get<{ providers: RemoteOperatorCommunityProvider[]; page: RemoteOperatorAnnouncementPage }>(
+        `${this.operatorEndpoint}/announcements`, this.requestOptions(params)
+      ).toPromise()
+    ).catch(error => this.registrationError(error, 'community'));
     return {
       availability: 'INVISIBLE',
       updatedAt:
         page.snapshot.asOf?.trim()
         || page.snapshot.createdAt?.trim()
         || null,
-      providers,
+      providers: providers.map(provider => this.toCommunityProvider(provider)),
       announcements: [...page.items]
         .sort((left, right) => Number(right.sequence) - Number(left.sequence))
         .map(item => this.toCommunityAnnouncement(item))
     };
   }
 
-  async setCommunityAvailability(
-    _availability: OperatorCommunityAvailability
-  ): Promise<OperatorCommunityStatusDto> {
-    return this.unsupported('community availability');
-  }
-
-  private async loadCommunityProviders(): Promise<OperatorCommunityProviderDto[]> {
-    const providers = await this.requireResponse(
-      OPERATOR_COMMUNITY_PROVIDERS_ROUTE,
-      this.http.get<RemoteOperatorCommunityProvider[]>(
-        `${this.apiBaseUrl}${OPERATOR_COMMUNITY_PROVIDERS_ROUTE}`,
-        this.requestOptions()
-      ).toPromise()
-    );
-    return providers.map(provider => this.toCommunityProvider(provider));
-  }
-
-  private async loadAnnouncements(filters: {
-    kind?: string;
-    severity?: string;
-    channel?: string;
-    includeExpired?: boolean;
-    limit: number;
-    cursor?: string | null;
-  }): Promise<RemoteOperatorAnnouncementPage> {
-    let params = new HttpParams()
-      .set('includeExpired', filters.includeExpired === true)
-      .set('limit', Math.max(1, Math.min(100, Math.trunc(filters.limit) || 100)));
-    if (filters.kind?.trim()) {
-      params = params.set('kind', filters.kind.trim());
-    }
-    if (filters.severity?.trim()) {
-      params = params.set('severity', filters.severity.trim());
-    }
-    if (filters.channel?.trim()) {
-      params = params.set('channel', filters.channel.trim());
-    }
-    if (filters.cursor?.trim()) {
-      params = params.set('cursor', filters.cursor.trim());
-    }
-    return await this.requireResponse(
-      OPERATOR_ANNOUNCEMENTS_ROUTE,
-      this.http.get<RemoteOperatorAnnouncementPage>(
-        `${this.operatorEndpoint}/announcements`,
-        this.requestOptions(params)
-      ).toPromise()
-    );
-  }
-
   private toCommunityProvider(
     provider: RemoteOperatorCommunityProvider
   ): OperatorCommunityProviderDto {
-    const url = this.safeHttpsUrl(provider.url) ?? '';
+    const url = operatorHttpsLink(provider.url) ?? '';
     return {
       id: `${provider.id ?? ''}`.trim(),
       name: `${provider.name ?? ''}`.trim(),
@@ -963,17 +799,6 @@ export class HttpOperatorRegistryService
       : 'operator.community.announcement.link.open';
   }
 
-  private safeHttpsUrl(value: string | null | undefined): string | null {
-    try {
-      const url = new URL(`${value ?? ''}`.trim());
-      return url.protocol === 'https:' && !url.username && !url.password
-        ? url.toString()
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
   private toClaimStatus(remote: RemoteOperatorClaimStatus): OperatorClaimStatusDto {
     const claimed = remote.claimed === true;
     const hasVerificationCapability =
@@ -994,7 +819,7 @@ export class HttpOperatorRegistryService
       claimedAt: remote.claimedAt?.trim() || null,
       claimantUserId: remote.claimantUserId?.trim() || null,
       claimantName: remote.claimantName?.trim() || null,
-      claimantAvatarUrl: this.safeHttpsUrl(remote.claimantAvatarUrl),
+      claimantAvatarUrl: operatorHttpsLink(remote.claimantAvatarUrl),
       operatorGroupId: remote.operatorGroupId?.trim() || null,
       activeLinkId: remote.activeLinkId?.trim() || null,
       sharePercent: Math.max(0, Number(remote.sharePercent) || 0),
@@ -1009,25 +834,10 @@ export class HttpOperatorRegistryService
       verificationStatus,
       verificationSubmittedAt: remote.verificationSubmittedAt?.trim() || null,
       legalName: remote.legalName?.trim() || remote.claimantName?.trim() || null,
-      eligibilityStatus: this.claimEligibilityStatus(
+      eligibilityStatus: this.deploymentEligibilityStatus(
         remote.eligibilityStatus
       )
     };
-  }
-
-  private claimEligibilityStatus(
-    value: string | null | undefined
-  ): OperatorDeploymentEligibilityStatus {
-    switch (`${value ?? ''}`.trim().toLowerCase()) {
-      case 'active':
-        return 'ACTIVE';
-      case 'suspended':
-        return 'SUSPENDED';
-      case 'inactive':
-        return 'INACTIVE';
-      default:
-        return 'INACTIVE';
-    }
   }
 
   private toClaimSubmission(
@@ -1057,7 +867,7 @@ export class HttpOperatorRegistryService
       registrationNumber: `${request.registrationNumber ?? ''}`.trim(),
       jurisdiction: `${request.jurisdiction ?? ''}`.trim(),
       registeredAddress: `${request.registeredAddress ?? ''}`.trim(),
-      website: this.publicWebsite(request.website),
+      website: normalizeOperatorWebsite(request.website),
       verificationContactName: `${request.verificationContactName ?? ''}`.trim(),
       verificationContactRole: `${request.verificationContactRole ?? ''}`.trim(),
       verificationContactEmail:
@@ -1085,35 +895,6 @@ export class HttpOperatorRegistryService
       throw new Error('operator.claim.verification.error.required');
     }
     return payload;
-  }
-
-  private publicWebsite(value: string | null | undefined): string {
-    const source = `${value ?? ''}`.trim();
-    if (!source || source.length > 2048) {
-      throw new Error('operator.claim.verification.error.website');
-    }
-    try {
-      const url = new URL(source);
-      if (url.protocol === 'http:') {
-        url.protocol = 'https:';
-      }
-      if (
-        url.protocol === 'https:'
-        && !url.username
-        && !url.password
-      ) {
-        return url.toString();
-      }
-    } catch {
-      // Fall through to the validation error.
-    }
-    throw new Error('operator.claim.verification.error.website');
-  }
-
-  private unsupported<T>(_capability: string): Promise<T> {
-    return Promise.reject(
-      new Error('operator.remote.capability.unavailable')
-    );
   }
 
   private toLeaderboardEntry(
@@ -1205,7 +986,6 @@ export class HttpOperatorRegistryService
         return 'rejected';
       case 'withdrawn':
         return 'withdrawn';
-      case 'claimed':
       default:
         return 'claimed';
     }
@@ -1236,10 +1016,7 @@ export class HttpOperatorRegistryService
     if (normalized === 'inactive') {
       return 'INACTIVE';
     }
-    if (group === 'UNCLAIMED') {
-      return 'INACTIVE';
-    }
-    if (group === 'CLAIMED') {
+    if (group !== 'FOUNDER') {
       return 'INACTIVE';
     }
     throw new Error('operator.leaderboard.error.eligibility.invalid');
@@ -1253,8 +1030,6 @@ export class HttpOperatorRegistryService
         return 'ACTIVE';
       case 'suspended':
         return 'SUSPENDED';
-      case 'inactive':
-        return 'INACTIVE';
       default:
         return 'INACTIVE';
     }
@@ -1285,7 +1060,9 @@ export class HttpOperatorRegistryService
     for (const row of result.leaderboardUpserts ?? (
       result.leaderboardEntry ? [result.leaderboardEntry] : []
     )) {
-      const entry = this.toLeaderboardEntry(row);
+      const entry = row === result.leaderboardEntry && leaderboardEntry
+        ? leaderboardEntry
+        : this.toLeaderboardEntry(row);
       const id = entry.id.trim();
       if (id) {
         upsertsById.set(id, entry);
@@ -1315,17 +1092,9 @@ export class HttpOperatorRegistryService
   }
 
   private toLeaderboardSummaries(
-    snapshot: RemoteOperatorLeaderboardSnapshot | null,
+    snapshot: RemoteOperatorLeaderboardSnapshot,
     items: readonly OperatorLeaderboardEntryDto[]
   ): OperatorLeaderboardGroupSummaryDto[] {
-    if (!snapshot) {
-      return (['FOUNDER', 'CLAIMED', 'UNCLAIMED'] as const).map(group => ({
-        group,
-        itemCount: 0,
-        verifiedWeight: 0,
-        sharePercent: 0
-      }));
-    }
     const founderWeight = this.rational(
       snapshot.founderUnitsNumerator,
       snapshot.founderUnitsDenominator
@@ -1359,9 +1128,11 @@ export class HttpOperatorRegistryService
         sharePercent: 0
       }
     };
+    const counts = { FOUNDER: 0, CLAIMED: 0, UNCLAIMED: 0 };
+    for (const item of items) counts[item.group]++;
     return (['FOUNDER', 'CLAIMED', 'UNCLAIMED'] as const).map(group => ({
       group,
-      itemCount: items.filter(item => item.group === group).length,
+      itemCount: counts[group],
       ...values[group]
     }));
   }
@@ -1665,7 +1436,7 @@ export class HttpOperatorRegistryService
     const acceptedAtIso = this.settlementText(source.acceptedAtIso);
     if (
       !/^stl_[0-9a-f]{32}$/.test(settlementId)
-      || !this.validSettlementPeriod(period)
+      || !OperatorSettlementBuilder.validSettlementPeriod(period)
       || !/^[A-Z]{3}$/.test(currencyCode)
       || ![
         fractionDigits,
@@ -1803,33 +1574,6 @@ export class HttpOperatorRegistryService
     };
   }
 
-  private encodeSettlementCursor(
-    afterPeriod: string,
-    afterSettlementId: string
-  ): string {
-    if (
-      !this.validSettlementPeriod(afterPeriod)
-      || !/^stl_[0-9a-f]{32}$/.test(afterSettlementId)
-    ) {
-      throw new Error('operator.revenue.settlement.cursor.invalid');
-    }
-    return `operator-settlement:${
-      encodeURIComponent(JSON.stringify({
-        afterPeriod,
-        afterSettlementId
-      }))
-    }`;
-  }
-
-  private decodeSettlementCursor(
-    cursor: string | null | undefined
-  ): {
-    afterPeriod: string;
-    afterSettlementId: string;
-  } | null {
-    return OperatorSettlementBuilder.decodeSettlementCursor(cursor);
-  }
-
   private settlementText(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
   }
@@ -1839,10 +1583,6 @@ export class HttpOperatorRegistryService
     return Number.isSafeInteger(normalized)
       ? normalized
       : Number.NaN;
-  }
-
-  private validSettlementPeriod(value: string): boolean {
-    return OperatorSettlementBuilder.validSettlementPeriod(value);
   }
 
   private validSettlementShare(
@@ -1858,9 +1598,7 @@ export class HttpOperatorRegistryService
     try {
       const top = BigInt(numerator);
       const bottom = BigInt(denominator);
-      return top >= 0n
-        && bottom > 0n
-        && top <= bottom
+      return top <= bottom
         && this.settlementGreatestCommonDivisor(top, bottom) === 1n;
     } catch {
       return false;
@@ -1871,8 +1609,8 @@ export class HttpOperatorRegistryService
     left: bigint,
     right: bigint
   ): bigint {
-    let current = left < 0n ? -left : left;
-    let next = right < 0n ? -right : right;
+    let current = left;
+    let next = right;
     while (next !== 0n) {
       const remainder = current % next;
       current = next;

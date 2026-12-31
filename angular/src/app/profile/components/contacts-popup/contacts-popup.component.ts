@@ -50,9 +50,7 @@ import {
 import {
   from
 } from 'rxjs';
-import {
-  tap
-} from 'rxjs/operators';
+import { ContactsMapper } from '../../../shared/core/base/mappers/accounts/contacts.mapper';
 
 import {
   ActivityUtils
@@ -63,7 +61,6 @@ import {
 } from '../../../shared/ui/context/stores/profile/workspace-profile.store';
 
 import { ContactsService as ContactsDataService, WorkspaceUsersService, type ActivityMemberDTO, type ContactFormValue, type ContactListFilters, type ContactListItem, type ContactMethodDraft, type ContactMethodItem, type ContactMethodOption, type ContactMethodType, type StoredContact, type UserDto } from '../../../shared/core';
-import { WorkspaceUserProfileStore } from '../../../shared/ui/context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 import { ActivityInvitePopupStore } from '../../../shared/ui/context/stores/activity/activity-invite-popup.store';
 
@@ -101,7 +98,6 @@ export class ContactsPopupComponent implements OnDestroy {
   private readonly activitiesStore = inject(ActivitiesPopupStore);
   private readonly i18n = inject(I18nService);
   protected readonly openingContactChat = signal(false);
-  private readonly userProfileStore = inject(WorkspaceUserProfileStore);
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly activityInviteStore = inject(ActivityInvitePopupStore);
   private readonly dialogStore = inject(DialogStore);
@@ -123,18 +119,21 @@ export class ContactsPopupComponent implements OnDestroy {
   }));
 
   private readonly manualRefreshRevision = signal(0);
-  private readonly contactsRef = signal<StoredContact[]>([]);
-  private readonly revisionRef = signal(0);
-  private readonly lastOptimisticRevisionRef = signal(0);
-  private readonly contactCountRef = signal(0);
+  private readonly contactsRef = computed(() =>
+    this.chatAccess.contacts()?.map(contact => this.normalizeStoredContact(contact)) ?? []
+  );
+  private readonly contactCountRef = computed(() => this.contactsRef().length);
+  private readonly contactListItems = computed(() => this.buildContactListItems());
+  private readonly sortedContacts = computed(() =>
+    this.contactListItems().filter(contact => contact.saved !== false).sort((a, b) => this.compareContacts(a, b))
+  );
+  private readonly nameOrder = new Intl.Collator(undefined, { sensitivity: 'base' });
+  private pendingPageSize = 0;
   private lastKnownTotal = 0;
   private readonly hasInitialLoadCompleted = signal(false);
   private contactsExplanationContextKey: string | null = null;
   private unregisterContactsExplanationContext: (() => void) | null = null;
   private loadedUserId = '';
-  private contactsLoadedForUserId = '';
-  private contactsLoadPromise: Promise<void> | null = null;
-  private contactLoadToken = 0;
 
   constructor() {
     effect(() => {
@@ -143,44 +142,27 @@ export class ContactsPopupComponent implements OnDestroy {
         return;
       }
       this.loadedUserId = activeUserId;
-      this.contactsLoadedForUserId = '';
-      this.contactsLoadPromise = null;
-      this.contactLoadToken += 1;
-      this.applyContacts([], false);
+      this.isFormSavePending.set(false);
+      this.editingContact.set(null);
+      this.formErrorMessage.set('');
+      this.hasInitialLoadCompleted.set(false);
+      this.pendingPageSize = 0;
+      this.lastKnownTotal = 0;
+      this.manualRefreshRevision.update(value => value + 1);
     });
 
     effect(() => {
       this.chatAccess.records();
-      const contacts = this.chatAccess.contacts();
+      const total = this.contactCountRef();
       untracked(() => {
-        if (contacts) this.applyContacts(contacts, true);
-        this.reconcileContactRows();
+        this.reconcileContactRows(Math.max(0, total - this.lastKnownTotal));
+        this.pendingPageSize = 0;
+        this.lastKnownTotal = total;
       });
     });
 
     effect(() => {
       this.setContactsExplanationContext(this.profileStore.contactsPopupOpen() ? 'contacts' : null);
-    });
-
-    effect(() => {
-      const revision = this.revisionRef();
-      const lastOptimistic = this.lastOptimisticRevisionRef();
-      untracked(() => {
-        const currentTotal = this.contactCountRef();
-        if (revision && revision === lastOptimistic) {
-          if (this.contactsSmartList) {
-            const additions = Math.max(0, currentTotal - this.lastKnownTotal);
-            const loadedCount = this.contactsSmartList.itemsSnapshot().length;
-            this.contactsSmartList.replaceVisibleItems(this.filteredContacts().slice(0, loadedCount + additions), {
-              total: this.filteredContacts().length
-            });
-          }
-          this.lastKnownTotal = currentTotal;
-          return;
-        }
-        this.lastKnownTotal = currentTotal;
-        this.manualRefreshRevision.set(revision);
-      });
     });
   }
 
@@ -191,14 +173,8 @@ export class ContactsPopupComponent implements OnDestroy {
   @ViewChild('contactsSmartList')
   private contactsSmartList?: SmartListComponent<ContactListItem, ContactListFilters>;
 
-  protected readonly contactSmartListLoadPage: SmartListLoadPage<ContactListItem, ContactListFilters> = (query) =>
-    from(this.loadContactPage(query)).pipe(
-      tap(() => {
-        if (!this.hasInitialLoadCompleted()) {
-          this.hasInitialLoadCompleted.set(true);
-        }
-      })
-    );
+  protected readonly contactSmartListLoadPage: SmartListLoadPage<ContactListItem, ContactListFilters> = (query, context) =>
+    from(this.loadContactPage(query, context?.signal));
 
   protected readonly contactSmartListConfig = computed<SmartListConfig<ContactListItem, ContactListFilters>>(() => ({
     pageSize: 10,
@@ -348,19 +324,21 @@ export class ContactsPopupComponent implements OnDestroy {
 
   private readonly contactMenus = viewChild('contactsSmartList', { read: AppMenuDispatcher });
   protected readonly activeMenuId = computed(() => this.contactMenus()?.activeMenu()?.id);
-  protected readonly contactRows = computed(() => {
-    this.i18n.revision();
-    return new Map(this.contactListItems().map(contact => {
-      const methods = contact.methods.slice(0, 4).map(method => ({
-        method, trigger: this.contactMethodTrigger(method)
-      }));
-      return [contact.id, {
+  private visibleRow(contact: ContactListItem) {
+    const methods = contact.methods.slice(0, 4).map(method => ({
+      method, trigger: this.contactMethodTrigger(method)
+    }));
+    const presentation = computed(() => {
+      this.i18n.revision();
+      return {
         menuId: `contact-action-${contact.id}`, items: this.contactActionMenuItems(contact),
         chat: contact.userId ? this.contactChatTrigger(contact) : null,
         methods, hidden: contact.methods.length - methods.length
-      }];
-    }));
-  });
+      };
+    });
+    return { ...contact, presentation };
+  }
+
   protected readonly methodRows = computed(() => this.editingContact()?.methods.map(method => {
     const option = this.lookupMethodOption(method.type);
     return {
@@ -428,26 +406,27 @@ export class ContactsPopupComponent implements OnDestroy {
 
   private confirmChatAccess(contact: ContactListItem, action: ContactChatAccessAction): void {
     this.closeActionMenu();
+    const owner = this.activeUserId();
     this.dialogStore.open({ title: `contact.chat.${action}.question`, message: `contact.chat.${action}.message`,
       confirmLabel: `contact.chat.${action}`, cancelLabel: 'cancel',
       confirmPalette: action === 'approve' ? 'green' : 'red',
       failureMessage: 'contact.chat.error',
-      onConfirm: async () => { await this.chatAccess.change(contact.chatAccess, contact.userId, action); } });
+      onConfirm: async () => {
+        if (owner === this.activeUserId()) await this.chatAccess.change(contact.chatAccess, contact.userId, action);
+      } });
   }
 
-  private reconcileContactRows(): void {
+  private reconcileContactRows(additions = 0): void {
     if (!this.contactsSmartList || !this.hasInitialLoadCompleted()) return;
     const rows = this.filteredContacts();
-    const loaded = Math.max(10, this.contactsSmartList.itemsSnapshot().length);
-    this.contactsSmartList.replaceVisibleItems(rows.slice(0, loaded), { total: rows.length });
+    const loaded = Math.max(10, this.pendingPageSize, this.contactsSmartList.itemsSnapshot().length) + additions;
+    this.contactsSmartList.replaceVisibleItems(rows.slice(0, loaded).map(contact => this.visibleRow(contact)), { total: rows.length });
   }
 
   private filteredContacts(searchValue = this.searchText()): ContactListItem[] {
     const search = ActivityUtils.normalizeText(searchValue);
-    return this.contactListItems()
-      .filter(contact => !search || contact.searchText.includes(search))
-      .filter(contact => contact.saved !== false)
-      .sort((a, b) => this.compareContacts(a, b));
+    const contacts = this.sortedContacts();
+    return search ? contacts.filter(contact => contact.searchText.includes(search)) : contacts;
   }
 
   protected viewContactProfile(contact: ContactListItem, event?: Event): void {
@@ -511,16 +490,17 @@ export class ContactsPopupComponent implements OnDestroy {
   protected async saveForm(event?: Event): Promise<void> {
     event?.stopPropagation();
     const contact = this.editingContact();
-    if (!contact || this.isFormSavePending()) {
-      return;
-    }
+    const owner = this.activeUserId();
+    if (!owner || !contact || this.isFormSavePending()) return;
     this.isFormSavePending.set(true);
     this.formErrorMessage.set('');
     try {
-      await this.saveContact(contact);
+      await this.saveContact(contact, owner);
+      if (owner !== this.activeUserId()) return;
       this.isFormSavePending.set(false);
       this.editingContact.set(null);
     } catch (error) {
+      if (owner !== this.activeUserId()) return;
       this.isFormSavePending.set(false);
       this.formErrorMessage.set(
         error instanceof Error && error.message.trim()
@@ -533,6 +513,7 @@ export class ContactsPopupComponent implements OnDestroy {
   protected confirmDelete(contact: ContactListItem, event?: Event): void {
     event?.stopPropagation();
     this.closeActionMenu();
+    const owner = this.activeUserId();
     this.dialogStore.open({
       title: this.i18n.translate('confirmation.delete.contact').replace('{name}', contact.name),
       message: 'contacts.delete.confirmation.description',
@@ -541,18 +522,7 @@ export class ContactsPopupComponent implements OnDestroy {
       confirmTone: 'danger',
       failureMessage: 'contacts.delete.error',
       onConfirm: async () => {
-        // Optimistically remove from the visible list
-        if (this.contactsSmartList) {
-          const current = this.contactsSmartList.itemsSnapshot();
-          this.contactsSmartList.replaceVisibleItems(current.filter(i => i.id !== contact.id), {
-            total: Math.max(0, (this.contactsSmartList.totalItemCount() ?? current.length) - 1)
-          });
-        }
-        
-        // Update lastKnownTotal so the effect knows we already accounted for this deletion
-        this.lastKnownTotal = Math.max(0, this.lastKnownTotal - 1);
-
-        await this.deleteContact(contact.id);
+        if (owner === this.activeUserId()) await this.deleteContact(contact.id);
       }
     });
   }
@@ -649,7 +619,7 @@ export class ContactsPopupComponent implements OnDestroy {
       this.updateMethodType(context.methodId, context.type);
       return;
     }
-    const contact = this.contactListItems().find(item => item.id === context.contactId);
+    const contact = this.contactsSmartList?.visibleItemByKey(context.contactId);
     if (!contact) {
       return;
     }
@@ -685,25 +655,29 @@ export class ContactsPopupComponent implements OnDestroy {
       ownerType: 'asset',
       headerTitle: 'create.contact',
       onApply: async selectedCandidates => {
-        await this.addContacts(selectedCandidates);
+        if (activeUserId === this.activeUserId()) await this.addContacts(selectedCandidates);
       }
     });
   }
 
   private async loadContactPage(
-    query: ListQuery<ContactListFilters>
+    query: ListQuery<ContactListFilters>, abort?: AbortSignal
   ): Promise<PageResult<ContactListItem>> {
-    await this.ensureContactsLoadedForActiveUser();
+    const owner = this.activeUserId();
+    if (owner && !this.chatAccess.contacts()) await this.chatAccess.ensureLoaded();
+    abort?.throwIfAborted();
+    if (!owner || owner !== this.activeUserId()) return { items: [], total: 0 };
+    this.hasInitialLoadCompleted.set(true);
     const contacts = this.filteredContacts(query.filters?.search ?? '');
     const pageSize = Math.max(1, Number(query.pageSize) || 24);
     const startIndex = Math.max(0, Number(query.page) || 0) * pageSize;
     return {
-      items: contacts.slice(startIndex, startIndex + pageSize),
+      items: contacts.slice(startIndex, startIndex + pageSize).map(contact => this.visibleRow(contact)),
       total: contacts.length
     };
   }
 
-  private contactListItems(): ContactListItem[] {
+  private buildContactListItems(): ContactListItem[] {
     const byUser = new Map(this.contactsRef().map(contact => [contact.userId || contact.id, this.toListItem(contact)]));
     for (const access of this.chatAccess.records()) {
       if (access.groupChatId || access.eventId) continue;
@@ -739,18 +713,11 @@ export class ContactsPopupComponent implements OnDestroy {
     };
   }
 
-  private async saveContact(form: ContactFormValue): Promise<void> {
-    const activeUserId = this.activeUserId();
-    if (!activeUserId) {
-      return;
-    }
-    await this.ensureContactsLoadedForActiveUser();
-    const normalizedContactId = form.id.trim();
-    const existing = this.contactsRef().find(contact => contact.id === normalizedContactId);
-    const user = this.usersService.peekCachedUserById(form.userId) ?? null;
+  private async saveContact(form: ContactFormValue, activeUserId: string): Promise<void> {
+    const user = this.usersService.peekCachedUserById(form.userId);
     const nowIso = new Date().toISOString();
     const nextContact = this.normalizeStoredContact({
-      id: normalizedContactId || form.userId.trim() || this.randomId('contact'),
+      id: form.id,
       userId: form.userId.trim(),
       name: user?.name ?? form.name,
       initials: user?.initials ?? form.initials,
@@ -758,16 +725,17 @@ export class ContactsPopupComponent implements OnDestroy {
       city: user?.city ?? form.city,
       avatarUrl: this.resolveUserAvatarUrl(user) || form.avatarUrl,
       headline: user?.headline ?? form.headline,
-      createdAtIso: existing?.createdAtIso ?? nowIso,
+      createdAtIso: nowIso,
       updatedAtIso: nowIso,
       methods: form.methods
     });
-    const nextContacts = this.contactsRef()
-      .filter(contact => contact.id !== nextContact.id)
-      .concat(nextContact);
-    const savedContacts = await this.contactsDataService.saveContacts(activeUserId, this.normalizeContacts(nextContacts));
-    this.contactsLoadedForUserId = activeUserId;
-    this.chatAccess.replaceContacts(savedContacts);
+    const nextContacts = this.contactsRef().filter(contact => {
+      if (contact.id !== nextContact.id) return true;
+      nextContact.createdAtIso = contact.createdAtIso;
+      return false;
+    });
+    nextContacts.push(nextContact);
+    await this.persistContacts(activeUserId, nextContacts);
   }
 
   private async deleteContact(contactId: string): Promise<void> {
@@ -776,10 +744,25 @@ export class ContactsPopupComponent implements OnDestroy {
     if (!activeUserId || !normalizedContactId) {
       return;
     }
-    await this.ensureContactsLoadedForActiveUser();
-    const savedContacts = await this.contactsDataService.deleteContact(activeUserId, normalizedContactId);
-    this.contactsLoadedForUserId = activeUserId;
-    this.chatAccess.replaceContacts(savedContacts);
+    const list = this.contactsSmartList;
+    const previous = list?.itemsSnapshot();
+    const total = list?.totalItemCount();
+    const removed = list?.removeVisibleItemByIdentity(normalizedContactId);
+    const optimistic = list && removed ? list.itemsSnapshot() : null;
+    try {
+      const savedContacts = await this.contactsDataService.deleteContact(activeUserId, normalizedContactId);
+      if (activeUserId !== this.activeUserId()) return;
+      if (previous && list && list === this.contactsSmartList && list.itemsSnapshot() === optimistic) {
+        this.pendingPageSize = previous.length;
+      }
+      this.chatAccess.replaceContacts(savedContacts);
+    } catch (error) {
+      if (previous && list && list === this.contactsSmartList && activeUserId === this.activeUserId()
+          && list.itemsSnapshot() === optimistic) {
+        list.replaceVisibleItems(previous, { total });
+      }
+      throw error;
+    }
   }
 
   private triggerMethod(method: ContactMethodItem): void {
@@ -827,7 +810,8 @@ export class ContactsPopupComponent implements OnDestroy {
     if (!activeUserId || selectedCandidates.length === 0) {
       return;
     }
-    await this.ensureContactsLoadedForActiveUser();
+    if (!this.chatAccess.contacts()) await this.chatAccess.ensureLoaded();
+    if (activeUserId !== this.activeUserId()) return;
     const nextById = new Map(this.contactsRef().map(contact => [contact.id, contact]));
     const nowIso = new Date().toISOString();
     for (const candidate of selectedCandidates) {
@@ -851,17 +835,30 @@ export class ContactsPopupComponent implements OnDestroy {
         methods: existing?.methods ?? []
       }));
     }
-    const savedContacts = await this.contactsDataService.saveContacts(activeUserId, this.normalizeContacts([...nextById.values()]));
-    this.contactsLoadedForUserId = activeUserId;
-    this.chatAccess.replaceContacts(savedContacts);
+    await this.persistContacts(activeUserId, [...nextById.values()]);
+  }
+
+  private async persistContacts(owner: string, contacts: StoredContact[]): Promise<void> {
+    const sorted = contacts.map(contact => {
+      const user = this.usersService.peekCachedUserById(contact.userId);
+      return { contact, ...this.contactOrder(contact, user), updatedAtIso: contact.updatedAtIso };
+    }).sort((a, b) => this.compareContacts(a, b));
+    const saved = await this.contactsDataService.saveContacts(owner, sorted.map(entry => entry.contact));
+    if (owner === this.activeUserId()) this.chatAccess.replaceContacts(saved);
+  }
+
+  private contactOrder(contact: StoredContact, user: UserDto | null | undefined) {
+    return {
+      name: `${user?.name ?? contact.name}`.trim() || 'Contact',
+      city: `${user?.city ?? contact.city}`.trim()
+    };
   }
 
   private toListItem(contact: StoredContact): ContactListItem {
     const user = this.usersService.peekCachedUserById(contact.userId);
-    const name = `${user?.name ?? contact.name}`.trim() || 'Contact';
+    const { name, city } = this.contactOrder(contact, user);
     const initials = `${user?.initials ?? contact.initials}`.trim() || ActivityUtils.initialsFromText(name);
-    const city = `${user?.city ?? contact.city}`.trim();
-    const headline = `${user?.headline ?? contact.headline ?? user?.statusText ?? ''}`.trim();
+    const headline = (user?.headline ?? contact.headline).trim();
     const avatarUrl = this.resolveUserAvatarUrl(user) || contact.avatarUrl;
     const methods = contact.methods
       .map(method => this.toMethodItem(method))
@@ -983,9 +980,6 @@ export class ContactsPopupComponent implements OnDestroy {
   }
 
   private websiteHref(value: string): string {
-    if (!value) {
-      return '';
-    }
     if (this.isAbsoluteUrl(value)) {
       return value;
     }
@@ -998,9 +992,6 @@ export class ContactsPopupComponent implements OnDestroy {
 
   private normalizePhoneUriValue(value: string): string {
     const trimmed = value.trim();
-    if (!trimmed) {
-      return '';
-    }
     const hasPlusPrefix = trimmed.startsWith('+');
     const digits = trimmed.replace(/[^\d]/g, '');
     if (!digits) {
@@ -1014,106 +1005,24 @@ export class ContactsPopupComponent implements OnDestroy {
   }
 
   private normalizeStoredContact(contact: Partial<StoredContact>): StoredContact {
-    const name = `${contact.name ?? ''}`.trim() || 'Contact';
-    const userId = `${contact.userId ?? ''}`.trim();
-    const id = `${contact.id ?? ''}`.trim() || userId || this.randomId('contact');
-    const gender = contact.gender === 'woman' ? 'woman' : 'man';
-    const methods = (contact.methods ?? [])
-      .map(method => this.normalizeMethodDraft(method))
-      .filter((method): method is ContactMethodDraft => Boolean(method && method.value));
-    return {
-      id,
-      userId,
-      name,
-      initials: `${contact.initials ?? ''}`.trim() || ActivityUtils.initialsFromText(name),
-      gender,
-      city: `${contact.city ?? ''}`.trim(),
-      avatarUrl: `${contact.avatarUrl ?? ''}`.trim(),
-      headline: `${contact.headline ?? ''}`.trim(),
-      createdAtIso: `${contact.createdAtIso ?? ''}`.trim() || new Date().toISOString(),
-      updatedAtIso: `${contact.updatedAtIso ?? ''}`.trim() || new Date().toISOString(),
-      methods
-    };
-  }
-
-  private normalizeMethodDraft(method: Partial<ContactMethodDraft> | null | undefined): ContactMethodDraft | null {
-    if (!method) {
-      return null;
-    }
-    const type = CONTACT_METHOD_OPTION_BY_TYPE.has(method.type as ContactMethodType)
-      ? method.type as ContactMethodType
-      : 'phone';
-    const value = `${method.value ?? ''}`.trim();
-    if (!value) {
-      return null;
-    }
-    return {
-      id: `${method.id ?? ''}`.trim() || this.randomId('method'),
-      type,
-      value
-    };
-  }
-
-  private normalizeContacts(contacts: readonly Partial<StoredContact>[]): StoredContact[] {
-    return contacts
-      .map(contact => this.normalizeStoredContact(contact))
-      .filter(contact => contact.userId || contact.id)
-      .sort((left, right) => this.compareContacts(this.toListItem(left), this.toListItem(right)));
-  }
-
-  private applyContacts(contacts: readonly Partial<StoredContact>[], optimistic: boolean): void {
-    const normalizedContacts = contacts
-      .map(contact => this.normalizeStoredContact(contact))
-      .filter(contact => contact.userId || contact.id)
-      .sort((left, right) => this.compareContacts(this.toListItem(left), this.toListItem(right)));
-    this.contactsRef.set(normalizedContacts);
-    this.contactCountRef.set(normalizedContacts.length);
-    this.bumpRevision(optimistic);
-  }
-
-  private async ensureContactsLoadedForActiveUser(): Promise<void> {
-    const activeUserId = this.activeUserId();
-    if (!activeUserId) {
-      return;
-    }
-    if (this.contactsLoadedForUserId === activeUserId) {
-      return;
-    }
-    if (this.contactsLoadPromise) {
-      await this.contactsLoadPromise;
-      return;
-    }
-    const loadPromise = this.loadContactsForActiveUser(activeUserId);
-    this.contactsLoadPromise = loadPromise;
-    try {
-      await loadPromise;
-    } finally {
-      if (this.contactsLoadPromise === loadPromise) {
-        this.contactsLoadPromise = null;
-      }
-    }
-  }
-
-  private async loadContactsForActiveUser(activeUserId: string): Promise<void> {
-    const token = ++this.contactLoadToken;
-    await this.chatAccess.load();
-    const contacts = this.chatAccess.contacts() ?? [];
-    if (token !== this.contactLoadToken || activeUserId !== this.loadedUserId) {
-      return;
-    }
-    this.contactsLoadedForUserId = activeUserId;
-    this.applyContacts(contacts, false);
+    const id = contact.id?.trim() || contact.userId?.trim() || this.randomId('contact');
+    const stored = ContactsMapper.toStoredContact({ ...contact, id })!;
+    stored.initials ||= ActivityUtils.initialsFromText(stored.name);
+    stored.createdAtIso ||= new Date().toISOString();
+    stored.updatedAtIso ||= new Date().toISOString();
+    for (const method of stored.methods) method.id ||= this.randomId('method');
+    return stored;
   }
 
   private compareContacts(
     left: Pick<ContactListItem, 'name' | 'city' | 'updatedAtIso'>,
     right: Pick<ContactListItem, 'name' | 'city' | 'updatedAtIso'>
   ): number {
-    const nameCompare = left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
+    const nameCompare = this.nameOrder.compare(left.name, right.name);
     if (nameCompare !== 0) {
       return nameCompare;
     }
-    const cityCompare = left.city.localeCompare(right.city, undefined, { sensitivity: 'base' });
+    const cityCompare = this.nameOrder.compare(left.city, right.city);
     if (cityCompare !== 0) {
       return cityCompare;
     }
@@ -1134,17 +1043,7 @@ export class ContactsPopupComponent implements OnDestroy {
   }
 
   private randomId(prefix: string): string {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return `${prefix}-${crypto.randomUUID()}`;
-    }
     return `${prefix}-${secureRandomUuid()}`;
-  }
-
-  private bumpRevision(optimistic = false): void {
-    this.revisionRef.update(value => value + 1);
-    if (optimistic) {
-      this.lastOptimisticRevisionRef.set(this.revisionRef());
-    }
   }
 
   private closeActionMenu(): void {

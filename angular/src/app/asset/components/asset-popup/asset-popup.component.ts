@@ -4,8 +4,6 @@ import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiLinkUtils,
-  clampNumber,
-  UiDateUtils,
   InfoCardComponent,
   PopupComponent,
   SmartListComponent,
@@ -20,7 +18,6 @@ import {
   type CardMenuActionEvent,
   type CardMenuAction,
   type ListQuery,
-  type SingleRowData,
   type SmartListConfig,
   type SmartListItemSelectEvent,
   type SmartListPollDeltaSnapshot,
@@ -56,17 +53,13 @@ import {
   APP_STATIC_DATA
 } from '../../../shared/core/common/app-static-data';
 import {
-  AppUtils
-} from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
-import {
   AssetCardBuilder,
   AssetDefaultsBuilder,
   AssetTicketBuilder
 } from '../../../shared/core/base/builders';
 import {
   AssetInfoCardConverter,
-  AssetTicketInfoCardConverter,
-  type ActivityCounterKey
+  AssetTicketInfoCardConverter
 } from '../../../shared/ui';
 
 import { ActivityResourceBuilder, ActivityResourcesService, AssetsService, AssetTicketsService } from '../../../shared/core';
@@ -88,7 +81,8 @@ import {
   type AssetVisibleListPatch
 } from '../../../shared/ui/context/stores/asset/asset.store';
 import {
-  SubEventResourcePopupStore
+  SubEventResourcePopupStore,
+  type ResourceAssetDTO
 } from '../../../shared/ui/context/stores/event/sub-event-resource-popup.store';
 import {
   I18nService
@@ -115,22 +109,12 @@ interface OwnedAssetListFilters {
   refreshToken?: number;
 }
 
-type AssetSupplyRequestFilter = 'all' | 'active-items' | 'pending-requests' | 'borrowed-items';
-type AssetSupplyRequestRowAction = Extract<AppConstants.AssetRequestAction, 'accept' | 'remove' | 'makeManager'>;
-
-interface AssetSupplyRequestRow extends SingleRowData {
-  status: AppConstants.AssetRequestStatus | 'assigned';
-  menuActions?: readonly AssetSupplyRequestRowAction[];
-}
-
 type AssetPopupMenuContext =
   | ActivityPrimarySelection
   | { menu: 'ticket-order'; order: AppConstants.AssetTicketOrder }
   | { menu: 'asset-filter'; filter: AppConstants.AssetType }
   | { menu: 'asset-assign-basket'; assetCard: AppDTOs.AssetDTO }
   | { menu: 'asset-assign-confirm' }
-  | { menu: 'supply-request-filter'; filter: AssetSupplyRequestFilter }
-  | { menu: 'supply-request-action'; row: AssetSupplyRequestRow; action: AssetSupplyRequestRowAction }
   | {
       menu: 'asset-info-card';
       assetCard: AppDTOs.AssetDTO;
@@ -157,27 +141,9 @@ type AssetPopupMenuContext =
   changeDetection: ChangeDetectionStrategy.Eager
 })
 export class AssetPopupComponent {
-  private supplyRequestInventoryText(request: AppDTOs.AssetMemberRequestDTO, badge: boolean): string {
-    const quantityLabel = this.supplyRequestQuantityLabel(request);
-    const total = this.selectedSupplyTotalQuantity();
-    if (total <= 0) {
-      return this.translateTemplate(badge ? 'asset.requests.inventory.badge.no.quantity' : 'asset.requests.inventory.no.quantity', badge ? '{quantity} / no qty' : '{quantity} requested. No quantity configured.', {
-        quantity: quantityLabel
-      });
-    }
-    const remaining = this.selectedSupplyRemainingQuantityForRequest(request);
-    if (remaining < 0) {
-      return this.translateTemplate(badge ? 'asset.requests.inventory.badge.over' : 'asset.requests.inventory.over', badge ? '{quantity} / {count} over' : '{quantity} requested. {count} over the limit for this time.', {
-        quantity: quantityLabel,
-        count: `${Math.abs(remaining)}`
-      });
-    }
-    return this.translateTemplate(badge ? 'asset.requests.inventory.badge.left' : 'asset.requests.inventory.left', badge ? '{quantity} / {count} left' : '{quantity} requested. {count} left for this time.', {
-      quantity: quantityLabel,
-      count: `${Math.max(0, remaining)}`
-    });
-  }
-
+  private static readonly counterKeys = {
+    Transport: 'cars', Accommodation: 'accommodation', Supplies: 'supplies', Ticket: 'tickets'
+  } as const;
   private static readonly TICKET_POLL_INTERVAL_MS = 30_000;
 
   private readonly memberMenuStore = inject(MemberMenuStore);
@@ -195,19 +161,9 @@ export class AssetPopupComponent {
   private readonly resourcePopupStore = inject(SubEventResourcePopupStore);
   private readonly activityResourcesService = inject(ActivityResourcesService);
   private readonly explanationGuide = inject(ExplanationGuideService);
-  protected showSupplyRequestList = false;
-  protected selectedSupplyAssetId: string | null = null;
   protected readonly assetPendingOnly = signal(false);
-  protected supplyRequestFilter: AssetSupplyRequestFilter = 'all';
-  protected supplyRequestBusyKey = '';
   protected readonly cancelOwnedAssetDelete = (): void => this.assetStore.cancelAssetDelete();
   protected readonly confirmOwnedAssetDelete = (): void => { void this.confirmOwnedAssetDeleteAction(); };
-  protected readonly supplyRequestFilters: Array<{ key: AssetSupplyRequestFilter; labelKey: string; icon: string }> = [
-    { key: 'all', labelKey: 'all', icon: 'view_list' },
-    { key: 'active-items', labelKey: 'asset.requests.filter.active.items', icon: 'inventory_2' },
-    { key: 'pending-requests', labelKey: 'asset.requests.filter.pending.requests', icon: 'pending_actions' },
-    { key: 'borrowed-items', labelKey: 'asset.requests.filter.borrowed.items', icon: 'assignment_returned' }
-  ];
   protected assetSmartListQuery: Partial<ListQuery<OwnedAssetListFilters>> = {};
   protected ticketSmartListQuery: Partial<ListQuery<AssetTicketListFilters>> = {};
   private assetSmartListQueryKey = '';
@@ -218,7 +174,6 @@ export class AssetPopupComponent {
   private trackedAssetRefreshOwnerUserId = '';
   private trackedAssetRefreshPromise: Promise<void> | null = null;
   private pendingAssignSaveAbortController: AbortController | null = null;
-  private pendingAssignSaveRequestVersion = 0;
   private assetsExplanationContextKey: string | null = null;
   private unregisterAssetsExplanationContext: (() => void) | null = null;
   @ViewChild('assetSmartList')
@@ -326,7 +281,6 @@ export class AssetPopupComponent {
       this.assetStore.assetListReloadRevision();
       this.assetPopupStore.primaryVisibleRef();
       this.resourcePopupStore.assignContextRef();
-      this.resourcePopupStore.selectedAssignAssetIdsRef();
       this.syncSmartListQueries();
       this.syncVisibleOwnedAssetListFromStore();
       this.cdr.markForCheck();
@@ -339,7 +293,7 @@ export class AssetPopupComponent {
     const context = this.resourcePopupStore.assignContextRef();
     if (context) {
       const stageLabel = this.subEventStageLabel(this.resourcePopupStore.popupContextRef()?.subEvent);
-      return stageLabel ? `Assign ${context.type} - ${stageLabel}` : `Assign ${context.type}`;
+      return `Assign ${context.type} - ${stageLabel}`;
     }
     return this.assetStore.ticketPopup() ? 'ticket' : 'activities';
   }
@@ -384,31 +338,6 @@ export class AssetPopupComponent {
   });
 
   protected readonly assetPopupZIndex = computed<number>(() => this.isBasketMode() ? 14000 : 12000);
-
-  protected assetSupplyRequestsPopupModel(asset: AppDTOs.AssetDTO): PopupModel<AssetPopupMenuContext> {
-    return {
-      title: asset.title,
-      subtitle: this.assetRequestListSubtitle(),
-      ariaLabel: asset.title,
-      closeAriaLabel: 'asset.requests.close',
-      size: 'wide',
-      height: 'full',
-      headerTone: 'accent',
-      bodyLayout: 'fill',
-      headerControls: [{
-        kind: 'menu',
-        id: 'supply-request-filter',
-        trigger: this.supplyRequestFilterMenuTrigger(),
-        items: this.supplyRequestFilterMenuItems(),
-      }],
-      onClose: event => this.closeSupplyRequestList(event),
-      onMenuSelect: event => this.onAssetPopupMenuSelect(event.itemSelect)
-    };
-  }
-
-  protected assetSupplyRequestsPopupZIndex(): number {
-    return 12200;
-  }
 
   private assetPopupHeaderControls(): PopupControl<AssetPopupMenuContext>[] {
     if (this.isBasketMode()) {
@@ -499,8 +428,6 @@ export class AssetPopupComponent {
         return this.normalizeAssetFilterCount(assetCounters?.accommodationPending);
       case AppConstants.ASSET_TYPE_SUPPLIES:
         return this.normalizeAssetFilterCount(assetCounters?.suppliesPending);
-      default:
-        return 0;
     }
   }
 
@@ -568,49 +495,31 @@ export class AssetPopupComponent {
     }));
   }
 
-  private assetAssignBasketCards(): AppDTOs.AssetDTO[] {
-    const selected = this.selectedAssetIds();
-    return this.assetAssignCandidates().filter(card => selected.has(card.id));
-  }
-
-  private assetAssignCandidates(): AppDTOs.AssetDTO[] {
+  private readonly basketAssignments = computed(() => {
     const context = this.resourcePopupStore.assignContextRef();
-    if (!context) {
-      return [];
-    }
-    const assignedIds = new Set(this.currentAssignedAssetIds(context.subEventId, context.type));
-    return this.assetStore.assetCards()
-      .filter(card => card.type === context.type)
-      .sort((left, right) => {
-        const assignedDelta = Number(assignedIds.has(right.id)) - Number(assignedIds.has(left.id));
-        if (assignedDelta !== 0) {
-          return assignedDelta;
-        }
-        return left.title.localeCompare(right.title) || left.id.localeCompare(right.id);
-      });
-  }
+    const popup = this.resourcePopupStore.popupContextRef();
+    if (!context || popup?.subEvent.id !== context.subEventId) return null;
+    const currentIds = this.resourcePopupStore.resolveAssignedAssetIds(context.subEventId, context.type, this.assetStore, {
+      normalizeStore: false, fallbackOrigin: 'chat'
+    });
+    return { context, assigned: new Set(currentIds), count: currentIds.length };
+  });
 
-  private currentAssignedAssetIds(subEventId: string, type: AppConstants.AssetType): string[] {
-    const popupContext = this.resourcePopupStore.popupContextRef();
-    const eligibleIds = new Set([
-      ...this.assetStore.assetCards().filter(card => card.type === type).map(card => card.id),
-      ...(popupContext?.subEvent.id === subEventId && popupContext.origin !== 'subEventResource'
-        ? popupContext.fallbackCardsByType[type]?.map(card => card.id) ?? []
-        : [])
-    ]);
-    return (this.resourcePopupStore.assignedAssetIdsByKey[this.assetAssignmentKey(subEventId, type)] ?? [])
-      .filter(id => eligibleIds.has(id));
-  }
+  private readonly basketSelection = computed(() => {
+    const current = this.basketAssignments();
+    if (!current) return null;
+    const { context, assigned, count } = current;
+    const ids = [...this.selectedAssetIds()].filter(id => this.assetStore.hasAsset(id, context.type));
+    const changed = count !== ids.length || assigned.size !== ids.length || ids.some(id => !assigned.has(id));
+    return { context, assigned, ids, changed };
+  });
 
-  private normalizedSelectedAssignAssetIds(type: AppConstants.AssetType): string[] {
-    const allowedIds = new Set(this.assetStore.assetCards().filter(card => card.type === type).map(card => card.id));
-    return this.resourcePopupStore.selectedAssignAssetIdsRef()
-      .filter((id, index, ids) => allowedIds.has(id) && ids.indexOf(id) === index);
-  }
-
-  private assetAssignmentKey(subEventId: string, type: AppConstants.AssetType): string {
-    return `${subEventId}:${type}`;
-  }
+  private readonly assetAssignBasketCards = computed(() => {
+    const selection = this.basketSelection();
+    return selection
+      ? this.assetStore.orderedCardsByType(selection.context.type, selection.assigned, this.selectedAssetIds())
+      : [];
+  });
 
   private subEventDisplayName(subEvent: AppDTOs.SubEventDTO | null | undefined): string {
     return `${subEvent?.name ?? ''}`.trim();
@@ -629,16 +538,7 @@ export class AssetPopupComponent {
   }
 
   protected canConfirmBasketSelection(): boolean {
-    const context = this.resourcePopupStore.assignContextRef();
-    if (!context || this.resourcePopupStore.pendingAssignSaveRef()?.busy === true) {
-      return false;
-    }
-    const currentIds = [...this.currentAssignedAssetIds(context.subEventId, context.type)].sort(AppUtils.compareCodeUnits);
-    const nextIds = [...this.normalizedSelectedAssignAssetIds(context.type)].sort(AppUtils.compareCodeUnits);
-    if (currentIds.length !== nextIds.length) {
-      return true;
-    }
-    return currentIds.some((assetId, index) => assetId !== nextIds[index]);
+    return !this.isBasketSavePending() && this.basketSelection()?.changed === true;
   }
 
   protected readonly isBasketSavePending = computed<boolean>(() => this.resourcePopupStore.pendingAssignSaveRef()?.busy === true);
@@ -681,6 +581,7 @@ export class AssetPopupComponent {
       return;
     }
     if (event.actionId === 'takeOver') {
+      const actor = this.userProfileStore.getActiveUserId().trim();
       this.dialogStore.open({
         title: 'take.over.asset.question',
         message: card.title,
@@ -689,7 +590,7 @@ export class AssetPopupComponent {
         busyConfirmLabel: 'taking.over',
         confirmTone: 'accent',
         failureMessage: 'asset.owner.takeover.error',
-        onConfirm: () => this.takeOverAssetCardById(card.id)
+        onConfirm: () => this.takeOverAssetCardById(card.id, actor)
       });
       return;
     }
@@ -718,7 +619,7 @@ export class AssetPopupComponent {
       if (!this.assetStore.isCurrentAssetEditorLoad(generation, card.id)) {
         return;
       }
-      if (loadedCard) {
+      if (loadedCard?.id === card.id) {
         this.assetStore.replaceAssetCard(loadedCard, { reloadList: false });
         this.assetStore.applyAssetEditorForm(
           loadedCard.id,
@@ -746,252 +647,49 @@ export class AssetPopupComponent {
     if (!pendingCardId) {
       return;
     }
+    const actor = this.userProfileStore.getActiveUserId().trim();
+    const card = this.assetStore.findAsset(pendingCardId);
+    if (!card || !actor || !this.assetStore.isActiveOwnerUser(actor)) {
+      this.assetStore.resetAssetDeleteDialog();
+      return;
+    }
+    const current = () => this.assetStore.pendingAssetDeleteCardId() === pendingCardId
+      && this.assetStore.assetDeletePending() && this.assetStore.isActiveOwnerUser(actor);
     try {
-      await this.deleteAssetCardById(pendingCardId);
-      this.assetStore.completeAssetDelete();
-    } catch (error) {
-      this.assetStore.failAssetDelete(this.resolveAssetDeleteErrorMessage(error));
-    }
-  }
-
-  private resolveAssetDeleteErrorMessage(error: unknown): string {
-    if (typeof error === 'string' && error.trim()) {
-      return error.trim();
-    }
-    if (error && typeof error === 'object' && 'message' in error) {
-      const message = `${(error as { message?: unknown }).message ?? ''}`.trim();
-      if (message) {
-        return message;
-      }
-    }
-    return 'Unable to delete asset right now.';
-  }
-
-  private async applyAssetRequestAction(
-    assetId: string,
-    requestId: string,
-    action: AppConstants.AssetRequestAction
-  ): Promise<void> {
-    const normalizedAssetId = assetId.trim();
-    const normalizedRequestId = requestId.trim();
-    if (!normalizedAssetId || !normalizedRequestId || (action !== 'accept' && action !== 'remove')) {
+      await this.assetsService.deleteOwnedAsset(actor, pendingCardId);
+    } catch {
+      if (current()) this.assetStore.failAssetDelete('event.asset.remove.error');
       return;
     }
-    const existing = this.assetStore.assetCards().find(card => card.id === normalizedAssetId) ?? null;
-    if (!existing) {
-      return;
-    }
-    const previousRequest = existing.requests.find(request => request.id === normalizedRequestId) ?? null;
-
-    const nextRequests = existing.requests
-      .map(request => AssetCardBuilder.cloneRequest(request))
-      .filter(request => {
-        if (request.id !== normalizedRequestId) {
-          return true;
-        }
-        if (action === 'remove') {
-          return false;
-        }
-        request.status = 'accepted';
-        request.note = request.requestKind === 'manual'
-          ? 'Reserved and assigned by the owner.'
-          : 'Borrow request approved by the owner.';
-        return true;
-      });
-
-    const nextCard: AppDTOs.AssetDTO = {
-      ...existing,
-      quantity: AssetCardBuilder.storedQuantityValue(existing),
-      requests: nextRequests
-    };
-
-    const ownerUserId = this.assetStore.activeOwnerUserIdRef().trim()
-      || this.userProfileStore.getActiveUserId().trim();
-    this.assetStore.applyAssetCards(this.assetStore.assetCards().map(card => (
-      card.id === normalizedAssetId ? nextCard : card
-    )), { reloadList: false, mutation: true });
-    if (!ownerUserId) {
-      return;
-    }
-    const assetDetail = await this.assetsService.loadOwnedAssetDetailById(ownerUserId, normalizedAssetId);
-    if (!assetDetail) {
-      return;
-    }
-    const savedCard = await this.assetsService.saveOwnedAsset(ownerUserId, {
-      ...assetDetail,
-      quantity: AssetCardBuilder.storedQuantityValue(assetDetail),
-      requests: nextRequests
-    });
-    if (this.assetStore.isActiveOwnerUser(ownerUserId)) {
-      this.assetStore.replaceAssetCard(savedCard, { reloadList: false });
-    }
-    this.emitResolvedAssetPendingDelta(existing, previousRequest, savedCard);
-  }
-
-  private emitResolvedAssetPendingDelta(
-    previousCard: AppDTOs.AssetDTO,
-    previousRequest: AppDTOs.AssetMemberRequestDTO | null,
-    savedCard: AppDTOs.AssetDTO
-  ): void {
-    if (!previousRequest || !this.isPendingAssetRequest(previousRequest)) {
-      return;
-    }
-    const stillPending = savedCard.requests.some(request => (
-      request.id === previousRequest.id && this.isPendingAssetRequest(request)
-    ));
-    const ownerId = `${previousRequest.booking?.eventId ?? ''}`.trim();
-    const subEventId = `${previousRequest.booking?.subEventId ?? ''}`.trim();
-    if (stillPending || !ownerId || !subEventId) {
-      return;
-    }
-    this.activityStore.emitActivityResourceMemberDeltaSync({
-      ownerId,
-      subEventId,
-      assetId: previousCard.id,
-      resourceType: previousCard.type,
-      pendingMemberDelta: -1
-    });
-    const assetPendingDelta = previousCard.type === AppConstants.ASSET_TYPE_TRANSPORT
-      ? { carsPending: -1 }
-      : previousCard.type === AppConstants.ASSET_TYPE_ACCOMMODATION
-        ? { accommodationPending: -1 }
-        : previousCard.type === AppConstants.ASSET_TYPE_SUPPLIES
-          ? { suppliesPending: -1 }
-          : null;
-    const assetOwnerUserId = this.assetStore.activeOwnerUserIdRef().trim()
-      || this.userProfileStore.activeUserId().trim();
-    if (assetPendingDelta && assetOwnerUserId) {
-      const storedAssetCounters = (this.userProfileStore.getUserProfile(assetOwnerUserId)
-        ?? this.userProfileStore.activeUserProfile())?.activities?.asset;
-      this.activityStore.patchUserCounterDeltas(
-        assetOwnerUserId,
-        { asset: assetPendingDelta },
-        {
-          asset: {
-            cars: this.normalizeAssetFilterCount(storedAssetCounters?.cars),
-            accommodation: this.normalizeAssetFilterCount(storedAssetCounters?.accommodation),
-            supplies: this.normalizeAssetFilterCount(storedAssetCounters?.supplies),
-            tickets: this.normalizeAssetFilterCount(storedAssetCounters?.tickets),
-            carsPending: this.normalizeAssetFilterCount(storedAssetCounters?.carsPending),
-            accommodationPending: this.normalizeAssetFilterCount(storedAssetCounters?.accommodationPending),
-            suppliesPending: this.normalizeAssetFilterCount(storedAssetCounters?.suppliesPending)
-          }
-        }
-      );
-    }
+    if (!this.assetStore.isActiveOwnerUser(actor)) return;
+    this.assetStore.removeAssetCard(pendingCardId, { reloadList: false, mutation: true });
+    this.assetStore.recordAssetDeleted(pendingCardId);
+    if (current()) this.assetStore.completeAssetDelete();
+    const owner = this.assetStore.activeOwnerUserId();
+    this.activityStore.signalUserAssetBucketCount(
+      owner, card.type, this.assetStore.cardsByType(card.type).length,
+      this.userProfileStore.getUserProfile(owner)?.activities ?? this.userProfileStore.activeUserProfile()?.activities
+    );
   }
 
   private isPendingAssetRequest(request: AppDTOs.AssetMemberRequestDTO): boolean {
     return request.status === 'pending' && request.requestKind !== 'manual';
   }
 
-  private async promoteAssetRequestToManager(assetId: string, requestId: string): Promise<void> {
-    const normalizedAssetId = assetId.trim();
-    const normalizedRequestId = requestId.trim();
-    if (!normalizedAssetId || !normalizedRequestId) {
-      return;
+  private async takeOverAssetCardById(cardId: string, actor: string): Promise<void> {
+    const current = this.assetStore.findAsset(cardId);
+    if (!current || !actor || actor !== this.userProfileStore.getActiveUserId().trim()) return;
+    const saved = await this.assetsService.takeOverOwnedAsset(actor, cardId);
+    if (actor !== this.userProfileStore.getActiveUserId().trim() || this.assetStore.findAsset(cardId) !== current) return;
+    if (saved?.id !== cardId || !this.assetStore.isActiveOwnerUser(saved.ownerUserId ?? '')) {
+      throw new Error(this.i18n.translate('asset.owner.takeover.error'));
     }
-    const existing = this.assetStore.assetCards().find(card => card.id === normalizedAssetId) ?? null;
-    const request = existing?.requests.find(item => item.id === normalizedRequestId) ?? null;
-    const targetUserId = `${request?.userId ?? ''}`.trim();
-    const ownerUserId = this.assetStore.activeOwnerUserIdRef().trim()
-      || this.userProfileStore.getActiveUserId().trim();
-    if (!existing || !request || !targetUserId || !ownerUserId) {
-      return;
-    }
-    const savedCard = await this.assetsService.makeAssetManager(ownerUserId, normalizedAssetId, targetUserId);
-    if (!savedCard) {
-      return;
-    }
-    this.assetStore.replaceAssetCard(savedCard, { reloadList: false, mutation: true });
-    this.assetStore.touchUiState();
-  }
-
-  private async deleteAssetCardById(cardId: string): Promise<boolean> {
-    const normalizedCardId = cardId.trim();
-    const deletedCard = this.assetStore.assetCards().find(card => card.id === normalizedCardId) ?? null;
-    if (!normalizedCardId || !deletedCard) {
-      return false;
-    }
-    const ownerUserId = this.assetStore.activeOwnerUserIdRef().trim()
-      || this.userProfileStore.getActiveUserId().trim();
-    if (ownerUserId) {
-      await this.assetsService.deleteOwnedAsset(ownerUserId, normalizedCardId);
-    }
-    this.assetStore.removeAssetCard(normalizedCardId, { reloadList: false, mutation: true });
-    this.assetStore.recordAssetDeleted(normalizedCardId);
-    if (ownerUserId && this.assetStore.isActiveOwnerUser(ownerUserId)) {
-      this.activityStore.signalUserAssetBucketCount(
-        ownerUserId,
-        deletedCard.type,
-        this.assetStore.cardsByType(deletedCard.type).length,
-        this.userProfileStore.getUserProfile(ownerUserId)?.activities
-          ?? this.userProfileStore.activeUserProfile()?.activities
-      );
-    }
-    return true;
-  }
-
-  private async takeOverAssetCardById(cardId: string): Promise<void> {
-    const normalizedCardId = cardId.trim();
-    const ownerUserId = this.assetStore.activeOwnerUserIdRef().trim()
-      || this.userProfileStore.getActiveUserId().trim();
-    if (!normalizedCardId || !ownerUserId) {
-      return;
-    }
-    const current = this.assetStore.assetCards().find(card => card.id === normalizedCardId);
-    if (!current) {
-      return;
-    }
-    const nextStatus = AssetCardBuilder.restoredAssetStatus(current);
-    const ownerName = this.userProfileStore.activeUserProfile()?.name?.trim() || current.ownerName;
-    const nextCard: AppDTOs.AssetDTO = {
-      ...current,
-      ownerUserId,
-      ownerName,
-      status: nextStatus,
-      menuActions: this.restoredTakeOverMenuActions(current, null)
-    };
-    this.assetStore.replaceAssetCard(nextCard, { reloadList: false, mutation: true });
-    this.assetStore.touchUiState();
-
-    const savedCard = await this.assetsService.takeOverOwnedAsset(ownerUserId, normalizedCardId);
-    if (
-      (this.assetStore.activeOwnerUserIdRef().trim() || this.userProfileStore.getActiveUserId().trim()) !== ownerUserId
-      || !savedCard
-    ) {
-      return;
-    }
-    const resolvedStatus = AssetCardBuilder.normalizeAssetStatus(savedCard.status);
+    const actions = (saved.menuActions ?? []).filter(action => action !== 'takeOver' && action !== 'share' && action !== 'shareAsset');
     this.assetStore.replaceAssetCard({
-      ...nextCard,
-      ...savedCard,
-      ownerUserId: savedCard.ownerUserId ?? ownerUserId,
-      ownerName: savedCard.ownerName ?? ownerName,
-      status: resolvedStatus === 'UR' ? nextStatus : resolvedStatus,
-      menuActions: this.restoredTakeOverMenuActions(nextCard, savedCard)
-    }, { reloadList: false });
+      ...saved,
+      menuActions: actions.length ? actions : [current.menuActions?.includes('editAsset') ? 'editAsset' : 'edit', 'delete']
+    }, { reloadList: false, mutation: true });
     this.assetStore.touchUiState();
-  }
-
-  private restoredTakeOverMenuActions(
-    current: AppDTOs.AssetDTO,
-    savedCard: AppDTOs.AssetDTO | null | undefined
-  ): string[] {
-    const savedStatus = AssetCardBuilder.normalizeAssetStatus(savedCard?.status);
-    const savedActions = (savedCard?.menuActions ?? [])
-      .map(action => `${action ?? ''}`.trim())
-      .filter(action => action.length > 0 && action !== 'takeOver' && action !== 'share' && action !== 'shareAsset');
-    if (savedStatus !== 'UR' && savedActions.length > 0) {
-      return savedActions;
-    }
-    const currentActions = current.menuActions ?? [];
-    const editAction = currentActions.includes('editAsset') ? 'editAsset' : 'edit';
-    return [editAction, 'delete'];
-  }
-
-  private assetRequestQuantity(request: AppDTOs.AssetMemberRequestDTO): number {
-    return Math.max(1, Math.trunc(Number(request.booking?.quantity) || 0));
   }
 
   protected ticketOrderMenuTrigger(): AppMenuTrigger {
@@ -1031,7 +729,7 @@ export class AssetPopupComponent {
   }
 
   protected assetFilterMenuTrigger(): AppMenuTrigger {
-    const filter = this.assetStore.assetFilter();
+    const filter = this.currentAssetSmartListType();
     const count = this.assetFilterCount(filter);
     return {
       label: filter.toLowerCase(),
@@ -1067,36 +765,8 @@ export class AssetPopupComponent {
     const activeUser = source ?? this.userProfileStore.activeUserProfile();
     const overrides = ownerUserId ? this.activityStore.getUserCounterOverrides(ownerUserId) : {};
     const grouped = overrides.asset ?? activeUser?.activities?.asset;
-    const key = this.assetFilterCounterKey(type);
-    switch (key) {
-      case 'cars':
-        return this.normalizeAssetFilterCount(grouped?.cars ?? overrides.cars ?? activeUser?.activities?.cars);
-      case 'accommodation':
-        return this.normalizeAssetFilterCount(grouped?.accommodation ?? overrides.accommodation ?? activeUser?.activities?.accommodation);
-      case 'supplies':
-        return this.normalizeAssetFilterCount(grouped?.supplies ?? overrides.supplies ?? activeUser?.activities?.supplies);
-      case 'tickets':
-        return this.normalizeAssetFilterCount(grouped?.tickets ?? overrides.tickets ?? activeUser?.activities?.tickets);
-      default:
-        return key ? this.normalizeAssetFilterCount(overrides[key] ?? activeUser?.activities?.[key]) : 0;
-    }
-  }
-
-  private assetFilterCounterKey(
-    type: AppConstants.AssetFilterType
-  ): Extract<ActivityCounterKey, 'cars' | 'accommodation' | 'supplies' | 'tickets'> | null {
-    switch (type) {
-      case AppConstants.ASSET_TYPE_TRANSPORT:
-        return 'cars';
-      case AppConstants.ASSET_TYPE_ACCOMMODATION:
-        return 'accommodation';
-      case AppConstants.ASSET_TYPE_SUPPLIES:
-        return 'supplies';
-      case AppConstants.ASSET_FILTER_TICKET:
-        return 'tickets';
-      default:
-        return null;
-    }
+    const key = AssetPopupComponent.counterKeys[type];
+    return this.normalizeAssetFilterCount(grouped?.[key] ?? overrides[key] ?? activeUser?.activities?.[key]);
   }
 
   private normalizeAssetFilterCount(value: unknown): number {
@@ -1105,88 +775,6 @@ export class AssetPopupComponent {
       return 0;
     }
     return Math.max(0, Math.trunc(numericValue));
-  }
-
-  protected supplyRequestFilterMenuTrigger(): AppMenuTrigger {
-    return {
-      label: () => this.supplyRequestFilterLabel(),
-      icon: () => this.supplyRequestFilterIcon(),
-      palette: this.supplyRequestFilterPalette(this.supplyRequestFilter),
-      counter: () => this.supplyRequestFilterCount(),
-      layout: 'pill',
-      ariaLabel: 'asset.requests.filter.open'
-    };
-  }
-
-  protected supplyRequestFilterMenuItems(): readonly AppMenuItem<string, AssetPopupMenuContext>[] {
-    return this.supplyRequestFilters.map(option => ({
-      id: `supply-request-filter-${option.key}`,
-      label: option.labelKey,
-      icon: option.icon,
-      kind: 'radio',
-      active: option.key === this.supplyRequestFilter,
-      palette: this.supplyRequestFilterPalette(option.key),
-      surface: 'tinted',
-      counter: () => this.supplyRequestFilterCount(option.key),
-      context: { menu: 'supply-request-filter', filter: option.key }
-    }));
-  }
-
-  protected supplyRequestRowActionMenuId(row: AssetSupplyRequestRow): string {
-    return `asset-supply-request:${row.id}`;
-  }
-
-  protected supplyRequestRowActionMenuTrigger(row: AssetSupplyRequestRow): AppMenuTrigger {
-    return {
-      icon: 'more_vert',
-      closeIcon: 'close',
-      layout: 'icon',
-      palette: 'slate',
-      disabled: () => this.isSupplyRequestRowBusy(row, 'accept')
-        || this.isSupplyRequestRowBusy(row, 'remove')
-        || this.isSupplyRequestRowBusy(row, 'makeManager'),
-      ariaLabel: 'asset.requests.actions.open'
-    };
-  }
-
-  protected supplyRequestRowActionMenuItems(row: AssetSupplyRequestRow): readonly AppMenuItem<string, AssetPopupMenuContext>[] {
-    const items: AppMenuItem<string, AssetPopupMenuContext>[] = [];
-    if ((row.menuActions ?? []).includes('accept')) {
-      items.push({
-        id: `${row.id}:accept`,
-        label: () => this.isSupplyRequestRowBusy(row, 'accept') ? 'accepting' : 'accept',
-        icon: 'check_circle',
-        palette: 'green',
-        surface: 'tinted',
-        disabled: () => this.isSupplyRequestRowBusy(row, 'accept'),
-        context: { menu: 'supply-request-action', row, action: 'accept' }
-      });
-    }
-    if (this.canPromoteSupplyRequestRowToManager(row)) {
-      items.push({
-        id: `${row.id}:makeManager`,
-        label: () => this.isSupplyRequestRowBusy(row, 'makeManager')
-          ? 'asset.requests.promoting'
-          : 'asset.requests.promote.to.manager',
-        icon: 'manage_accounts',
-        palette: 'blue',
-        surface: 'tinted',
-        disabled: () => this.isSupplyRequestRowBusy(row, 'makeManager'),
-        context: { menu: 'supply-request-action', row, action: 'makeManager' }
-      });
-    }
-    if ((row.menuActions ?? []).includes('remove')) {
-      items.push({
-        id: `${row.id}:remove`,
-        label: () => this.isSupplyRequestRowBusy(row, 'remove') ? 'asset.requests.rejecting' : 'reject',
-        icon: 'delete',
-        palette: 'danger',
-        surface: 'tinted',
-        disabled: () => this.isSupplyRequestRowBusy(row, 'remove'),
-        context: { menu: 'supply-request-action', row, action: 'remove' }
-      });
-    }
-    return items;
   }
 
   protected onAssetPopupMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
@@ -1219,9 +807,6 @@ export class AssetPopupComponent {
       case 'asset-assign-confirm':
         this.confirmBasketSelection(event.sourceEvent);
         return;
-      case 'supply-request-filter':
-        this.selectSupplyRequestFilter(context.filter, event.sourceEvent);
-        return;
       default:
         return;
     }
@@ -1230,10 +815,6 @@ export class AssetPopupComponent {
   protected onAssetDispatchedMenuSelect(event: AppMenuItemSelectEvent<string, unknown>): void {
     const context = event.context as AssetPopupMenuContext | undefined;
     if (!context) {
-      return;
-    }
-    if (context.menu === 'supply-request-action') {
-      void this.runSupplyRequestRowAction(context.row, context.action, event.sourceEvent);
       return;
     }
     if (context.menu === 'asset-info-card') {
@@ -1273,47 +854,14 @@ export class AssetPopupComponent {
     return 'asset.owned.empty.transport.description';
   }
 
-  private async runSupplyRequestRowAction(
-    row: AssetSupplyRequestRow,
-    action: AssetSupplyRequestRowAction,
-    event: Event
-  ): Promise<void> {
-    if (action === 'accept') {
-      await this.approveSupplyRequestRow(row, event);
-      return;
-    }
-    if (action === 'remove') {
-      await this.rejectSupplyRequestRow(row, event);
-      return;
-    }
-    await this.promoteSupplyRequestRowToManager(row, event);
-  }
-
-  private assetFilterPalette(filter: AppConstants.AssetFilterType): AppMenuPalette {
+  private assetFilterPalette(filter: AppConstants.AssetType): AppMenuPalette {
     if (filter === AppConstants.ASSET_TYPE_ACCOMMODATION) {
       return 'green';
     }
     if (filter === AppConstants.ASSET_TYPE_SUPPLIES) {
       return 'purple';
     }
-    if (filter === AppConstants.ASSET_FILTER_TICKET) {
-      return 'sky';
-    }
     return 'blue';
-  }
-
-  private supplyRequestFilterPalette(filter: AssetSupplyRequestFilter): AppMenuPalette {
-    switch (filter) {
-      case 'pending-requests':
-        return 'amber';
-      case 'borrowed-items':
-        return 'violet';
-      case 'active-items':
-        return 'green';
-      case 'all':
-      default:
-        return 'blue';
-    }
   }
 
   private toggleAssetAssignBasketCard(cardId: string, event?: Event): void {
@@ -1325,7 +873,7 @@ export class AssetPopupComponent {
       this.resourcePopupStore.pendingAssignSaveRef.set(null);
     }
     const selectedIds = this.resourcePopupStore.selectedAssignAssetIdsRef();
-    if (selectedIds.includes(cardId)) {
+    if (this.selectedAssetIds().has(cardId)) {
       this.resourcePopupStore.selectedAssignAssetIdsRef.set(selectedIds.filter(id => id !== cardId));
       return;
     }
@@ -1337,20 +885,11 @@ export class AssetPopupComponent {
     if (this.isBasketMode()) {
       return;
     }
-    const ownerUserId = [
-      card.ownerUserId,
-      this.assetStore.activeOwnerUserIdRef(),
-      this.userProfileStore.getActiveUserId()
-    ]
-      .map(value => `${value ?? ''}`.trim())
-      .find(value => value.length > 0) ?? '';
+    const ownerUserId = card.ownerUserId?.trim() || this.assetStore.activeOwnerUserId().trim()
+      || this.userProfileStore.getActiveUserId().trim();
     if (!card.id.trim() || !ownerUserId) {
       return;
     }
-    this.selectedSupplyAssetId = null;
-    this.showSupplyRequestList = false;
-    this.supplyRequestFilter = 'all';
-    this.supplyRequestBusyKey = '';
     this.assetSmartList?.closeMenu();
     this.assetAvailabilityPopupStore.openAvailabilityPopup(
       {
@@ -1374,443 +913,8 @@ export class AssetPopupComponent {
     void this.assetAvailabilityPopupStore.ensureAssetAvailabilityPopupLoaded();
   }
 
-  protected closeSupplyRequestList(event?: Event): void {
-    event?.stopPropagation();
-    this.showSupplyRequestList = false;
-    this.selectedSupplyAssetId = null;
-    this.supplyRequestBusyKey = '';
-    this.assetSmartList?.closeMenu();
-  }
-
-  protected selectedSupplyAsset(): AppDTOs.AssetDTO | null {
-    const assetId = `${this.selectedSupplyAssetId ?? ''}`.trim();
-    if (!assetId) {
-      return null;
-    }
-    return this.assetStore.findAsset(assetId);
-  }
-
-  protected assetRequestListSubtitle(): string {
-    return 'asset.requests.subtitle';
-  }
-
-  protected selectedSupplyTotalQuantity(): number {
-    const asset = this.selectedSupplyAsset();
-    return asset ? AssetCardBuilder.quantityValue(asset) : 0;
-  }
-
-  protected selectSupplyRequestFilter(filter: AssetSupplyRequestFilter, event?: Event): void {
-    event?.stopPropagation();
-    this.supplyRequestFilter = filter;
-    this.assetSmartList?.closeMenu();
-  }
-
-  protected supplyRequestFilterCount(filter = this.supplyRequestFilter): number {
-    return this.supplyRequestsForFilter(filter).length;
-  }
-
-  protected supplyRequestFilterLabel(): string {
-    return this.supplyRequestFilters.find(option => option.key === this.supplyRequestFilter)?.labelKey ?? 'all';
-  }
-
-  protected supplyRequestFilterIcon(): string {
-    return this.supplyRequestFilters.find(option => option.key === this.supplyRequestFilter)?.icon ?? 'view_list';
-  }
-
-  protected supplyRequestRows(): AssetSupplyRequestRow[] {
-    return this.supplyRequestsForFilter(this.supplyRequestFilter).map(request => this.toSupplyRequestRow(request));
-  }
-
-  protected supplyRequestRowInventoryState(row: AssetSupplyRequestRow): 'available' | 'empty' | 'over' | 'unset' {
-    const request = this.supplyRequestForRow(row);
-    return request ? this.supplyRequestInventoryState(request) : 'unset';
-  }
-
-  protected supplyRequestRowInventoryLabel(row: AssetSupplyRequestRow): string {
-    const request = this.supplyRequestForRow(row);
-    return request ? this.supplyRequestInventoryLabel(request) : '';
-  }
-
-  protected isSupplyRequestRowBusy(row: AssetSupplyRequestRow, action: AppConstants.AssetRequestAction): boolean {
-    return this.supplyRequestBusyKey === `${row.id}:${action}`;
-  }
-
-  protected hasSupplyRequestRowActions(row: AssetSupplyRequestRow): boolean {
-    const request = this.supplyRequestForRow(row);
-    return request ? this.hasSupplyRequestActions(request) : false;
-  }
-
-  protected canPromoteSupplyRequestRowToManager(row: AssetSupplyRequestRow): boolean {
-    const request = this.supplyRequestForRow(row);
-    return request ? this.canPromoteSupplyRequestToManager(request) : false;
-  }
-
-  protected async approveSupplyRequestRow(row: AssetSupplyRequestRow, event: Event): Promise<void> {
-    const request = this.supplyRequestForRow(row);
-    if (request) {
-      await this.approveSupplyRequest(request, event);
-    }
-  }
-
-  protected async rejectSupplyRequestRow(row: AssetSupplyRequestRow, event: Event): Promise<void> {
-    const request = this.supplyRequestForRow(row);
-    if (request) {
-      await this.rejectSupplyRequest(request, event);
-    }
-  }
-
-  protected async promoteSupplyRequestRowToManager(row: AssetSupplyRequestRow, event: Event): Promise<void> {
-    const request = this.supplyRequestForRow(row);
-    if (request) {
-      await this.promoteSupplyRequestToManager(request, event);
-    }
-  }
-
-  protected supplyRequestQuantity(request: AppDTOs.AssetMemberRequestDTO): number {
-    const raw = Number(request.booking?.quantity);
-    return Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 1;
-  }
-
-  protected supplyRequestReservationLabel(request: AppDTOs.AssetMemberRequestDTO): string {
-    const quantityLabel = this.supplyRequestQuantityLabel(request);
-    if (this.isAssignedSupplyRequest(request)) {
-      return this.translateTemplate('asset.requests.reservation.assigned', 'Assigned {quantity}', {
-        quantity: quantityLabel
-      });
-    }
-    if (request.status === 'accepted') {
-      return this.translateTemplate('asset.requests.reservation.borrowed', 'Borrowed {quantity}', {
-        quantity: quantityLabel
-      });
-    }
-    return this.translateTemplate('asset.requests.reservation.borrow.request', 'Borrow request for {quantity}', {
-      quantity: quantityLabel
-    });
-  }
-
-  protected supplyRequestEventLabel(request: AppDTOs.AssetMemberRequestDTO): string {
-    return [
-      `${request.booking?.eventTitle ?? ''}`.trim(),
-      `${request.booking?.subEventTitle ?? ''}`.trim()
-    ].filter(Boolean).join(' · ');
-  }
-
-  protected supplyRequestScheduleLabel(request: AppDTOs.AssetMemberRequestDTO): string {
-    const start = this.parseIsoDate(request.booking?.startAtIso);
-    const end = this.parseIsoDate(request.booking?.endAtIso);
-    if (start && end) {
-      return this.formatSupplyRequestDateRange(start, end);
-    }
-    const timeframe = `${request.booking?.timeframe ?? ''}`.trim();
-    if (timeframe) {
-      return timeframe;
-    }
-    return `${request.booking?.slotLabel ?? ''}`.trim();
-  }
-
-  protected supplyRequestDisplayNote(request: AppDTOs.AssetMemberRequestDTO): string {
-    const note = `${request.note ?? ''}`.trim();
-    if (!note || this.isSystemSupplyRequestNote(note)) {
-      return '';
-    }
-    return note;
-  }
-
-  protected supplyRequestInventoryLabel(request: AppDTOs.AssetMemberRequestDTO): string {
-    return this.supplyRequestInventoryText(request, false);
-  }
-
-  protected supplyRequestInventoryBadgeLabel(request: AppDTOs.AssetMemberRequestDTO): string {
-    return this.supplyRequestInventoryText(request, true);
-  }
-
-  protected supplyRequestInventoryState(request: AppDTOs.AssetMemberRequestDTO): 'available' | 'empty' | 'over' | 'unset' {
-    const total = this.selectedSupplyTotalQuantity();
-    if (total <= 0) {
-      return 'unset';
-    }
-    const remaining = this.selectedSupplyRemainingQuantityForRequest(request);
-    if (remaining < 0) {
-      return 'over';
-    }
-    if (remaining === 0) {
-      return 'empty';
-    }
-    return 'available';
-  }
-
-  protected supplyRequestStatusLabel(request: AppDTOs.AssetMemberRequestDTO): string {
-    if (this.isAssignedSupplyRequest(request)) {
-      return 'asset.requests.status.assigned';
-    }
-    return request.status === 'accepted' ? 'asset.requests.status.borrowed' : 'asset.requests.status.pending';
-  }
-
-  protected supplyRequestRowStatusLabel(row: AssetSupplyRequestRow): string {
-    if (row.status === 'assigned') {
-      return 'asset.requests.status.assigned';
-    }
-    return row.status === 'accepted' ? 'asset.requests.status.borrowed' : 'asset.requests.status.pending';
-  }
-
-  protected isSupplyRequestBusy(request: AppDTOs.AssetMemberRequestDTO, action: AppConstants.AssetRequestAction): boolean {
-    return this.supplyRequestBusyKey === `${request.id}:${action}`;
-  }
-
-  protected hasSupplyRequestActions(request: AppDTOs.AssetMemberRequestDTO): boolean {
-    return (request.status === 'pending' && !this.isAssignedSupplyRequest(request))
-      || this.canPromoteSupplyRequestToManager(request);
-  }
-
-  protected canPromoteSupplyRequestToManager(request: AppDTOs.AssetMemberRequestDTO): boolean {
-    return !this.isScopedBorrowRequest(request)
-      && (request.menuActions ?? []).includes('makeManager');
-  }
-
-  protected async approveSupplyRequest(request: AppDTOs.AssetMemberRequestDTO, event: Event): Promise<void> {
-    event.stopPropagation();
-    const asset = this.selectedSupplyAsset();
-    if (!asset || request.status !== 'pending') {
-      return;
-    }
-    this.assetSmartList?.closeMenu();
-    this.supplyRequestBusyKey = `${request.id}:accept`;
-    try {
-      await this.applyAssetRequestAction(asset.id, request.id, 'accept');
-    } finally {
-      this.supplyRequestBusyKey = '';
-    }
-  }
-
-  protected async rejectSupplyRequest(request: AppDTOs.AssetMemberRequestDTO, event: Event): Promise<void> {
-    event.stopPropagation();
-    const asset = this.selectedSupplyAsset();
-    if (!asset) {
-      return;
-    }
-    this.assetSmartList?.closeMenu();
-    this.supplyRequestBusyKey = `${request.id}:remove`;
-    try {
-      await this.applyAssetRequestAction(asset.id, request.id, 'remove');
-    } finally {
-      this.supplyRequestBusyKey = '';
-    }
-  }
-
-  protected async promoteSupplyRequestToManager(request: AppDTOs.AssetMemberRequestDTO, event: Event): Promise<void> {
-    event.stopPropagation();
-    const asset = this.selectedSupplyAsset();
-    if (!asset || !this.canPromoteSupplyRequestToManager(request)) {
-      return;
-    }
-    this.assetSmartList?.closeMenu();
-    this.supplyRequestBusyKey = `${request.id}:makeManager`;
-    try {
-      await this.promoteAssetRequestToManager(asset.id, request.id);
-    } finally {
-      this.supplyRequestBusyKey = '';
-    }
-  }
-
-  protected supplyRequestEmptyLabel(): string {
-    if (this.selectedSupplyTotalQuantity() <= 0) {
-      return 'asset.requests.empty.no.quantity';
-    }
-    return 'asset.requests.empty.no.activity';
-  }
-
-  private isAssignedSupplyRequest(request: AppDTOs.AssetMemberRequestDTO): boolean {
-    return request.requestKind === 'manual';
-  }
-
-  private isScopedBorrowRequest(request: AppDTOs.AssetMemberRequestDTO): boolean {
-    return request.requestKind === 'borrow'
-      && `${request.booking?.eventId ?? ''}`.trim().length > 0
-      && `${request.booking?.subEventId ?? ''}`.trim().length > 0;
-  }
-
-  private supplyRequestsForFilter(filter: AssetSupplyRequestFilter): AppDTOs.AssetMemberRequestDTO[] {
-    const requests = [...(this.selectedSupplyAsset()?.requests ?? [])];
-    const ordered = requests.sort((left, right) => {
-      const leftOrder = this.supplyRequestBucketOrder(left);
-      const rightOrder = this.supplyRequestBucketOrder(right);
-      return leftOrder - rightOrder
-        || this.toSupplyRequestSortTime(right) - this.toSupplyRequestSortTime(left)
-        || left.id.localeCompare(right.id);
-    });
-    if (filter === 'pending-requests') {
-      return ordered.filter(request => request.status === 'pending' && !this.isAssignedSupplyRequest(request));
-    }
-    if (filter === 'borrowed-items') {
-      return ordered.filter(request => request.status === 'accepted' && !this.isAssignedSupplyRequest(request));
-    }
-    if (filter === 'active-items') {
-      return ordered.filter(request => request.status === 'accepted' || this.isAssignedSupplyRequest(request));
-    }
-    return ordered;
-  }
-
-  private toSupplyRequestRow(request: AppDTOs.AssetMemberRequestDTO): AssetSupplyRequestRow {
-    const eventLabel = this.supplyRequestEventLabel(request);
-    const scheduleLabel = this.supplyRequestScheduleLabel(request);
-    const note = this.supplyRequestDisplayNote(request);
-    return {
-      id: request.id,
-      status: this.isAssignedSupplyRequest(request) ? 'assigned' : request.status,
-      title: request.name,
-      subtitle: eventLabel,
-      detail: note || scheduleLabel,
-      dateIso: request.requestedAtIso ?? request.booking?.startAtIso ?? '',
-      avatarInitials: request.initials,
-      sideLabel: this.supplyRequestInventoryBadgeLabel(request),
-      metaRows: [scheduleLabel].filter(Boolean),
-      menuActions: this.supplyRequestMenuActions(request)
-    };
-  }
-
-  private supplyRequestMenuActions(request: AppDTOs.AssetMemberRequestDTO): readonly AssetSupplyRequestRowAction[] {
-    if (request.status === 'pending' && !this.isAssignedSupplyRequest(request)) {
-      return this.canPromoteSupplyRequestToManager(request)
-        ? ['accept', 'makeManager', 'remove']
-        : ['accept', 'remove'];
-    }
-    return this.canPromoteSupplyRequestToManager(request) ? ['makeManager'] : [];
-  }
-
-  private supplyRequestForRow(row: AssetSupplyRequestRow): AppDTOs.AssetMemberRequestDTO | null {
-    return (this.selectedSupplyAsset()?.requests ?? []).find(request => request.id === row.id) ?? null;
-  }
-
-  private supplyRequestBucketOrder(request: AppDTOs.AssetMemberRequestDTO): number {
-    if (request.status === 'pending' && !this.isAssignedSupplyRequest(request)) {
-      return 0;
-    }
-    if (request.status === 'accepted' && !this.isAssignedSupplyRequest(request)) {
-      return 1;
-    }
-    return 2;
-  }
-
-  private toSupplyRequestSortTime(request: AppDTOs.AssetMemberRequestDTO): number {
-    const parsed = this.parseIsoDate(request.requestedAtIso)
-      ?? this.parseIsoDate(request.booking?.startAtIso)
-      ?? this.parseIsoDate(request.booking?.endAtIso);
-    return parsed ? parsed.getTime() : 0;
-  }
-
-  private selectedSupplyRemainingQuantityForRequest(request: AppDTOs.AssetMemberRequestDTO): number {
-    const overlappingCommitted = (this.selectedSupplyAsset()?.requests ?? [])
-      .filter(other => this.isCommittedSupplyRequest(other))
-      .filter(other => this.isSupplyRequestTimeOverlap(request, other))
-      .reduce((sum, other) => sum + this.supplyRequestQuantity(other), 0);
-    const pendingCurrentQuantity = this.isCommittedSupplyRequest(request) ? 0 : this.supplyRequestQuantity(request);
-    return this.selectedSupplyTotalQuantity() - overlappingCommitted - pendingCurrentQuantity;
-  }
-
-  private isCommittedSupplyRequest(request: AppDTOs.AssetMemberRequestDTO): boolean {
-    return request.status === 'accepted'
-      || this.isAssignedSupplyRequest(request)
-      || (request.status === 'pending' && request.requestKind === 'borrow');
-  }
-
-  private isSupplyRequestTimeOverlap(
-    left: AppDTOs.AssetMemberRequestDTO,
-    right: AppDTOs.AssetMemberRequestDTO
-  ): boolean {
-    if (left.id === right.id) {
-      return true;
-    }
-    const leftStart = this.parseIsoDateMs(left.booking?.startAtIso);
-    const leftEnd = this.parseIsoDateMs(left.booking?.endAtIso);
-    const rightStart = this.parseIsoDateMs(right.booking?.startAtIso);
-    const rightEnd = this.parseIsoDateMs(right.booking?.endAtIso);
-    if (leftStart !== null && leftEnd !== null && rightStart !== null && rightEnd !== null) {
-      return leftStart < rightEnd && rightStart < leftEnd;
-    }
-    const leftSlotKey = `${left.booking?.slotKey ?? ''}`.trim();
-    const rightSlotKey = `${right.booking?.slotKey ?? ''}`.trim();
-    if (leftSlotKey && rightSlotKey) {
-      return leftSlotKey === rightSlotKey;
-    }
-    const leftWindow = this.requestTimeWindowKey(left);
-    const rightWindow = this.requestTimeWindowKey(right);
-    if (leftWindow && rightWindow) {
-      return leftWindow === rightWindow;
-    }
-    return true;
-  }
-
-  private requestTimeWindowKey(request: AppDTOs.AssetMemberRequestDTO): string {
-    return [
-      `${request.booking?.eventId ?? ''}`.trim(),
-      `${request.booking?.subEventId ?? ''}`.trim(),
-      `${request.booking?.slotLabel ?? ''}`.trim(),
-      `${request.booking?.timeframe ?? ''}`.trim()
-    ].filter(Boolean).join('|');
-  }
-
-  private supplyRequestQuantityLabel(request: AppDTOs.AssetMemberRequestDTO): string {
-    const quantity = this.supplyRequestQuantity(request);
-    return this.translateTemplate(
-      quantity === 1 ? 'asset.requests.quantity.one' : 'asset.requests.quantity.many',
-      quantity === 1 ? '{count} item' : '{count} items',
-      { count: `${quantity}` }
-    );
-  }
-
-  private translateTemplate(key: string, fallback: string, values: Record<string, string>): string {
-    this.i18n.revision();
-    const template = this.i18n.translate(key, fallback);
-    return template.replace(/\{([a-zA-Z0-9_.-]+)\}/g, (match, valueKey: string) => values[valueKey] ?? match);
-  }
-
-  private isSystemSupplyRequestNote(note: string): boolean {
-    return note === 'Awaiting owner confirmation.'
-      || note === 'Approved and synced with the plan.'
-      || note === 'Reserved and assigned by the owner.'
-      || note === 'Borrow request approved by the owner.';
-  }
-
-  private formatSupplyRequestDateRange(start: Date, end: Date): string {
-    const sameDay = start.toDateString() === end.toDateString();
-    if (sameDay) {
-      return `${this.formatSupplyRequestDate(start)} ${this.formatSupplyRequestTime(start)} - ${this.formatSupplyRequestTime(end)}`;
-    }
-    return `${this.formatSupplyRequestDate(start)} ${this.formatSupplyRequestTime(start)} - ${this.formatSupplyRequestDate(end)} ${this.formatSupplyRequestTime(end)}`;
-  }
-
-  private formatSupplyRequestDate(value: Date): string {
-    const year = value.getFullYear();
-    const month = value.toLocaleDateString('en-US', { month: 'short' });
-    const day = `${value.getDate()}`.padStart(2, '0');
-    return `${year} ${month} ${day}`;
-  }
-
-  private formatSupplyRequestTime(value: Date): string {
-    return value.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit'
-    });
-  }
-
-  private parseIsoDate(value: string | null | undefined): Date | null {
-    const normalized = `${value ?? ''}`.trim();
-    if (!normalized) {
-      return null;
-    }
-    const parsed = new Date(normalized);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  private parseIsoDateMs(value: string | null | undefined): number | null {
-    return this.parseIsoDate(value)?.getTime() ?? null;
-  }
-
   protected openOwnedAssetMap(card: AppDTOs.AssetDTO): void {
-    if (!AssetCardBuilder.canOpenMap(card)) {
-      return;
-    }
-    const query = AssetCardBuilder.primaryLocation(card).trim();
+    const query = AssetCardBuilder.primaryLocation(card);
     if (!query) {
       return;
     }
@@ -1853,19 +957,20 @@ export class AssetPopupComponent {
   protected readonly ticketInfoCard = (row: AssetContracts.AssetTicketDTO, groupLabel: string | null) =>
     AssetTicketInfoCardConverter.convert(row, { groupLabel });
 
-  protected onTicketSmartListStateChange(change: SmartListStateChange<AssetContracts.AssetTicketDTO, AssetTicketListFilters>): void {
-    this.assetPopupStore.updateTicketList(change.items, change.total);
-    if (change.initialLoading || change.loading) {
-      return;
-    }
-    const activeUser = this.userProfileStore.activeUserProfile();
-    const userId = change.query.filters?.userId?.trim()
-      || activeUser?.id?.trim()
-      || this.userProfileStore.activeUserId().trim();
+  protected onTicketSmartListStateChange(
+    change: SmartListStateChange<AssetContracts.AssetTicketDTO, AssetTicketListFilters>,
+    list: Pick<SmartListComponent<AssetContracts.AssetTicketDTO, AssetTicketListFilters>, 'visibleItemByKey'>
+  ): void {
+    const filters = change.query.filters;
+    const userId = this.userProfileStore.activeUserId().trim();
+    if (!userId || (filters?.userId && filters.userId.trim() !== userId)
+      || (filters?.order && filters.order !== this.assetPopupStore.ticketDateOrder())) return;
+    const selected = this.assetPopupStore.selectedTicketRow();
+    this.assetPopupStore.updateTicketList(change.total,
+      selected ? list.visibleItemByKey(AssetTicketBuilder.identity(selected)) : undefined);
+    if (change.initialLoading || change.loading) return;
     this.activityStore.signalUserTicketBucketCount(
-      userId,
-      change.total,
-      activeUser?.activities
+      userId, change.total, this.userProfileStore.activeUserProfile()?.activities
     );
   }
 
@@ -1873,20 +978,15 @@ export class AssetPopupComponent {
     if (this.assetStore.ticketPopup()) {
       return;
     }
-    const cards = this.orderedOwnedAssetCards(this.currentAssetSmartListType());
     this.applyVisibleOwnedAssetPatch(
-      this.assetStore.trackVisibleAssetListState(change, cards)
+      this.assetStore.trackVisibleAssetListState(change, () => this.visibleOwnedAssets())
     );
   }
 
   protected closeAssetPopup(event?: Event): void {
     event?.stopPropagation();
-    if (this.showSupplyRequestList) {
-      this.closeSupplyRequestList();
-      return;
-    }
     if (this.isBasketMode()) {
-      this.closeAssignPopup(false);
+      this.closeAssignPopup();
       return;
     }
     this.assetSmartList?.closeMenu();
@@ -1905,11 +1005,7 @@ export class AssetPopupComponent {
     this.confirmAssignPopup(event);
   }
 
-  private closeAssignPopup(apply = false): void {
-    if (apply) {
-      this.confirmAssignPopup();
-      return;
-    }
+  private closeAssignPopup(): void {
     this.abortPendingAssignSaveRequest();
     this.resourcePopupStore.pendingAssignSaveRef.set(null);
     this.resourcePopupStore.assignContextRef.set(null);
@@ -1922,194 +1018,78 @@ export class AssetPopupComponent {
 
   private confirmAssignPopup(event?: Event): void {
     event?.stopPropagation();
-    const context = this.resourcePopupStore.assignContextRef();
+    if (!this.canConfirmBasketSelection()) return;
+    const context = this.resourcePopupStore.assignContextRef()!;
     const nextState = this.buildNextAssignResourceState();
-    if (!context || !nextState || !this.canConfirmBasketSelection()) {
-      return;
-    }
+    if (!nextState) return;
 
-    const requestVersion = ++this.pendingAssignSaveRequestVersion;
+    const groupId = this.resourcePopupStore.popupContextRef()?.groupId;
     const abortController = new AbortController();
     this.pendingAssignSaveAbortController = abortController;
-    this.resourcePopupStore.pendingAssignSaveRef.set({
-      subEventId: context.subEventId,
-      type: context.type,
-      busy: true,
-      error: null
-    });
+    const pending = { subEventId: context.subEventId, type: context.type, busy: true, error: null };
+    this.resourcePopupStore.pendingAssignSaveRef.set(pending);
+    const isCurrent = () => {
+      if (this.resourcePopupStore.pendingAssignSaveRef() !== pending) return false;
+      const active = this.resourcePopupStore.popupContextRef();
+      if (this.resourcePopupStore.assignContextRef() === context && active?.ownerId === nextState.ownerId
+        && active.subEvent.id === nextState.subEventId && active.groupId === groupId
+        && this.userProfileStore.activeUserId().trim() === nextState.assetOwnerUserId) return true;
+      this.resourcePopupStore.pendingAssignSaveRef.set(null);
+      return false;
+    };
 
     void this.activityResourcesService.replaceSubEventResourceState(nextState, abortController.signal)
       .then(savedState => {
-        if (this.pendingAssignSaveAbortController === abortController) {
-          this.pendingAssignSaveAbortController = null;
-        }
-        if (abortController.signal.aborted || requestVersion !== this.pendingAssignSaveRequestVersion) {
-          return;
-        }
-        const resolvedState = ActivityResourceBuilder.normalizeState(savedState, nextState) ?? nextState;
-        this.applyPersistedPopupState(resolvedState);
+        if (!isCurrent()) return;
+        const resolvedState = savedState?.assetOwnerUserId === nextState.assetOwnerUserId
+          ? this.resourcePopupStore.applyPersistedPopupState(savedState, 'assignment')
+          : null;
+        if (!resolvedState) throw new Error('Unable to save asset selection.');
+        this.pendingAssignSaveAbortController = null;
         this.syncPopupSubEventMetrics(true, resolvedState);
-        this.resourcePopupStore.pendingAssignSaveRef.set(null);
-        this.closeAssignPopup(false);
+        this.closeAssignPopup();
       })
       .catch(error => {
-        if (this.pendingAssignSaveAbortController === abortController) {
-          this.pendingAssignSaveAbortController = null;
-        }
-        if (abortController.signal.aborted || this.isAbortError(error) || requestVersion !== this.pendingAssignSaveRequestVersion) {
-          return;
-        }
-        const currentPending = this.resourcePopupStore.pendingAssignSaveRef();
-        if (!currentPending || currentPending.subEventId !== context.subEventId || currentPending.type !== context.type) {
-          return;
-        }
-        this.resourcePopupStore.pendingAssignSaveRef.set({
-          ...currentPending,
-          busy: false,
-          error: 'Unable to save asset selection.'
+        if (!isCurrent()) return;
+        this.resourcePopupStore.pendingAssignSaveRef.set(this.isAbortError(error) ? null : {
+          ...pending, busy: false, error: 'Unable to save asset selection.'
         });
+      })
+      .finally(() => {
+        if (this.pendingAssignSaveAbortController === abortController) this.pendingAssignSaveAbortController = null;
       });
   }
 
   private buildNextAssignResourceState(): AppDTOs.ActivitySubEventResourceStateDTO | null {
-    const context = this.resourcePopupStore.assignContextRef();
-    const nextState = this.buildPopupResourceState();
-    if (!context || !nextState) {
-      return null;
-    }
-    const draft = this.buildAssignSelectionDraft(context);
-    nextState.assetAssignmentIds = {
-      ...nextState.assetAssignmentIds,
-      [context.type]: [...draft.nextIds]
-    };
-    nextState.assetSettingsByType = {
-      ...nextState.assetSettingsByType,
-      [context.type]: draft.nextSettings
-    };
-    if (context.type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      nextState.supplyContributionEntriesByAssetId = Object.fromEntries(
-        Object.entries(nextState.supplyContributionEntriesByAssetId)
-          .filter(([assetId]) => draft.nextIds.includes(assetId))
-          .map(([assetId, entries]) => [assetId, entries.map(entry => ({ ...entry }))])
-      );
-    }
-    return nextState;
-  }
-
-  private buildPopupResourceState(): AppDTOs.ActivitySubEventResourceStateDTO | null {
+    const selection = this.basketSelection();
     const context = this.resourcePopupStore.popupContextRef();
-    if (!context) {
-      return null;
-    }
-    const ownerId = context.ownerId.trim();
-    const subEventId = context.subEvent.id.trim();
     const assetOwnerUserId = this.userProfileStore.activeUserId().trim();
-    if (!ownerId || !subEventId || !assetOwnerUserId) {
-      return null;
-    }
-    return {
-      ownerId,
-      subEventId,
-      assetOwnerUserId,
-      assetAssignmentIds: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: [...this.currentAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_TRANSPORT)],
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: [...this.currentAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_ACCOMMODATION)],
-        [AppConstants.ASSET_TYPE_SUPPLIES]: [...this.currentAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_SUPPLIES)]
-      },
-      assetSettingsByType: {
-        [AppConstants.ASSET_TYPE_TRANSPORT]: { ...this.getSubEventAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_TRANSPORT) },
-        [AppConstants.ASSET_TYPE_ACCOMMODATION]: { ...this.getSubEventAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_ACCOMMODATION) },
-        [AppConstants.ASSET_TYPE_SUPPLIES]: { ...this.getSubEventAssignedAssetSettings(subEventId, AppConstants.ASSET_TYPE_SUPPLIES) }
-      },
-      supplyContributionEntriesByAssetId: Object.fromEntries(
-        this.currentAssignedAssetIds(subEventId, AppConstants.ASSET_TYPE_SUPPLIES).map(assetId => [
-          assetId,
-          this.resourcePopupStore.supplyContributionEntries(subEventId, assetId).map(entry => ({ ...entry }))
-        ])
-      ),
-      fallbackAssetCardsByType: context.origin === 'subEventResource'
-        ? {}
-        : {
-            [AppConstants.ASSET_TYPE_TRANSPORT]: this.persistedAssignedFallbackCards(context, AppConstants.ASSET_TYPE_TRANSPORT),
-            [AppConstants.ASSET_TYPE_ACCOMMODATION]: this.persistedAssignedFallbackCards(context, AppConstants.ASSET_TYPE_ACCOMMODATION),
-            [AppConstants.ASSET_TYPE_SUPPLIES]: this.persistedAssignedFallbackCards(context, AppConstants.ASSET_TYPE_SUPPLIES)
-          }
-    };
-  }
+    if (!selection || !context || !assetOwnerUserId || !context.ownerId.trim() || !context.subEvent.id.trim()) return null;
 
-  private buildAssignSelectionDraft(
-    context: { subEventId: string; type: AppConstants.AssetType }
-  ): { nextIds: string[]; nextSettings: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> } {
-    const nextIds = this.normalizedSelectedAssignAssetIds(context.type);
-    const key = this.assetAssignmentKey(context.subEventId, context.type);
-    const previousSettings = this.resourcePopupStore.assignedAssetSettingsByKey[key] ?? {};
-    const nextSettings: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
-    for (const assetId of nextIds) {
-      const source = this.assetStore.assetCards().find(card => card.id === assetId && card.type === context.type);
-      if (!source) {
-        continue;
+    const subEventId = context.subEvent.id.trim();
+    const assetAssignmentIds: AppDTOs.ActivitySubEventAssetAssignmentIdsDTO = {};
+    const assetSettingsByType: AppDTOs.ActivitySubEventAssetSettingsByTypeDTO = {};
+    const fallbackAssetCardsByType: AppDTOs.ActivitySubEventResourceStateDTO['fallbackAssetCardsByType'] = {};
+    AppConstants.ASSET_TYPES.forEach(type => {
+      const { ids, settings } = this.resolveAssignments(subEventId, type,
+        type === selection.context.type ? selection.ids : undefined);
+      assetAssignmentIds[type] = ids;
+      assetSettingsByType[type] = settings;
+      if (context.origin === 'chat') {
+        fallbackAssetCardsByType[type] = this.persistedAssignedFallbackCards(context, type, ids);
       }
-      const previous = previousSettings[assetId];
-      const capacityLimit = Math.max(0, source.capacityTotal);
-      const capacityMax = clampNumber(Math.trunc(previous?.capacityMax ?? capacityLimit), 0, capacityLimit);
-      const capacityMin = clampNumber(Math.trunc(previous?.capacityMin ?? 0), 0, capacityMax);
-      nextSettings[assetId] = {
-        capacityMin,
-        capacityMax,
-        quantity: Math.max(1, Math.trunc(Number(previous?.quantity) || 1)),
-        addedByUserId: previous?.addedByUserId ?? this.userProfileStore.activeUserId().trim(),
-        routeEnabled: previous?.routeEnabled ?? this.normalizeAssetRoutes(context.type, this.assetRoutes(source, previous?.routes)).length > 0,
-        routes: this.normalizeAssetRoutes(context.type, this.assetRoutes(source, previous?.routes))
-      };
-    }
-    return { nextIds, nextSettings };
-  }
-
-  private applyPersistedPopupState(state: AppDTOs.ActivitySubEventResourceStateDTO): void {
-    const normalizedState = ActivityResourceBuilder.normalizeState(state, state);
-    if (!normalizedState) {
-      return;
-    }
-    this.resourcePopupStore.upsertVisibleResourceState(normalizedState);
-    const activeContext = this.resourcePopupStore.popupContextRef();
-    const nextContext = (
-      activeContext
-      && activeContext.ownerId === normalizedState.ownerId
-      && activeContext.subEvent.id === normalizedState.subEventId
-    )
-      ? {
-        ...activeContext,
-        fallbackCardsByType: activeContext.origin === 'subEventResource'
-          ? {}
-          : this.mergePersistedFallbackCards(
-              activeContext.fallbackCardsByType,
-              normalizedState.fallbackAssetCardsByType,
-              normalizedState.subEventId
-            )
-      }
-      : null;
-    for (const type of AppConstants.ASSET_TYPES) {
-      this.resourcePopupStore.assignedAssetIdsByKey[this.assetAssignmentKey(normalizedState.subEventId, type)] = [
-        ...(normalizedState.assetAssignmentIds[type] ?? [])
-      ];
-      this.resourcePopupStore.assignedAssetSettingsByKey[this.assetAssignmentKey(normalizedState.subEventId, type)] = {
-        ...(normalizedState.assetSettingsByType[type] ?? {})
-      };
-    }
-    for (const key of Object.keys(this.resourcePopupStore.supplyContributionEntriesByAssignmentKey)) {
-      if (key.startsWith(`${normalizedState.subEventId}:`)) {
-        delete this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[key];
-      }
-    }
-    for (const [assetId, entries] of Object.entries(normalizedState.supplyContributionEntriesByAssetId)) {
-      this.resourcePopupStore.supplyContributionEntriesByAssignmentKey[this.resourcePopupStore.supplyAssignmentKey(normalizedState.subEventId, assetId)] = entries
+    });
+    const supplies = assetAssignmentIds[AppConstants.ASSET_TYPE_SUPPLIES]!;
+    const supplyContributionEntriesByAssetId: AppDTOs.ActivitySubEventResourceStateDTO['supplyContributionEntriesByAssetId'] = {};
+    supplies.forEach(id => {
+      if (selection.context.type === AppConstants.ASSET_TYPE_SUPPLIES && !selection.assigned.has(id)) return;
+      supplyContributionEntriesByAssetId[id] = this.resourcePopupStore.supplyContributionEntries(subEventId, id)
         .map(entry => ({ ...entry }));
-    }
-    if (nextContext) {
-      // Assignment maps are plain scoped caches. Publish the reactive context only
-      // after all of them are coherent so the following metric signal sees the save DTO.
-      this.resourcePopupStore.popupContextRef.set(nextContext);
-    }
+    });
+    return {
+      ownerId: context.ownerId.trim(), subEventId, assetOwnerUserId, assetAssignmentIds,
+      assetSettingsByType, supplyContributionEntriesByAssetId, fallbackAssetCardsByType
+    };
   }
 
   private syncPopupSubEventMetrics(
@@ -2123,14 +1103,9 @@ export class AssetPopupComponent {
     // Materialize the owner's accepted manual assignment locally before deriving
     // occupancy. Persistence remains asynchronous and must not block the resource save.
     this.syncSubEventManualAssetRequests(context.subEvent, persistAssetRequests);
-    let nextSubEvent = { ...context.subEvent };
-    const cars = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_TRANSPORT);
-    const accommodation = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_ACCOMMODATION);
-    const supplies = this.subEventAssetCapacityMetrics(nextSubEvent, AppConstants.ASSET_TYPE_SUPPLIES);
-    ActivityResourceBuilder.assignCapacityMetrics(nextSubEvent, { cars: cars, accommodation: accommodation, supplies: supplies });
-    // The successful replace response is the canonical metric snapshot. Local
-    // derivation remains a fallback for non-persisting UI-only updates.
-    nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(nextSubEvent, persistedState);
+    const nextSubEvent = ActivityResourceBuilder.withPersistedResourceMetrics(
+      context.subEvent, persistedState, type => this.subEventAssetCapacityMetrics(context.subEvent, type)
+    );
     const nextContext = {
       ...context,
       subEvent: nextSubEvent
@@ -2143,28 +1118,18 @@ export class AssetPopupComponent {
     subEvent: AppDTOs.SubEventDTO,
     type: AppConstants.AssetType
   ): { joined: number; capacityMin: number; capacityMax: number; pending: number } {
-    const cards = this.subEventAssignedAssetCards(subEvent.id, type);
-    const settings = this.getSubEventAssignedAssetSettings(subEvent.id, type);
-    const capacityMax = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMax ?? Math.max(0, card.capacityTotal)), 0);
-    const capacityMin = cards.reduce((sum, card) => sum + (settings[card.id]?.capacityMin ?? 0), 0);
-    const pending = type === AppConstants.ASSET_TYPE_SUPPLIES
-      ? 0
-      : cards.reduce((sum, card) => sum + ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'pending'), 0);
-    if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return {
-        joined: cards.reduce((sum, card) => sum + this.resourcePopupStore.supplyContributionEntries(subEvent.id, card.id)
-          .reduce((entrySum, entry) => entrySum + clampNumber(Math.trunc(entry.quantity), 0, Number.MAX_SAFE_INTEGER), 0), 0),
-        capacityMin,
-        capacityMax,
-        pending
-      };
-    }
-    return {
-      joined: cards.reduce((sum, card) => sum + ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'accepted'), 0),
-      capacityMin,
-      capacityMax,
-      pending
-    };
+    const totals = { joined: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
+    this.resolveAssignments(subEvent.id, type, undefined, (card, settings) => {
+      totals.capacityMin += settings.capacityMin;
+      totals.capacityMax += settings.capacityMax;
+      if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
+        totals.joined += this.resourcePopupStore.supplyProvidedCount(subEvent.id, card.id);
+      } else {
+        totals.joined += ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'accepted');
+        totals.pending += ActivityResourceBuilder.subEventOccupancyRequestCount(card, subEvent.id, 'pending');
+      }
+    });
+    return totals;
   }
 
   private syncSubEventManualAssetRequests(subEvent: AppDTOs.SubEventDTO, persist = false): void {
@@ -2173,277 +1138,69 @@ export class AssetPopupComponent {
     if (!context || !activeUser) {
       return;
     }
-    let changed = false;
-    const dirtyCards: AppDTOs.AssetDTO[] = [];
-    const nextCards = this.assetStore.assetCards().map(card => {
-      const nextManualRequest = this.buildManualAssignmentRequest(card, subEvent, context.ownerId, context.parentTitle, activeUser);
-      const preservedRequests = card.requests
-        .filter(request => !ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEvent.id))
-        .map(request => this.cloneAssetRequest(request));
-      if (nextManualRequest) {
-        preservedRequests.unshift(nextManualRequest);
+    const ownerUserId = persist
+      ? this.assetStore.activeOwnerUserIdRef().trim() || this.userProfileStore.getActiveUserId().trim()
+      : '';
+    const manualRequest = ActivityResourceBuilder.manualAssetRequests(subEvent, context, activeUser, ' ');
+    this.assetStore.syncManualAssetRequests(
+      subEvent.id,
+      type => this.resolveAssignments(subEvent.id, type).settings,
+      (card, settings, previous) => {
+        const quantity = card.type === AppConstants.ASSET_TYPE_SUPPLIES
+          ? this.resourcePopupStore.supplyProvidedCount(subEvent.id, card.id)
+            || settings.capacityMax
+          : 1;
+        return quantity > 0
+          ? manualRequest(previous?.id ?? `manual:${subEvent.id}:${card.id}`, previous?.requestedAtIso, quantity)
+          : null;
+      },
+      {
+        mutation: persist,
+        reloadList: false,
+        persist: ownerUserId ? { ownerUserId, service: this.assetsService } : undefined
       }
-      const sameRequests = preservedRequests.length === card.requests.length
-        && preservedRequests.every((request, index) => (
-          ActivityResourceBuilder.assetRequestSyncSignature(request)
-          === ActivityResourceBuilder.assetRequestSyncSignature(card.requests[index])
-        ));
-      if (sameRequests) {
-        return card;
-      }
-      changed = true;
-      const nextCard = {
-        ...card,
-        requests: preservedRequests
-      };
-      dirtyCards.push(nextCard);
-      return nextCard;
-    });
-    if (!changed) {
-      return;
-    }
-    this.assetStore.applyAssetCards(nextCards, { mutation: persist, reloadList: false });
-    if (!persist) {
-      return;
-    }
-    const ownerUserId = this.assetStore.activeOwnerUserIdRef().trim()
-      || this.userProfileStore.getActiveUserId().trim();
-    if (!ownerUserId) {
-      return;
-    }
-    for (const dirtyCard of dirtyCards) {
-      void this.persistAssetRequests(ownerUserId, dirtyCard);
-    }
+    );
   }
 
-  private buildManualAssignmentRequest(
-    card: AppDTOs.AssetDTO,
-    subEvent: AppDTOs.SubEventDTO,
-    ownerId: string,
-    parentTitle: string,
-    activeUser: AppDTOs.UserDto
-  ): AppDTOs.AssetMemberRequestDTO | null {
-    if (card.type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      const assignedSupplyIds = new Set(this.currentAssignedAssetIds(subEvent.id, AppConstants.ASSET_TYPE_SUPPLIES));
-      if (!assignedSupplyIds.has(card.id)) {
-        return null;
-      }
-      const settings = this.getSubEventAssignedAssetSettings(subEvent.id, AppConstants.ASSET_TYPE_SUPPLIES)[card.id];
-      const quantity = this.resourcePopupStore.supplyContributionEntries(subEvent.id, card.id)
-        .reduce((sum, entry) => sum + clampNumber(Math.trunc(entry.quantity), 0, Number.MAX_SAFE_INTEGER), 0)
-        || Math.max(0, Math.trunc(Number(settings?.capacityMax ?? card.capacityTotal) || 0));
-      if (quantity <= 0) {
-        return null;
-      }
-      const existing = card.requests.find(request => ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEvent.id)) ?? null;
-      return this.manualAssetRequest(card, subEvent, ownerId, parentTitle, activeUser, existing, quantity);
-    }
-    if (card.type !== AppConstants.ASSET_TYPE_TRANSPORT && card.type !== AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return null;
-    }
-    const assignedIds = new Set(this.currentAssignedAssetIds(subEvent.id, card.type));
-    if (!assignedIds.has(card.id)) {
-      return null;
-    }
-    const existing = card.requests.find(request => ActivityResourceBuilder.isSubEventManualAssignmentRequest(request, subEvent.id)) ?? null;
-    return this.manualAssetRequest(card, subEvent, ownerId, parentTitle, activeUser, existing, 1);
-  }
-
-  private manualAssetRequest(
-    card: AppDTOs.AssetDTO,
-    subEvent: AppDTOs.SubEventDTO,
-    ownerId: string,
-    parentTitle: string,
-    activeUser: AppDTOs.UserDto,
-    existing: AppDTOs.AssetMemberRequestDTO | null,
-    quantity: number
-  ): AppDTOs.AssetMemberRequestDTO {
-    return {
-      id: existing?.id ?? `manual:${subEvent.id}:${card.id}`,
-      userId: activeUser.id,
-      name: activeUser.name,
-      initials: activeUser.initials,
-      gender: activeUser.gender,
-      status: 'accepted',
-      note: 'Reserved and assigned by the owner.',
-      requestKind: 'manual',
-      requestedAtIso: existing?.requestedAtIso ?? new Date().toISOString(),
-      booking: {
-        eventId: ownerId,
-        eventTitle: parentTitle,
-        subEventId: subEvent.id,
-        subEventTitle: subEvent.name,
-        slotKey: subEvent.id,
-        slotLabel: subEvent.name,
-        timeframe: this.assetRequestTimeframeLabel(`${subEvent.startAt ?? ''}`.trim(), `${subEvent.endAt ?? ''}`.trim()),
-        startAtIso: `${subEvent.startAt ?? ''}`.trim() || undefined,
-        endAtIso: `${subEvent.endAt ?? ''}`.trim() || undefined,
-        quantity,
-        totalAmount: null,
-        currency: null,
-        acceptedPolicyIds: [],
-        paymentSessionId: null,
-        inventoryApplied: null
-      }
-    };
-  }
-
-  private assetRequestTimeframeLabel(startAtIso: string, endAtIso: string): string {
-    return ActivityResourceBuilder.assetRequestTimeframeLabel(startAtIso, endAtIso, ' ');
-  }
-
-  private async persistAssetRequests(ownerUserId: string, card: AppDTOs.AssetDTO): Promise<void> {
-    const savedCard = await this.assetsService.saveOwnedAssetRequests(ownerUserId, card.id, card.requests);
-    if (this.assetStore.isActiveOwnerUser(ownerUserId)) {
-      this.assetStore.replaceAssetCard(savedCard, { reloadList: false });
-    }
-  }
-
-  private getSubEventAssignedAssetSettings(subEventId: string, type: AppConstants.AssetType): Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> {
-    const key = this.assetAssignmentKey(subEventId, type);
-    const assignedIds = this.currentAssignedAssetIds(subEventId, type);
-    const existing = this.resourcePopupStore.assignedAssetSettingsByKey[key] ?? {};
-    const next: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
-    for (const assetId of assignedIds) {
-      const source = this.resolveAssignedAssetCard(subEventId, type, assetId);
-      if (!source) {
-        continue;
-      }
-      const previous = existing[assetId];
-      next[assetId] = {
-        ...AssetCardBuilder.assignedAssetCapacities(source, previous),
-        addedByUserId: previous?.addedByUserId ?? this.userProfileStore.activeUserId().trim(),
-        routeEnabled: previous?.routeEnabled ?? this.normalizeAssetRoutes(type, this.assetRoutes(source, previous?.routes)).length > 0,
-        routes: this.normalizeAssetRoutes(type, this.assetRoutes(source, previous?.routes))
-      };
-    }
-    this.resourcePopupStore.assignedAssetSettingsByKey[key] = next;
-    return next;
-  }
-
-  private subEventAssignedAssetCards(subEventId: string, type: AppConstants.AssetType): AppDTOs.AssetDTO[] {
-    return this.currentAssignedAssetIds(subEventId, type)
-      .map(id => this.resolveAssignedAssetCard(subEventId, type, id))
-      .filter((card): card is AppDTOs.AssetDTO => card !== null);
-  }
-
-  private resolveAssignedAssetCard(
+  private resolveAssignments(
     subEventId: string,
     type: AppConstants.AssetType,
-    assetId: string
-  ): AppDTOs.AssetDTO | null {
-    return this.assetStore.assetCards().find(card => card.id === assetId && card.type === type)
-      ?? this.subEventFallbackAssetCards(subEventId, type).find(card => card.id === assetId && card.type === type)
-      ?? null;
-  }
-
-  private subEventFallbackAssetCards(subEventId: string, type: AppConstants.AssetType): AppDTOs.AssetDTO[] {
-    const context = this.resourcePopupStore.popupContextRef();
-    if (context?.subEvent.id !== subEventId) {
-      return [];
+    selectedIds?: readonly string[],
+    onResolved?: (card: ResourceAssetDTO, settings: AppDTOs.SubEventAssignedAssetSettingsDTO) => void
+  ) {
+    const key = this.resourcePopupStore.assetAssignmentKey(subEventId, type);
+    const existing = this.resourcePopupStore.assignedAssetSettingsByKey[key] ?? {};
+    const settings: Record<string, AppDTOs.SubEventAssignedAssetSettingsDTO> = {};
+    const userId = this.userProfileStore.activeUserId().trim();
+    const resolve = (id: string, card: ResourceAssetDTO) => {
+      settings[id] = AssetCardBuilder.assignedAssetSettings(card, existing[id], userId, existing[id]?.routes ?? card.routes);
+      onResolved?.(card, settings[id]);
+    };
+    if (selectedIds) {
+      // The basket contains only owned IDs. Keep edits out of the live settings until save succeeds.
+      selectedIds.forEach(id => resolve(id, this.assetStore.findAsset(id, type)!));
+      return { ids: [...selectedIds], settings };
     }
-    if (context.origin === 'subEventResource') {
-      return [];
-    }
-    return (context.fallbackCardsByType[type] ?? []).map(card => new AssetDto(card));
+    const ids = this.resourcePopupStore.resolveAssignedAssetIds(subEventId, type, this.assetStore, {
+      normalizeStore: false, fallbackOrigin: 'chat', onResolved: resolve
+    });
+    this.resourcePopupStore.assignedAssetSettingsByKey[key] = settings;
+    return { ids, settings };
   }
 
   private persistedAssignedFallbackCards(
     context: NonNullable<ReturnType<SubEventResourcePopupStore['popupContextRef']>>,
-    type: AppConstants.AssetType
+    type: AppConstants.AssetType,
+    ids: readonly string[]
   ): AppDTOs.AssetDetailDTO[] {
-    if (context.origin === 'subEventResource') {
-      return [];
-    }
-    const assignedIds = new Set(this.currentAssignedAssetIds(context.subEvent.id, type));
-    const ownedIds = new Set(this.assetStore.assetCards().filter(card => card.type === type).map(card => card.id));
-    return (context.fallbackCardsByType[type] ?? [])
-      .filter(card => assignedIds.has(card.id) && !ownedIds.has(card.id))
-      .map(card => this.toAssetDetailDto(card));
-  }
-
-  private mergePersistedFallbackCards(
-    current: Partial<Record<AppConstants.AssetType, (AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO)[]>> | undefined,
-    persisted: Partial<Record<AppConstants.AssetType, AppDTOs.AssetDetailDTO[]>> | undefined,
-    subEventId: string
-  ): Partial<Record<AppConstants.AssetType, AppDTOs.AssetDTO[]>> {
-    const next: Partial<Record<AppConstants.AssetType, AppDTOs.AssetDTO[]>> = {};
-    for (const type of AppConstants.ASSET_TYPES) {
-      const nextById = new Map((current?.[type] ?? []).map(card => [card.id, new AssetDto(card)] as const));
-      for (const card of persisted?.[type] ?? []) {
-        nextById.set(card.id, new AssetDto({
-          ...card,
-          requests: card.requests.filter(request => ActivityResourceBuilder.isSubEventScopedAssetRequest(request, subEventId))
-        }));
-      }
-      if (nextById.size > 0) {
-        next[type] = [...nextById.values()];
-      }
-    }
-    return next;
-  }
-
-  private toAssetDetailDto(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO): AppDTOs.AssetDetailDTO {
-    return {
-      id: card.id,
-      type: card.type,
-      title: card.title,
-      subtitle: card.subtitle,
-      category: card.category,
-      city: card.city,
-      capacityTotal: card.capacityTotal,
-      quantity: card.quantity,
-      details: 'details' in card ? card.details : card.description,
-      imageUrl: card.imageUrl,
-      sourceLink: ('sourceLink' in card ? card.sourceLink : '') ?? '',
-      routes: this.assetRoutes(card),
-      topics: 'topics' in card ? [...(card.topics ?? [])] : [],
-      policiesEnabled: AssetCardBuilder.assetPoliciesEnabled(card),
-      policies: 'policies' in card ? (card.policies ?? []).map(policy => ({ ...policy })) : [],
-      pricing: 'pricing' in card ? card.pricing ?? null : null,
-      visibility: card.visibility,
-      status: card.status,
-      ownerUserId: card.ownerUserId,
-      ownerName: card.ownerName,
-      ownerAvatarUrl: card.ownerAvatarUrl ?? null,
-      requests: card.requests.map(request => this.cloneAssetRequest(request)),
-      menuActions: card.menuActions ? [...card.menuActions] : undefined
-    };
-  }
-
-  private assetRoutes(card: AppDTOs.AssetDTO | AppDTOs.AssetDetailDTO, fallback: string[] | undefined | null = null): string[] {
-    return 'routes' in card && Array.isArray(card.routes)
-      ? [...card.routes]
-      : [...(fallback ?? [])];
-  }
-
-  private normalizeAssetRoutes(type: AppConstants.AssetType, routes: string[] | undefined | null): string[] {
-    if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
-      return [];
-    }
-    const cleaned = (routes ?? [])
-      .map(value => value.trim())
-      .filter((value, index, values) => value.length > 0 && values.indexOf(value) === index);
-    if (type === AppConstants.ASSET_TYPE_ACCOMMODATION) {
-      return cleaned.length > 0 ? [cleaned[0]] : [''];
-    }
-    return cleaned.length > 0 ? cleaned : [''];
-  }
-
-  private cloneAssetRequest(request: AppDTOs.AssetMemberRequestDTO): AppDTOs.AssetMemberRequestDTO {
-    return {
-      ...request,
-      booking: request.booking
-        ? {
-            ...request.booking,
-            acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-          }
-        : null
-    };
+    if (!ids.length || !context.fallbackCardsByType[type]?.length) return [];
+    const assignedIds = new Set(ids);
+    return context.fallbackCardsByType[type]
+      .filter(card => assignedIds.has(card.id) && !this.assetStore.hasAsset(card.id, type))
+      .map(card => AssetCardBuilder.resourceDetail(card));
   }
 
   private abortPendingAssignSaveRequest(): void {
-    this.pendingAssignSaveRequestVersion += 1;
     const controller = this.pendingAssignSaveAbortController;
     this.pendingAssignSaveAbortController = null;
     controller?.abort();
@@ -2469,12 +1226,6 @@ export class AssetPopupComponent {
       keyboardEvent.preventDefault();
       keyboardEvent.stopPropagation();
       this.assetSmartList?.closeMenu();
-      return;
-    }
-    if (this.showSupplyRequestList) {
-      keyboardEvent.preventDefault();
-      keyboardEvent.stopPropagation();
-      this.closeSupplyRequestList();
       return;
     }
     if (this.assetStore.pendingAssetDeleteCardId()) {
@@ -2554,7 +1305,6 @@ export class AssetPopupComponent {
     if (!normalizedOwnerUserId) {
       return Promise.resolve();
     }
-    const requestMutationVersion = this.assetStore.currentAssetMutationVersion();
     const trackLoading = options.trackLoading === true;
     const trackedToken = trackLoading ? ++this.trackedAssetRefreshToken : 0;
     if (trackLoading) {
@@ -2563,16 +1313,7 @@ export class AssetPopupComponent {
     }
     const refreshPromise = (async () => {
       try {
-        const cards = await this.assetsService.queryOwnedAssetsByUser(normalizedOwnerUserId);
-        if (
-          !this.assetStore.isActiveOwnerUser(normalizedOwnerUserId)
-          || requestMutationVersion !== this.assetStore.currentAssetMutationVersion()
-        ) {
-          return;
-        }
-        this.assetStore.applyAssetCards(cards, { reloadList: false });
-      } catch {
-        // Keep the popup usable with the already-peeked cache if the refresh fails.
+        await this.assetStore.refreshOwnedAssets(normalizedOwnerUserId, this.assetsService, this.userProfileStore.activeUserId);
       } finally {
         if (trackLoading && this.trackedAssetRefreshToken === trackedToken) {
           this.trackedAssetRefreshPromise = null;
@@ -2596,7 +1337,6 @@ export class AssetPopupComponent {
       case AppConstants.ASSET_FILTER_TICKET:
         return 'assets.tickets';
       case AppConstants.ASSET_TYPE_TRANSPORT:
-      default:
         return 'assets.transport';
     }
   }
@@ -2627,39 +1367,43 @@ export class AssetPopupComponent {
       : AppConstants.ASSET_TYPE_TRANSPORT;
   }
 
-  private syncVisibleOwnedAssetListFromStore(): void {
-    const active = this.assetStore.popupOpen() && !this.assetStore.ticketPopup();
-    const assetType = this.currentAssetSmartListType();
-    const selectedAssetKey = this.isBasketMode()
-      ? this.assetAssignBasketCards().map(card => card.id).join('|')
-      : '';
-    const pendingOnly = !this.isBasketMode() && this.assetPendingOnly();
-    const contextKey = `${this.userProfileStore.activeUserId().trim()}:${assetType}:${this.isBasketMode() ? `basket:${selectedAssetKey}` : pendingOnly ? 'pending' : 'assets'}`;
-    this.applyVisibleOwnedAssetPatch(
-      this.assetStore.syncVisibleAssetList({
-        active,
-        contextKey,
-        cards: this.orderedOwnedAssetCards(assetType, pendingOnly),
-        renderedCount: this.assetSmartList?.itemsSnapshot().length ?? 0
-      })
-    );
-  }
+  private readonly visibleOwnedAssets = computed(() =>
+    this.orderedOwnedAssetCards(this.currentAssetSmartListType())
+  );
 
-  private applyVisibleOwnedAssetPatch(patch: AssetVisibleListPatch | null): void {
-    if (!patch || !this.assetSmartList) {
+  private syncVisibleOwnedAssetListFromStore(): void {
+    if (!this.assetStore.popupOpen() || this.assetStore.ticketPopup()) {
+      this.assetStore.resetVisibleAssetListSync();
       return;
     }
+    const type = this.currentAssetSmartListType();
+    const pendingOnly = !this.isBasketMode() && this.assetPendingOnly();
+    const basket = this.resourcePopupStore.assignContextRef();
+    const mode = basket ? `basket:${basket.subEventId}` : pendingOnly ? 'pending' : 'assets';
+    this.applyVisibleOwnedAssetPatch(this.assetStore.syncVisibleAssetList({
+      contextKey: `${this.userProfileStore.activeUserId().trim()}:${type}:${mode}`,
+      type,
+      pendingOnly,
+      cards: this.visibleOwnedAssets,
+      renderedCount: this.assetSmartList?.visibleItemCount() ?? 0
+    }));
+  }
 
-    this.assetSmartList.replaceVisibleItems(patch.items.map(card => this.cloneOwnedAsset(card)), {
+  private applyVisibleOwnedAssetPatch(patch: AssetVisibleListPatch | { card: AppDTOs.AssetDTO } | null): void {
+    if (!patch || !this.assetSmartList) return;
+    if ('card' in patch) {
+      this.assetSmartList.patchVisibleItemByKey(patch.card.id, () => AssetDto.clone(patch.card));
+      return;
+    }
+    this.assetSmartList.replaceVisibleItems(AssetDto.cloneList(patch.items), {
       total: patch.total
     });
   }
 
   private orderedOwnedAssetCards(type: AppConstants.AssetType, pendingOnly = this.assetPendingOnly()): AppDTOs.AssetDTO[] {
-    const selectedAssetIds = this.isBasketMode()
-      ? new Set(this.resourcePopupStore.selectedAssignAssetIdsRef().map(id => id.trim()).filter(Boolean))
-      : null;
-    const cards = this.assetStore.orderedCardsByType(type, selectedAssetIds);
+    // The row signal reflects draft toggles. Moving a row across an already
+    // loaded page boundary would duplicate or skip it on the next page.
+    const cards = this.assetStore.orderedCardsByType(type, this.basketAssignments()?.assigned);
     return pendingOnly && !this.isBasketMode()
       ? cards.filter(card => card.requests.some(request => this.isPendingAssetRequest(request)))
       : cards;
@@ -2742,29 +1486,17 @@ export class AssetPopupComponent {
       };
     }
     await this.waitForAssetListLoad(userId);
-    const filtered = this.orderedOwnedAssetCards(type, query.filters?.pendingOnly === true);
+    if (!this.assetStore.isActiveOwnerUser(userId)) return { items: [], total: 0 };
+    const pendingOnly = query.filters?.pendingOnly === true;
+    const filtered = type === this.currentAssetSmartListType() && pendingOnly === (!this.isBasketMode() && this.assetPendingOnly())
+      ? this.visibleOwnedAssets()
+      : this.orderedOwnedAssetCards(type, pendingOnly);
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 1));
     const start = page * pageSize;
     return {
-      items: filtered.slice(start, start + pageSize).map(card => this.cloneOwnedAsset(card)),
+      items: AssetDto.cloneList(filtered.slice(start, start + pageSize)),
       total: filtered.length
-    };
-  }
-
-  private cloneOwnedAsset(card: AppDTOs.AssetDTO): AppDTOs.AssetDTO {
-    return {
-      ...card,
-      requests: card.requests.map(request => ({
-        ...request,
-        booking: request.booking
-          ? {
-              ...request.booking,
-              acceptedPolicyIds: [...(request.booking.acceptedPolicyIds ?? [])]
-            }
-          : null
-      })),
-      menuActions: card.menuActions ? [...card.menuActions] : undefined
     };
   }
 }

@@ -40,6 +40,20 @@ export class CommunityCaseConverter {
     return this.calendarColors[`status:${status}`] ? `status:${status}`
       : this.calendarColors[`category:${category}`] ? `category:${category}` : null;
   }
+  static calendarChanged(previous: CommunityCase | undefined, current: CommunityCase): boolean {
+    const tasks = current.boardTasks;
+    if (!previous) return tasks.some(task => !!task.startAtIso);
+    if (previous.title !== current.title || previous.status !== current.status || previous.caseType !== current.caseType
+      || previous.boardTasks.length !== tasks.length) {
+      return tasks.some(task => !!task.startAtIso) || previous.boardTasks.some(task => !!task.startAtIso);
+    }
+    return previous.boardTasks !== tasks && tasks.some((task, index) => {
+      const old = previous.boardTasks[index];
+      return (task.startAtIso || old.startAtIso) && (task.id !== old.id || task.title !== old.title
+        || task.status !== old.status || task.startAtIso !== old.startAtIso || task.endAtIso !== old.endAtIso);
+    });
+  }
+
   static calendarCards(c: CommunityCase, query: ListQuery<CaseFilters>): CommunityCaseCalendarCard[] {
     const from = Date.parse(`${query.rangeStart}T00:00:00Z`), to = Date.parse(`${query.rangeEnd}T00:00:00Z`) + 86400000;
     return c.boardTasks.filter(task => task.status !== 'deleted' && task.startAtIso && Date.parse(task.startAtIso) < to
@@ -50,9 +64,9 @@ export class CommunityCaseConverter {
     return ({all:{icon:'request_quote',palette:'gold',tone:'neutral'},pending:{icon:'hourglass_top',palette:'gold',tone:'warning'},
       accepted:{icon:'check_circle',palette:'green',tone:'success'},rejected:{icon:'cancel',palette:'danger',tone:'danger'}} as const)[status];
   }
-  static offerRow(offer: CaseOffer, c: CommunityCase, t: (key:string)=>string, menuActions: string[] = []): SingleRowData<CaseOffer> {
+  static offerRow(offer: CaseOffer, providerName: string | undefined, t: (key:string)=>string, menuActions: string[] = []): SingleRowData<CaseOffer> {
     const style=this.offerStyle(offer.status);
-    return {id:offer.id,title:`${offer.amount} ${offer.currency}`,subtitle:c.members.find(m=>m.accountId===offer.providerAccountId)?.name??'',
+    return {id:offer.id,title:`${offer.amount} ${offer.currency}`,subtitle:providerName??'',
       detail:offer.note,icon:'request_quote',eagerDetail:offer,menuActions,
       badges:[{label:t(`case.offer.${offer.status}`),icon:style.icon,tone:style.tone,position:'top-right'}]};
   }
@@ -63,11 +77,37 @@ export class CommunityCaseConverter {
     return {amount:offer.amount,currency:offer.currency,note:offer.note,
       workPolicies:policies(offer.workPolicies,offer.workPolicy,'work-policy'),refundPolicies:policies(offer.refundPolicies,offer.refundPolicy,'refund-policy')};
   }
-  static canChatOffer(c: CommunityCase, offer: CaseOffer, actor: string): boolean {
-    return c.membershipStatus==='accepted' && (offer.providerAccountId===actor || c.canManage || c.audienceAccountIds.includes(actor) || !c.support.some(s=>s.accountId===actor));
+  static offerParticipants(c: CommunityCase, actor: string) {
+    const accepted = new Map<string, boolean>();
+    let staff = false;
+    for (const entry of c.support) {
+      if (entry.accountId === actor) staff = true;
+      if (entry.status !== 'declined') {
+        accepted.set(entry.accountId, entry.status === 'accepted' || accepted.get(entry.accountId) === true);
+      }
+    }
+    const names = new Map<string, string>();
+    const providers = c.members.filter(member => {
+      names.set(member.accountId, member.name);
+      return accepted.has(member.accountId);
+    });
+    const chat = new Set(c.chatAccountIds);
+    const allOffers = c.canManage || !staff || c.audienceAccountIds.includes(actor);
+    return {
+      names, providers,
+      canOffer: accepted.get(actor) === true,
+      canChat: (id: string) => c.membershipStatus === 'accepted' && (id === actor || allOffers),
+      canInvite: (id: string) => accepted.get(id) === true && !chat.has(id)
+    };
   }
-  static members(c: CommunityCase): ActivityMemberDTO[] {
-    return c.members.map(m => ({ id: `${c.id}:${m.accountId}`, userId: m.accountId, name: m.name,
+  static selectedMembers(members: ActivityMemberDTO[], selection: readonly string[]): ActivityMemberDTO[] {
+    const ids = new Set(selection);
+    return members.filter(member => ids.has(member.userId));
+  }
+  static members(c: CommunityCase, selection?: readonly string[]): ActivityMemberDTO[] {
+    const ids = selection && new Set(selection);
+    const members = ids ? c.members.filter(member => ids.has(member.accountId)) : c.members;
+    return members.map(m => ({ id: `${c.id}:${m.accountId}`, userId: m.accountId, name: m.name,
       initials: AppUtils.initialsFromText(m.name), gender: m.gender, city: '', avatarUrl: m.avatarUrl ?? '',
       role: m.accountId === c.ownerAccountId ? 'Admin' : 'Member', status: m.status === 'accepted' ? 'accepted' : m.status === 'invited' ? 'pending' : 'deleted',
       revision: String(c.version), statusText: '', pendingSource: m.status === 'invited' ? 'admin' : null,
@@ -86,8 +126,6 @@ export class CommunityCaseConverter {
 
   static actions(c: CommunityCase, actor: string): AppMenuItem[] {
     const active = c.status === 'open' || c.status === 'in-progress';
-    const own = c.support.find(s => s.accountId === actor);
-    const audience = c.audienceAccountIds.includes(actor);
     const result: AppMenuItem[] = [];
     const add = (id: string, icon: string, palette: AppMenuPalette, count = 0) => result.push({
       id, icon, label: `case.action.${id}`, palette, surface: 'tinted', context: c,
@@ -100,7 +138,7 @@ export class CommunityCaseConverter {
     if (active && ['left', 'declined'].includes(c.membershipStatus ?? '')) add('join', 'login', 'green');
     if (c.status !== 'trash' && c.membershipStatus === 'accepted') add('leave', 'logout', 'orange');
     add('members', 'groups', 'teal');
-    if (c.canReviewOffers || own?.status === 'accepted') add('offers', 'request_quote', 'gold');
+    if (c.canReviewOffers || c.support.find(s => s.accountId === actor)?.status === 'accepted') add('offers', 'request_quote', 'gold');
     if (c.canManage) {
       if (c.status !== 'trash') add('edit', 'edit', 'blue');
       if (active) {

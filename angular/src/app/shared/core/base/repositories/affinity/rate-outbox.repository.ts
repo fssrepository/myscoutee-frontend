@@ -5,15 +5,15 @@ import {
 } from '../../../local/source/entity/affinity/rate.entity';
 import { Injectable, inject } from '@angular/core';
 
-import { environment } from '../../../../../../environments/environment';
+import { secureRandomUuid } from '@fssrepository/myscoutee-base/app/shared/core/common/secure-random';
 import { type WorkspaceMemoryDb, WorkspaceHttpMemoryDb, WorkspaceLocalMemoryDb } from '../../../common/workspace.db';
-import { resolveRouteConfig } from '@fssrepository/myscoutee-base/app/shared/core/base/config';
+import { BaseRouteModeService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/platform/base-route-mode.service';
 import type { UserRatesSyncResult } from '../../../contracts/common/activity.interface';
 
 @Injectable({
   providedIn: 'root'
 })
-export class RateOutboxRepository {
+export class RateOutboxRepository extends BaseRouteModeService {
 
   private updatePendingOutbox(outboxIds: string[], update: (record: UserRateOutboxRecord, nowIso: string) => UserRateOutboxRecord): void {
     const normalizedIds = outboxIds
@@ -27,10 +27,7 @@ export class RateOutboxRepository {
       const table = state[USER_RATES_OUTBOX_TABLE_NAME];
       const byId = { ...table.byId };
       const nowIso = new Date().toISOString();
-      for (const id of table.ids) {
-        if (!lookup.has(id)) {
-          continue;
-        }
+      for (const id of lookup) {
         const record = byId[id];
         if (!record) {
           continue;
@@ -41,7 +38,7 @@ export class RateOutboxRepository {
         ...state,
         [USER_RATES_OUTBOX_TABLE_NAME]: {
           byId,
-          ids: [...table.ids]
+          ids: table.ids
         }
       };
     });
@@ -54,17 +51,6 @@ export class RateOutboxRepository {
     return this.isLocalRouteEnabled('/activities/rates')
       ? this.localMemoryDb
       : this.httpMemoryDb;
-  }
-
-  private isLocalRouteEnabled(route: string): boolean {
-    const routeConfig = resolveRouteConfig(route);
-    if (routeConfig.mode) {
-      return routeConfig.mode === 'local';
-    }
-    if (routeConfig.http) {
-      return false;
-    }
-    return environment.activitiesDataSource !== 'http';
   }
 
   queryPendingUserRatesOutbox(limit = 50): UserRateOutboxRecord[] {
@@ -82,9 +68,14 @@ export class RateOutboxRepository {
       }));
   }
 
+  peekPendingRate(id: string): UserRateRecord | undefined {
+    const entry = this.memoryDb.read()[USER_RATES_OUTBOX_TABLE_NAME].byId[`upsert:${id}`];
+    return entry?.status === 'pending' ? entry.payload : undefined;
+  }
+
   queryPendingUserRateRecords(limit = Number.MAX_SAFE_INTEGER): UserRateRecord[] {
     return this.queryPendingUserRatesOutbox(limit)
-      .map(record => ({ ...record.payload }));
+      .map(record => record.payload);
   }
 
   markUserRatesOutboxSynced(outboxIds: string[]): void {
@@ -143,6 +134,7 @@ export class RateOutboxRepository {
       const previousOutbox = outboxTable.byId[outboxId];
       const nextOutboxRecord: UserRateOutboxRecord = {
         id: outboxId,
+        editId: secureRandomUuid(),
         rateId: nextRecord.id,
         action: 'upsert',
         payload: nextRecord,
@@ -169,38 +161,18 @@ export class RateOutboxRepository {
   }
 
   applyUserRatesSyncResult(batch: readonly UserRateOutboxRecord[], result: UserRatesSyncResult): void {
-    this.applyUserRatesSyncOutcome(batch, result.syncedRateIds, result.failedRateIds, result.error);
-  }
-
-  private applyUserRatesSyncOutcome(
-    batch: readonly UserRateOutboxRecord[],
-    syncedRateIds: string[],
-    failedRateIds: string[],
-    error: string | null
-  ): void {
-    const outboxIdByRateId = new Map<string, string>();
-    for (const item of batch) {
-      outboxIdByRateId.set(item.rateId, item.id);
+    const current = this.memoryDb.read()[USER_RATES_OUTBOX_TABLE_NAME].byId;
+    const synced = new Set(result.syncedRateIds);
+    const acknowledged: string[] = [];
+    const retry: string[] = [];
+    for (const sent of batch) {
+      const queued = current[sent.id];
+      if (!queued || queued.editId !== sent.editId) continue;
+      // The server can omit rejected IDs. Only an explicit acknowledgement removes a vote.
+      if (synced.has(sent.rateId)) acknowledged.push(sent.id);
+      else retry.push(sent.id);
     }
-    const syncedOutboxIds = syncedRateIds
-      .map(rateId => outboxIdByRateId.get(rateId) ?? null)
-      .filter((id): id is string => Boolean(id));
-    const failedOutboxIds = failedRateIds
-      .map(rateId => outboxIdByRateId.get(rateId) ?? null)
-      .filter((id): id is string => Boolean(id));
-
-    const touched = new Set([...syncedOutboxIds, ...failedOutboxIds]);
-    const unresolvedOutboxIds = batch
-      .map(item => item.id)
-      .filter(id => !touched.has(id));
-
-    if (syncedOutboxIds.length > 0) {
-      this.markUserRatesOutboxSynced(syncedOutboxIds);
-    }
-
-    const allFailedOutboxIds = [...failedOutboxIds, ...unresolvedOutboxIds];
-    if (allFailedOutboxIds.length > 0) {
-      this.markUserRatesOutboxFailed(allFailedOutboxIds, error ?? undefined);
-    }
+    if (acknowledged.length) this.markUserRatesOutboxSynced(acknowledged);
+    if (retry.length) this.markUserRatesOutboxFailed(retry, result.error ?? undefined);
   }
 }

@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
 import { I18nPipe } from '@fssrepository/myscoutee-components';
@@ -54,13 +55,8 @@ import {
   from
 } from 'rxjs';
 
-import { FeedbackFormFlowConverter, FeedbackFilterMenuConverter, FeedbackInfoCardConverter, FeedbackListPresentationConverter, FeedbackOrganizerCarouselSectionConverter, FeedbackOrganizerInfoCardConverter, FeedbackOrganizerItemConverter, FeedbackOrganizerMessageGroupConverter, type FeedbackFilterMenuContext, type FeedbackOrganizerCarouselSectionData, type FeedbackOrganizerItemData } from '../..';
-import * as ActivityContracts from '../../../core/contracts/common/activity.interface';
+import { FeedbackFormFlowConverter, FeedbackFilterMenuConverter, FeedbackInfoCardConverter, FeedbackListPresentationConverter, FeedbackOrganizerCarouselSectionConverter, FeedbackOrganizerInfoCardConverter, FeedbackOrganizerItemConverter, FeedbackOrganizerMessageGroupConverter, type FeedbackFilterMenuContext, type FeedbackOrganizerCarouselSectionData } from '../..';
 import type { FeedbackListFilter } from '../../../core/common/workspace-constants';
-import {
-  EventsService
-} from '../../../core/base';
-
 import { WorkspaceUserProfileStore } from '../../context/stores/profile/workspace-user-profile.store';
 import { AppRuntimeStore } from '@fssrepository/myscoutee-base/app/shared/ui/context/stores/app/app-runtime.store';
 import { MemberMenuStore } from '../../context/stores/app/member-menu.store';
@@ -113,25 +109,22 @@ export class FeedbackPopupComponent implements OnDestroy {
   private readonly runtimeStore = inject(AppRuntimeStore);
   private readonly memberMenuStore = inject(MemberMenuStore);
   private readonly activitiesPopupStore = inject(ActivitiesPopupStore);
-  private readonly eventsService = inject(EventsService);
   private readonly explanationGuide = inject(ExplanationGuideService);
   private readonly dialogStore = inject(DialogStore);
   private unregisterExplanationContext: (() => void) | null = null;
   private explanationContextActive = false;
   private lastHandledNavigatorFeedbackRequestMs = 0;
-  private lastAppliedFeedbackSubmitUpdatedMs = 0;
   private feedbackRealtimeContextKey = '';
   private feedbackPendingCounter: number | null | undefined;
   private feedbackRealtimeCounters: FeedbackCounterSnapshot | undefined;
   private feedbackRealtimeRefreshInFlight = false;
   private feedbackRealtimeRefreshQueued = false;
   protected readonly isPopupOpen = this.feedbackStore.listOpen;
-  protected readonly isStackedPopupOpen = signal(false);
   protected readonly stackedPopupMode = signal<FeedbackStackedPopupMode>(null);
+  protected readonly isStackedPopupOpen = computed(() => this.stackedPopupMode() !== null);
   protected readonly feedbackListFilter = signal<FeedbackListFilter>('pending');
   protected readonly feedbackListSubmitMessage = signal('');
-  protected readonly selectedFeedbackEventId = signal<string | null>(null);
-  protected readonly selectedOrganizerFeedbackEventId = signal<string | null>(null);
+  private readonly selection = signal<FeedbackContracts.FeedbackQueryDto | null>(null);
   protected readonly organizerFeedbackStatDto = signal<FeedbackContracts.FeedbackStatDto | null>(null);
   protected readonly organizerFeedbackStatLoading = signal(false);
   protected readonly feedbackNoteForm = signal({ eventId: '', text: '' });
@@ -149,7 +142,6 @@ export class FeedbackPopupComponent implements OnDestroy {
   protected readonly feedbackSubmitted = signal(false);
   protected readonly hasFeedbackCards = computed(() => (this.feedbackDetailDto()?.cards.length ?? 0) > 0);
   private readonly feedbackFilterCountDelta = signal<Partial<Record<FeedbackListFilter, number>>>({});
-  private organizerFeedbackStatRequestKey = '';
 
   protected readonly feedbackFilterMenu = computed(() => FeedbackFilterMenuConverter.convert({
     result: this.feedbackPageResult(),
@@ -157,17 +149,9 @@ export class FeedbackPopupComponent implements OnDestroy {
     counts: this.campaigns.feedbackCampaign() ? undefined : this.feedbackStore.counters(),
     delta: this.feedbackFilterCountDelta()
   }));
-  protected readonly organizerFeedbackItems = computed<FeedbackOrganizerItemData[]>(() => {
-    const result = this.feedbackPageResult();
-    return result ? FeedbackOrganizerItemConverter.convertList(result.organizerItems, { result }) : [];
-  });
-  protected readonly selectedOrganizerFeedbackItem = computed<FeedbackOrganizerItemData | null>(() => {
-    const eventId = this.selectedOrganizerFeedbackEventId()?.trim() ?? '';
-    if (!eventId) {
-      return null;
-    }
-    return this.organizerFeedbackItems().find(item => item.eventId === eventId) ?? null;
-  });
+  protected readonly selectedOrganizerFeedbackItem = computed(() => FeedbackOrganizerItemConverter.convert(
+    this.selection()?.eventId ?? '', { result: this.feedbackPageResult() }
+  ));
   protected readonly selectedOrganizerFeedbackInfoCard = computed<InfoCardData | null>(() => {
     const item = this.selectedOrganizerFeedbackItem();
     return item ? FeedbackOrganizerInfoCardConverter.convert(item, { showAction: false }) : null;
@@ -175,7 +159,7 @@ export class FeedbackPopupComponent implements OnDestroy {
   protected readonly organizerFeedbackMessageGroups = computed(() =>
     FeedbackOrganizerMessageGroupConverter.convert({
       result: this.feedbackPageResult(),
-      eventId: this.selectedOrganizerFeedbackEventId() ?? ''
+      eventId: this.selection()?.eventId ?? ''
     })
   );
   protected readonly organizerFeedbackCarouselIndex = signal(0);
@@ -189,7 +173,7 @@ export class FeedbackPopupComponent implements OnDestroy {
     if (sections.length === 0) {
       return null;
     }
-    return sections[this.organizerFeedbackCarouselIndex()] ?? sections[0] ?? null;
+    return sections[this.organizerFeedbackCarouselIndex()] ?? sections[0];
   });
 
   protected feedbackSmartListQuery: Partial<ListQuery<FeedbackListFilters>> = {
@@ -205,7 +189,7 @@ export class FeedbackPopupComponent implements OnDestroy {
   protected readonly feedbackSmartListLoadPage: SmartListLoadPage<
     InfoCardData,
     FeedbackListFilters
-  > = (query) => from(this.loadFeedbackPage(query));
+  > = (query, context) => from(this.loadFeedbackPage(query, context?.signal));
 
   protected readonly feedbackSmartListConfig: SmartListConfig<
     InfoCardData,
@@ -359,6 +343,11 @@ export class FeedbackPopupComponent implements OnDestroy {
       const userId = this.userProfileStore.activeUserId().trim();
       const campaignId = this.campaigns.feedbackCampaign()?.id ?? null;
       const currentFilters = this.feedbackSmartListQuery.filters;
+      if (currentFilters?.userId !== userId) {
+        this.closeStackedPopup();
+        this.feedbackPageResult.set(null);
+        this.feedbackListSubmitMessage.set('');
+      }
       if (currentFilters?.campaignId === campaignId && currentFilters?.filter === filter && currentFilters?.userId === userId) {
         return;
       }
@@ -370,15 +359,6 @@ export class FeedbackPopupComponent implements OnDestroy {
           userId
         }
       };
-    });
-
-    effect(() => {
-      const selectedEventId = this.selectedOrganizerFeedbackEventId();
-      const stackedMode = this.stackedPopupMode();
-      if (stackedMode !== 'organizerFeedback' || !selectedEventId) {
-        return;
-      }
-      this.organizerFeedbackCarouselIndex.set(0);
     });
 
     effect(() => {
@@ -415,15 +395,6 @@ export class FeedbackPopupComponent implements OnDestroy {
       this.feedbackRealtimeCounters = counters;
       this.queueFeedbackRealtimeRefresh();
     });
-
-    effect(() => {
-      const sync = this.feedbackStore.submitted();
-      if (!sync || sync.updatedMs <= this.lastAppliedFeedbackSubmitUpdatedMs) {
-        return;
-      }
-      this.lastAppliedFeedbackSubmitUpdatedMs = sync.updatedMs;
-      this.applyActivityFeedbackSubmitSync(sync.dto);
-    });
   }
 
   ngOnDestroy(): void {
@@ -458,9 +429,7 @@ export class FeedbackPopupComponent implements OnDestroy {
   protected openPopup(): void {
     this.feedbackListFilter.set('pending');
     this.feedbackListSubmitMessage.set('');
-    this.selectedFeedbackEventId.set(null);
-    this.selectedOrganizerFeedbackEventId.set(null);
-    this.clearOrganizerFeedbackStat();
+    this.closeStackedPopup();
     this.feedbackPageResult.set(null);
     this.feedbackFilterCountDelta.set({});
     this.isPopupOpen.set(true);
@@ -485,42 +454,37 @@ export class FeedbackPopupComponent implements OnDestroy {
 
   protected closePopup(event?: Event): void {
     event?.stopPropagation();
+    this.closeStackedPopup();
     this.isPopupOpen.set(false);
   }
 
   protected closeStackedPopup(event?: Event): void {
     event?.stopPropagation();
-    this.isStackedPopupOpen.set(false);
     this.stackedPopupMode.set(null);
-    this.selectedOrganizerFeedbackEventId.set(null);
-    this.clearOrganizerFeedbackStat();
+    this.selection.set(null);
+    this.organizerFeedbackStatDto.set(null);
+    this.organizerFeedbackStatLoading.set(false);
   }
 
   private selectFeedbackListFilter(filter: FeedbackListFilter, event?: Event): void {
     event?.stopPropagation();
     this.feedbackListFilter.set(filter);
-    this.selectedOrganizerFeedbackEventId.set(null);
-    this.clearOrganizerFeedbackStat();
+    this.closeStackedPopup();
   }
 
-  protected readonly feedbackCurrentEventTitle = computed<string>(() => {
-    const eventId =
-      this.selectedOrganizerFeedbackEventId()
-      ?? this.selectedFeedbackEventId()
-      ?? this.feedbackNoteForm().eventId;
-    return this.feedbackPageResult()?.eventTitleById(eventId) ?? 'this event';
-  });
+  protected readonly feedbackCurrentEventTitle = computed(() =>
+    this.feedbackPageResult()?.eventTitleById(this.selection()?.eventId ?? '') ?? 'this event'
+  );
 
-  private openFeedbackDetail(item: FeedbackContracts.FeedbackDto, event?: Event): void {
-    event?.stopPropagation();
-    this.selectedFeedbackEventId.set(item.eventId);
-    this.stackedPopupMode.set('feedbackCounts');
-    this.isStackedPopupOpen.set(true);
+  private openSelection(eventId: string, mode: NonNullable<FeedbackStackedPopupMode>) {
+    const selection = { eventId: eventId.trim(), userId: this.activeUserId() };
+    this.selection.set(selection);
+    this.stackedPopupMode.set(mode);
+    return selection;
   }
 
-  private isFeedbackDetailLoadCurrent(eventId: string): boolean {
-    return this.selectedFeedbackEventId() === eventId.trim()
-      && this.stackedPopupMode() === 'feedbackCounts';
+  private isCurrent(selection: FeedbackContracts.FeedbackQueryDto): boolean {
+    return this.selection() === selection && selection.userId === this.activeUserId();
   }
 
   private completeEmptyFeedbackDetail(title: string): void {
@@ -531,27 +495,20 @@ export class FeedbackPopupComponent implements OnDestroy {
 
   private openFeedbackNotePopup(item: FeedbackContracts.FeedbackDto, event?: Event): void {
     event?.stopPropagation();
-    this.selectedFeedbackEventId.set(item.eventId);
+    this.openSelection(item.eventId, 'feedbackNote');
+    this.feedbackNoteSaving.set(false);
     this.feedbackNoteForm.set({
       eventId: item.eventId,
       text: this.feedbackPageResult()?.state.organizerNotesByEventId[item.eventId]?.trim() ?? ''
     });
     this.feedbackNoteSubmitted.set(false);
     this.feedbackNoteSubmitMessage.set('');
-    this.stackedPopupMode.set('feedbackNote');
-    this.isStackedPopupOpen.set(true);
   }
 
   protected readonly canSubmitFeedbackNote = computed<boolean>(() => !this.feedbackNoteSaving() && this.feedbackNoteForm().text.trim().length >= 8);
 
-  private applyFeedbackNoteSubmitted(): void {
-    if (this.feedbackNoteForm().text.trim().length < 8) {
-      return;
-    }
-    const noteForm = this.feedbackNoteForm();
-    const eventId = noteForm.eventId.trim();
-    const trimmedText = noteForm.text.trim();
-    this.feedbackPageResult.update(result => result?.patchOrganizerNote(eventId, trimmedText) ?? null);
+  private applyFeedbackNoteSubmitted(eventId: string, text: string): void {
+    this.feedbackPageResult.update(result => result?.patchOrganizerNote(eventId, text) ?? null);
     this.feedbackNoteSubmitted.set(true);
     const message = `Organizer feedback saved for ${this.feedbackCurrentEventTitle()}.`;
     this.feedbackNoteSubmitMessage.set(message);
@@ -559,34 +516,22 @@ export class FeedbackPopupComponent implements OnDestroy {
   }
 
   private patchFeedbackItem(
+    pageResult: FeedbackContracts.FeedbackPageResultDto,
     before: FeedbackContracts.FeedbackDto,
     after: FeedbackContracts.FeedbackDto
   ): void {
-    const pageResult = this.feedbackPageResult();
-    const delta = pageResult?.filterCountDelta(before, after) ?? {};
+    const delta = pageResult.filterCountDelta(before, after);
     this.feedbackFilterCountDelta.update(current => ({
       ...current,
-      'own-events': (current['own-events'] ?? 0) + (delta['own-events'] ?? 0),
-      pending: (current.pending ?? 0) + (delta.pending ?? 0),
-      feedbacked: (current.feedbacked ?? 0) + (delta.feedbacked ?? 0),
-      removed: (current.removed ?? 0) + (delta.removed ?? 0)
+      'own-events': (current['own-events'] ?? 0) + delta['own-events'],
+      pending: (current.pending ?? 0) + delta.pending,
+      feedbacked: (current.feedbacked ?? 0) + delta.feedbacked,
+      removed: (current.removed ?? 0) + delta.removed
     }));
-    this.feedbackPageResult.set(pageResult?.patchItem(after) ?? null);
+    this.feedbackPageResult.set(pageResult.patchItem(after));
     this.feedbackStore.applyCounterDelta(delta);
     this.feedbackPendingCounter = this.feedbackStore.counters().attention;
     this.feedbackRealtimeCounters = this.feedbackStore.counters();
-  }
-
-  private applyFeedbackItemRemoved(item: FeedbackContracts.FeedbackDto): void {
-    const pageResult = this.feedbackPageResult();
-    this.patchFeedbackItem(item, pageResult?.removeItem(item) ?? item);
-    this.feedbackListSubmitMessage.set(`${item.title} moved to Removed without feedback.`);
-  }
-
-  private applyFeedbackItemRestored(item: FeedbackContracts.FeedbackDto): void {
-    const pageResult = this.feedbackPageResult();
-    this.patchFeedbackItem(item, pageResult?.restoreItem(item) ?? item);
-    this.feedbackListSubmitMessage.set(`${item.title} moved back to Pending.`);
   }
 
   protected onFeedbackCardPrimaryAction(card: InfoCardData): void {
@@ -597,10 +542,7 @@ export class FeedbackPopupComponent implements OnDestroy {
       return;
     }
     if (item.isOwnEvent) {
-      this.openOrganizerFeedback(item.eventId);
-      return;
-    }
-    if (!(this.feedbackPageResult()?.itemMatchesFilter(item, 'pending') ?? false)) {
+      void this.openOrganizerFeedback(item.eventId);
       return;
     }
     void this.startFeedback(item);
@@ -626,12 +568,21 @@ export class FeedbackPopupComponent implements OnDestroy {
       void this.startFeedback(item);
       return;
     }
-    if (event.actionId === 'removeFeedback') {
-      this.openRemoveFeedbackDialog(item);
-      return;
-    }
-    if (event.actionId === 'restoreFeedback') {
-      this.openRestoreFeedbackDialog(item);
+    if (event.actionId === 'removeFeedback' || event.actionId === 'restoreFeedback') {
+      const action = event.actionId === 'removeFeedback' ? 'remove' : 'restore';
+      this.openFeedbackDialog(this.feedbackDialogContent(action), async userId => {
+        await this.feedbackService[action](userId, item.eventId);
+        if (userId !== this.activeUserId()) return;
+        const result = this.feedbackPageResult();
+        const current = result?.itemById(item.eventId);
+        if (!result || !current) return;
+        const removing = action === 'remove';
+        this.patchFeedbackItem(result, current, removing ? result.removeItem(current) : result.restoreItem(current));
+        this.feedbackListSubmitMessage.set(removing
+          ? `${current.title} moved to Removed without feedback.`
+          : `${current.title} moved back to Pending.`);
+        this.removeVisibleFeedbackItem(item.eventId);
+      });
       return;
     }
     if (event.actionId === 'viewSubmittedFeedback') {
@@ -645,43 +596,26 @@ export class FeedbackPopupComponent implements OnDestroy {
     if (!item.isFeedbacked) {
       return;
     }
+    const userId = this.activeUserId();
     await this.activitiesPopupStore.ensureFeedbackRatedDetailPopupLoaded();
+    if (userId !== this.activeUserId() || !this.isPopupOpen()) return;
     this.activitiesPopupStore.openFeedbackRatedDetail({
-      userId: this.activeUserId(),
+      userId,
       eventId: item.eventId,
       eventTitle: item.title
     });
   }
 
-  private openRemoveFeedbackDialog(item: FeedbackContracts.FeedbackDto): void {
-    this.openFeedbackDialog(
-      this.feedbackDialogContent('remove'),
-      async () => {
-        await this.feedbackService.remove(this.activeUserId(), item.eventId);
-        this.applyFeedbackItemRemoved(item);
-        this.removeVisibleFeedbackItem(item.eventId);
-      }
-    );
-  }
-
-  private openRestoreFeedbackDialog(item: FeedbackContracts.FeedbackDto): void {
-    this.openFeedbackDialog(
-      this.feedbackDialogContent('restore'),
-      async () => {
-        await this.feedbackService.restore(this.activeUserId(), item.eventId);
-        this.applyFeedbackItemRestored(item);
-        this.removeVisibleFeedbackItem(item.eventId);
-      }
-    );
-  }
-
   private openFeedbackDialog(
     content: FeedbackDialogContent,
-    onConfirm: () => Promise<void>
+    confirm: (userId: string) => Promise<void>
   ): void {
+    const userId = this.activeUserId();
     this.dialogStore.open({
       ...content,
-      onConfirm
+      onConfirm: async () => {
+        if (userId === this.activeUserId()) await confirm(userId);
+      }
     });
   }
 
@@ -712,21 +646,14 @@ export class FeedbackPopupComponent implements OnDestroy {
   private removeVisibleFeedbackItem(eventId: string): void {
     const smartList = this.feedbackSmartList;
     const normalizedEventId = eventId.trim();
-    if (!smartList || !normalizedEventId) {
+    if (!smartList) {
       return;
     }
-    const currentItems = [...smartList.itemsSnapshot()];
-    const nextItems = currentItems.filter(item => item.id !== normalizedEventId);
-    if (nextItems.length === currentItems.length) {
-      return;
-    }
-    smartList.replaceVisibleItems(nextItems, {
-      total: Math.max(nextItems.length, smartList.totalItemCount() - 1)
-    });
+    smartList.removeVisibleItemByIdentity(normalizedEventId);
   }
 
   private async loadFeedbackPage(
-    query: ListQuery<FeedbackListFilters>
+    query: ListQuery<FeedbackListFilters>, signal?: AbortSignal
   ): Promise<PageResult<InfoCardData>> {
     const page = Math.max(0, Math.trunc(Number(query.page) || 0));
     const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 1));
@@ -737,11 +664,11 @@ export class FeedbackPopupComponent implements OnDestroy {
       return { items: [], total: 0 };
     }
     const request = { userId: normalizedUserId, campaignId: query.filters?.campaignId, filter, page, pageSize };
-    const result = await this.feedbackService.loadPage(request);
-    if (this.activeUserId() !== normalizedUserId || this.feedbackListFilter() !== filter) {
+    const pageResult = await this.feedbackService.loadPage(request);
+    if (signal?.aborted || this.activeUserId() !== normalizedUserId || this.feedbackListFilter() !== filter
+      || (request.campaignId ?? null) !== (this.campaigns.feedbackCampaign()?.id ?? null)) {
       return { items: [], total: 0 };
     }
-    const pageResult = new FeedbackContracts.FeedbackPageResultDto(result);
     this.feedbackPageResult.set(pageResult);
     if (!request.campaignId) {
       this.feedbackStore.applyPageCounters(normalizedUserId, pageResult.counts, pageResult.evaluationCounts);
@@ -754,7 +681,7 @@ export class FeedbackPopupComponent implements OnDestroy {
         ...FeedbackInfoCardConverter.convertList(pageResult.items, { state: pageResult.state }),
         ...pageResult.evaluations.map(item => FeedbackInfoCardConverter.convertService(item, filter === 'own-events'))
       ],
-      total: result.total
+      total: pageResult.total
     };
   }
 
@@ -764,33 +691,25 @@ export class FeedbackPopupComponent implements OnDestroy {
 
   private async startFeedback(item: FeedbackContracts.FeedbackDto, event?: Event): Promise<void> {
     event?.stopPropagation();
-    if (!(this.feedbackPageResult()?.itemMatchesFilter(item, 'pending') ?? false)) {
+    if (!this.feedbackPageResult()?.itemMatchesFilter(item, 'pending')) {
       return;
     }
-    const userId = this.activeUserId();
-    const eventId = item.eventId.trim();
-    this.openFeedbackDetail(item);
-    this.clearLoadedFeedbackDetail(eventId);
+    const selection = this.openSelection(item.eventId, 'feedbackCounts');
+    this.clearLoadedFeedbackDetail(selection.eventId);
     this.feedbackDetailLoading.set(true);
-    this.feedbackSubmitting.set(false);
     this.feedbackSubmitted.set(false);
     this.feedbackSubmitMessage.set('');
-    if (!userId || !eventId) {
-      this.applyLoadedFeedbackDetail(new FeedbackContracts.FeedbackDetailDto({
-        eventId,
-        title: item.title,
-        cards: []
-      }), item.title);
-      this.feedbackDetailLoading.set(false);
-      return;
-    }
     try {
-      const detail = await this.feedbackService.loadDetail({ userId, eventId });
-      this.applyLoadedFeedbackDetail(detail, item.title);
-    } finally {
-      if (this.isFeedbackDetailLoadCurrent(eventId)) {
-        this.feedbackDetailLoading.set(false);
+      const detail = await this.feedbackService.loadDetail(selection);
+      if (this.isCurrent(selection) && detail.eventId === selection.eventId) {
+        this.applyLoadedFeedbackDetail(detail, item.title);
       }
+    } catch {
+      if (this.isCurrent(selection)) {
+        this.feedbackSubmitMessage.set('Feedback could not be loaded. Please try again.');
+      }
+    } finally {
+      if (this.isCurrent(selection)) this.feedbackDetailLoading.set(false);
     }
   }
 
@@ -800,7 +719,8 @@ export class FeedbackPopupComponent implements OnDestroy {
   ));
 
   protected async onFeedbackFlowSave(event: FormFlowSaveEvent): Promise<void> {
-    if (this.feedbackSubmitted() || this.feedbackSubmitting()) {
+    const selection = this.selection();
+    if (!selection || !this.isCurrent(selection) || this.feedbackSubmitted() || this.feedbackSubmitting()) {
       return;
     }
     const submittedAtIso = new Date().toISOString();
@@ -813,15 +733,16 @@ export class FeedbackPopupComponent implements OnDestroy {
     this.feedbackDetailValue.set(feedback);
     this.feedbackSubmitting.set(true);
     try {
-      const persisted = await this.feedbackService.submit(this.activeUserId(), feedback);
-      this.feedbackStore.emitSubmitted(persisted);
+      const persisted = await this.feedbackService.submit(selection.userId, feedback);
+      if (!this.isCurrent(selection)) return;
+      this.applyActivityFeedbackSubmitSync(persisted);
       this.feedbackSubmitted.set(true);
       this.feedbackSubmitMessage.set(`Feedback submitted successfully for ${this.feedbackCurrentEventTitle()}.`);
       this.clearLoadedFeedbackDetail(persisted.eventId);
     } catch {
-      this.feedbackSubmitMessage.set('Feedback could not be saved. Please try again.');
+      if (this.isCurrent(selection)) this.feedbackSubmitMessage.set('Feedback could not be saved. Please try again.');
     } finally {
-      this.feedbackSubmitting.set(false);
+      if (this.isCurrent(selection)) this.feedbackSubmitting.set(false);
     }
   }
 
@@ -829,9 +750,6 @@ export class FeedbackPopupComponent implements OnDestroy {
     detail: FeedbackContracts.FeedbackDetailDto,
     fallbackTitle: string
   ): void {
-    if (!this.isFeedbackDetailLoadCurrent(detail.eventId)) {
-      return;
-    }
     const pendingDetail = detail.pending({
       activeUserId: this.activeUserId(),
       fallbackTitle
@@ -852,113 +770,53 @@ export class FeedbackPopupComponent implements OnDestroy {
   }
 
   private applyActivityFeedbackSubmitSync(dto: FeedbackContracts.FeedbackDetailDto): void {
-    const eventId = dto.eventId.trim();
-    if (!eventId) {
-      return;
-    }
+    const eventId = dto.eventId;
     const pageResult = this.feedbackPageResult();
-    const sourceItem = pageResult?.itemById(eventId) ?? null;
-    if (!pageResult || !sourceItem || sourceItem.isOwnEvent) {
-      return;
-    }
+    const sourceItem = pageResult?.itemById(eventId);
+    if (!pageResult || !sourceItem || sourceItem.isOwnEvent) return;
     const nextItem = pageResult.applySubmitToItem(sourceItem, dto);
-    this.patchFeedbackItem(sourceItem, nextItem);
+    this.patchFeedbackItem(pageResult, sourceItem, nextItem);
     if (!this.feedbackSmartList) {
       return;
     }
-    const currentItems = [...this.feedbackSmartList.itemsSnapshot()];
-    const currentIndex = currentItems.findIndex(item => item.id === eventId);
-    if (currentIndex < 0) {
-      return;
-    }
-    const nextItems = [...currentItems];
     if (!pageResult.itemMatchesFilter(nextItem, this.feedbackListFilter())) {
-      nextItems.splice(currentIndex, 1);
-      this.feedbackSmartList.replaceVisibleItems(nextItems, {
-        total: Math.max(nextItems.length, this.feedbackSmartList.totalItemCount() - 1)
-      });
+      this.removeVisibleFeedbackItem(eventId);
       return;
     }
-    nextItems[currentIndex] = FeedbackInfoCardConverter.convert(nextItem, {
-      state: this.feedbackPageResult()?.state ?? null
-    });
-    this.feedbackSmartList.replaceVisibleItems(nextItems, {
-      total: this.feedbackSmartList.totalItemCount()
-    });
+    patchVisibleRowById(this.feedbackSmartList, eventId, () =>
+      FeedbackInfoCardConverter.convert(nextItem, { state: pageResult.state })
+    );
   }
 
   protected async submitFeedbackNote(): Promise<void> {
-    if (!this.canSubmitFeedbackNote()) {
-      return;
-    }
-    const userId = this.activeUserId();
-    const noteForm = this.feedbackNoteForm();
-    const eventId = noteForm.eventId.trim();
-    const text = noteForm.text.trim();
-    if (!userId || !eventId) {
-      return;
-    }
+    const selection = this.selection();
+    if (!selection || !this.isCurrent(selection) || !this.canSubmitFeedbackNote()) return;
+    const text = this.feedbackNoteForm().text.trim();
     this.feedbackNoteSaving.set(true);
     this.feedbackNoteSubmitMessage.set('');
     try {
-      await this.feedbackService.saveNote({ userId, eventId, text });
-      this.applyFeedbackNoteSubmitted();
+      await this.feedbackService.saveNote({ ...selection, text });
+      if (this.isCurrent(selection)) this.applyFeedbackNoteSubmitted(selection.eventId, text);
     } catch {
-      this.feedbackNoteSubmitMessage.set('The note could not be saved. Please try again.');
+      if (this.isCurrent(selection)) this.feedbackNoteSubmitMessage.set('The note could not be saved. Please try again.');
     } finally {
-      this.feedbackNoteSaving.set(false);
+      if (this.isCurrent(selection)) this.feedbackNoteSaving.set(false);
     }
   }
 
-  protected openOrganizerFeedback(eventId: string): void {
-    const normalizedEventId = eventId.trim();
-    if (!normalizedEventId) {
-      return;
-    }
+  protected async openOrganizerFeedback(eventId: string): Promise<void> {
+    if (!eventId.trim()) return;
     this.feedbackListFilter.set('own-events');
-    this.selectedOrganizerFeedbackEventId.set(normalizedEventId);
-    this.clearOrganizerFeedbackStat();
-    this.stackedPopupMode.set('organizerFeedback');
-    this.isStackedPopupOpen.set(true);
-    void this.loadOrganizerFeedbackStat(normalizedEventId);
-  }
-
-  private async loadOrganizerFeedbackStat(eventId: string): Promise<void> {
-    const normalizedEventId = eventId.trim();
-    const userId = this.activeUserId();
-    const requestKey = `${userId}::${normalizedEventId}`;
-    this.organizerFeedbackStatRequestKey = requestKey;
+    const selection = this.openSelection(eventId, 'organizerFeedback');
+    this.organizerFeedbackCarouselIndex.set(0);
     this.organizerFeedbackStatDto.set(null);
-    if (!userId || !normalizedEventId) {
-      this.organizerFeedbackStatLoading.set(false);
-      return;
-    }
     this.organizerFeedbackStatLoading.set(true);
     try {
-      const stat = await this.feedbackService.loadStatistics({
-        userId,
-        eventId: normalizedEventId
-      });
-      if (this.isOrganizerFeedbackStatLoadCurrent(requestKey, normalizedEventId)) {
-        this.organizerFeedbackStatDto.set(stat);
-      }
+      const stat = await this.feedbackService.loadStatistics(selection);
+      if (this.isCurrent(selection)) this.organizerFeedbackStatDto.set(stat);
     } finally {
-      if (this.isOrganizerFeedbackStatLoadCurrent(requestKey, normalizedEventId)) {
-        this.organizerFeedbackStatLoading.set(false);
-      }
+      if (this.isCurrent(selection)) this.organizerFeedbackStatLoading.set(false);
     }
-  }
-
-  private isOrganizerFeedbackStatLoadCurrent(requestKey: string, eventId: string): boolean {
-    return this.organizerFeedbackStatRequestKey === requestKey
-      && this.selectedOrganizerFeedbackEventId() === eventId.trim()
-      && this.stackedPopupMode() === 'organizerFeedback';
-  }
-
-  private clearOrganizerFeedbackStat(): void {
-    this.organizerFeedbackStatRequestKey = '';
-    this.organizerFeedbackStatDto.set(null);
-    this.organizerFeedbackStatLoading.set(false);
   }
 
   protected selectOrganizerFeedbackCarousel(index: number): void {

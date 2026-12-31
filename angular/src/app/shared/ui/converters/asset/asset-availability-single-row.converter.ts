@@ -1,5 +1,5 @@
 import type { AssetOccupancyRowDTO } from '../../../core/contracts/assets/asset.interface';
-import { type SingleRowData, type UiListConverter } from '@fssrepository/myscoutee-components';
+import type { SingleRowData } from '@fssrepository/myscoutee-components';
 
 export interface AssetAvailabilitySingleRowConverterOptions {
   groupLabel?: string | null;
@@ -12,11 +12,12 @@ export class AssetAvailabilitySingleRowConverter {
     options: AssetAvailabilitySingleRowConverterOptions = {}
   ): SingleRowData<AssetOccupancyRowDTO> {
     const status = this.statusLabel(row, options);
+    const tone = this.surfaceTone(row);
     const quantityValue = Math.max(1, Math.trunc(Number(row.quantity) || 1));
     const schedule = `${row.scheduleLabel ?? ''}`.trim();
     const badges = [{
       label: `${status}: ${quantityValue}`,
-      tone: this.statusBadgeTone(row),
+      tone,
       position: 'top-right' as const
     }];
     return {
@@ -33,19 +34,12 @@ export class AssetAvailabilitySingleRowConverter {
       avatarInitials: row.avatarInitials ?? null,
       avatarUrl: row.avatarUrl ?? null,
       avatarToneClass: `user-color-${row.gender}`,
-      surfaceTone: row.isManager ? 'accent' : this.surfaceTone(row),
+      surfaceTone: row.isManager ? 'accent' : tone,
       badges,
       metaRows: schedule && row.detail ? [schedule] : [],
       menuActions: row.menuActions ?? [],
       eagerDetail: row
     };
-  }
-
-  static convertList(
-    rows: readonly AssetOccupancyRowDTO[],
-    options: AssetAvailabilitySingleRowConverterOptions = {}
-  ): SingleRowData<AssetOccupancyRowDTO>[] {
-    return rows.map(row => this.convert(row, options));
   }
 
   private static statusLabel(
@@ -61,17 +55,7 @@ export class AssetAvailabilitySingleRowConverter {
     return this.translate(options, 'asset.requests.status.pending', 'Pending');
   }
 
-  private static surfaceTone(row: AssetOccupancyRowDTO): NonNullable<SingleRowData['surfaceTone']> {
-    if (row.status === 'pending') {
-      return 'warning';
-    }
-    if (row.status === 'assigned') {
-      return 'info';
-    }
-    return 'success';
-  }
-
-  private static statusBadgeTone(row: AssetOccupancyRowDTO): NonNullable<SingleRowData['sideLabelTone']> {
+  private static surfaceTone(row: AssetOccupancyRowDTO): 'warning' | 'info' | 'success' {
     if (row.status === 'pending') {
       return 'warning';
     }
@@ -89,10 +73,3 @@ export class AssetAvailabilitySingleRowConverter {
     return options.translate?.(key, fallback) ?? fallback;
   }
 }
-
-export const assetAvailabilitySingleRowConverter =
-  AssetAvailabilitySingleRowConverter satisfies UiListConverter<
-    AssetOccupancyRowDTO,
-    SingleRowData<AssetOccupancyRowDTO>,
-    AssetAvailabilitySingleRowConverterOptions | undefined
-  >;

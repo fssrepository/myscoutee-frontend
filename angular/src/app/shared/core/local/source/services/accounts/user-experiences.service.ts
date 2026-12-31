@@ -14,22 +14,14 @@ export class LocalUserExperiencesService extends LocalRouteDelayService implemen
   private readonly repository = inject(LocalProfileExperiencesRepository);
 
   async queryUserExperiences(userId: string): Promise<ExperienceEntry[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalUserExperiencesService.EXPERIENCES_ROUTE),
-      (async (): Promise<ExperienceEntry[]> => {
-        return LocalProfileExperiencesMapper.cloneEntries(this.repository.queryUserExperienceRecords(userId));
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay(LocalUserExperiencesService.EXPERIENCES_ROUTE, async () =>
+      this.repository.queryUserExperienceRecords(userId)
+    );
   }
 
   async saveUserExperiences(userId: string, entries: readonly ExperienceEntry[]): Promise<ExperienceEntry[]> {
-    return this.withRouteDelay(LocalUserExperiencesService.EXPERIENCES_ROUTE, async (): Promise<ExperienceEntry[]> => {
-      const savedEntries = this.repository.replaceUserExperienceRecords(
-        userId,
-        LocalProfileExperiencesMapper.toEntries(entries)
-      );
-      return LocalProfileExperiencesMapper.cloneEntries(savedEntries);
-    });
+    return this.withRouteDelay(LocalUserExperiencesService.EXPERIENCES_ROUTE, async () =>
+      this.repository.replaceUserExperienceRecords(userId, LocalProfileExperiencesMapper.toEntries(entries))
+    );
   }
 }

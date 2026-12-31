@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../smart-list-row';
 import { ExplanationGuideService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/help/explanation-guide.service';
 import {
   UiDateUtils,
@@ -11,7 +12,7 @@ import {
   type AppMenuItemSelectEvent
 } from '@fssrepository/myscoutee-components';
 
-import { Component, ViewChild, effect, inject, untracked, computed, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, ViewChild, effect, inject, untracked, computed, linkedSignal, ChangeDetectionStrategy } from '@angular/core';
 import { defer, map } from 'rxjs';
 
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -44,7 +45,10 @@ export class CampaignsPopupComponent {
   private readonly i18n = inject(I18nService);
   private readonly profiles = inject(WorkspaceProfileStore);
   @ViewChild(SmartListComponent) private list?: SmartListComponent<ImageCardData<Campaign>, CampaignFilters>;
-  protected readonly query = signal<{ filters: CampaignFilters }>({ filters: { scope: this.store.session()?.select ? this.store.session()?.scope ?? 'all' : 'own', status: 'published' } });
+  protected readonly query = linkedSignal<{ filters: Required<Pick<CampaignFilters, 'scope' | 'status'>> }>(() => {
+    const session = this.store.session();
+    return { filters: { scope: session?.select ? session.scope : 'own', status: 'published' } };
+  });
   protected readonly config: SmartListConfig<ImageCardData<Campaign>, CampaignFilters> = {
     pageSize: 10, initialPageSize: 20, listLayout: 'card-grid', containerClass: { 'experience-card-list': true, 'assets-card-list': true },
     trackBy: (_index, card) => card.id, cacheable: { identity: card => card.id },
@@ -72,7 +76,7 @@ export class CampaignsPopupComponent {
       const previous = this.renderedSelectionId; this.renderedSelectionId = id;
       untracked(() => {
         for (const key of new Set([previous, id])) if (key)
-          this.list?.patchVisibleItem(card => card.id === key, card => this.card(card.eagerDetail!));
+          patchVisibleRowById(this.list, key, card => this.card(card.eagerDetail!));
       });
     });
     effect(onCleanup => {
@@ -85,7 +89,7 @@ export class CampaignsPopupComponent {
       const f = this.query().filters;
       const matches = campaign.status === f.status && (f.scope !== 'own' || campaign.ownerUserId === this.store.session()?.userId);
       if (!matches) untracked(() => this.list?.removeVisibleItemByIdentity(campaign.id));
-      else if (!untracked(() => this.list?.patchVisibleItem(item => item.id === campaign.id, () => this.card(campaign))))
+      else if (!untracked(() => patchVisibleRowById(this.list, campaign.id, () => this.card(campaign))))
         untracked(() => this.list?.reinsertVisibleItem(this.card(campaign), { loadedRange: 'before-or-within' }));
     });
   }
@@ -95,7 +99,7 @@ export class CampaignsPopupComponent {
     else void this.store.action(event.id, campaign);
   }
   protected readonly model = computed<PopupModel>(() => {
-    const selecting = !!this.store.session()?.select; const status = this.query().filters.status ?? 'published';
+    const selecting = !!this.store.session()?.select; const status = this.query().filters.status;
     const selected = this.store.selected();
     return { errorMessage: this.store.editor() ? null : this.store.error(), title: selecting ? 'campaign.select' : 'campaign.title', size: 'wide', height: 'full', bodyLayout: 'fill',
       onClose: () => this.store.close(),

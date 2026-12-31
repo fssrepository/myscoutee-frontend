@@ -7,13 +7,14 @@
 
       <div class="mingle-configuration__grid">
         @for (field of numberRows(); track field.key) {
-          <label class="mingle-configuration__field" [class.mingle-configuration__field--wide]="field.wide" [attr.data-guide-field]="'mingle-' + field.key">
+          <label class="mingle-configuration__field" [attr.data-guide-field]="'mingle-' + field.key">
             <span class="mingle-configuration__label">
               <mat-icon>{{ field.icon }}</mat-icon>
               <span>{{ field.label | i18n }}</span>
             </span>
             <span class="mingle-configuration__number">
               <input
+                #numberInput
                 type="number"
                 [min]="field.minimum"
                 [max]="field.max"
@@ -21,26 +22,24 @@
                 [value]="draft()[field.key]"
                 [disabled]="field.disabled"
                 [attr.aria-label]="field.label | i18n"
-                (change)="updateNumber(field.key, $event)"
+                (change)="updateNumber(field, numberInput)"
               />
               @if (field.suffix) {
                 <span>{{ field.suffix | i18n }}</span>
               }
             </span>
-            @if (field.hint) {
-              <small>{{ field.hint | i18n }}</small>
-            }
           </label>
         }
       </div>
 
       <label class="mingle-configuration__constraint" [class.is-disabled]="genderDisabled()" data-guide-field="mingle-require-gender-balance">
         <input
+          #genderInput
           type="checkbox"
           [checked]="draft().requireGenderBalance"
           [disabled]="genderDisabled()"
           [attr.aria-label]="'event.editor.mingle.require.gender.balance' | i18n"
-          (change)="updateGenderBalance($event)"
+          (change)="updateGenderBalance(genderInput.checked)"
         />
         <span class="mingle-configuration__constraint-copy">
           <span class="mingle-configuration__label">

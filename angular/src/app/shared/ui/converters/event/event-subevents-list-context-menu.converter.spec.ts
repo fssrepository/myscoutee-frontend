@@ -5,6 +5,14 @@ import { ActivityEventInfoCardConverter } from './activity-event-info-card.conve
 import { EventSubeventsListContextMenuConverter } from './event-subevents-list-context-menu.converter';
 
 describe('EventSubeventsListContextMenuConverter member activity', () => {
+  it('marks a participant filter active and omits invalid pending counts', () => {
+    const [filter, , members] = EventSubeventsListContextMenuConverter.convert({
+      participantOnly: true, editorAction: 'edit', pendingMembers: NaN, membersDisabled: true
+    });
+    expect(filter).toMatchObject({ icon: 'person_pin_circle', checked: true });
+    expect(members).toMatchObject({ counter: null, disabled: true });
+  });
+
   it('keeps the original Edit and View actions inside the Sub Events list', () => {
     const managedEntry = EventSubeventsListContextMenuConverter.convert({
       participantOnly: false,

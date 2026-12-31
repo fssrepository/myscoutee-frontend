@@ -10,29 +10,13 @@ import { chatVoiceClipTableKey } from '@fssrepository/myscoutee-base/app/shared/
 export class ChatVoiceClipsRepository {
   private readonly memoryDb = inject(WorkspaceMemoryDb);
 
-  async saveVoiceClip(key: string, clip: ChatVoiceClip): Promise<void> {
-    const normalizedKey = this.normalizeKey(key);
-    if (!normalizedKey) {
-      throw new Error('Voice clip key is required.');
-    }
-    await this.memoryDb.writeIndexedDbTableEntry(this.storageKey(normalizedKey), this.cloneClip(clip));
+  saveVoiceClip(key: string, clip: ChatVoiceClip): Promise<void> {
+    return this.memoryDb.writeIndexedDbTableEntry(chatVoiceClipTableKey(key), this.cloneClip(clip));
   }
 
   async loadVoiceClip(key: string): Promise<ChatVoiceClip | null> {
-    const normalizedKey = this.normalizeKey(key);
-    if (!normalizedKey) {
-      return null;
-    }
-    const clip = await this.memoryDb.readIndexedDbTableEntry<ChatVoiceClip>(this.storageKey(normalizedKey));
+    const clip = await this.memoryDb.readIndexedDbTableEntry<ChatVoiceClip>(chatVoiceClipTableKey(key));
     return clip ? this.cloneClip(clip) : null;
-  }
-
-  private storageKey(key: string): string {
-    return chatVoiceClipTableKey(key);
-  }
-
-  private normalizeKey(key: string): string {
-    return `${key ?? ''}`.trim();
   }
 
   private cloneClip(clip: ChatVoiceClip): ChatVoiceClip {

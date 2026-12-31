@@ -23,10 +23,15 @@ export class HttpGameService implements UserGameDataService {
   private readonly routeDelay = inject(RouteDelayService);
   private readonly rateOutboxService = inject(RateOutboxService);
   private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
-  private readonly gameCardsUsersSnapshot: UserDto[] = [];
+  private readonly gameCardUsersById = new Map<string, UserDto>();
+  private gameCardsUsersSnapshot?: UserDto[];
+
+  queryGameCardUserById(userId: string): UserDto | null {
+    return this.gameCardUsersById.get(userId) ?? null;
+  }
 
   queryGameCardsUsersSnapshot(): UserDto[] {
-    return this.gameCardsUsersSnapshot;
+    return this.gameCardsUsersSnapshot ??= Array.from(this.gameCardUsersById.values());
   }
 
   async queryUserGameCardsByFilter(
@@ -52,6 +57,7 @@ export class HttpGameService implements UserGameDataService {
             {
               userId: normalizedUserId,
               mode: request.mode ?? 'single',
+              friendUserIds: this.normalizeIds(request.friendUserIds),
               leftQuery: request.leftQuery ?? null,
               rightQuery: request.rightQuery ?? null,
               filterPreferences: request.filterPreferences ?? null,
@@ -106,7 +112,7 @@ export class HttpGameService implements UserGameDataService {
   private applyPendingGameCardOutboxOverlay(
     userId: string,
     request: UserGameCardsQueryRequest,
-    cards: UserGameCardsDto
+    cards: UserGameCardsDto & { socialCards: UserGameSocialCard[] }
   ): UserGameCardsDto {
     const mode = request.mode ?? 'single';
     const pendingRatedUserIds = new Set(
@@ -120,22 +126,22 @@ export class HttpGameService implements UserGameDataService {
     }
 
     if (mode === 'friends-in-common') {
-      const socialCards = (cards.socialCards ?? []).filter(card => !pendingRatedUserIds.has(card.userId.trim()));
+      const socialCards = cards.socialCards.filter(card => !pendingRatedUserIds.has(card.userId.trim()));
       return {
         ...cards,
-        filterCount: Math.max(0, cards.filterCount - ((cards.socialCards ?? []).length - socialCards.length)),
+        filterCount: Math.max(0, cards.filterCount - (cards.socialCards.length - socialCards.length)),
         socialCards
       };
     }
 
     if (mode === 'outside-network' || mode === 'separated-friends') {
-      const socialCards = (cards.socialCards ?? []).filter(card => {
+      const socialCards = cards.socialCards.filter(card => {
         const pairKey = this.toSocialPairKey(card);
         return !pairKey || !pendingRatedPairKeys.has(pairKey);
       });
       return {
         ...cards,
-        filterCount: Math.max(0, cards.filterCount - ((cards.socialCards ?? []).length - socialCards.length)),
+        filterCount: Math.max(0, cards.filterCount - (cards.socialCards.length - socialCards.length)),
         socialCards
       };
     }
@@ -149,7 +155,7 @@ export class HttpGameService implements UserGameDataService {
   }
 
   private toSocialPairKey(card: UserGameSocialCard): string | null {
-    const firstUserId = `${card.userId ?? ''}`.trim();
+    const firstUserId = card.userId.trim();
     const secondUserId = `${card.secondaryUserId ?? card.bridgeUserId ?? ''}`.trim();
     if (!firstUserId || !secondUserId || firstUserId === secondUserId) {
       return null;
@@ -163,15 +169,10 @@ export class HttpGameService implements UserGameDataService {
   private mergeGameCardsUsersSnapshot(users: UserDto[]): void {
     for (const user of users) {
       const normalized = this.cloneUser(user);
-      if (!normalized.id) {
-        continue;
+      if (normalized.id) {
+        this.gameCardUsersById.set(normalized.id, normalized);
+        this.gameCardsUsersSnapshot = undefined;
       }
-      const existingIndex = this.gameCardsUsersSnapshot.findIndex(item => item.id === normalized.id);
-      if (existingIndex >= 0) {
-        this.gameCardsUsersSnapshot[existingIndex] = normalized;
-        continue;
-      }
-      this.gameCardsUsersSnapshot.push(normalized);
     }
   }
 

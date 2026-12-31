@@ -1,3 +1,4 @@
+import { patchVisibleRowById } from '../../../shared/ui/smart-list-row';
 import { RowViewPipe } from '../../../shared/ui/converters/row-view.pipe';
 import { GroupWorkspaceContextService } from "../../../shared/core/base/services/groups/group-workspace-context.service";
 import { ChangeDetectionStrategy, Component, DestroyRef, ViewChild, computed, effect, inject, input, signal } from '@angular/core';
@@ -82,7 +83,7 @@ export class ContentModerationPopupComponent {
   private settingsRevision = 0;
   private get admin() { return this.groupContext()?.actor ?? this.workspace.dashboard()?.activeAdmin; }
   private currentScope(groupId: string | undefined, actorId: string | undefined): boolean {
-    return !this.destroyRef.destroyed && this.groupId === groupId && this.admin?.id === actorId;
+    return !this.destroyRef.destroyed && this.isOpen() && this.groupId === groupId && this.admin?.id === actorId;
   }
   protected readonly config: SmartListConfig<ContentModerationItem> = {
     pageSize: 20, initialPageSize: 20, emptyLabel: 'moderation.empty',
@@ -95,9 +96,15 @@ export class ContentModerationPopupComponent {
   };
   protected readonly loadPage: SmartListLoadPage<ContentModerationItem> = query => from(this.load(query));
   constructor() {
+    const groupId = computed(() => this.groupId);
+    const actorId = computed(() => this.admin?.id);
     effect(() => {
+      this.settingsDraft.set(null);
+      this.saving.set(false);
+      this.settingsError.set(false);
       if (this.isOpen()) {
-        this.settingsDraft.set(null); this.saving.set(false); this.settingsError.set(false);
+        groupId();
+        actorId();
         const group = this.groupContext();
         this.query.update(({ filters }) => ({
           filters: group && filters.category === 'group' ? { ...filters, category: 'all' } : filters
@@ -181,8 +188,8 @@ export class ContentModerationPopupComponent {
         const saved = result.item;
         const filters = this.query().filters;
         const matches = saved.status === filters.status && (filters.category === 'all' || saved.category === filters.category);
-        if (matches) this.list?.patchVisibleItem(row => row.id === saved.id, saved);
-        else this.list?.removeVisibleItems(row => row.id === saved.id, { totalDelta: -1 });
+        if (matches) patchVisibleRowById(this.list, saved.id, saved);
+        else this.list?.removeVisibleItemByIdentity(saved.id);
       }
     });
   }
@@ -231,7 +238,7 @@ export class ContentModerationPopupComponent {
     return [{ id: 'enabled', label: 'moderation.title', icon: 'fact_check', palette: 'orange', kind: 'toggle', layout: 'pill',
       showToggleIndicator: true, closeOnSelect: false, checked: this.settingsDraft()?.enabled === true, disabled: this.saving() }];
   });
-  protected toggleEnabled() { this.settingsDraft.update(value => value && ({ ...value, enabled: !value.enabled })); }
+  protected toggleEnabled() { if (!this.saving()) this.settingsDraft.update(value => value && ({ ...value, enabled: !value.enabled })); }
   protected toggleAuto() {
     if (!this.saving() && this.settingsDraft()?.enabled) this.settingsDraft.update(value => value && ({ ...value, autoApprove: !value.autoApprove }));
   }

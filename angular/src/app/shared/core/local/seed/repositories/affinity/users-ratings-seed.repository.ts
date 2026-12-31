@@ -1,9 +1,6 @@
-import { BaseUserRatesMapper } from '../../../../base/mappers/affinity/rate.mapper';
-import { UiDateUtils } from '@fssrepository/myscoutee-components';
 import { USER_RATES_TABLE_NAME } from '../../../source/entity/affinity/rate.entity';
 import { USERS_TABLE_NAME } from '@fssrepository/myscoutee-base/app/shared/core/local/source/entity/accounts/user.entity';
 import type { WorkspaceUserRecord } from '../../../source/entity/accounts/workspace-user.entity';
-import type { UserRatesRecordCollection } from '../../../source/entity/affinity/rate.entity';
 import { Injectable, inject } from '@angular/core';
 
 import { WorkspaceLocalMemoryDb } from '../../../../common/workspace.db';
@@ -31,27 +28,27 @@ export class SeedUsersRatingsRepository {
     if (this.initialized) {
       return;
     }
-    const users = seedUsers?.length ? [...seedUsers] : this.querySeedUsers();
+    const users = seedUsers?.length ? seedUsers : this.querySeedUsers();
     const visibleSeedUsers = users.filter(user => UserProfileState.isActivityRateVisibleProfile(user));
-    const ownerIdsToSeed = this.collectOwnerIdsNeedingActivityRateSeed(visibleSeedUsers);
+    const owners = this.collectOwnersNeedingActivityRateSeed(visibleSeedUsers);
     const currentRatesCount = this.memoryDb.read()[USER_RATES_TABLE_NAME].ids.length;
     const remainingBootstrapSlots = Math.max(
       0,
       SeedUsersRatingsRepository.MAX_DEMO_ACTIVITY_RATE_BOOTSTRAP_RECORDS - currentRatesCount
     );
-    if (ownerIdsToSeed.length === 0 || remainingBootstrapSlots <= 0) {
+    if (owners.length === 0 || remainingBootstrapSlots <= 0) {
       this.initialized = true;
       return;
     }
 
     const records: UserRateRecord[] = [];
-    for (let ownerIndex = 0; ownerIndex < ownerIdsToSeed.length; ownerIndex += 1) {
-      const ownerUserId = ownerIdsToSeed[ownerIndex];
-      if (!ownerUserId) {
-        continue;
-      }
-      const ownerGraphCohortUsers = this.graphSeedCohortUsers(visibleSeedUsers, ownerUserId);
-      const ownerRecords = SeedUserRatesBuilder.buildGeneratedRateItemsForUser(ownerGraphCohortUsers, ownerUserId, {
+    const split = visibleSeedUsers.length < SeedUsersRatingsRepository.MIN_ACTIVITY_RATE_CONNECTIONS * 2
+      ? visibleSeedUsers.length : Math.ceil(visibleSeedUsers.length * 2 / 3);
+    const first = visibleSeedUsers.slice(0, split);
+    const second = visibleSeedUsers.slice(split);
+    for (const [ownerIndex, { ownerUserId, position }] of owners.entries()) {
+      const cohort = position < split ? first : second;
+      const ownerRecords = SeedUserRatesBuilder.buildGeneratedRateItemsForUser(cohort, ownerUserId, {
         extraSingleGivenCount: ownerIndex < SeedUsersRatingsRepository.FEATURED_DEMO_ACTIVITY_RATE_OWNER_COUNT
           ? SeedUsersRatingsRepository.FEATURED_DEMO_ACTIVITY_RATE_EXTRA_SINGLE_GIVEN_COUNT
           : SeedUsersRatingsRepository.DEFAULT_DEMO_ACTIVITY_RATE_EXTRA_SINGLE_GIVEN_COUNT,
@@ -74,19 +71,14 @@ export class SeedUsersRatingsRepository {
       const ids = [...current.ids];
       const existingIds = new Set(ids);
       for (const record of records) {
-        byId[record.id] = { ...record };
-        if (!existingIds.has(record.id)) {
-          existingIds.add(record.id);
-          ids.push(record.id);
-        }
+        if (existingIds.has(record.id)) continue;
+        byId[record.id] = record;
+        existingIds.add(record.id);
+        ids.push(record.id);
       }
       return {
         ...state,
-        [USER_RATES_TABLE_NAME]: this.rebuildUserRatesTableIndex({
-          ...current,
-          byId,
-          ids
-        })
+        [USER_RATES_TABLE_NAME]: { ...current, byId, ids }
       };
     });
     this.initialized = true;
@@ -102,82 +94,42 @@ export class SeedUsersRatingsRepository {
     return SeedUserBuilder.buildExpandedDemoUsers(SeedUsersRatingsRepository.DEFAULT_DEMO_USERS_COUNT);
   }
 
-  private collectOwnerIdsNeedingActivityRateSeed(
-    users: readonly { id: string; gender?: 'woman' | 'man' }[]
-  ): string[] {
-    const counterpartIdsByOwner = new Map<string, Set<string>>();
-    for (const user of users) {
-      const ownerUserId = user.id.trim();
-      if (!ownerUserId) {
-        continue;
-      }
-      counterpartIdsByOwner.set(ownerUserId, new Set<string>());
-    }
+  private collectOwnersNeedingActivityRateSeed(users: readonly WorkspaceUserRecord[]) {
+    const owners = new Map<string, { position: number; counterpartIds: Set<string> }>();
+    users.forEach((user, position) => {
+      const id = user.id.trim();
+      if (id && !owners.has(id)) owners.set(id, { position, counterpartIds: new Set() });
+    });
 
     const ratesTable = this.memoryDb.read()[USER_RATES_TABLE_NAME];
     for (const id of ratesTable.ids) {
       const record = ratesTable.byId[id];
-      if (!record) {
-        continue;
+      const ownerUserId = record?.ownerUserId?.trim();
+      if (!ownerUserId) continue;
+      const owner = owners.get(ownerUserId);
+      if (!owner) continue;
+      for (const id of this.activityRateCounterpartUserIds(record, ownerUserId)) {
+        owner.counterpartIds.add(id);
       }
-      const ownerUserId = record.ownerUserId?.trim() ?? '';
-      const bucket = counterpartIdsByOwner.get(ownerUserId);
-      if (!bucket) {
-        continue;
-      }
-      for (const counterpartUserId of this.activityRateCounterpartUserIds(record, ownerUserId)) {
-        if (counterpartUserId) {
-          bucket.add(counterpartUserId);
-        }
+      if (owner.counterpartIds.size >= SeedUsersRatingsRepository.MIN_ACTIVITY_RATE_CONNECTIONS) {
+        owners.delete(ownerUserId);
       }
     }
 
-    return [...counterpartIdsByOwner.entries()]
-      .filter(([, counterpartIds]) => counterpartIds.size < SeedUsersRatingsRepository.MIN_ACTIVITY_RATE_CONNECTIONS)
-      .map(([ownerUserId]) => ownerUserId);
-  }
-
-  private graphSeedCohortUsers<TUser extends { id: string }>(users: readonly TUser[], ownerUserId: string): readonly TUser[] {
-    if (users.length < SeedUsersRatingsRepository.MIN_ACTIVITY_RATE_CONNECTIONS * 2) {
-      return users;
-    }
-    const midpoint = Math.ceil(users.length * 2 / 3);
-    const ownerIndex = users.findIndex(user => user.id.trim() === ownerUserId.trim());
-    if (ownerIndex < 0) {
-      return users;
-    }
-    const cohortStart = ownerIndex < midpoint ? 0 : midpoint;
-    const cohortEnd = ownerIndex < midpoint ? midpoint : users.length;
-    return users.slice(cohortStart, cohortEnd);
+    return Array.from(owners, ([ownerUserId, { position }]) => ({ ownerUserId, position }));
   }
 
   private activityRateCounterpartUserIds(record: UserRateRecord, ownerUserId: string): string[] {
-    const normalizedOwnerUserId = ownerUserId.trim();
-    if (!normalizedOwnerUserId) {
-      return [];
-    }
-    if (record.mode === 'pair' && record.ownerUserId?.trim() === normalizedOwnerUserId) {
+    if (record.mode === 'pair') {
       return [record.fromUserId.trim(), record.toUserId.trim()]
-        .filter(userId => userId.length > 0 && userId !== normalizedOwnerUserId);
+        .filter(userId => userId.length > 0 && userId !== ownerUserId);
     }
-    if (record.fromUserId.trim() === normalizedOwnerUserId) {
+    if (record.fromUserId.trim() === ownerUserId) {
       return [record.toUserId.trim()].filter(Boolean);
     }
-    if (record.toUserId.trim() === normalizedOwnerUserId) {
+    if (record.toUserId.trim() === ownerUserId) {
       return [record.fromUserId.trim()].filter(Boolean);
     }
     return [];
-  }
-
-  private rebuildUserRatesTableIndex(table: UserRatesRecordCollection): UserRatesRecordCollection {
-    return BaseUserRatesMapper.rebuildUserRatesTableIndex(table);
-  }
-
-  private relevantUserRateUserIds(record: UserRateRecord): string[] {
-    return BaseUserRatesMapper.relevantUserRateUserIds(record);
-  }
-
-  private dynamicRecordDateValue(record: UserRateRecord | null | undefined): number {
-    return BaseUserRatesMapper.dynamicRecordDateValue(record);
   }
 }

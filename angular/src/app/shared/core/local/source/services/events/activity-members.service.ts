@@ -25,13 +25,13 @@ import { LocalActivityResourcesService } from './activity-resources.service';
 import {
   LocalActivityMembersBuilder,
   WorkspaceUsersMapper,
-  type ActivityMemberProfileFallback,
-  type LocalActivityMembersOwnerSnapshot
+  type ActivityMemberProfileResolver
 } from '../../mappers';
 import { LocalUserRealtimeSnapshotBuilder } from '../../builders';
 import type {
   ActivityMemberActionResultDTO,
   ActivityMemberDTO,
+  ActivityMemberCounts,
   ActivityMemberOwnerRef,
   ActivityMemberSyncKnownItemDTO,
   ActivityMembersQueryOptions,
@@ -78,13 +78,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     owner: ActivityMemberOwnerRef,
     options?: ActivityMembersQueryOptions
   ): Promise<ActivityMemberDTO[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE),
-      (async (): Promise<ActivityMemberDTO[]> => {
-        return this.loadMembersByOwner(owner, options);
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE, () => this.loadMembersByOwner(owner, options));
   }
 
   async syncMembersByOwner(
@@ -93,29 +87,23 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     options?: ActivityMembersQueryOptions,
     signal?: AbortSignal
   ): Promise<ActivityMembersSyncResultDTO> {
-    this.throwIfAborted(signal);
-    signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE),
-      (async (): Promise<ActivityMembersSyncResultDTO> => {
-        this.throwIfAborted(signal);
-        const current = await this.loadMembersByOwner(owner, options);
-        const currentById = new Map(current.map(member => [member.id, member] as const));
-        const knownRevisionsById = new Map(knownItems
-          .map(item => [`${item.id ?? ''}`.trim(), `${item.revision ?? ''}`] as const)
-          .filter(([id]) => id.length > 0));
-        const upserts = current.filter(member => {
-          const knownRevision = knownRevisionsById.get(member.id);
-          return knownRevision === undefined || knownRevision !== this.memberRevision(member);
-        });
-        const removedIds = [...knownRevisionsById.keys()].filter(id => !currentById.has(id));
-        return {
-          upserts,
-          removedIds,
-          total: current.length
-        };
-      })()
-    ]);
+    const response = await this.withRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE, async () => {
+      const current = await this.loadMembersByOwner(owner, options);
+      const currentById = new Map(current.map(member => [member.id, member] as const));
+      const knownRevisionsById = new Map(knownItems
+        .map(item => [`${item.id ?? ''}`.trim(), `${item.revision ?? ''}`] as const)
+        .filter(([id]) => id.length > 0));
+      const upserts = current.filter(member => {
+        const knownRevision = knownRevisionsById.get(member.id);
+        return knownRevision === undefined || knownRevision !== this.memberRevision(member);
+      });
+      const removedIds = [...knownRevisionsById.keys()].filter(id => !currentById.has(id));
+      return {
+        upserts,
+        removedIds,
+        total: current.length
+      };
+    }, signal);
     signal?.throwIfAborted();
     return response;
   }
@@ -131,20 +119,12 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     return this.visibleMembers(this.entriesFromRecords(await this.activityMembersRepository.queryRecordsByOwner(owner, options), owner));
   }
 
-  peekSummaryByOwner(owner: ActivityMemberOwnerRef): ActivityMembersSummaryDto | null {
-    return this.summaryFromOwner(owner);
+  peekCountsByOwner(owner: ActivityMemberOwnerRef): ActivityMemberCounts | null {
+    return this.activityMembersRepository.peekCountsByOwner(owner);
   }
 
-  async querySummariesByOwners(owners: readonly ActivityMemberOwnerRef[]): Promise<ActivityMembersSummaryDto[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE),
-      (async (): Promise<ActivityMembersSummaryDto[]> => {
-        return this.activityMembersRepository.normalizeOwners(owners)
-          .map(owner => this.summaryFromOwner(owner))
-          .filter((summary): summary is ActivityMembersSummaryDto => Boolean(summary));
-      })()
-    ]);
-    return response;
+  peekSummaryByOwner(owner: ActivityMemberOwnerRef): ActivityMembersSummaryDto | null {
+    return this.activityMembersRepository.peekSummaryByOwner(owner);
   }
 
   async replaceMembersByOwner(
@@ -154,11 +134,8 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     actorUserId = '',
     options?: ActivityMembersQueryOptions
   ): Promise<void> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE),
-      this.writeMembersByOwner(owner, members, capacityTotal, actorUserId, options)
-    ]);
-    return response;
+    return this.withRouteDelay(LocalActivityMembersService.MEMBERS_ROUTE,
+      () => this.writeMembersByOwner(owner, members, capacityTotal, actorUserId, options));
   }
 
   /** Undelayed owner operation for an aggregate local request. */
@@ -207,12 +184,6 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     const records = members.map(member => {
       const previous = existingRecordsById.get(member.id) ?? null;
       const next = LocalActivityMembersBuilder.toRecord(normalizedOwner, member, previous);
-      // These audit fields are owned by the command, not by the submitted member DTO.
-      next.eventVipInvitation = previous?.eventVipInvitation === true;
-      next.eventVipAcceptedAtIso = previous?.eventVipAcceptedAtIso ?? null;
-      next.eventVipOfferedAtIso = previous?.eventVipOfferedAtIso ?? null;
-      next.eventVipOfferedPricing = previous?.eventVipOfferedPricing ?? null;
-      next.eventVipPriceAudit = previous?.eventVipPriceAudit ?? [];
       if (normalizedOwner.ownerType === 'event' && member.status === 'pending'
           && member.requestKind === 'invite'
           && !(previous?.status === 'pending' && previous.requestKind === 'invite')) {
@@ -221,7 +192,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         next.eventVipOfferedAtIso = organizerInvitation ? next.updatedAtIso : null;
         next.eventVipOfferedPricing = organizerInvitation ? structuredClone(invitationEvent?.pricing ?? null) : null;
         if (organizerInvitation) {
-          next.eventVipPriceAudit = [...next.eventVipPriceAudit, {
+          next.eventVipPriceAudit = [...(previous?.eventVipPriceAudit ?? []), {
             invitationId: `${normalizedOwner.ownerId}:${member.userId}:${next.eventVipOfferedAtIso}`,
             action: 'offered', actorUserId, atIso: next.updatedAtIso, pricing: next.eventVipOfferedPricing
           }];
@@ -230,11 +201,10 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
       return next;
     });
     records.push(...retainedHidden);
-    const ownerSnapshot = this.ownerSnapshotFromOwner(normalizedOwner);
     this.activityMembersRepository.replaceRecordsByOwner(
       normalizedOwner,
       records,
-      capacityTotal ?? ownerSnapshot?.capacityTotal ?? null
+      capacityTotal ?? this.activityMembersRepository.peekCountsByOwner(normalizedOwner)!.capacityTotal
     );
     if (normalizedOwner.ownerType === 'event') {
       this.eventsRepository.synchronizeEventMemberProjection(normalizedOwner.ownerId);
@@ -342,23 +312,25 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
           : this.entriesFromRecords(previousRecords, normalizedOwner);
         const normalizedActorUserId = actorUserId.trim();
         const normalizedTargetMemberId = `${options?.targetMemberId ?? ''}`.trim();
-        const targetMember = previousMembers.find(member =>
+        const targetIndex = previousMembers.findIndex(member =>
           member.userId === normalizedTargetUserId
           && (!normalizedTargetMemberId || member.id === normalizedTargetMemberId)
-        ) ?? null;
+        );
+        const targetMember = previousMembers[targetIndex];
+        if (!targetMember) return previousMembers;
         const actorCanManage = this.canManageOwnerMembers(
           normalizedOwner,
           previousMembers,
           normalizedActorUserId,
           options
         );
-        const targetIsInvitation = targetMember?.status === 'pending'
+        const targetIsInvitation = targetMember.status === 'pending'
           && this.isInvitation(targetMember);
         const actorOwnsInvitation = targetIsInvitation
-          && targetMember?.invitedByUserId?.trim() === normalizedActorUserId;
+          && targetMember.invitedByUserId?.trim() === normalizedActorUserId;
         const actorIsInvitee = targetIsInvitation
           && normalizedActorUserId === normalizedTargetUserId;
-        const targetIsApprovalRequest = targetMember?.status === 'pending'
+        const targetIsApprovalRequest = targetMember.status === 'pending'
           && targetMember.requestKind !== 'payment'
           && !targetIsInvitation;
         const organizerParticipationAction = action === 'set-organizer-only' || action === 'set-participant';
@@ -373,9 +345,9 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         const organizerParticipationAllowed = organizerParticipationAction
           && normalizedActorUserId === normalizedTargetUserId
           && (actorCanManage || scopedAssetMembers != null)
-          && (targetMember?.status === 'accepted' || targetMember?.status === 'pending');
+          && (targetMember.status === 'accepted' || targetMember.status === 'pending');
         const removingOwnAcceptedMembership = action === 'remove'
-          && targetMember?.status === 'accepted'
+          && targetMember.status === 'accepted'
           && normalizedActorUserId === normalizedTargetUserId
           && targetMember.role !== 'Admin'
           && targetMember.role !== 'Manager';
@@ -386,7 +358,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
           ? organizerParticipationAllowed
           : action === 'accept'
           ? (
-            (actorIsInvitee && targetIsInvitation)
+            actorIsInvitee
             || (actorCanManage && targetIsApprovalRequest)
           )
           : action === 'remove'
@@ -398,7 +370,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
               || withdrawingOwnApprovalRequest
             )
             : actorCanManage;
-        if (!targetMember || !actionAllowed) {
+        if (!actionAllowed) {
           return previousMembers;
         }
         if (normalizedOwner.ownerType === 'event'
@@ -413,7 +385,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
           : null;
         const awaitingPayment = Boolean(approvalBasket && approvalBasket.totalAmount > 0 && !approvalBasket.checkoutSessionId);
         const nextMembers = previousMembers.map(member => {
-          const targetExactMember = member.id === targetMember?.id;
+          const targetExactMember = member.id === targetMember.id;
           const targetOrganizerScope = organizerParticipationAction
             && member.userId === normalizedTargetUserId;
           if (!targetExactMember && !targetOrganizerScope) {
@@ -518,10 +490,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         }
         if (scopedAssetMembers) {
           if (organizerParticipationAction) {
-            const nextMember = nextMembers.find(member => member.userId === normalizedTargetUserId);
-            if (!nextMember) {
-              return previousMembers;
-            }
+            const nextMember = nextMembers[targetIndex];
             const existingTargetRecord = previousRecords.find(record => record.userId === normalizedTargetUserId) ?? null;
             const nextTargetRecord = LocalActivityMembersBuilder.toRecord(
               normalizedOwner,
@@ -534,17 +503,17 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
                 ...previousRecords.filter(record => record.userId !== normalizedTargetUserId),
                 nextTargetRecord
               ],
-              this.ownerSnapshotFromOwner(normalizedOwner)?.capacityTotal ?? null
+              this.activityMembersRepository.peekCountsByOwner(normalizedOwner)!.capacityTotal
             );
             return LocalActivityMembersBuilder.sortEntriesForManagement(
-              this.scopedAssetMembers(normalizedOwner, options) ?? []
+              this.scopedAssetMembers(normalizedOwner, options)!
             );
           }
           if (action !== 'accept' && action !== 'remove') {
             return previousMembers;
           }
-          const eventId = `${options?.eventId ?? ''}`.trim();
-          const subEventId = `${options?.subEventId ?? ''}`.trim();
+          const eventId = options!.eventId!.trim();
+          const subEventId = options!.subEventId!.trim();
           const authorizationEventId = ActivityResourceBuilder.authorizationEventId(eventId, subEventId);
           const persisted = this.assetsRepository.applyScopedAssetMemberAction(
             normalizedOwner.ownerId,
@@ -558,7 +527,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
             return previousMembers;
           }
           return LocalActivityMembersBuilder.sortEntriesForManagement(
-            this.scopedAssetMembers(normalizedOwner, options) ?? []
+            this.scopedAssetMembers(normalizedOwner, options)!
           );
         }
         if (awaitingPayment) {
@@ -576,13 +545,12 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         const nextRecords = nextMembers.map(member => LocalActivityMembersBuilder.toRecord(
           normalizedOwner,
           member,
-          previousRecordsById.get(member.id) ?? null
+          previousRecordsById.get(member.id)
         ));
-        const ownerSnapshot = this.ownerSnapshotFromOwner(normalizedOwner);
         this.activityMembersRepository.replaceRecordsByOwner(
           normalizedOwner,
           nextRecords,
-          ownerSnapshot?.capacityTotal ?? null
+          this.activityMembersRepository.peekCountsByOwner(normalizedOwner)!.capacityTotal
         );
         if (normalizedOwner.ownerType === 'event') {
           if (action === 'remove' && targetMember.status === 'accepted') {
@@ -649,7 +617,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
           if (refreshedEvent && action === 'accept' && !awaitingPayment) {
             this.appendEventMemberJoinedNotifications(
               refreshedEvent,
-              nextMembers.find(member => member.userId === normalizedTargetUserId) ?? targetMember,
+              nextMembers[targetIndex],
               nextMembers.filter(member => member.status === 'accepted'),
               nowIso
             );
@@ -819,7 +787,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         message: `You were removed from ${eventTitle}.`,
         createdAtIso: removedAtIso,
         readAtIso: null,
-        senderUserId: actorUserId || null,
+        senderUserId: actorUserId,
         senderName: actor?.name ?? null,
         senderAvatarUrl: actor?.images?.[0] ?? null,
         actionPath: '/game',
@@ -841,7 +809,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
           : `${memberName} was removed from ${eventTitle}.`,
         createdAtIso: removedAtIso,
         readAtIso: null,
-        senderUserId: actorUserId || null,
+        senderUserId: actorUserId,
         senderName: actor?.name ?? null,
         senderAvatarUrl: actor?.images?.[0] ?? null,
         actionPath: '/game',
@@ -893,7 +861,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         message: `You were ${actionText} ${eventTitle}.`,
         createdAtIso: changedAtIso,
         readAtIso: null,
-        senderUserId: actorUserId || null,
+        senderUserId: actorUserId,
         senderName: actor?.name ?? null,
         senderAvatarUrl: actor?.images?.[0] ?? null,
         actionPath: '/game',
@@ -913,7 +881,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         message: `${memberName} was ${actionText} ${eventTitle}.`,
         createdAtIso: changedAtIso,
         readAtIso: null,
-        senderUserId: actorUserId || null,
+        senderUserId: actorUserId,
         senderName: actor?.name ?? null,
         senderAvatarUrl: actor?.images?.[0] ?? null,
         actionPath: '/game',
@@ -987,7 +955,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
       message: `Your request to join ${eventTitle} was approved.`,
       createdAtIso: approvedAtIso,
       readAtIso: null,
-      senderUserId: actorUserId || null,
+      senderUserId: actorUserId,
       senderName: actor?.name ?? null,
       senderAvatarUrl: actor?.images?.[0] ?? null,
       actionPath: '/game',
@@ -1060,9 +1028,6 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     previousMembers: readonly ActivityMemberDTO[],
     nextMembers: readonly ActivityMemberDTO[]
   ): Promise<void> {
-    if (owner.ownerType !== 'event') {
-      return;
-    }
     const previouslyAccepted = new Set(previousMembers
       .filter(member => member.status === 'accepted')
       .map(member => member.userId.trim())
@@ -1141,49 +1106,18 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
 
   private entriesFromRecords(
     records: readonly ActivityMemberRecord[],
-    owner?: ActivityMemberOwnerRef
+    owner: ActivityMemberOwnerRef
   ): ActivityMemberDTO[] {
     const userIds = records.map(record => record.userId);
-    const involvementRecordsByUserId = owner
-      ? this.activityMembersRepository.queryInvolvementRecordsByOwnerAndUsers(owner, userIds)
-      : new Map<string, ActivityMemberRecord[]>();
+    const involvementRecordsByUserId = this.activityMembersRepository.queryInvolvementRecordsByOwnerAndUsers(owner, userIds);
+    const { resolve } = this.memberProfiles();
     return LocalActivityMembersBuilder.sortEntriesForManagement(
       records.map(record => LocalActivityMembersBuilder.toEntry(
         record,
-        (userId, fallback) => this.resolveDemoUser(userId, fallback),
+        resolve,
         involvementRecordsByUserId.get(record.userId.trim()) ?? []
       ))
     );
-  }
-
-  private summaryFromOwner(owner: ActivityMemberOwnerRef): ActivityMembersSummaryDto | null {
-    const snapshot = this.ownerSnapshotFromOwner(owner);
-    return snapshot ? LocalActivityMembersBuilder.ownerSnapshotToSummary(snapshot) : null;
-  }
-
-  private ownerSnapshotFromOwner(owner: ActivityMemberOwnerRef): LocalActivityMembersOwnerSnapshot | null {
-    const normalizedOwner = this.activityMembersRepository.normalizeOwnerRef(owner);
-    if (!normalizedOwner) {
-      return null;
-    }
-    const records = this.activityMembersRepository.peekRecordsByOwner(normalizedOwner);
-    const acceptedMembers = records
-      .filter(record => record.status === 'accepted' && record.organizerOnly !== true)
-      .length;
-    const capacityTotal = this.activityMembersRepository.resolveOwnerCapacityTotal(normalizedOwner, acceptedMembers);
-    return this.ownerSnapshotFromRecords(normalizedOwner, records, capacityTotal);
-  }
-
-  private ownerSnapshotFromRecords(
-    owner: ActivityMemberOwnerRef,
-    records: readonly ActivityMemberRecord[],
-    capacityTotal?: number | null
-  ): LocalActivityMembersOwnerSnapshot {
-    return LocalActivityMembersBuilder.recordsToOwnerSnapshot(owner, records, capacityTotal);
-  }
-
-  private existingRecordsById(owner: ActivityMemberOwnerRef): ReadonlyMap<string, ActivityMemberRecord> {
-    return new Map(this.activityMembersRepository.peekRecordsByOwner(owner).map(record => [record.id, record] as const));
   }
 
   private scopedAssetMembers(
@@ -1201,7 +1135,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
       return [];
     }
     const nowIso = UiDateUtils.toIsoDateTime(new Date());
-    const users = this.localActivityMemberUsers;
+    const { resolve, users } = this.memberProfiles();
     const ownerUserId = `${asset.ownerUserId ?? ''}`.trim();
     const scopedManagerUserId = this.activityResourcesService.peekAssignedAssetManagerUserId(
       eventId,
@@ -1217,7 +1151,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
         && ownerUserId
         && !asset.ownerReleasedAtIso
         && scopedManagerUserId === ownerUserId) {
-      const profile = this.resolveDemoUser(ownerUserId, {
+      const profile = resolve(ownerUserId, {
         name: asset.ownerName,
         city: asset.city
       });
@@ -1261,7 +1195,7 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
       if (!userId || userId === ownerUserId) {
         continue;
       }
-      const profile = this.resolveDemoUser(userId, {
+      const profile = resolve(userId, {
         name: request.name,
         initials: request.initials,
         city: asset.city,
@@ -1305,44 +1239,33 @@ export class LocalActivityMembersService extends LocalRouteDelayService {
     return members;
   }
 
-  private resolveDemoUser(userId: string, fallback: ActivityMemberProfileFallback): UserDto {
-    const normalizedUserId = userId.trim();
-    const fallbackName = fallback.name?.trim() || 'Unknown User';
-    const fallbackInitials = fallback.initials?.trim() || ActivityUtils.initialsFromText(fallbackName);
-    const fallbackCity = fallback.city?.trim() || '';
-    const fallbackGender = fallback.gender ?? 'man';
-    const demoUsers = this.localActivityMemberUsers;
-    const byId = demoUsers.find(user => user.id === normalizedUserId);
-    if (byId) {
-      return byId;
-    }
-    const templateSeed = ActivityUtils.hashText(`${normalizedUserId}:${fallbackName}`);
-    const template = demoUsers[templateSeed % demoUsers.length];
-    return {
-      ...(template ?? demoUsers[0]),
-      id: normalizedUserId || template?.id || 'unknown-user',
-      name: fallbackName || template?.name || 'Unknown User',
-      initials: fallbackInitials || template?.initials || 'UN',
-      city: fallbackCity || template?.city || '',
-      gender: fallbackGender || template?.gender || 'man'
-    };
-  }
+  private memberProfiles() {
+    // Older bookings may have only a name. Read the directory lazily, once per roster.
+    let directory: UserDto[] | undefined;
+    let index: ReturnType<typeof ActivityUtils.indexAssetRequestUsers> | undefined;
+    const all = () => directory ??= this.localUsersRepository.queryAllUsers().filter(user => user.id.trim());
+    const users = () => index ??= ActivityUtils.indexAssetRequestUsers(all());
+    const resolve: ActivityMemberProfileResolver = (userId, fallback) => {
+      const id = userId.trim();
+      const record = this.localUsersRepository.queryUserById(id);
+      if (id && record) return WorkspaceUsersMapper.toDto(record);
 
-  private get localActivityMemberUsers(): UserDto[] {
-    return (this.localUsersRepository.queryAllUsers() as UserDto[])
-      .filter(user => user.id.trim().length > 0);
+      const name = fallback.name?.trim() || 'Unknown User';
+      const profiles = all();
+      const template = profiles[ActivityUtils.hashText(`${id}:${name}`) % profiles.length];
+      return {
+        ...template,
+        id: id || template?.id || 'unknown-user',
+        name,
+        initials: fallback.initials?.trim() || ActivityUtils.initialsFromText(name),
+        city: fallback.city?.trim() || template?.city || '',
+        gender: fallback.gender ?? 'man'
+      };
+    };
+    return { resolve, users };
   }
 
   private memberRevision(member: ActivityMemberDTO): string {
     return `${member.revision ?? member.actionAtIso ?? member.id}`;
-  }
-
-  private throwIfAborted(signal?: AbortSignal): void {
-    if (!signal?.aborted) {
-      return;
-    }
-    const error = new Error('Request aborted.');
-    error.name = 'AbortError';
-    throw error;
   }
 }

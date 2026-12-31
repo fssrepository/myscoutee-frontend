@@ -19,6 +19,7 @@ const state = (waiting = false): MingleStateDTO => ({
 
 describe('MingleStore live table flow', () => {
   let store: MingleStore;
+  let action: ReturnType<typeof vi.fn>;
   let query: ReturnType<typeof vi.fn>;
   let navigate: ReturnType<typeof vi.fn>;
   let unread = signal(0);
@@ -26,11 +27,12 @@ describe('MingleStore live table flow', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     unread = signal(0);
+    action = vi.fn();
     query = vi.fn().mockResolvedValue(null);
     navigate = vi.fn();
     TestBed.configureTestingModule({ providers: [
       MingleStore,
-      { provide: EventsService, useValue: { queryMingleState: query } },
+      { provide: EventsService, useValue: { queryMingleState: query, applyMingleAction: action } },
       { provide: I18nService, useValue: { translateParams: (key: string) => key } },
       { provide: MemberMenuStore, useValue: { requestActivitiesNavigation: navigate } },
       { provide: NotificationCenterStore, useValue: { unreadCount: unread } },
@@ -114,5 +116,138 @@ describe('MingleStore live table flow', () => {
     expect(store.state()?.tableNumber).toBe(1);
     store.activate('another-user');
     expect(store.state()).toBeNull();
+  });
+
+  it('only acknowledges a notification after a valid table can open', async () => {
+    expect(store.countdown()).toBe('');
+    expect(store.statusLabel()).toBe('');
+    expect(store.roundLabel()).toBe('');
+    expect(store.attention()).toBe(false);
+    expect(await store.openCurrentTable('event-1')).toBe(false);
+    expect(await store.openCurrentTable()).toBe(false);
+    store.activate('viewer');
+    store.activate('viewer');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(query).toHaveBeenCalledTimes(1);
+    query.mockResolvedValueOnce({ ...state(), tables: [] });
+    expect(await store.openCurrentTable('event-1')).toBe(false);
+    expect(store.attention()).toBe(true);
+    const invalid = { ...state(), eventId: 'other', tables: [{ ...state().tables[0], subEventId: '' }] };
+    query.mockResolvedValueOnce(invalid);
+    expect(await store.openCurrentTable('other')).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
+    query.mockResolvedValue({ ...state(), canManage: true, phaseEndsAtIso: null });
+    expect(await store.openCurrentTable(' event-1 ')).toBe(true);
+    expect(store.attention()).toBe(false);
+    expect(store.countdown()).toBe('0:00');
+    expect(store.statusLabel()).toBe('mingle.live.ROUND');
+    expect(store.roundLabel()).toBe('mingle.live.round');
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ canManage: true, viewOnly: false, ownerId: 'table-1' })
+    );
+    query.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(query).toHaveBeenCalledExactlyOnceWith('viewer', 'event-1');
+    store.closeLiveView();
+    store.activate('');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the active assignment on a failed link and ignores obsolete notification results', async () => {
+    query.mockResolvedValue(state());
+    store.activate('viewer');
+    await vi.advanceTimersByTimeAsync(0);
+    query.mockRejectedValueOnce(new Error('offline'));
+    expect(await store.openCurrentTable('other')).toBe(false);
+    expect(store.state()?.eventId).toBe('event-1');
+    query.mockResolvedValueOnce({ ...state(), eventId: 'other' });
+    const previous = store.openCurrentTable('other');
+    query.mockResolvedValueOnce({ ...state(), eventId: 'new' });
+    const latest = store.openCurrentTable('new');
+    expect(await previous).toBe(false);
+    expect(await latest).toBe(true);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    const stale = store.openCurrentTable('event-1');
+    store.activate('second');
+    expect(await stale).toBe(false);
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes only in the foreground and discards late results after switching accounts', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    try {
+      query.mockResolvedValueOnce(state());
+      store.activate('viewer');
+      store.activate('');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.state()).toBeNull();
+      store.activate('other');
+      await vi.advanceTimersByTimeAsync(0);
+      query.mockClear().mockResolvedValue(state());
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(query).not.toHaveBeenCalled();
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(query).toHaveBeenCalledExactlyOnceWith('other', undefined);
+      expect(store.state()?.revision).toBe(1);
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
+  it('keeps an applied pause when a prior read finishes late and ignores writes from another account', async () => {
+    let finish!: (s: MingleStateDTO) => void;
+    query.mockReturnValueOnce(
+      new Promise<MingleStateDTO>(resolve => {
+        finish = resolve;
+      })
+    );
+    store.activate('viewer');
+    const paused = { ...state(), status: 'PAUSED', revision: 2 };
+    action.mockResolvedValueOnce(paused);
+    expect(await store.applyAction('event-1', ' viewer ', 'pause', 1)).toBe(paused);
+    finish(state());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.state()).toBe(paused);
+    action.mockResolvedValueOnce(null);
+    expect(await store.applyAction('event-1', 'viewer', 'stop')).toBeNull();
+    action.mockResolvedValueOnce(state());
+    const previous = store.applyAction('event-1', 'viewer', 'resume');
+    store.activate('other');
+    await previous;
+    expect(store.state()).toBeNull();
+  });
+
+  it('handles a break without a document and stops polling after completion', async () => {
+    vi.stubGlobal('document', undefined);
+    try {
+      const session = TestBed.runInInjectionContext(() => new MingleStore());
+      action.mockResolvedValueOnce({ ...state(), status: 'BREAK' });
+      session.activate('viewer');
+      await session.applyAction('event-1', 'viewer', 'pause');
+      expect(session.visible()).toBe(true);
+      action.mockResolvedValueOnce({ ...state(), status: 'COMPLETED' });
+      await session.applyAction('event-1', 'viewer', 'stop');
+      expect(session.visible()).toBe(false);
+      session.ngOnDestroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not request state on a background poll', async () => {
+    query.mockResolvedValue(state());
+    store.activate('viewer');
+    await vi.advanceTimersByTimeAsync(0);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(query).toHaveBeenCalledTimes(1);
+    } finally {
+      hidden.mockRestore();
+    }
   });
 });

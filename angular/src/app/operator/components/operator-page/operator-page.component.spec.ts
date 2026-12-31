@@ -1,4 +1,5 @@
-import { signal, type Signal } from '@angular/core';
+import { POPUP_ADAPTERS, POPUP_ADAPTER } from '../../../shared/ui/context/popup-adapter-loaders';
+import { Component, signal, type Signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 
 import { I18nService } from '@fssrepository/myscoutee-base/app/shared/core/base/services/localization/i18n.service';
@@ -22,12 +23,19 @@ import { OperatorRegistryStore } from '../../../shared/ui/context/stores/operato
 import { RegistryWorkspaceStore } from '../../../shared/ui/context/stores/operator/registry-workspace.store';
 import { LeaderboardEntryPipe, OperatorPageComponent } from './operator-page.component';
 
+@Component({ template: '' })
+class PopupStub {}
+
 describe('OperatorPageComponent', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
   });
 
-  it('keeps the leaderboard mounted while registration refreshes and the popup closes', async () => {
+  function setup() {
+    const error = signal('');
+    const load = vi.fn().mockResolvedValue({
+      OperatorRegistryPopupComponent: PopupStub, OperatorActionPopupComponent: PopupStub
+    });
     const registryStatus = signal<OperatorRegistryStatusDto | null>(
       registeredStatus()
     );
@@ -38,6 +46,8 @@ describe('OperatorPageComponent', () => {
       signal<OperatorLeaderboardCacheMutation | null>(null);
     const workspaceBusyAction = signal<string | null>(null);
     const claimStatus = signal<OperatorClaimStatusDto | null>(null);
+    const loadStatus = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ claimOverview: { submission: null } });
+    const applyClaimOverview = vi.fn();
     const invalidateLeaderboard = vi.fn();
     const consumeCacheMutation = vi.fn();
     const openLeaderboardDeployments = vi.fn();
@@ -45,6 +55,7 @@ describe('OperatorPageComponent', () => {
     TestBed.configureTestingModule({
       imports: [OperatorPageComponent],
       providers: [
+        {provide:POPUP_ADAPTERS,useValue:{load}},
         {
           provide: UI_BRANDING,
           useValue: signal({
@@ -60,8 +71,8 @@ describe('OperatorPageComponent', () => {
           useValue: {
             status: registryStatus.asReadonly(),
             busyAction: registryBusyAction.asReadonly(),
-            error: signal('').asReadonly(),
-            loadStatus: vi.fn()
+            error: error.asReadonly(),
+            loadStatus
           }
         },
         {
@@ -79,7 +90,7 @@ describe('OperatorPageComponent', () => {
             busyAction: workspaceBusyAction.asReadonly(),
             deploymentUpdate: signal(null).asReadonly(),
             claimStatus: claimStatus.asReadonly(),
-            loadInitialWorkspace: vi.fn().mockResolvedValue(undefined),
+            applyClaimOverview,
             loadDeploymentUpdate: vi.fn()
           }
         },
@@ -136,7 +147,19 @@ describe('OperatorPageComponent', () => {
         adjustVisibleTotal: (delta: number) => boolean;
       };
     };
+    return { fixture, componentView, registryBusyAction, activePopup, leaderboardCacheMutation, workspaceBusyAction,
+      claimStatus, loadStatus, applyClaimOverview, invalidateLeaderboard, consumeCacheMutation, openLeaderboardDeployments,
+      registryStatus, load, error };
+  }
+
+  it('keeps the leaderboard mounted while registration refreshes and the popup closes', async () => {
+    const {fixture,componentView,registryBusyAction, activePopup, leaderboardCacheMutation, workspaceBusyAction,
+      claimStatus,loadStatus,applyClaimOverview,invalidateLeaderboard,consumeCacheMutation,openLeaderboardDeployments}=setup();
     await componentView.loadInitialWorkspace();
+    expect(applyClaimOverview).not.toHaveBeenCalled();
+    expect(loadStatus).toHaveBeenCalledExactlyOnceWith(true);
+    await componentView.loadInitialWorkspace();
+    expect(applyClaimOverview).toHaveBeenCalledExactlyOnceWith({ submission: null });
     const initialQuery = componentView.leaderboardQuery();
 
     registryBusyAction.set('load');
@@ -251,6 +274,7 @@ describe('OperatorPageComponent', () => {
       { totalDelta: 0 }
     );
     expect(patchVisibleItem).toHaveBeenCalledTimes(2);
+    expect(patchVisibleItem.mock.calls[1][1](registeredDeployment)).toBe(updatedExistingGroup);
     expect(reinsertVisibleItem).toHaveBeenCalledOnce();
     expect(reinsertVisibleItem).toHaveBeenCalledWith(registeredDeployment, {
       totalDelta: 0,
@@ -264,6 +288,71 @@ describe('OperatorPageComponent', () => {
 
     fixture.destroy();
   });
+
+  it('loads the registration and action panels separately and reuses them', async () => {
+    const { fixture, activePopup, load } = setup();
+    const view = fixture.componentInstance;
+    for (const popup of ['registration', 'claim', 'registration', 'revenue'] as const) {
+      activePopup.set(popup);
+      TestBed.tick();
+      await Promise.resolve();
+    }
+    expect(load.mock.calls).toEqual([
+      [POPUP_ADAPTER.OPERATOR_REGISTRY_POPUP],
+      [POPUP_ADAPTER.OPERATOR_ACTION_POPUP]
+    ]);
+    expect(view['registrationPopupComponent']()).toBeTruthy();
+    expect(view['actionPopupComponent']()).toBeTruthy();
+    view['leaderboardSmartList'] = undefined;
+    expect(view['leaderboardSmartListRef']()).toBeNull();
+  });
+  it('resolves registration errors and orders founder, claimed and unclaimed groups', async () => {
+    const { fixture, error, registryStatus, componentView } = setup();
+    const view = fixture.componentInstance;
+    await componentView.loadInitialWorkspace();
+    registryStatus.set(null);
+    expect(componentView.loading()).toBe(true);
+    error.set('  offline ');
+    expect(view['errorMessage']()).toBe('offline');
+    expect(componentView.loading()).toBe(false);
+    expect(componentView.actionItems().find(item => item.id === 'registration')?.detail).toBe(
+      'operator.action.node.registration.detail'
+    );
+    error.set('');
+    registryStatus.set({ ...registeredStatus(), lifecycle: 'ERROR' });
+    expect(view['errorMessage']()).toBe('operator.registration.status.error');
+    registryStatus.set(registeredStatus());
+    expect(view['errorMessage']()).toBe('');
+    const config = view['leaderboardConfig'];
+    for (const [index, group] of (['FOUNDER', 'CLAIMED', 'UNCLAIMED'] as const).entries()) {
+      const item = {
+        id: 'a',
+        label: 'Name',
+        group,
+        sharePercent: 0,
+        verifiedWeight: 0
+      } as OperatorLeaderboardEntryDto;
+      expect((config.sortable as any).sortKey(item)[0]).toBe(index);
+      expect(config.groupBy!(item, { page: 0, pageSize: 8 })).toContain('operator.leaderboard.group.');
+    }
+  });
+  it.each([
+    ['PENDING_REVIEW', 'ACTIVE', 'pending', 'pending_actions', 'orange'],
+    ['APPROVED', 'SUSPENDED', 'suspended', 'pause_circle', 'red'],
+    ['APPROVED', 'INACTIVE', 'inactive', 'gpp_maybe', 'orange'],
+    ['VERIFIED', 'ACTIVE', 'claimed', 'redeem', 'amber']
+  ] as const)(
+    'presents %s and %s on a registered claim',
+    (verificationStatus, eligibilityStatus, detail, icon, palette) => {
+      const { componentView, claimStatus } = setup();
+      claimStatus.set({ claimed: true, verificationStatus, eligibilityStatus } as OperatorClaimStatusDto);
+      expect(componentView.actionItems().find(item => item.id === 'claim')).toMatchObject({
+        detail: 'operator.action.claim.share.' + detail,
+        icon,
+        palette
+      });
+    }
+  );
 });
 
 function registeredStatus(): OperatorRegistryStatusDto {

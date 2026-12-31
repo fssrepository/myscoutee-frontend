@@ -1,6 +1,6 @@
-import { CUSTOM_ELEMENTS_SCHEMA, signal } from '@angular/core';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { I18nPipe, UI_TRANSLATIONS } from '@fssrepository/myscoutee-components';
+import { UI_TRANSLATIONS } from '@fssrepository/myscoutee-components';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PaymentAuthorizationService, type PaymentAuthorizationWaitingSurface } from '../../../core/base/services/payments/payment-authorization.service';
 import { PaymentAuthorizationPopupComponent } from './payment-authorization-popup.component';
@@ -17,8 +17,6 @@ describe('Payment authorization popup', () => {
         { provide: PaymentAuthorizationService, useValue: authorization },
         { provide: UI_TRANSLATIONS, useValue: { revision: signal(0), translate: (key: string) => key } }
       ]
-    }).overrideComponent(PaymentAuthorizationPopupComponent, {
-      set: { imports: [I18nPipe], schemas: [CUSTOM_ELEMENTS_SCHEMA] }
     });
     const fixture = TestBed.createComponent(PaymentAuthorizationPopupComponent);
     const frame = (): HTMLIFrameElement | null => fixture.nativeElement.querySelector('iframe');

@@ -1,5 +1,6 @@
+import { ideaPostContentKey } from '../../../../contracts/content/publishing.interface';
 import { ActivityUtils } from '../../../../base/activity-utils';
-import SUPPORTED_CONTENT_LANGUAGES from '../../../../common/content-languages.json';
+import { WorkspaceHelpContent } from '../../../../base/builders/help/workspace-help-center-content.builder';
 import { sanitizeHtml } from '@fssrepository/myscoutee-base/app/shared/core/base/html-sanitizer';
 import { normalizeImageDetails } from '../../../../contracts/media/image-gallery.interface';
 import type { IdeaPostAdminCountsDto, IdeaPostAdminPageResultDto, IdeaPostDto, IdeaPostPublicPageResultDto, IdeaPostSaveRequestDto } from '../../../../contracts/content/publishing.interface';
@@ -16,32 +17,6 @@ export interface LocalIdeaPostAdminRecordPage extends LocalIdeaPostRecordPage {
 
 export class LocalIdeaPostsMapper {
 
-  static countPosts(posts: readonly IdeaPostDto[]): IdeaPostAdminCountsDto {
-    return posts.reduce<IdeaPostAdminCountsDto>((counts, post) => {
-      if (post.trashed) {
-        counts.trashed += 1;
-        return counts;
-      }
-      counts.all += 1;
-      if (post.featured) {
-        counts.featured += 1;
-      }
-      if (post.published) {
-        counts.published += 1;
-      }
-      else {
-        counts.drafts += 1;
-      }
-      return counts;
-    }, {
-      all: 0,
-      featured: 0,
-      published: 0,
-      drafts: 0,
-      trashed: 0
-    });
-  }
-
   private static readonly IMAGE_LIMIT = 24;
 
   static toDto(record: IdeaPostDto): IdeaPostDto {
@@ -50,9 +25,9 @@ export class LocalIdeaPostsMapper {
     return {
       ...record,
       id: `${record.id ?? ''}`.trim(),
-      contentKey: this.contentKey(record.contentKey, record.id),
-      lang: this.normalizeLang(record.lang),
-      languageLabel: this.languageLabel(record.lang),
+      contentKey: ideaPostContentKey(record.id, record.contentKey),
+      lang: WorkspaceHelpContent.normalizeLang(record.lang),
+      languageLabel: WorkspaceHelpContent.languageLabel(record.lang),
       title: `${record.title ?? ''}`.trim() || 'Untitled idea',
       excerpt: this.excerpt(record.excerpt, contentHtml),
       contentHtml,
@@ -105,15 +80,15 @@ export class LocalIdeaPostsMapper {
     request: IdeaPostSaveRequestDto,
     options: { id: string; nowIso: string }
   ): IdeaPostDto {
-    const lang = this.normalizeLang(request.lang);
+    const lang = WorkspaceHelpContent.normalizeLang(request.lang);
     const contentHtml = this.normalizeHtml(request.contentHtml);
     const imageUrls = this.imageUrls(request.imageUrls, request.imageUrl);
     const actorUserId = `${request.actorUserId ?? ''}`.trim() || 'admin';
     return {
       id: options.id,
-      contentKey: this.contentKey(request.contentKey, options.id),
+      contentKey: ideaPostContentKey(options.id, request.contentKey),
       lang,
-      languageLabel: this.languageLabel(lang),
+      languageLabel: WorkspaceHelpContent.languageLabel(lang),
       title: `${request.title ?? ''}`.trim() || 'Untitled idea',
       excerpt: this.excerpt(request.excerpt, contentHtml),
       contentHtml,
@@ -141,20 +116,6 @@ export class LocalIdeaPostsMapper {
     const value = `${explicitExcerpt ?? ''}`.trim() || ActivityUtils.htmlToText(contentHtml);
     const normalized = value.replace(/\s+/g, ' ').trim();
     return normalized.length <= 180 ? normalized : `${normalized.slice(0, 179).trim()}...`;
-  }
-
-  private static normalizeLang(lang: string | null | undefined): string {
-    const normalized = `${lang ?? ''}`.trim().toLowerCase().split('-')[0];
-    return SUPPORTED_CONTENT_LANGUAGES.some(item => item.lang === normalized) ? normalized : 'en';
-  }
-
-  private static languageLabel(lang: string | null | undefined): string {
-    return SUPPORTED_CONTENT_LANGUAGES.find(item => item.lang === this.normalizeLang(lang))?.label ?? 'English';
-  }
-
-  private static contentKey(value: string | null | undefined, fallbackId: string): string {
-    const normalized = `${value ?? ''}`.trim() || fallbackId.trim();
-    return normalized.replace(/-(?:hu|de|es)$/, '');
   }
 
   private static imageUrls(

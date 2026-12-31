@@ -6,6 +6,7 @@ import type { ShareTokenCreateRequest, ShareTokenResolvedItem } from '../../../c
 
 interface ShareTokenCreateResponseDto {
   token?: string | null;
+  sourceToken?: string | null;
 }
 
 @Injectable({
@@ -13,13 +14,20 @@ interface ShareTokenCreateResponseDto {
 })
 export class HttpShareTokensService {
   private readonly http = inject(HttpClient);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
   async createToken(request: ShareTokenCreateRequest): Promise<string> {
     const response = await this.http
       .post<ShareTokenCreateResponseDto | null>(`${this.apiBaseUrl}/share-tokens`, request)
       .toPromise();
     return `${response?.token ?? ''}`.trim();
+  }
+
+  async createReportTokens(request: ShareTokenCreateRequest, sourceEntityId: string): Promise<string[]> {
+    const response = await this.http.post<ShareTokenCreateResponseDto>(
+      `${this.apiBaseUrl}/share-tokens`, { ...request, sourceEntityId }
+    ).toPromise();
+    return [response?.token?.trim() ?? '', response?.sourceToken?.trim() ?? ''];
   }
 
   async resolveToken(token: string, userId: string): Promise<ShareTokenResolvedItem | null> {

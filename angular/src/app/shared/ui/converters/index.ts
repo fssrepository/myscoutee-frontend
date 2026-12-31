@@ -14,12 +14,10 @@ export {
 } from './asset/asset-ticket-info-card.converter';
 export {
   AssetAvailabilitySingleRowConverter,
-  assetAvailabilitySingleRowConverter,
   type AssetAvailabilitySingleRowConverterOptions
 } from './asset/asset-availability-single-row.converter';
 export {
   WorkspaceChatRowConverter,
-  workspaceChatRowConverter,
   type ActivityChatSingleRowData,
   type WorkspaceChatRowOptions
 } from './chat/workspace-chat-row.converter';
@@ -35,7 +33,6 @@ export {
 } from './event/event-policy-single-row.converter';
 export {
   ActivityMemberImageCardConverter,
-  activityMemberImageCardConverter,
   type ActivityMemberImageCardConverterOptions
 } from './activity/activity-member-image-card.converter';
 export {
@@ -66,7 +63,6 @@ export {
 } from './event/activity-sub-event-resource-info-card.converter';
 export {
   ActivityRateImageCardConverter,
-  activityRateImageCardConverter,
   type ActivityRateImageCardConverterOptions
 } from './activity/activity-rate-image-card.converter';
 export {
@@ -109,16 +105,11 @@ export {
 } from './feedback/feedback-form-flow.converter';
 export {
   EventSubeventRuntimeInfoCardConverter,
-  eventSubeventRuntimeInfoCardConverter,
   type EventSubeventRuntimeInfoCardConverterOptions
 } from './event/event-subevent-runtime-info-card.converter';
 export {
   EventSubeventsSlotConverter,
-  eventSubeventsSlotConverter,
-  type EventSubeventsSlotConverterEvent,
-  type EventSubeventsSlotConverterOptions,
-  type EventSubeventsSlotModel,
-  type EventSubeventsSlotTone
+  type EventSubeventsSlotModel
 } from './event/event-subevents-slot.converter';
 export {
   EventSubeventRuntimeMenuConverter,
@@ -130,7 +121,6 @@ export {
 } from './event/event-subevent-runtime-menu.converter';
 export {
   EventSubeventsListContextMenuConverter,
-  eventSubeventsListContextMenuConverter,
   type EventSubeventsListContextAction,
   type EventSubeventsListContextMenuContext,
   type EventSubeventsListContextMenuConverterInput

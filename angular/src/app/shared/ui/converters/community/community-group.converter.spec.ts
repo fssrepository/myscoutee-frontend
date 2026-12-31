@@ -30,6 +30,29 @@ describe('Group member badge access', () => {
     store.members(dto);
     expect(requestActivitiesNavigation).not.toHaveBeenCalled();
   });
+  it('labels base groups without inventing a distance and preserves their image', () => {
+    const card = CommunityGroupConverter.card(group({
+      id: 'myscoutee-work', distanceKm: null, imageUrl: 'work.webp'
+    }), key => key);
+    expect(card).toMatchObject({
+      title: 'group.type.work', imageUrl: 'work.webp', groupLabel: 'groups.base',
+      leadingIcon: { icon: 'work', palette: 'blue' }, metaRows: ['groups.base'], placeholderLabel: null
+    });
+    expect(card.distanceMetersExact).toBeUndefined();
+    expect(CommunityGroupConverter.card(group({ distanceKm: null }), key => key).groupLabel).toBe('groups.title');
+  });
+
+  it('shows review status before membership and permits joining only after approval', () => {
+    const dto = group({ role: null, membershipStatus: null, requestKind: null });
+    for (const patch of [{ lifecycleStatus: 'under-review' }, { moderationStatus: 'rejected' }] as const) {
+      const current = { ...dto, ...patch };
+      expect(CommunityGroupConverter.card(current, key => key).mediaBottomStart?.label)
+        .toBe('moderation.status.' + (current.moderationStatus ?? current.lifecycleStatus));
+      expect(CommunityGroupConverter.menu(current).map(item => item.id)).not.toContain('join');
+    }
+    expect(CommunityGroupConverter.menu({ ...dto, moderationStatus: 'accepted' }).map(item => item.id)).toContain('join');
+  });
+
   it('retains administrator access and its pending decisions', () => {
     expect(CommunityGroupConverter.card(group({ role: 'Admin', membershipStatus: 'accepted' }), key => key).mediaEnd)
       .toMatchObject({ disabled: false, interactive: true, pendingCount: 1 });

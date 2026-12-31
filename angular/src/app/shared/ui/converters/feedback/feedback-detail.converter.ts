@@ -34,8 +34,6 @@ export class FeedbackDetailConverter {
         subheading: `Attendee feedback · ${eventLabel}`,
         identityTitle: this.identityTitle(targetName, source.targetAge),
         identitySubtitle: [targetRole, targetCity].filter(Boolean).join(' · '),
-        identityStatusClass: this.feedbackRoleStatusClass(targetRole),
-        identityStatusIcon: this.feedbackRoleStatusIcon(targetRole),
         questionPrimary: `How was collaboration with ${targetName} (${targetTraitLabel}) during this event?`,
         questionSecondary: `Would you team up with ${targetName} again in a future event?`,
         primaryOptions: [...APP_STATIC_DATA.feedbackAttendeeCollabOptions],
@@ -62,8 +60,6 @@ export class FeedbackDetailConverter {
       subheading: [eventLabel, eventSubtitle].filter(Boolean).join(' · '),
       identityTitle: `${targetName} · Host`,
       identitySubtitle: ['Admin', targetCity].filter(Boolean).join(' · '),
-      identityStatusClass: 'member-status-admin',
-      identityStatusIcon: 'admin_panel_settings',
       questionPrimary: `How did ${eventTitle} feel for you overall?`,
       questionSecondary: `What should ${targetName} improve next time?`,
       primaryOptions: [...APP_STATIC_DATA.feedbackEventOverallOptions],
@@ -101,38 +97,17 @@ export class FeedbackDetailConverter {
     }
     return 'feedback-role-member';
   }
-
-  private static feedbackRoleStatusClass(role: ActivityMemberRole): string {
-    if (role === 'Admin') {
-      return 'member-status-admin';
-    }
-    if (role === 'Manager') {
-      return 'member-status-manager';
-    }
-    return 'member-status-member';
-  }
-
-  private static feedbackRoleStatusIcon(role: ActivityMemberRole): string {
-    if (role === 'Admin') {
-      return 'admin_panel_settings';
-    }
-    if (role === 'Manager') {
-      return 'manage_accounts';
-    }
-    return 'person';
-  }
 }
 
 export class FeedbackDetailInfoCardConverter {
   static convert(card: AppTypes.FeedbackCard): InfoCardData {
-    const detailRows = [card.identityTitle].filter((row): row is string => !!row?.trim());
     return {
       id: card.id,
       title: card.heading,
       imageUrl: card.imageUrl,
       metaRows: [card.subheading],
       metaRowsLimit: 1,
-      detailRows,
+      detailRows: [card.identityTitle],
       leadingIcon: {
         icon: card.icon
       },
@@ -146,8 +121,8 @@ export class FeedbackDetailImageCardConverter {
     const isEventCard = card.kind === 'event';
     return {
       id: card.id,
-      title: isEventCard ? card.heading : card.identityTitle || card.heading,
-      subtitle: isEventCard ? card.subheading : card.identitySubtitle || card.subheading,
+      title: isEventCard ? card.heading : card.identityTitle,
+      subtitle: isEventCard ? card.subheading : card.identitySubtitle,
       detail: isEventCard ? card.identityTitle : null,
       imageUrl: card.imageUrl,
       layout: 'overlay',

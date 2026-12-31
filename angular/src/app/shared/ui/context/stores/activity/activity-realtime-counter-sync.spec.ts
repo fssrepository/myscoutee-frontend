@@ -5,6 +5,7 @@ import type {
   UserMenuCountersDto,
   UserRealtimeLongPollResponseDto
 } from '../../../../core/contracts/accounts/workspace-user.interface';
+import { UserRealtimeUiConverter } from '../../../converters/profile/user-realtime-ui.converter';
 import { ActivityStore } from './activity.store';
 import { WorkspaceUserProfileStore } from '../profile/workspace-user-profile.store';
 
@@ -27,7 +28,7 @@ describe('realtime activity counter synchronization', () => {
   it('applies ticket counters while leaving the deferred profile cursor untouched', () => {
     const token = activityStore.captureUserCounterSyncToken('user-1');
 
-    expect(userProfileStore.applyUserRealtimeCounters('user-1', snapshot(1), token)).toBe(true);
+    expect(activityStore.applyRealtimeCounterOverrides(token, UserRealtimeUiConverter.toCounterPatch(snapshot(1)))).toBe(true);
     expect(activityStore.getUserCounterOverride('user-1', 'tickets')).toBe(1);
     expect(activityStore.getUserCounterOverrides('user-1').asset?.tickets).toBe(1);
     expect(userProfileStore.getUserRealtimeCursor('user-1')).toBeNull();
@@ -37,7 +38,7 @@ describe('realtime activity counter synchronization', () => {
     const staleToken = activityStore.captureUserCounterSyncToken('user-1');
     activityStore.setUserCounterOverride('user-1', 'tickets', 2);
 
-    expect(userProfileStore.applyUserRealtimeCounters('user-1', snapshot(1), staleToken)).toBe(false);
+    expect(activityStore.applyRealtimeCounterOverrides(staleToken, UserRealtimeUiConverter.toCounterPatch(snapshot(1)))).toBe(false);
     expect(activityStore.getUserCounterOverride('user-1', 'tickets')).toBe(2);
   });
 
@@ -63,15 +64,12 @@ describe('realtime activity counter synchronization', () => {
       }
     });
 
-    expect(userProfileStore.applyUserRealtimeCounters('user-1', {
-      userId: 'user-1',
+    expect(activityStore.applyRealtimeCounterOverrides(staleToken, UserRealtimeUiConverter.toCounterPatch({
       counters: {
         invitations: 1,
         event: { pending: 0, invitations: 1 }
-      },
-      impressions: {},
-      cursor: 'stale-before-counter-delta'
-    }, staleToken)).toBe(false);
+      }
+    }))).toBe(false);
     expect(activityStore.getUserCounterOverrides('user-1')).toMatchObject({
       invitations: 0,
       event: {
@@ -86,7 +84,7 @@ describe('realtime activity counter synchronization', () => {
     const staleToken = activityStore.captureUserCounterSyncToken('user-1');
     activityStore.clearUserCounterOverrides('user-1');
 
-    expect(userProfileStore.applyUserRealtimeCounters('user-1', snapshot(1), staleToken)).toBe(false);
+    expect(activityStore.applyRealtimeCounterOverrides(staleToken, UserRealtimeUiConverter.toCounterPatch(snapshot(1)))).toBe(false);
     expect(activityStore.getUserCounterOverride('user-1', 'tickets')).toBeNull();
   });
 
@@ -154,6 +152,51 @@ describe('realtime activity counter synchronization', () => {
       chat: { all: 5, group: 2 },
       event: { all: 12, active: 10 }
     });
+  });
+  it('updates account and refund badges after a membership response and rejects late responses', () => {
+    const first = activityStore.captureUserCounterSyncToken('user-1');
+    const snapshot = {
+      ...menuCounters(),
+      contactRequestsPending: 2, blockedCount: 3, paymentRefundsPending: 1,
+      menuCounters: { datingAdvanced: 3.9, feedback: 5, feedbackEvaluation_ratings: 4 }
+    };
+    expect(activityStore.applyCanonicalCounterOverrides(first, snapshot)).toBe(true);
+    expect(activityStore.getUserCounterOverrides('user-1')).toMatchObject({
+      contactRequestsPending: 2, blockedCount: 3, paymentRefundsPending: 1,
+      chats: 5, event: { active: 4 }, asset: { tickets: 0 }
+    });
+    expect(activityStore.getUserCounterOverrides('user-1').menuCounters).toEqual({ datingAdvanced: 3 });
+    activityStore.setUserCounterOverride('user-1', 'contactRequestsPending', 0);
+    expect(activityStore.applyCanonicalCounterOverrides(first, snapshot)).toBe(false);
+    expect(activityStore.getUserCounterOverride('user-1', 'contactRequestsPending')).toBe(0);
+  });
+
+  it('ignores malformed counter writes without invalidating the current poll', () => {
+    const token = activityStore.captureUserCounterSyncToken('user-1');
+    activityStore.patchUserCounterOverrides(' ', { events: 5 });
+    activityStore.setUserCounterOverride('user-1', 'events', NaN);
+    activityStore.patchUserCounterDeltas('user-1', null);
+    activityStore.patchUserCounterDeltas('user-1', { asset: { supplies: Infinity }, events: NaN });
+    activityStore.clearUserCounterOverrides(' ');
+    activityStore.clearUserCounterOverrides('user-1');
+    expect(activityStore.applyRealtimeCounterOverrides(token, {})).toBe(false);
+    expect(activityStore.applyRealtimeCounterOverrides({ userId: ' ', revision: 0 }, { events: 1 })).toBe(false);
+    expect(activityStore.getUserCounterOverride(' ', 'chats')).toBeNull();
+    expect(activityStore.getUserCounterOverrides(' ')).toEqual({});
+    expect(activityStore.counterOverridesByUserId()).toEqual({});
+    expect(activityStore.applyRealtimeCounterOverrides(token, { events: 2 })).toBe(true);
+  });
+
+  it('clears only selected overrides and drops the last empty profile', () => {
+    activityStore.patchUserCounterOverrides('user-1', { chats: 2, events: 4 });
+    const token = activityStore.captureUserCounterSyncToken('user-1');
+    activityStore.clearUserCounterOverrides('user-1', ['tickets']);
+    expect(activityStore.captureUserCounterSyncToken('user-1')).toEqual(token);
+    activityStore.clearUserCounterOverrides('user-1', ['events']);
+    expect(activityStore.getUserCounterOverrides('user-1')).toEqual({ chats: 2 });
+    expect(activityStore.applyRealtimeCounterOverrides(token, { events: 4 })).toBe(false);
+    activityStore.clearUserCounterOverrides('user-1', ['chats']);
+    expect(activityStore.counterOverridesByUserId()).toEqual({});
   });
 });
 

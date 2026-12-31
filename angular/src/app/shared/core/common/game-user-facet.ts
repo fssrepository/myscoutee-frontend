@@ -1,5 +1,10 @@
+import { profileDetailValues } from './profile-detail-values';
 import { APP_STATIC_DATA } from './app-static-data';
+import type { UserGameFilterPreferencesDto } from '../contracts/common/activity.interface';
 import type { UserDto } from '../contracts/accounts/workspace-user.interface';
+
+export const GAME_FILTER_HEIGHT_MIN_CM = 40;
+export const GAME_FILTER_HEIGHT_MAX_CM = 250;
 
 export interface GameUserFacet {
   gender: string;
@@ -20,13 +25,7 @@ export interface GameUserFacet {
 export function getGameUserFacet(
   user: UserDto
 ): GameUserFacet {
-  const details = new Map<string, string>();
-  for (const group of user.profileDetails ?? []) {
-    for (const row of group.rows ?? []) {
-      const key = row.labelKey.trim().toLowerCase();
-      if (!details.has(key)) details.set(key, `${row.value ?? ''}`.trim());
-    }
-  }
+  const details = profileDetailValues(user.profileDetails);
   const detail = (field: string) => details.get(`profile.details.${field}`.toLowerCase()) ?? '';
   const list = (field: string) => detail(field).split(',').map(value => value.trim()).filter(Boolean);
   return {
@@ -46,16 +45,46 @@ export function getGameUserFacet(
   };
 }
 
-export function getGameUserInterests(
-  user: UserDto
-): string[] {
-  return getGameUserFacet(user).interests;
+function matchesOption(options: string[] | undefined, target: string | undefined): boolean {
+  if (!options?.length) return true;
+  const normalized = target?.trim().toLowerCase();
+  return options.some(option => option.trim().toLowerCase() === normalized);
 }
 
-export function getGameUserValues(
-  user: UserDto
-): string[] {
-  return getGameUserFacet(user).values;
+function matchesAny(options: string[] | undefined, values: string[]): boolean {
+  return !options?.length || values.some(value => matchesOption(options, value));
+}
+
+function within(value: number, min?: number, max?: number): boolean {
+  return (!Number.isFinite(min) || value >= min!) && (!Number.isFinite(max) || value <= max!);
+}
+
+export function matchesGameFilter(user: UserDto, filter: UserGameFilterPreferencesDto | null): boolean {
+  if (!filter) return true;
+  if (!within(user.age, filter.ageMin, filter.ageMax)) return false;
+  const height = Number.parseInt(user.height, 10);
+  if (Number.isFinite(height) && !within(Math.max(GAME_FILTER_HEIGHT_MIN_CM, Math.min(GAME_FILTER_HEIGHT_MAX_CM, height)), filter.heightMinCm, filter.heightMaxCm)) return false;
+  if (!matchesOption(filter.physiques, user.physique)
+    || !matchesOption(filter.horoscopes, user.horoscope)
+    || !matchesAny(filter.languages, user.languages ?? [])) return false;
+  if (filter.traitLabels?.length) {
+    const trait = resolvePersonalityTraitId(user.traitLabel) ?? user.traitLabel;
+    if (!matchesOption(filter.traitLabels.map(value => resolvePersonalityTraitId(value) ?? value), trait)) return false;
+  }
+  const facet = getGameUserFacet(user);
+  return matchesOption(filter.genders, facet.gender)
+    && matchesAny(filter.interests, facet.interests)
+    && matchesAny(filter.values, facet.values)
+    && matchesOption(filter.smoking, facet.smoking)
+    && matchesOption(filter.drinking, facet.drinking)
+    && matchesOption(filter.workout, facet.workout)
+    && matchesOption(filter.pets, facet.pets)
+    && matchesOption(filter.familyPlans, facet.familyPlans)
+    && matchesOption(filter.children, facet.children)
+    && matchesOption(filter.loveStyles, facet.loveStyle)
+    && matchesOption(filter.communicationStyles, facet.communicationStyle)
+    && matchesOption(filter.sexualOrientations, facet.sexualOrientation)
+    && matchesOption(filter.religions, facet.religion);
 }
 
 export function resolvePersonalityTraitId(label: string | undefined): string | null {

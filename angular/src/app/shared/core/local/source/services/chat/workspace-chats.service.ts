@@ -6,7 +6,7 @@ import { LocalCommunityAccessService } from '../community/community-access.servi
 import { WorkspaceNotificationsRepository } from '../../repositories/notifications/workspace-notifications.repository';
 import { LocalCampaignsRepository } from '../../repositories/campaigns/campaigns.repository';
 import { LocalCommunityCasesRepository } from '../../repositories/community/community-cases.repository';
-import { caseChatParticipantIds, caseOfferChatParticipantIds } from '../../entity/community/community-case.entity';
+import { canAccessCaseChat } from '../../entity/community/community-case.entity';
 import { COMMUNITY_BASE_GROUP_ID } from '../../../../contracts/groups/group-type';
 import { Injectable, inject } from '@angular/core';
 
@@ -20,7 +20,7 @@ import type {
   ActivitiesChatPageResultDTO,
   ChatDTO,
   ChatHeaderSyncResponseDTO,
-  ChatMemberSummaryDto,
+
   ChatMessagesPageResultDTO
 } from '@fssrepository/myscoutee-base/app/shared/core/contracts/chat/chat.interface';
 import { chatMemberOwnerType, type ChatMetricBucketDTO, type ChatMetricsDTO, type ChatServiceEnsureInput } from '../../../../contracts/chat/event-chat.interface';
@@ -39,7 +39,6 @@ import type { ChatThreadRecord } from '@fssrepository/myscoutee-base/app/shared/
 import type { ActivityMemberRecord, ActivitySubEventResourceRecord } from '../../entity/common/activity.entity';
 
 import type * as ActivityContracts from '../../../../contracts/common/activity.interface';
-import type { UserDto } from '../../../../contracts/accounts/workspace-user.interface';
 
 @Injectable({
   providedIn: 'root'
@@ -62,19 +61,19 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
   async ensureContactChat(targetUserId: string): Promise<ChatDTO> {
     const userId = this.userProfileStore.activeUserId().trim();
     await this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE);
-    if (this.userProfileStore.activeUserId().trim() !== userId) throw new Error('Chat session changed');
+    this.assertChatSession(userId);
     const chat = this.chatsRepository.ensureContactChat(userId, targetUserId);
     await this.chatsRepository.flushToIndexedDb();
-    return this.chatDtosWithMetrics([chat])[0];
+    return this.chatDto(chat);
   }
 
   async addContactChatMembers(chatId: string, userIds: readonly string[]): Promise<ChatDTO> {
     const userId = this.userProfileStore.activeUserId().trim();
     await this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE);
-    if (this.userProfileStore.activeUserId().trim() !== userId) throw new Error('Chat session changed');
+    this.assertChatSession(userId);
     const chat = this.chatsRepository.addContactChatMembers(userId, chatId, userIds);
     await this.chatsRepository.flushToIndexedDb();
-    return this.chatDtosWithMetrics([chat])[0];
+    return this.chatDto(chat);
   }
 
   async leaveChat(chatId: string) {
@@ -87,18 +86,14 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
   }
 
   async queryChatById(chatId: string): Promise<ChatDTO | null> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
-      this.readChatById(chatId)
-    ]);
-    return response;
+    return this.withRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, () => this.readChatById(chatId));
   }
 
   // Aggregate service calls reuse this projection without a second route delay.
-  async readChatById(chatId: string): Promise<ChatDTO | null> {
+  private async readChatById(chatId: string): Promise<ChatDTO | null> {
     const userId = this.resolveDemoActivityUserId(this.userProfileStore.activeUserId().trim());
     const record = this.chatsRepository.queryChatItemById(userId, chatId);
-    return record ? this.chatDtosWithMetrics([record])[0] : null;
+    return record ? this.chatDto(record) : null;
   }
 
   async queryActivitiesChatPage(
@@ -106,58 +101,47 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     query: ListQuery<ChatFeedFilters>,
     signal?: AbortSignal
   ): Promise<ActivitiesChatPageResultDTO> {
-    signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, signal),
-      (async (): Promise<ActivitiesChatPageResultDTO> => {
-        const ownerUserId = this.resolveDemoActivityUserId(userId);
-        const page = this.chatsRepository.queryActivitiesChatPage(ownerUserId, query);
-        const activities = this.usersRepository.queryUserById(ownerUserId)?.activities;
-        return {
-          ...EventChatThreadMapper.toDtoPage(page),
-          items: this.chatDtosWithMetrics(page.items),
-          chats: this.countValue(activities?.chats),
-          chatCounters: workspaceChatCounters(activities?.chat)
-        };
-      })()
-    ]);
+    const response = await this.withRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, async (): Promise<ActivitiesChatPageResultDTO> => {
+      const ownerUserId = this.resolveDemoActivityUserId(userId);
+      const page = EventChatThreadMapper.toDtoPage(this.chatsRepository.queryActivitiesChatPage(ownerUserId, query));
+      this.populateChats(page.items);
+      const activities = this.usersRepository.queryUserById(ownerUserId)?.activities;
+      return {
+        ...page,
+        chats: this.countValue(activities?.chats),
+        chatCounters: workspaceChatCounters(activities?.chat)
+      };
+    }, signal);
     signal?.throwIfAborted();
     return response;
   }
 
   async queryChatSharedMessages(chat: ChatDTO, kind: 'event' | 'asset'): Promise<ContractTypes.ChatMessageDto[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
-      (async (): Promise<ContractTypes.ChatMessageDto[]> => {
-        const record = this.localChatForActiveUser(chat.id);
-        if (!record) throw new Error('Chat unavailable');
-        return this.chatsRepository.queryChatSharedMessages(record, kind);
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, async (): Promise<ContractTypes.ChatMessageDto[]> => {
+      const record = this.localChatForActiveUser(chat.id);
+      if (!record) throw new Error('Chat unavailable');
+      return this.chatsRepository.queryChatSharedMessages(record, kind);
+    });
   }
 
   async queryChatMessagesPage(
     chat: ChatDTO,
     query: ListQuery
   ): Promise<ChatMessagesPageResultDTO> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
-      (async (): Promise<ChatMessagesPageResultDTO> => {
-        const record = this.localChatForActiveUser(chat.id, true);
-        if (!record) throw new Error('Chat unavailable');
-        const page = this.chatsRepository.queryChatMessagesPage(record, query);
-        const targetMessageId = `${(query.filters as { targetMessageId?: string } | undefined)?.targetMessageId ?? ''}`.trim();
-        const readReceipt = record.archivedAtIso ? null : await this.markLoadedChatMessagesRead(
-          chat, targetMessageId ? page.items.filter(message => message.id === targetMessageId) : page.items,
-          !targetMessageId && !query.cursor && query.page === 0);
-        return {
-          ...page,
-          readReceipt, notificationUnread: this.notifications.unreadCount(this.userProfileStore.activeUserId())
-        };
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, async (): Promise<ChatMessagesPageResultDTO> => {
+      const actor = this.userProfileStore.activeUserId();
+      const record = this.localChatForActiveUser(chat.id, true);
+      if (!record) throw new Error('Chat unavailable');
+      const page = this.chatsRepository.queryChatMessagesPage(record, query);
+      const targetMessageId = `${(query.filters as { targetMessageId?: string } | undefined)?.targetMessageId ?? ''}`.trim();
+      const readReceipt = record.archivedAtIso ? null : await this.markLoadedChatMessagesRead(
+        record, targetMessageId ? page.items.filter(message => message.id === targetMessageId) : page.items,
+        !targetMessageId && !query.cursor && query.page === 0);
+      return {
+        ...page,
+        readReceipt, notificationUnread: this.notifications.unreadCount(actor)
+      };
+    });
   }
 
   async syncChatHeader(
@@ -165,36 +149,26 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     knownRevision: number,
     signal?: AbortSignal
   ): Promise<ChatHeaderSyncResponseDTO> {
-    if (signal?.aborted) {
-      throw this.abortError();
-    }
-    signal?.throwIfAborted();
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
-      (async (): Promise<ChatHeaderSyncResponseDTO> => {
-        if (signal?.aborted) {
-          throw this.abortError();
-        }
-        const chat = this.localChatForActiveUser(chatId);
-        const ownerUserId = this.resolveDemoActivityUserId(this.userProfileStore.activeUserId().trim());
-        const activities = this.usersRepository.queryUserById(ownerUserId)?.activities;
-        const revision = Math.max(1, Math.trunc(Number(chat?.revision) || 1));
-        const changed = Boolean(chat) && revision !== Math.max(1, Math.trunc(Number(knownRevision) || 1));
-        return {
-          revision,
-          changed,
-          ownerStatus: chat?.ownerStatus ?? null,
-          unread: Math.max(0, Math.trunc(Number(chat?.unread) || 0)),
-          lastMessage: `${chat?.lastMessage ?? ''}`,
-          lastSenderId: `${chat?.lastSenderId ?? ''}`.trim() || null,
-          dateIso: `${chat?.dateIso ?? ''}`.trim() || null,
-          contextStartAtIso: `${chat?.contextStartAtIso ?? ''}`.trim() || null,
-          contextEndAtIso: `${chat?.contextEndAtIso ?? ''}`.trim() || null,
-          chats: this.countValue(activities?.chats),
-          chatCounters: workspaceChatCounters(activities?.chat)
-        };
-      })()
-    ]);
+    const response = await this.withRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, async (): Promise<ChatHeaderSyncResponseDTO> => {
+      const chat = this.localChatForActiveUser(chatId);
+      const ownerUserId = this.resolveDemoActivityUserId(this.userProfileStore.activeUserId().trim());
+      const activities = this.usersRepository.queryUserById(ownerUserId)?.activities;
+      const revision = Math.max(1, Math.trunc(Number(chat?.revision) || 1));
+      const changed = Boolean(chat) && revision !== Math.max(1, Math.trunc(Number(knownRevision) || 1));
+      return {
+        revision,
+        changed,
+        ownerStatus: chat?.ownerStatus ?? null,
+        unread: Math.max(0, Math.trunc(Number(chat?.unread) || 0)),
+        lastMessage: `${chat?.lastMessage ?? ''}`,
+        lastSenderId: `${chat?.lastSenderId ?? ''}`.trim() || null,
+        dateIso: `${chat?.dateIso ?? ''}`.trim() || null,
+        contextStartAtIso: `${chat?.contextStartAtIso ?? ''}`.trim() || null,
+        contextEndAtIso: `${chat?.contextEndAtIso ?? ''}`.trim() || null,
+        chats: this.countValue(activities?.chats),
+        chatCounters: workspaceChatCounters(activities?.chat)
+      };
+    }, signal);
     signal?.throwIfAborted();
     return response;
   }
@@ -202,8 +176,10 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
   private readonly communityAnnouncements = inject(LocalCommunityAnnouncementsRepository);
   private readonly communityAccess = inject(LocalCommunityAccessService);
   async ensureServiceChat(input: ChatServiceEnsureInput): Promise<ChatDTO | null> {
+    const userId = this.userProfileStore.activeUserId().trim();
     await this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE);
-    const activeUserId = this.resolveDemoActivityUserId(this.userProfileStore.activeUserId().trim());
+    this.assertChatSession(userId);
+    const activeUserId = this.resolveDemoActivityUserId(userId);
     if (input.serviceContext === 'campaign' || input.serviceContext === 'case') {
       const profile = this.usersRepository.queryUserById(activeUserId);
       if (!profile) throw new Error('Chat unavailable');
@@ -212,16 +188,18 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
         const campaign = this.campaigns.find(input.campaignId ?? '');
         if (!campaign || campaign.status !== 'published' || campaign.workspaceGroupId !== profile.workspaceGroupId
           || campaign.ownerUserId === activeUserId) throw new Error('Campaign unavailable');
-        if ((this.campaigns.ratingsByCampaign(activeUserId).get(campaign.id) ?? 0) <= 0) throw new Error('Rate the campaign before asking its organizer.');
-        chat = { id: `c-campaign-${campaign.id}-${activeUserId}`, channelType: 'campaign', serviceContext: 'campaign',
+        const rating = this.campaigns.ratingEvidenceByCampaign(activeUserId).get(campaign.id);
+        if ((rating?.scoreGiven ?? rating?.rate ?? 0) <= 0) throw new Error('Rate the campaign before asking its organizer.');
+        chat = { id: LocalCampaignsRepository.chatId(campaign.id, activeUserId), channelType: 'campaign', serviceContext: 'campaign',
           ownerId: campaign.id, title: campaign.title, avatar: 'W', memberIds: [activeUserId, campaign.ownerUserId],
           unread: 0, lastMessage: '', lastSenderId: '', ownerUserId: activeUserId };
       } else {
         const c = this.cases.findCase(input.caseId ?? '');
         if (!c || profile.workspaceGroupId !== COMMUNITY_BASE_GROUP_ID
-          || !(input.caseOfferId ? caseOfferChatParticipantIds(c, input.caseOfferId) : caseChatParticipantIds(c)).includes(profile.accountUserId ?? profile.id)) throw new Error('Case unavailable');
+          || !canAccessCaseChat(c, profile.accountUserId ?? profile.id, input.caseOfferId)) throw new Error('Case unavailable');
         this.chatsRepository.syncCaseChat(c);
         await this.chatsRepository.flushToIndexedDb();
+        this.assertChatSession(userId);
         return this.readChatById(input.caseOfferId ? `c-case-offer-${c.id}-${input.caseOfferId}` : `c-case-${c.id}`);
       }
       const record = this.chatsRepository.ensureServiceChat(chat);
@@ -248,10 +226,7 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     const chatId = input.serviceContext === 'asset'
       ? `c-service-asset-${assetId}-${subEventId}-${activeUserId}`
       : `c-service-event-${eventId}-${activeUserId}`;
-    if (
-      !chatId
-      || (input.serviceContext === 'asset' && (!assetId || !subEventId))
-    ) {
+    if (input.serviceContext === 'asset' && (!assetId || !subEventId)) {
       return null;
     }
     const event = this.eventsRepository.queryEventRecordById(activeUserId, eventId);
@@ -285,48 +260,33 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     return EventChatThreadMapper.toDto(record);
   }
 
-  async queryChatMembers(chatId: string): Promise<ActivityContracts.ActivityMemberDTO[]> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
-      (async (): Promise<ActivityContracts.ActivityMemberDTO[]> => {
-        const chat = this.localChatForActiveUser(chatId);
-        return chat ? this.chatsRepository.queryChatMembers(chat) : [];
-      })()
-    ]);
-    return response;
-  }
-
   async queryChatMembersPage(
     chatId: string,
     query: ListQuery
   ): Promise<ActivityContracts.ActivityMembersPageResultDTO> {
-    const [, response] = await Promise.all([
-      this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE),
-      (async (): Promise<ActivityContracts.ActivityMembersPageResultDTO> => {
-        const chat = this.localChatForActiveUser(chatId);
-        const empty = { items: [], total: 0, nextCursor: null };
-        if (!chat) return empty;
-        const pendingOnly = (query.filters as { pendingOnly?: boolean } | undefined)?.pendingOnly === true;
-        if (!pendingOnly) return this.chatsRepository.queryChatMembersPage(chat, query);
-        const owner = this.chatMemberOwner(chat);
-        if (!owner) return empty;
-        const records = this.activityMembersRepository.peekRecordsByOwner(owner)
-          .filter(record => record.status === 'pending' && !this.chatsRepository.isHiddenPeer(chat.ownerUserId, record.userId))
-          .sort((left, right) => left.userId.localeCompare(right.userId));
-        const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 16));
-        const cursorOffset = Number.parseInt(`${query.cursor ?? ''}`, 10);
-        const startIndex = Number.isFinite(cursorOffset)
-          ? Math.max(0, cursorOffset)
-          : Math.max(0, Math.trunc(Number(query.page) || 0)) * pageSize;
-        const endIndex = Math.min(records.length, startIndex + pageSize);
-        return {
-          items: records.slice(startIndex, endIndex).map(record => ({ ...record })),
-          total: records.length,
-          nextCursor: endIndex < records.length ? `${endIndex}` : null
-        };
-      })()
-    ]);
-    return response;
+    return this.withRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, async (): Promise<ActivityContracts.ActivityMembersPageResultDTO> => {
+      const chat = this.localChatForActiveUser(chatId);
+      const empty = { items: [], total: 0, nextCursor: null };
+      if (!chat) return empty;
+      const pendingOnly = (query.filters as { pendingOnly?: boolean } | undefined)?.pendingOnly === true;
+      if (!pendingOnly) return this.chatsRepository.queryChatMembersPage(chat, query);
+      const owner = this.chatMemberOwner(chat);
+      if (!owner) return empty;
+      const records = this.activityMembersRepository.peekRecordsByOwner(owner)
+        .filter(record => record.status === 'pending' && !this.chatsRepository.isHiddenPeer(chat.ownerUserId, record.userId))
+        .sort((left, right) => left.userId.localeCompare(right.userId));
+      const pageSize = Math.max(1, Math.trunc(Number(query.pageSize) || 16));
+      const cursorOffset = Number.parseInt(`${query.cursor ?? ''}`, 10);
+      const startIndex = Number.isFinite(cursorOffset)
+        ? Math.max(0, cursorOffset)
+        : Math.max(0, Math.trunc(Number(query.page) || 0)) * pageSize;
+      const endIndex = Math.min(records.length, startIndex + pageSize);
+      return {
+        items: records.slice(startIndex, endIndex).map(record => ({ ...record })),
+        total: records.length,
+        nextCursor: endIndex < records.length ? `${endIndex}` : null
+      };
+    });
   }
 
   async sendChatMessageWithAttachments(
@@ -338,7 +298,7 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
   ): Promise<ContractTypes.ChatMessageDto | null> {
     const userId = this.userProfileStore.activeUserId().trim();
     await this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE);
-    if (this.userProfileStore.activeUserId().trim() !== userId) throw new Error('Chat session changed');
+    this.assertChatSession(userId);
     const trimmedText = AppUtils.convertAsciiEmojis(text.trim());
     if (!trimmedText && attachments.length === 0) {
       return null;
@@ -371,200 +331,101 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
   ): Promise<ContractTypes.ChatMessageDto | null> {
     const userId = this.userProfileStore.activeUserId().trim();
     await this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE);
-    if (this.userProfileStore.activeUserId().trim() !== userId) throw new Error('Chat session changed');
+    this.assertChatSession(userId);
     const normalizedMutation = this.normalizeMutation(mutation);
     const record = this.localChatForActiveUser(chat.id);
     if (!record) throw new Error('Chat unavailable');
     return this.saveMutation(record, messageId, normalizedMutation);
   }
 
-  async watchChatMessages(
-    _chat: ChatDTO,
-    _onMessage: (message: ContractTypes.ChatMessageDto) => void
-  ): Promise<() => void> {
-    return () => {};
-  }
-
   async markChatRead(chat: ChatDTO, messageIds: readonly string[]): Promise<ContractTypes.ChatReadReceipt | null> {
+    const userId = this.userProfileStore.activeUserId().trim();
     await this.waitForRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE);
-    return this.markChatReadInRepository(chat, messageIds);
+    this.assertChatSession(userId);
+    const record = this.localChatForActiveUser(chat.id);
+    return record ? this.markReadInRepository(record, record.ownerUserId, messageIds) : null;
   }
 
-  private async markLoadedChatMessagesRead(
-    chat: ChatDTO,
+  private markLoadedChatMessagesRead(
+    record: ChatThreadRecord,
     messages: readonly ContractTypes.ChatMessageDto[],
     wholeChannel: boolean
   ): Promise<ContractTypes.ChatReadReceipt | null> {
-    const activeUserId = this.localChatForActiveUser(chat.id)?.ownerUserId;
-    const messageIds = messages
-      .filter(message =>
-        !message.mine
-        && `${message.id ?? ''}`.trim().length > 0
-        && !(message.readBy ?? []).some(reader => `${reader.id ?? ''}`.trim() === activeUserId)
-      )
-      .map(message => `${message.id ?? ''}`.trim());
-    return this.markChatReadInRepository(chat, messageIds, wholeChannel);
-  }
-
-  private async markChatReadInRepository(
-    chat: ChatDTO,
-    messageIds: readonly string[],
-    wholeChannel = false
-  ): Promise<ContractTypes.ChatReadReceipt | null> {
-    const ownerUserId = this.localChatForActiveUser(chat.id)?.ownerUserId;
-    const chatId = `${chat.id ?? ''}`.trim();
-    const ownerId = `${chat.ownerId ?? ''}`.trim();
-    if (!ownerUserId || (!chatId && !ownerId)) {
-      return null;
+    const messageIds: string[] = [];
+    for (const message of messages) {
+      const id = message.id?.trim();
+      if (id && !message.mine && !message.readBy?.some(reader => reader.id?.trim() === record.ownerUserId)) {
+        messageIds.push(id);
+      }
     }
-    return this.markReadInRepository(chat, ownerUserId, messageIds, wholeChannel, chatId);
+    return this.markReadInRepository(record, record.ownerUserId, messageIds, wholeChannel);
   }
 
   async updateSupportCase(chat: ChatDTO, action: ContractTypes.SupportCaseAction): Promise<ChatDTO | null> {
     return this.withRouteDelay(WorkspaceLocalChatsService.CHAT_ROUTE, async (): Promise<ChatDTO | null> => {
       const record = this.chatsRepository.updateSupportCase(chat, action);
-      return record ? (this.chatDtosWithMetrics([record])[0] ?? EventChatThreadMapper.toDto(record)) : null;
+      return record ? this.chatDto(record) : null;
     });
   }
 
-  private chatDtosWithMetrics(records: readonly ChatThreadRecord[]): ChatDTO[] {
-    const metricRecords = records.filter(record => this.metricChatRecord(record));
-    const dtoByOwnerId = EventChatThreadMapper.toMap(metricRecords);
-    this.patchChatDtosWithMetrics(metricRecords, dtoByOwnerId);
-    const usersById = new Map(this.usersRepository.queryAllUsers().map(user => [user.id, user]));
-    return EventChatThreadMapper.toDtoList(records).map(dto => {
-      const ownerId = `${dto.ownerId ?? ''}`.trim();
-      const metricsDto = ownerId && this.supportsChatMetrics(this.chatChannelType(dto))
-        ? dtoByOwnerId.get(ownerId) ?? dto
-        : dto;
-      return {
-        ...metricsDto,
-        memberIds: [...(metricsDto.memberIds ?? [])],
-        members: this.chatMemberSummaries(metricsDto.memberIds, usersById)
-      };
-    });
+  private chatDto(record: ChatThreadRecord): ChatDTO {
+    const dto = EventChatThreadMapper.toDto(record);
+    this.populateChats([dto]);
+    return dto;
   }
 
-  private chatMemberSummaries(
-    memberIds: readonly string[],
-    usersById: ReadonlyMap<string, UserDto>
-  ): ChatMemberSummaryDto[] {
-    return [...new Set((memberIds ?? []).map(memberId => `${memberId ?? ''}`.trim()).filter(Boolean))]
-      .flatMap(memberId => {
-        const user = usersById.get(memberId);
-        if (!user) {
-          return [];
-        }
-        const label = `${user.name ?? ''}`.trim() || memberId;
-        return [{
-          id: memberId,
-          name: label,
-          initials: `${user.initials ?? ''}`.trim() || AppUtils.initialsFromText(label),
-          gender: this.normalizeChatUserGender(user.gender),
-          imageUrl: AppUtils.firstImageUrl(user.images)
-        }];
-      });
-  }
-
-  private normalizeChatUserGender(value: unknown): ContractTypes.ChatUserGender {
-    const normalized = `${value ?? ''}`.trim().toLowerCase();
-    if (normalized === 'system') {
-      return 'system';
+  private populateChats(chats: ChatDTO[]): void {
+    const owners = new Map<string, ActivityContracts.ActivityMemberOwnerRef>();
+    const resourceIds = new Set<string>();
+    const rooms = [];
+    for (const chat of chats) {
+      this.populateChatMembers(chat, this.usersRepository);
+      const owner = this.chatMemberOwner(chat);
+      if (!owner) continue;
+      const { ownerId, ownerType } = owner;
+      const key = `${ownerType}:${ownerId}`;
+      owners.set(key, owner);
+      const parts = ownerType === 'event' ? [] : this.splitOwnerId(ownerId);
+      const eventId = parts[0];
+      const subEventId = ownerType === 'group' ? parts[1] : parts.slice(1).join(':');
+      if (subEventId) {
+        resourceIds.add(eventId);
+        resourceIds.add(ownerId);
+      }
+      rooms.push({ chat, key, ownerId, ownerType, eventId, subEventId });
     }
-    return normalized === 'woman' ? 'woman' : 'man';
-  }
-
-  private patchChatDtosWithMetrics(records: readonly ChatThreadRecord[], dtoByOwnerId: Map<string, ChatDTO>): void {
-    const lookupByOwnerId = new Map<string, {
-      channelType: ContractTypes.ChatChannelType;
-      ownerId: string;
-      viewerUserId: string;
-      parts: { eventId: string; subEventId: string; groupId: string };
-    }>();
-    const memberOwnersByKey = new Map<string, ActivityContracts.ActivityMemberOwnerRef>();
-    const resourceOwnerIds = new Set<string>();
-    const stageRuntimeOwnerIds = new Set<string>();
-    for (const record of records) {
-      const channelType = this.chatChannelType(record);
-      const ownerId = `${record.ownerId ?? ''}`.trim();
-      if (!ownerId || !dtoByOwnerId.has(ownerId) || !this.supportsChatMetrics(channelType)) {
-        continue;
-      }
-      const parts = this.chatOwnerParts(record);
-      lookupByOwnerId.set(ownerId, {
-        channelType,
-        ownerId,
-        viewerUserId: `${record.ownerUserId ?? ''}`.trim(),
-        parts
-      });
-      const memberOwnerType = chatMemberOwnerType(channelType);
-      if (memberOwnerType) {
-        memberOwnersByKey.set(`${memberOwnerType}:${ownerId}`, { ownerType: memberOwnerType, ownerId });
-      }
-      if ((channelType === 'optionalSubEvent' || channelType === 'groupSubEvent') && parts.subEventId) {
-        if (parts.eventId) {
-          resourceOwnerIds.add(parts.eventId);
-          stageRuntimeOwnerIds.add(parts.eventId);
-        }
-        resourceOwnerIds.add(ownerId);
-        stageRuntimeOwnerIds.add(ownerId);
-      }
-    }
-
-    const membersByOwnerKey = this.activityMembersRepository.queryRecordsByOwners([...memberOwnersByKey.values()]);
+    if (!rooms.length) return;
+    const membersByOwnerKey = this.activityMembersRepository.queryRecordsByOwners([...owners.values()]);
+    const ids = [...resourceIds];
     const resourcesByMetricKey = this.resourceRecordsByMetricKey(
-      this.activityResourcesRepository.queryRecordsByOwnerIds([...resourceOwnerIds])
+      ids.length ? this.activityResourcesRepository.queryRecordsByOwnerIds(ids) : []
     );
     const stageRuntimeByMetricKey = new Map(
-      this.activitySubEventStageRuntimeRepository.queryRecordsByOwnerIds([...stageRuntimeOwnerIds])
-        .map(record => [`${record.ownerId}:${record.subEventId}`, record] as const)
+      ids.length ? this.activitySubEventStageRuntimeRepository.queryRecordsByOwnerIds(ids)
+        .map(record => [`${record.ownerId}:${record.subEventId}`, record] as const) : []
     );
-
-    for (const [ownerIdKey, lookup] of lookupByOwnerId.entries()) {
-      const { channelType, ownerId, viewerUserId, parts } = lookup;
-      const memberOwnerType = chatMemberOwnerType(channelType);
-      const roster = membersByOwnerKey.get(`${memberOwnerType}:${ownerId}`) ?? [];
-      const members = memberOwnerType
-        ? this.memberBucket(roster.filter(member => !this.chatsRepository.isHiddenPeer(viewerUserId, member.userId)))
-        : null;
+    for (const { chat, key, ownerId, ownerType, eventId, subEventId } of rooms) {
+      const viewerUserId = chat.ownerUserId?.trim() ?? '';
+      const { members, viewer } = this.rosterMetrics(membersByOwnerKey.get(key) ?? [], viewerUserId);
       const metrics: ChatMetricsDTO = {
-        members,
-        pendingTotal: members?.pending ?? 0
+        members, pendingTotal: members.pending, transport: null, accommodation: null, supplies: null, groupsCount: null
       };
-      if ((channelType === 'optionalSubEvent' || channelType === 'groupSubEvent') && parts.subEventId) {
-        const resourceRecords = this.metricResourceRecords(
-          resourcesByMetricKey,
-          viewerUserId,
-          parts.eventId,
-          ownerId,
-          parts.subEventId
-        );
+      if (subEventId) {
+        const resourceRecords = this.metricResourceRecords(resourcesByMetricKey, viewerUserId, eventId, ownerId, subEventId);
         metrics.transport = this.assetBucket(resourceRecords, AppConstants.ASSET_TYPE_TRANSPORT);
         metrics.accommodation = this.assetBucket(resourceRecords, AppConstants.ASSET_TYPE_ACCOMMODATION);
         metrics.supplies = this.assetBucket(resourceRecords, AppConstants.ASSET_TYPE_SUPPLIES);
         metrics.groupsCount = this.countValue(
-          stageRuntimeByMetricKey.get(`${parts.eventId}:${parts.subEventId}`)?.groupsCount
-            ?? stageRuntimeByMetricKey.get(`${ownerId}:${parts.subEventId}`)?.groupsCount
+          stageRuntimeByMetricKey.get(`${eventId}:${subEventId}`)?.groupsCount
+            ?? stageRuntimeByMetricKey.get(`${ownerId}:${subEventId}`)?.groupsCount
         );
-        metrics.pendingTotal = this.countValue(metrics.members?.pending)
-          + this.countValue(metrics.transport?.pending)
-          + this.countValue(metrics.accommodation?.pending)
-          + this.countValue(metrics.supplies?.pending);
+        metrics.pendingTotal += metrics.transport.pending + metrics.accommodation.pending + metrics.supplies.pending;
       }
-      const dto = dtoByOwnerId.get(ownerIdKey);
-      if (dto) {
-        const viewer = roster.find(member => member.userId === viewerUserId && member.status === 'accepted');
-        const canLeave = !!viewer && viewer.role !== 'Admin' && (channelType === 'mainEvent' || viewer.role !== 'Manager');
-        const inviter = viewer?.invitedByUserId;
-        const invitedByUserId = inviter && !this.chatsRepository.isHiddenPeer(viewerUserId, inviter) ? inviter : undefined;
-        dtoByOwnerId.set(ownerIdKey, EventChatThreadMapper.withMetrics({ ...dto, canLeave, invitedByUserId }, metrics));
-      }
+      chat.canLeave = !!viewer && viewer.role !== 'Admin' && (ownerType === 'event' || viewer.role !== 'Manager');
+      const inviter = viewer?.invitedByUserId;
+      chat.invitedByUserId = inviter && !this.chatsRepository.isHiddenPeer(viewerUserId, inviter) ? inviter : undefined;
+      chat.metrics = metrics;
     }
-  }
-
-  private metricChatRecord(record: Pick<ChatThreadRecord, 'channelType' | 'ownerId'>): boolean {
-    const ownerId = `${record.ownerId ?? ''}`.trim();
-    return !!ownerId && this.supportsChatMetrics(this.chatChannelType(record));
   }
 
   private resourceRecordsByMetricKey(records: readonly ActivitySubEventResourceRecord[]): Map<string, ActivitySubEventResourceRecord[]> {
@@ -586,10 +447,7 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     subEventId: string
   ): ActivitySubEventResourceRecord[] {
     const byId = new Map<string, ActivitySubEventResourceRecord>();
-    const keys = [
-      eventId ? `${viewerUserId}:${eventId}:${subEventId}` : '',
-      ownerId ? `${viewerUserId}:${ownerId}:${subEventId}` : ''
-    ].filter(Boolean);
+    const keys = [`${viewerUserId}:${eventId}:${subEventId}`, `${viewerUserId}:${ownerId}:${subEventId}`];
     for (const key of keys) {
       for (const record of recordsByKey.get(key) ?? []) {
         byId.set(record.id, record);
@@ -598,15 +456,17 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     return [...byId.values()];
   }
 
-  private memberBucket(records: readonly ActivityMemberRecord[]): ChatMetricBucketDTO {
-    const accepted = records.filter(record => record.status === 'accepted').length;
-    const pending = records.filter(record => record.status === 'pending').length;
-    return {
-      accepted,
-      pending,
-      capacityMin: 0,
-      capacityMax: Math.max(accepted, accepted + pending)
-    };
+  private rosterMetrics(records: readonly ActivityMemberRecord[], viewerId: string) {
+    const members = { accepted: 0, pending: 0, capacityMin: 0, capacityMax: 0 };
+    const viewer = records.reduce<ActivityMemberRecord | undefined>((current, member) => {
+      if ((member.status === 'accepted' || member.status === 'pending')
+        && !this.chatsRepository.isHiddenPeer(viewerId, member.userId)) {
+        members[member.status]++;
+        members.capacityMax++;
+      }
+      return current ?? (member.userId === viewerId && member.status === 'accepted' ? member : undefined);
+    }, undefined);
+    return { members, viewer };
   }
 
   private assetBucket(records: readonly ActivitySubEventResourceRecord[], type: AssetType): ChatMetricBucketDTO {
@@ -615,8 +475,8 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
     let capacityMin = 0;
     let capacityMax = 0;
     for (const record of records) {
-      const assignedIds = ActivityResourceBuilder.cloneAssetAssignmentIds(record.assetAssignmentIds)[type] ?? [];
-      const settings = ActivityResourceBuilder.cloneAssetSettingsByType(record.assetSettingsByType)[type] ?? {};
+      const assignedIds = record.assetAssignmentIds[type] ?? [];
+      const settings = record.assetSettingsByType[type] ?? {};
       if (type === AppConstants.ASSET_TYPE_SUPPLIES) {
         for (const entries of Object.values(record.supplyContributionEntriesByAssetId ?? {})) {
           accepted += (entries ?? []).reduce((sum, entry) => sum + this.countValue(entry.quantity), 0);
@@ -632,98 +492,39 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
         const asset = this.assetsRepository.peekOwnedAssetById(record.assetOwnerUserId, assetId);
         capacityMin += this.countValue(setting?.capacityMin);
         capacityMax += this.countValue(setting?.capacityMax ?? asset?.capacityTotal);
-        const counts = asset
-          ? this.assetRequestCountsForMetric(asset, record.subEventId)
-          : { accepted: 0, pending: 0 };
-        accepted += counts.accepted;
-        pending += counts.pending;
+        for (const request of asset?.requests ?? []) {
+          if (!ActivityResourceBuilder.isSubEventScopedAssetRequest(request, record.subEventId)) continue;
+          if (request.status === 'accepted') accepted++;
+          if (request.status === 'pending') pending++;
+        }
       }
     }
-    return {
-      accepted,
-      pending,
-      capacityMin,
-      capacityMax: Math.max(capacityMin, capacityMax, accepted + pending)
-    };
+    return { accepted, pending, capacityMin, capacityMax: Math.max(capacityMin, capacityMax, accepted + pending) };
   }
 
-  private assetRequestCountsForMetric(
-    asset: ContractTypes.AssetDTO,
-    subEventId: string
-  ): { accepted: number; pending: number } {
-    const normalizedSubEventId = `${subEventId ?? ''}`.trim();
-    const scopedRequests = (asset.requests ?? [])
-      .filter(request => ActivityResourceBuilder.isSubEventScopedAssetRequest(request, normalizedSubEventId));
-    return {
-      accepted: scopedRequests.filter(request => request.status === 'accepted').length,
-      pending: scopedRequests.filter(request => request.status === 'pending').length
-    };
+  private assertChatSession(userId: string): void {
+    if (this.userProfileStore.activeUserId().trim() !== userId) throw new Error('Chat session changed');
   }
 
   private localChatForActiveUser(chatId: string, includeArchived = false): ChatThreadRecord | null {
     const activeUserId = this.resolveDemoActivityUserId(this.userProfileStore.activeUserId().trim());
-    return this.chatsRepository.queryChatItemById(activeUserId, `${chatId ?? ''}`.trim(), includeArchived);
+    return this.chatsRepository.queryChatItemById(activeUserId, chatId, includeArchived);
   }
 
-  private abortError(): Error {
-    const error = new Error('Request aborted.');
-    error.name = 'AbortError';
-    return error;
+  private chatMemberOwner(chat: Pick<ChatDTO, 'ownerId' | 'channelType'>): ActivityContracts.ActivityMemberOwnerRef | null {
+    const ownerId = chat.ownerId?.trim();
+    if (!ownerId) return null;
+    if (chat.channelType && chat.channelType !== 'general') {
+      const ownerType = chatMemberOwnerType(chat.channelType);
+      return ownerType ? { ownerType, ownerId } : null;
+    }
+    const length = this.splitOwnerId(ownerId).length;
+    if (!length) return null;
+    return { ownerId, ownerType: length >= 3 ? 'group' : length === 2 ? 'subEvent' : 'event' };
   }
 
-  private chatMemberOwner(chat: ChatThreadRecord): ActivityContracts.ActivityMemberOwnerRef | null {
-    const ownerType = chatMemberOwnerType(this.chatChannelType(chat));
-    const ownerId = `${chat.ownerId ?? ''}`.trim();
-    return ownerType && ownerId ? { ownerType, ownerId } : null;
-  }
-
-  private supportsChatMetrics(channelType: ContractTypes.ChatChannelType): boolean {
-    return channelType === 'mainEvent'
-      || channelType === 'optionalSubEvent'
-      || channelType === 'groupSubEvent';
-  }
-
-  private chatChannelType(record: Pick<ChatThreadRecord, 'channelType' | 'ownerId'>): ContractTypes.ChatChannelType {
-    if (
-      record.channelType === 'mainEvent'
-      || record.channelType === 'optionalSubEvent'
-      || record.channelType === 'groupSubEvent'
-      || record.channelType === 'serviceEvent'
-      || record.channelType === 'campaign' || record.channelType === 'case'
-      || record.channelType === 'contact'
-      || record.channelType === 'groupSupport'
-      || record.channelType === 'appSupport'
-      || record.channelType === 'supportCase'
-    ) {
-      return record.channelType;
-    }
-    const parts = this.splitOwnerId(record.ownerId);
-    if (parts.length >= 3) {
-      return 'groupSubEvent';
-    }
-    if (parts.length === 2) {
-      return 'optionalSubEvent';
-    }
-    return parts.length === 1 ? 'mainEvent' : 'general';
-  }
-
-  private chatOwnerParts(record: Pick<ChatThreadRecord, 'channelType' | 'ownerId'>): { eventId: string; subEventId: string; groupId: string } {
-    const channelType = this.chatChannelType(record);
-    const parts = this.splitOwnerId(record.ownerId);
-    if (channelType === 'groupSubEvent') {
-      return { eventId: parts[0] ?? '', subEventId: parts[1] ?? '', groupId: parts.slice(2).join(':') };
-    }
-    if (channelType === 'optionalSubEvent') {
-      return { eventId: parts[0] ?? '', subEventId: parts.slice(1).join(':'), groupId: '' };
-    }
-    if (channelType === 'mainEvent') {
-      return { eventId: `${record.ownerId ?? ''}`.trim(), subEventId: '', groupId: '' };
-    }
-    return { eventId: '', subEventId: '', groupId: '' };
-  }
-
-  private splitOwnerId(ownerId: string | null | undefined): string[] {
-    return `${ownerId ?? ''}`.split(':').map(part => part.trim()).filter(Boolean);
+  private splitOwnerId(ownerId: string): string[] {
+    return ownerId.split(':').map(part => part.trim()).filter(Boolean);
   }
 
   private countValue(value: unknown): number {
@@ -731,10 +532,6 @@ export class WorkspaceLocalChatsService extends LocalConversation implements ICh
   }
 
   private resolveDemoActivityUserId(userId: string): string {
-    const normalizedUserId = userId.trim();
-    if (normalizedUserId) {
-      return normalizedUserId;
-    }
-    return this.usersRepository.queryAllUsers()[0]?.id ?? '';
+    return userId.trim() || this.usersRepository.firstDemoUserId();
   }
 }

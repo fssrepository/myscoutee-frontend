@@ -7,7 +7,6 @@ import { environment } from '../../../../../../environments/environment';
 import type {
   AdminAffinityGraphDto,
   AdminAffinityGraphForestsDto,
-  AdminAffinityGraphMetaDto,
   AdminAffinityGraphNeighborhoodDto,
   AdminAffinityGraphTileDto
 } from '../../../contracts/administration/admin.interface';
@@ -33,31 +32,16 @@ export interface AdminAffinityGraphTileParams extends AdminAffinityGraphRangePar
 })
 export class HttpAdminAffinityGraphService {
   private readonly http = inject(HttpClient);
-  private readonly apiBaseUrl = environment.apiBaseUrl ?? '/api';
+  private readonly apiBaseUrl = environment.apiBaseUrl;
 
-  async loadMeta(adminUserId?: string | null, range?: AdminAffinityGraphRangeParams, signal?: AbortSignal): Promise<AdminAffinityGraphMetaDto> {
-    const meta = await this.requestWithAbort(
-      this.http.get<AdminAffinityGraphMetaDto>(`${this.apiBaseUrl}/admin/affinity-graph/meta`, {
-        params: this.params(adminUserId, range)
-      }),
-      signal
-    );
-    if (!meta) {
-      throw new Error('Affinity graph metadata is unavailable.');
-    }
-    return meta;
-  }
-
-  async loadFullGraph(adminUserId?: string | null, range?: AdminAffinityGraphRangeParams, signal?: AbortSignal): Promise<AdminAffinityGraphDto> {
+  async loadInitialGraph(adminUserId: string | null | undefined, limit: number, signal?: AbortSignal): Promise<AdminAffinityGraphDto> {
     const snapshot = await this.requestWithAbort(
-      this.http.get<AdminAffinityGraphDto>(`${this.apiBaseUrl}/admin/affinity-graph/full`, {
-        params: this.params(adminUserId, range)
+      this.http.get<AdminAffinityGraphDto>(`${this.apiBaseUrl}/admin/affinity-graph/meta`, {
+        params: this.params(adminUserId, { view: 'initial', limit })
       }),
       signal
     );
-    if (!snapshot) {
-      throw new Error('Affinity graph is unavailable.');
-    }
+    if (!snapshot) throw new Error('Affinity graph is unavailable.');
     return snapshot;
   }
 
@@ -113,19 +97,6 @@ export class HttpAdminAffinityGraphService {
     return result;
   }
 
-  async rebuildLayout(adminUserId?: string | null, signal?: AbortSignal): Promise<AdminAffinityGraphMetaDto> {
-    const meta = await this.requestWithAbort(
-      this.http.post<AdminAffinityGraphMetaDto>(`${this.apiBaseUrl}/admin/affinity-graph/layout/rebuild`, null, {
-        params: this.params(adminUserId)
-      }),
-      signal
-    );
-    if (!meta) {
-      throw new Error('Affinity graph layout rebuild failed.');
-    }
-    return meta;
-  }
-
   private params(adminUserId?: string | null, values?: object | null): Record<string, string> {
     const params: Record<string, string> = {};
     const normalizedAdminUserId = `${adminUserId ?? ''}`.trim();
@@ -145,9 +116,4 @@ export class HttpAdminAffinityGraphService {
     return requestWithAbort(request$, signal, () => undefined);
   }
 
-  private createAbortError(): Error {
-    const error = new Error('Request aborted.');
-    error.name = 'AbortError';
-    return error;
-  }
 }

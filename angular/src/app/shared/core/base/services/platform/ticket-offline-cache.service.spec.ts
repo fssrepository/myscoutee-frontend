@@ -38,4 +38,12 @@ describe('the backend cache used by the shared session', () => {
     tickets.writeTicketPage('member', 'past', { items: [], total: 1 });
     expect(tickets.readTicketPage('member', 'past')?.total).toBe(1);
   });
+
+  it('ignores blank users and normalizes unreadable totals', () => {
+    const tickets = TestBed.inject(TicketOfflineCacheService);
+    tickets.writeTicketPage(' ', 'upcoming', { items: [], total: 3 });
+    expect(tickets.readTicketPage(' ', 'upcoming')).toBeNull();
+    tickets.writeTicketPage(' user ', 'past', { items: [], total: NaN });
+    expect(tickets.readTicketPage('user', 'past')).toMatchObject({ items: [], total: 0 });
+  });
 });

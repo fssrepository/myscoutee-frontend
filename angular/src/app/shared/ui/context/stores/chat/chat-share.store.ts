@@ -19,7 +19,8 @@ export interface ChatShareApplyRequest {
   chat: ChatDTO;
   kind: 'event' | 'asset';
   additions: readonly ChatShareItem[];
-  removals: readonly string[];
+  /** Message ID to deletion acknowledgement, including partial saves. */
+  removals: Map<string, boolean>;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -33,7 +34,7 @@ export class ChatShareStore {
   readonly ready = signal(false);
   readonly applyRequest = signal<ChatShareApplyRequest | null>(null);
   readonly completed = signal<{ id: string; kind: 'event' | 'asset' } | null>(null);
-  private readonly shared = signal<ReadonlyMap<string, readonly string[]>>(new Map());
+  private readonly shared = signal(new Map<string, string[]>(), { equal: () => false });
   readonly changed = computed(() => {
     const selected = this.selected();
     const shared = this.shared();
@@ -42,17 +43,13 @@ export class ChatShareStore {
 
   open(chat: ChatDTO, kind: 'event' | 'asset', parentZIndex = 0): void {
     this.session.set({ id: crypto.randomUUID(), chat, kind, parentZIndex });
-    this.selected.set(new Map());
-    this.shared.set(new Map());
-    this.ready.set(false);
-    this.busy.set(false);
-    this.applyRequest.set(null);
+    this.clearSelection();
     void this.load();
   }
 
   private async load(): Promise<void> {
     const session = this.session();
-    if (!session) return;
+    if (!session || this.loading()) return;
     this.loading.set(true);
     this.error.set(false);
     try {
@@ -67,7 +64,9 @@ export class ChatShareStore {
             assetType: attachment.assetType, ownerUserId: attachment.ownerUserId, title: attachment.title };
           const key = this.key(item);
           selected.set(key, item);
-          shared.set(key, [...(shared.get(key) ?? []), message.id]);
+          const ids = shared.get(key);
+          if (ids) ids.push(message.id);
+          else shared.set(key, [message.id]);
         }
       }
       this.selected.set(selected);
@@ -118,19 +117,27 @@ export class ChatShareStore {
   handleMenu(event: AppMenuItemSelectEvent<string, unknown>): boolean {
     const id = event.item.id;
     if (!id.startsWith('chat-share-')) return false;
-    if (id === 'chat-share-retry') { void this.load(); return true; }
+    const session = this.session();
+    if (!session) return true;
+    if (id === 'chat-share-retry') {
+      if (!this.ready()) void this.load();
+      return true;
+    }
     if (id.startsWith('chat-share-remove:') && event.action === 'remove') {
       const item = this.selected().get(id.slice('chat-share-remove:'.length));
       if (item) this.toggle(item);
     }
     if (id === 'chat-share-confirm' && this.ready() && this.changed() && !this.busy()) {
-      const session = this.session();
-      if (!session) return true;
+      const removals = new Map<string, boolean>();
+      const selected = this.selected();
+      for (const [key, ids] of this.shared()) {
+        if (!selected.has(key)) ids.forEach(id => removals.set(id, false));
+      }
       this.busy.set(true);
       this.error.set(false);
       this.applyRequest.set({ ...session,
         additions: [...this.selected()].filter(([key]) => !this.shared().has(key)).map(([, item]) => item),
-        removals: [...new Set([...this.shared()].filter(([key]) => !this.selected().has(key)).flatMap(([, ids]) => ids))] });
+        removals });
     }
     return true;
   }
@@ -144,23 +151,27 @@ export class ChatShareStore {
 
   added(request: ChatShareApplyRequest, item: ChatShareItem, message: ChatMessageDto): void {
     if (this.session()?.id !== request.id) return;
-    const shared = new Map(this.shared());
-    shared.set(this.key(item), [message.id]);
-    this.shared.set(shared);
+    this.shared.update(shared => shared.set(this.key(item), [message.id]));
   }
 
   removed(request: ChatShareApplyRequest, messageId: string): void {
     if (this.session()?.id !== request.id) return;
-    const shared = new Map<string, readonly string[]>();
-    for (const [key, ids] of this.shared()) {
-      const remaining = ids.filter(id => id !== messageId);
-      if (remaining.length) shared.set(key, remaining);
-    }
-    this.shared.set(shared);
+    request.removals.set(messageId, true);
   }
 
   finish(request: ChatShareApplyRequest, succeeded: boolean): void {
     if (this.session()?.id !== request.id) return;
+    if (request.removals.size) {
+      // A message can carry multiple shares. Reconcile all acknowledged IDs once per save.
+      this.shared.update(shared => {
+        for (const [key, ids] of shared) {
+          const remaining = ids.filter(id => !request.removals.get(id));
+          if (remaining.length) shared.set(key, remaining);
+          else shared.delete(key);
+        }
+        return shared;
+      });
+    }
     this.busy.set(false);
     this.error.set(!succeeded);
     if (succeeded) {
@@ -170,16 +181,27 @@ export class ChatShareStore {
 
   cancelForChat(chatId: string): void {
     if (!chatId || this.session()?.chat.id !== chatId) return;
-    this.session.set(null);
-    this.applyRequest.set(null);
-    this.busy.set(false);
-    this.ready.set(false);
+    this.closeSession();
   }
 
   close(kind: 'event' | 'asset'): void {
     if (!this.active(kind) || this.busy()) return;
+    this.closeSession();
+  }
+
+  private closeSession(): void {
     this.session.set(null);
+    this.clearSelection();
+  }
+
+  private clearSelection(): void {
     this.applyRequest.set(null);
+    this.selected.set(new Map());
+    this.shared.set(new Map());
+    this.busy.set(false);
+    this.loading.set(false);
+    this.error.set(false);
+    this.ready.set(false);
   }
 
   private key(item: ChatShareItem): string { return `${item.kind}:${item.entityId}`; }

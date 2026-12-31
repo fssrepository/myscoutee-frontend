@@ -1,209 +1,138 @@
-import { PricingBuilder } from '../../../../base/builders/payments/pricing.builder';
 import { Injectable, inject } from '@angular/core';
-
-import type {
-  LocalEventCheckoutBasketItemRecord,
-  LocalEventCheckoutBasketRecord,
-  LocalEventCheckoutBasketResultState,
-  LocalEventCheckoutBasketStatePatchRecord,
-  LocalEventCheckoutBasketStatus,
-  LocalEventCheckoutLineItemRecord,
-  LocalEventCheckoutPricingSummaryRowRecord
-} from '../../mappers';
-import { LocalEventCheckoutBasketsMapper } from '../../mappers';
+import { PricingBuilder } from '../../../../base/builders/payments/pricing.builder';
 import { WorkspaceMemoryDb } from '../../../../common/workspace.db';
 import { APP_INDEXED_DB_KEYS } from '../../../../common/product-storage';
+import {
+  LocalEventCheckoutBasketsMapper as BasketMapper,
+  type LocalEventCheckoutBasketItemRecord as BasketItem,
+  type LocalEventCheckoutBasketRecord as Basket,
+  type LocalEventCheckoutBasketStatePatchRecord as BasketPatch
+} from '../../mappers';
 
 interface EventCheckoutBasketRecordCollection {
-  byKey: Record<string, LocalEventCheckoutBasketRecord>;
+  byKey: Record<string, Basket>;
   keys: string[];
 }
 
-@Injectable({
-  providedIn: 'root'
-})
+const tableKey = APP_INDEXED_DB_KEYS.eventCheckoutBaskets;
+const displayOrder: readonly Basket['status'][] = ['draft', 'confirmed', 'waiting', 'approval-pending', 'approved', 'pay'];
+
+@Injectable({ providedIn: 'root' })
 export class LocalEventCheckoutBasketsRepository {
   private readonly memoryDb = inject(WorkspaceMemoryDb);
 
-  async loadBasketByEvent(userId: string, sourceId: string): Promise<LocalEventCheckoutBasketRecord | null> {
-    const key = this.recordKey(userId, sourceId);
-    if (!key) {
-      return null;
-    }
+  async loadBasketByEvent(userId: string, sourceId: string): Promise<Basket | null> {
+    const key = BasketMapper.recordKey(userId, sourceId);
+    if (!key) return null;
     const table = await this.readTable();
-    return this.activeBasket(table.byKey[key]);
+    return this.activeBasket(BasketMapper.cloneRecord(table.byKey[key]));
   }
 
-  async loadBasketsByEvents(
-    userId: string,
-    sourceIds: readonly string[]
-  ): Promise<Map<string, LocalEventCheckoutBasketRecord>> {
-    const normalizedUserId = `${userId ?? ''}`.trim();
-    const normalizedSourceIds = [...new Set(
-      sourceIds.map(sourceId => `${sourceId ?? ''}`.trim()).filter(Boolean)
-    )];
-    if (!normalizedUserId || normalizedSourceIds.length === 0) {
-      return new Map<string, LocalEventCheckoutBasketRecord>();
+  async loadBasketsByEvents(userId: string, sourceIds: readonly string[]): Promise<Map<string, Basket>> {
+    const baskets = new Map<string, Basket>();
+    const ids = new Set(sourceIds.map(id => id?.trim()).filter(Boolean));
+    if (!userId?.trim() || !ids.size) return baskets;
+    const { byKey } = await this.readTable();
+    for (const id of ids) {
+      const basket = this.activeBasket(BasketMapper.cloneRecord(byKey[BasketMapper.recordKey(userId, id)]));
+      if (basket) baskets.set(id, basket);
     }
-    const table = await this.readTable();
-    const basketsBySourceId = new Map<string, LocalEventCheckoutBasketRecord>();
-    for (const sourceId of normalizedSourceIds) {
-      const basket = this.activeBasket(table.byKey[this.recordKey(normalizedUserId, sourceId)]);
-      if (basket) {
-        basketsBySourceId.set(sourceId, basket);
+    return baskets;
+  }
+
+  // Slot capacity and the viewer's selection must reflect the same snapshot.
+  async loadSlotReservations(userId: string, sourceId: string) {
+    const viewerKey = BasketMapper.recordKey(userId, sourceId);
+    const { byKey } = await this.readTable();
+    let basket: Basket | null = null;
+    const reservations: BasketItem[] = [];
+    for (const key in byKey) {
+      if (byKey[key]?.sourceId?.trim() !== sourceId) continue;
+      const record = BasketMapper.cloneRecord(byKey[key]);
+      if (!record) continue;
+      if (key === viewerKey) basket = this.activeBasket(record);
+      reservations.push(...this.uniqueItems(record.items, true));
+    }
+    return { basket, reservations };
+  }
+
+  async saveBasket(record: Basket): Promise<Basket | null> {
+    const incoming = BasketMapper.cloneRecord(record);
+    if (!incoming) return null;
+    const { userId, sourceId, status } = incoming;
+    const key = BasketMapper.recordKey(userId, sourceId);
+    for (const item of incoming.items) {
+      if (item.status !== 'pay') item.status = status;
+    }
+    const active = this.activeBasket(incoming);
+    await this.memoryDb.whenReady();
+    await this.memoryDb.updateIndexedDbTableEntry<EventCheckoutBasketRecordCollection>(tableKey, entry => {
+      const table = this.table(entry);
+      const current = BasketMapper.cloneRecord(table.byKey[key]);
+      const updatedAtIso = new Date().toISOString();
+      const history = current?.items ?? [];
+      for (const item of history) {
+        if (!this.isDisplayItem(item)) continue;
+        item.status = 'deleted';
+        item.resultState = 'deleted';
+        item.updatedAtIso = updatedAtIso;
       }
-    }
-    return basketsBySourceId;
+      if (!table.byKey[key]) table.keys.push(key);
+      table.byKey[key] = {
+        ...incoming,
+        ...(active ?? {
+          lineItems: [], pricingSummaryRows: [], totalAmount: 0,
+          selectedDateKey: null, checkoutSessionId: null, expiresAtIso: null
+        }),
+        status,
+        items: history.concat(incoming.items),
+        slotSourceId: incoming.slotSourceId ?? active?.slotSourceId ?? null
+      };
+      return table;
+    });
+    return active;
   }
 
-  async loadActiveItemsByEvent(sourceId: string): Promise<LocalEventCheckoutBasketItemRecord[]> {
-    const normalizedSourceId = `${sourceId ?? ''}`.trim();
-    if (!normalizedSourceId) {
-      return [];
-    }
-    const table = await this.readTable();
-    const activeItemsByKey = new Map<string, LocalEventCheckoutBasketItemRecord>();
-    for (const basket of Object.values(table.byKey)) {
-      if (basket?.sourceId !== normalizedSourceId) {
-        continue;
+  async updateBasketState(request: BasketPatch): Promise<Basket | null> {
+    return this.updateBasketStateMatching(request, false);
+  }
+
+  async finalizeAcceptedReservation(userId: string, sourceId: string): Promise<Basket | null> {
+    return this.updateBasketStateMatching({ userId, sourceId, checkoutState: 'approved' }, true);
+  }
+
+  private async updateBasketStateMatching(request: BasketPatch, finalize: boolean): Promise<Basket | null> {
+    const key = BasketMapper.recordKey(request.userId, request.sourceId);
+    if (!key) return null;
+    const status = BasketMapper.normalizeStatus(request.checkoutState);
+    const sessionId = request.checkoutSessionId?.trim();
+    await this.memoryDb.whenReady();
+    const saved = await this.memoryDb.updateIndexedDbTableEntry<EventCheckoutBasketRecordCollection>(tableKey, entry => {
+      const table = this.table(entry);
+      const current = BasketMapper.cloneRecord(table.byKey[key]);
+      if (!current) return table;
+      const active = finalize ? this.activeBasket(current) : null;
+      const paymentDue = active && active.totalAmount > 0 && !active.checkoutSessionId;
+      const result = finalize ? (paymentDue ? 'pending' : 'succeeded') : request.resultState;
+      const updatedAtIso = new Date().toISOString();
+      let changed = false;
+      for (const item of current.items) {
+        if (!this.isDisplayItem(item) || (status === 'pay' && item.status === 'pay')) continue;
+        if (finalize && !paymentDue && BasketMapper.isInactiveResultState(item.resultState)) continue;
+        item.status = status;
+        if (result != null) item.resultState = BasketMapper.normalizeResultState(result);
+        if (sessionId) item.checkoutSessionId = sessionId;
+        item.updatedAtIso = updatedAtIso;
+        changed = true;
       }
-      for (const item of this.uniqueReservationItems(basket.items ?? [])) {
-        activeItemsByKey.set(`${basket.userId}::${this.activeItemKey(item)}`, item);
+      if (changed) {
+        current.status = status;
+        if (sessionId) current.checkoutSessionId = sessionId;
+        table.byKey[key] = current;
       }
-    }
-    return [...activeItemsByKey.values()];
-  }
-
-  async saveBasket(record: LocalEventCheckoutBasketRecord): Promise<LocalEventCheckoutBasketRecord | null> {
-    const userId = record.userId?.trim() ?? '';
-    const sourceId = record.sourceId?.trim() ?? '';
-    const key = this.recordKey(userId, sourceId);
-    if (!key) {
-      return null;
-    }
-    const status = this.normalizeStatus(record.status);
-    const currency = record.currency?.trim() || 'USD';
-    const items = (record.items ?? [])
-      .map(item => this.normalizeBasketItem({
-        ...item,
-        status: item?.status === 'pay' ? 'pay' : status,
-        resultState: item?.resultState ?? 'pending'
-      }, status, currency))
-      .filter((item): item is LocalEventCheckoutBasketItemRecord => Boolean(item));
-    const table = await this.readTable();
-    const updatedAtIso = new Date().toISOString();
-    const inactiveExistingItems = (table.byKey[key]?.items ?? [])
-      .filter(item => !this.isDisplayItem(item));
-    const deletedExistingItems = (table.byKey[key]?.items ?? [])
-      .filter(item => this.isDisplayItem(item))
-      .map(item => this.normalizeBasketItem({
-        ...item,
-        status: 'deleted',
-        resultState: 'deleted',
-        updatedAtIso
-      }, status, currency))
-      .filter((item): item is LocalEventCheckoutBasketItemRecord => Boolean(item));
-    const storedItems = [...inactiveExistingItems, ...deletedExistingItems, ...items];
-    const activeItems = this.uniqueDisplayItems(storedItems);
-    const basket = LocalEventCheckoutBasketsMapper.cloneRecord({
-      userId,
-      sourceId,
-      status,
-      items: storedItems,
-      pricingSummaryRows: this.aggregatePricingSummaryRows(activeItems),
-      lineItems: this.lineItemsFromBasketItems(activeItems),
-      totalAmount: this.totalAmountFromBasketItems(activeItems),
-      currency,
-      slotSourceId: record.slotSourceId ?? activeItems.find(item => item.slotSourceId?.trim())?.slotSourceId ?? null,
-      selectedDateKey: activeItems.find(item => item.selectedDateKey?.trim())?.selectedDateKey ?? null,
-      checkoutSessionId: activeItems.find(item => item.checkoutSessionId?.trim())?.checkoutSessionId ?? null,
-      expiresAtIso: activeItems.find(item => item.expiresAtIso?.trim())?.expiresAtIso ?? null,
-      appliedPromoCodes: [...(record.appliedPromoCodes ?? [])]
+      return table;
     });
-    if (!basket) {
-      return null;
-    }
-    const byKey = {
-      ...table.byKey,
-      [key]: basket
-    };
-    const keys = table.keys.includes(key) ? [...table.keys] : [...table.keys, key];
-    await this.memoryDb.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.eventCheckoutBaskets, { byKey, keys });
-    return this.activeBasket(basket);
-  }
-
-  async updateBasketState(
-    request: LocalEventCheckoutBasketStatePatchRecord
-  ): Promise<LocalEventCheckoutBasketRecord | null> {
-    return this.updateBasketStateMatching(request, item => this.isDisplayItem(item)
-      && (request.checkoutState !== 'pay' || item.status !== 'pay'));
-  }
-
-  async finalizeAcceptedReservation(
-    userId: string,
-    sourceId: string
-  ): Promise<LocalEventCheckoutBasketRecord | null> {
-    const basket = await this.loadBasketByEvent(userId, sourceId);
-    if (basket && basket.totalAmount > 0 && !basket.checkoutSessionId?.trim()) {
-      return this.updateBasketState({ userId, sourceId, checkoutState: 'approved', resultState: 'pending' });
-    }
-    return this.updateBasketStateMatching({
-      userId,
-      sourceId,
-      checkoutState: 'approved',
-      resultState: 'succeeded'
-    }, item => this.isReservationItem(item));
-  }
-
-  private async updateBasketStateMatching(
-    request: LocalEventCheckoutBasketStatePatchRecord,
-    shouldUpdate: (item: LocalEventCheckoutBasketItemRecord) => boolean
-  ): Promise<LocalEventCheckoutBasketRecord | null> {
-    const userId = request.userId?.trim() ?? '';
-    const sourceId = request.sourceId?.trim() ?? '';
-    const key = this.recordKey(userId, sourceId);
-    if (!key) {
-      return null;
-    }
-    const table = await this.readTable();
-    const current = table.byKey[key];
-    if (!current) {
-      return null;
-    }
-    if (!current.items.some(item => shouldUpdate(item))) {
-      return this.activeBasket(current);
-    }
-    const checkoutState = this.normalizeStatus(request.checkoutState);
-    const resultState = request.resultState == null
-      ? null
-      : this.normalizeResultState(request.resultState);
-    const checkoutSessionId = request.checkoutSessionId?.trim() || null;
-    const updatedAtIso = new Date().toISOString();
-    const basket = LocalEventCheckoutBasketsMapper.cloneRecord({
-      ...current,
-      status: checkoutState,
-      checkoutSessionId: checkoutSessionId ?? current.checkoutSessionId ?? null,
-      items: current.items.map(item => shouldUpdate(item)
-        ? {
-            ...item,
-            status: checkoutState,
-            resultState: resultState ?? item.resultState ?? 'pending',
-            checkoutSessionId: checkoutSessionId ?? item.checkoutSessionId ?? null,
-            updatedAtIso
-          }
-        : item)
-    });
-    if (!basket) {
-      return null;
-    }
-    await this.memoryDb.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.eventCheckoutBaskets, {
-      byKey: {
-        ...table.byKey,
-        [key]: basket
-      },
-      keys: table.keys.includes(key) ? table.keys : [...table.keys, key]
-    });
-    return this.activeBasket(basket);
+    return this.activeBasket(BasketMapper.cloneRecord(saved.byKey[key]));
   }
 
   async purgeExpiredReservations(
@@ -211,212 +140,81 @@ export class LocalEventCheckoutBasketsRepository {
     now = Date.now(),
     belongsToGroup: (userId: string, sourceId: string) => boolean = () => true
   ): Promise<number> {
-    const table = await this.readTable();
-    let count = 0;
-    const updatedAtIso = new Date(now).toISOString();
-    for (const basket of Object.values(table.byKey)) {
-      if (!belongsToGroup(basket.userId, basket.sourceId)) continue;
-      const due = basket.items.filter(item =>
-        ['draft', 'confirmed', 'waiting', 'approval-pending', 'approved'].includes(item.status)
-        && this.isReservationResultState(item.resultState)
-        && Number.isFinite(Date.parse(item.expiresAtIso ?? ''))
-        && Date.parse(item.expiresAtIso!) <= now);
-      if (!due.length) continue;
-      expireMembership(basket.userId, basket.sourceId);
-      const dueItems = new Set(due);
-      basket.items = basket.items.map(item => dueItems.has(item)
-        ? { ...item, resultState: 'deleted', updatedAtIso } : item);
-      count += due.length;
-    }
-    if (count) await this.memoryDb.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.eventCheckoutBaskets, table);
-    return count;
-  }
-
-  async clearBasket(userId: string, sourceId: string): Promise<void> {
-    const key = this.recordKey(userId, sourceId);
-    if (!key) {
-      return;
-    }
-    const table = await this.readTable();
-    if (!table.byKey[key]) {
-      return;
-    }
-    const byKey = { ...table.byKey };
-    delete byKey[key];
-    await this.memoryDb.writeIndexedDbTableEntry(APP_INDEXED_DB_KEYS.eventCheckoutBaskets, {
-      byKey,
-      keys: table.keys.filter(item => item !== key)
+    const due = (item: BasketItem) => BasketMapper.isActiveStatus(item?.status) && item.status !== 'pay'
+      && !BasketMapper.isInactiveResultState(item.resultState) && Date.parse(item.expiresAtIso ?? '') <= now;
+    const { byKey } = await this.readTable();
+    const candidates = Object.keys(byKey).filter(key => {
+      const row = byKey[key];
+      return row?.items?.some(due) && belongsToGroup(row.userId, row.sourceId);
     });
+    if (!candidates.length) return 0;
+    const updatedAtIso = new Date(now).toISOString();
+    const expired: Basket[] = [];
+    let count = 0;
+    await this.memoryDb.updateIndexedDbTableEntry<EventCheckoutBasketRecordCollection>(tableKey, entry => {
+      const table = this.table(entry);
+      for (const key of candidates) {
+        const basket = BasketMapper.cloneRecord(table.byKey[key]);
+        if (!basket) continue;
+        const before = count;
+        for (const item of basket.items) {
+          if (!due(item)) continue;
+          item.resultState = 'deleted';
+          item.updatedAtIso = updatedAtIso;
+          count++;
+        }
+        if (count > before) {
+          table.byKey[key] = basket;
+          expired.push(basket);
+        }
+      }
+      return table;
+    });
+    for (const basket of expired) expireMembership(basket.userId, basket.sourceId);
+    return count;
   }
 
   private async readTable(): Promise<EventCheckoutBasketRecordCollection> {
     await this.memoryDb.whenReady();
-    const entry = await this.memoryDb.readIndexedDbTableEntry<EventCheckoutBasketRecordCollection>(
-      APP_INDEXED_DB_KEYS.eventCheckoutBaskets
-    );
-    const byKey = entry?.byKey && typeof entry.byKey === 'object'
-      ? Object.fromEntries(
-          Object.entries(entry.byKey)
-            .map(([key, basket]) => [key, LocalEventCheckoutBasketsMapper.cloneRecord(basket)])
-            .filter((entry): entry is [string, LocalEventCheckoutBasketRecord] => Boolean(entry[1]))
-        )
-      : {};
-    const keys = Array.isArray(entry?.keys)
-      ? entry.keys.map(key => `${key ?? ''}`.trim()).filter(key => Boolean(byKey[key]))
-      : Object.keys(byKey);
-    return { byKey, keys };
+    return this.table(await this.memoryDb.readIndexedDbTableEntry<EventCheckoutBasketRecordCollection>(tableKey));
   }
 
-  private normalizeBasketItem(
-    item: LocalEventCheckoutBasketItemRecord | null | undefined,
-    fallbackStatus: LocalEventCheckoutBasketStatus,
-    fallbackCurrency?: string | null
-  ): LocalEventCheckoutBasketItemRecord | null {
-    return LocalEventCheckoutBasketsMapper.cloneItemRecord(item, fallbackStatus, fallbackCurrency);
+  private table(entry: EventCheckoutBasketRecordCollection | null): EventCheckoutBasketRecordCollection {
+    const byKey = entry?.byKey ?? {};
+    return { byKey, keys: Array.isArray(entry?.keys) ? entry.keys : Object.keys(byKey) };
   }
 
-  private activeBasket(
-    basket: LocalEventCheckoutBasketRecord | null | undefined
-  ): LocalEventCheckoutBasketRecord | null {
-    const cloned = LocalEventCheckoutBasketsMapper.cloneRecord(basket);
-    const activeItems = this.uniqueDisplayItems(cloned?.items ?? []);
-    if (!cloned || activeItems.length === 0) {
-      return null;
-    }
-    const currency = cloned.currency || activeItems.find(item => item.currency)?.currency || 'USD';
-    return LocalEventCheckoutBasketsMapper.cloneRecord({
-      ...cloned,
-      status: activeItems.some(item => item.status === 'pay')
-        ? 'pay'
-        : activeItems.some(item => item.status === 'approved')
-          ? 'approved'
-          : activeItems.some(item => item.status === 'approval-pending')
-            ? 'approval-pending'
-            : activeItems.some(item => item.status === 'waiting')
-              ? 'waiting'
-              : activeItems.some(item => item.status === 'confirmed')
-                ? 'confirmed'
-                : 'draft',
-      items: activeItems,
-      pricingSummaryRows: this.aggregatePricingSummaryRows(activeItems),
-      lineItems: this.lineItemsFromBasketItems(activeItems),
-      totalAmount: this.totalAmountFromBasketItems(activeItems),
-      currency,
-      slotSourceId: activeItems.find(item => item.slotSourceId?.trim())?.slotSourceId ?? null,
-      selectedDateKey: activeItems.find(item => item.selectedDateKey?.trim())?.selectedDateKey ?? null,
-      checkoutSessionId: activeItems.find(item => item.checkoutSessionId?.trim())?.checkoutSessionId ?? null,
-      expiresAtIso: activeItems.find(item => item.expiresAtIso?.trim())?.expiresAtIso ?? null
-    });
+  private isDisplayItem(item: BasketItem): boolean {
+    return BasketMapper.isActiveStatus(item.status) && item.resultState !== 'deleted';
   }
 
-  private lineItemsFromBasketItems(
-    items: readonly LocalEventCheckoutBasketItemRecord[]
-  ): LocalEventCheckoutLineItemRecord[] {
-    return items.map(item => ({
-      id: item.id,
-      kind: item.kind,
-      label: item.label,
-      detail: item.detail,
-      amount: Math.round((Number(item.amount) || 0) * Math.max(1, Math.trunc(Number(item.quantity) || 1)) * 100) / 100,
-      currency: item.currency || 'USD'
-    })).filter(item => item.id && item.label);
-  }
-
-  private totalAmountFromBasketItems(items: readonly LocalEventCheckoutBasketItemRecord[]): number {
-    return Math.round(this.lineItemsFromBasketItems(items)
-      .reduce((sum, item) => sum + (Number(item.amount) || 0), 0) * 100) / 100;
-  }
-
-  private aggregatePricingSummaryRows(items: readonly LocalEventCheckoutBasketItemRecord[]): LocalEventCheckoutPricingSummaryRowRecord[] {
-    const grouped = new Map<string, LocalEventCheckoutPricingSummaryRowRecord>();
+  private uniqueItems(items: readonly BasketItem[], reservationsOnly: boolean): BasketItem[] {
+    const byId = new Map<string, BasketItem>();
     for (const item of items) {
-      const fallbackCurrency = item.currency?.trim() || 'USD';
-      for (const row of item.pricingSummaryRows ?? []) {
-        const label = row.label?.trim() || '';
-        if (!label) {
-          continue;
-        }
-        const detail = row.detail?.trim() || '';
-        const amount = Number.isFinite(row.amount) ? Number(row.amount) : null;
-        const currency = row.currency?.trim() || fallbackCurrency;
-        const key = `${row.key?.trim() || label}::${detail}::${amount === null ? 'none' : amount}::${currency}`;
-        PricingBuilder.appendPricingSummaryRow(grouped, row, key, label, detail, amount, currency);
-      }
+      if (!this.isDisplayItem(item) || (reservationsOnly && BasketMapper.isInactiveResultState(item.resultState))) continue;
+      byId.set(item.id, item);
     }
-    return [...grouped.values()];
+    return [...byId.values()];
   }
 
-  private normalizeStatus(value: unknown): LocalEventCheckoutBasketStatus {
-    return LocalEventCheckoutBasketsMapper.normalizeStatus(value);
-  }
-
-  private normalizeResultState(value: unknown): LocalEventCheckoutBasketResultState {
-    return LocalEventCheckoutBasketsMapper.normalizeResultState(value);
-  }
-
-  private isDeletedResultState(
-    resultState: LocalEventCheckoutBasketResultState | string | null | undefined
-  ): boolean {
-    return resultState === 'deleted';
-  }
-
-  private isReservationResultState(
-    resultState: LocalEventCheckoutBasketResultState | string | null | undefined
-  ): boolean {
-    return resultState !== 'deleted' && resultState !== 'succeeded';
-  }
-
-  private isDisplayItem(item: LocalEventCheckoutBasketItemRecord): boolean {
-    return LocalEventCheckoutBasketsMapper.isActiveStatus(item.status)
-      && !this.isDeletedResultState(item.resultState);
-  }
-
-  private isReservationItem(item: LocalEventCheckoutBasketItemRecord): boolean {
-    return LocalEventCheckoutBasketsMapper.isActiveStatus(item.status)
-      && this.isReservationResultState(item.resultState);
-  }
-
-  private uniqueDisplayItems(
-    items: readonly LocalEventCheckoutBasketItemRecord[]
-  ): LocalEventCheckoutBasketItemRecord[] {
-    const byKey = new Map<string, LocalEventCheckoutBasketItemRecord>();
+  private activeBasket(basket: Basket | null): Basket | null {
+    if (!basket) return null;
+    const items = this.uniqueItems(basket.items, false);
+    if (!items.length) return null;
+    let rank = 0;
+    let slotSourceId = null, selectedDateKey = null, checkoutSessionId = null;
     for (const item of items) {
-      if (!this.isDisplayItem(item)) {
-        continue;
-      }
-      byKey.set(this.activeItemKey(item), item);
+      rank = Math.max(rank, displayOrder.indexOf(item.status));
+      slotSourceId ||= item.slotSourceId;
+      selectedDateKey ||= item.selectedDateKey;
+      checkoutSessionId ||= item.checkoutSessionId;
     }
-    return [...byKey.values()];
-  }
-
-  private uniqueReservationItems(
-    items: readonly LocalEventCheckoutBasketItemRecord[]
-  ): LocalEventCheckoutBasketItemRecord[] {
-    const byKey = new Map<string, LocalEventCheckoutBasketItemRecord>();
-    for (const item of items) {
-      if (!this.isReservationItem(item)) {
-        continue;
-      }
-      byKey.set(this.activeItemKey(item), item);
-    }
-    return [...byKey.values()];
-  }
-
-  private activeItemKey(item: LocalEventCheckoutBasketItemRecord): string {
-    const id = item.id?.trim();
-    if (id) {
-      return id;
-    }
-    return [
-      item.kind,
-      item.sourceId?.trim() ?? '',
-      item.slotSourceId?.trim() ?? '',
-      item.subEventId?.trim() ?? '',
-      item.resourceType ?? ''
-    ].join(':');
-  }
-
-  private recordKey(userId: string, sourceId: string): string {
-    return LocalEventCheckoutBasketsMapper.recordKey(userId, sourceId);
+    return {
+      ...basket,
+      ...PricingBuilder.checkoutSummary(items, basket.currency, '::'),
+      currency: basket.currency,
+      status: displayOrder[rank],
+      slotSourceId, selectedDateKey, checkoutSessionId, items
+    };
   }
 }

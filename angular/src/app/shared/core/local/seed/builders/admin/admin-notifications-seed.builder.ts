@@ -1,5 +1,4 @@
-import { AdminConfigurationBuilder } from '../../../../base/builders/administration/admin-configuration.builder';
-import { AppUtils } from '@fssrepository/myscoutee-base/app/shared/core/base/app-utils';
+import { AdminConfigurationBuilder, INTERVAL_UNIT_SECONDS } from '../../../../base/builders/administration/admin-configuration.builder';
 import backgroundJobs from '../../data/background-job-definitions.json';
 import communityJobs from '../../data/community-job-definitions.json';
 import workJobKeys from '../../data/work-job-keys.json';
@@ -14,26 +13,6 @@ import type {
   AdminNotificationTriggerKind
 } from '../../../../contracts/administration/admin.interface';
 
-const ADMIN_NOTIFICATION_INTERVAL_UNIT = {
-  seconds: 'seconds',
-  minutes: 'minutes',
-  hours: 'hours',
-  days: 'days',
-  weeks: 'weeks',
-  months: 'months',
-  years: 'years'
-} as const satisfies Record<string, AdminNotificationIntervalUnit>;
-
-const ADMIN_NOTIFICATION_INTERVAL_SECONDS: Record<AdminNotificationIntervalUnit, number> = {
-  seconds: 1,
-  minutes: 60,
-  hours: 3600,
-  days: 86400,
-  weeks: 604800,
-  months: 2592000,
-  years: 31536000
-};
-
 export class AdminNotificationsSeedBuilder {
   static buildScopedNotificationCenter(): AdminNotificationCenterState & { baseGroups: Record<string, AdminNotificationCenterState> } {
     const work = this.buildDefaultNotificationCenter();
@@ -46,7 +25,7 @@ export class AdminNotificationsSeedBuilder {
     community.rules.push(...communityJobs.map(job => this.defaultNotificationRule({
       ruleKey: job.ruleKey, label: `admin.jobs.rule.${job.ruleKey}`, category: 'admin.jobs.category.scheduled',
       description: `admin.jobs.rule.${job.ruleKey}.description`, actionKey: job.ruleKey, triggerKind: 'scheduled_process',
-      enabled: true, manualRunEnabled: false, adminManageable: true, priority: 270, pushEnabled: false, emailEnabled: false,
+      manualRunEnabled: false, adminManageable: true, priority: 270, pushEnabled: false, emailEnabled: false,
       timingMode: 'interval', intervalSeconds: job.intervalSeconds
     })));
     return { ...this.buildDefaultNotificationCenter(), baseGroups: { 'myscoutee-work': work, 'myscoutee-community': community } };
@@ -58,7 +37,7 @@ export class AdminNotificationsSeedBuilder {
         ...backgroundJobs.map(job => this.defaultNotificationRule({
           ruleKey: job.ruleKey, label: `admin.jobs.rule.${job.ruleKey}`, category: 'admin.jobs.category.scheduled',
           description: `admin.jobs.rule.${job.ruleKey}.description`, actionKey: job.ruleKey,
-          triggerKind: 'scheduled_process', enabled: true, manualRunEnabled: false, adminManageable: true,
+          triggerKind: 'scheduled_process', manualRunEnabled: false, adminManageable: true,
           priority: 200, pushEnabled: false, emailEnabled: false, timingMode: 'interval',
           intervalSeconds: job.intervalSeconds,
           startTime: '00:00'
@@ -72,7 +51,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.event.auto.inviter.description',
           actionKey: 'event.scheduler.auto-inviter',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 210,
@@ -81,7 +59,11 @@ export class AdminNotificationsSeedBuilder {
           timingMode: 'interval',
           intervalMinutes: 120,
           startTime: '00:00',
-          parameters: this.notificationRuleParameters('event-auto-inviter')
+          parameters: [
+            this.jobNumberParam('jobs.process.autoInviter.batchSize', 'Invite batch size', 'Auto inviter', 4, ''),
+            this.jobNumberParam('jobs.process.autoInviter.responseWindowHours', 'Response window', 'Auto inviter', 2, 'h'),
+            this.jobNumberParam('jobs.process.autoInviter.candidateLookahead', 'Candidate lookahead', 'Auto inviter', 24, 'h')
+          ]
         }),
         this.defaultNotificationRule({
           ruleKey: 'event-tournament-review',
@@ -90,7 +72,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.event.tournament.review.description',
           actionKey: 'event.scheduler.tournament-review',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 220,
@@ -99,7 +80,10 @@ export class AdminNotificationsSeedBuilder {
           timingMode: 'interval',
           intervalMinutes: 30,
           startTime: '00:00',
-          parameters: this.notificationRuleParameters('event-tournament-review')
+          parameters: [
+            this.jobNumberParam('jobs.process.tournament.adminReminderHours', 'Admin reminder', 'Tournament', 2, 'h'),
+            this.jobNumberParam('jobs.process.tournament.scoreReviewHours', 'Score review window', 'Tournament', 2, 'h')
+          ]
         }),
         this.defaultNotificationRule({
           ruleKey: 'event-counter-expiry',
@@ -108,7 +92,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.event.counter.expiry.description',
           actionKey: 'event.counter.expiry',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 225,
@@ -125,7 +108,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.event.checkout.basket.purge.description',
           actionKey: 'event.checkout.basket.purge',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 228,
@@ -142,7 +124,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.notification.outbox.description',
           actionKey: 'notifications.outbox.worker',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 230,
@@ -159,7 +140,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.payment.method.expiry.description',
           actionKey: 'payment.method.expiry',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 235,
@@ -176,7 +156,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.affinity.recompute.description',
           actionKey: 'affinity.recompute.worker',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 240,
@@ -193,7 +172,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.affinity.graph.layout.description',
           actionKey: 'affinity.graph.layout.rebuild',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 245,
@@ -210,7 +188,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.scheduled.messages.description',
           actionKey: 'scheduled.messages.worker',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 250,
@@ -227,7 +204,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.content.autoApprove.description',
           actionKey: 'content.auto-approve',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 255,
@@ -241,7 +217,7 @@ export class AdminNotificationsSeedBuilder {
           ruleKey: 'payment-exchange-rates', label: 'admin.jobs.rule.payment.exchange.rates',
           category: 'admin.jobs.category.scheduled', description: 'admin.jobs.rule.payment.exchange.rates.description',
           actionKey: 'payments.exchange-rates', triggerKind: 'scheduled_process',
-          enabled: true, manualRunEnabled: true, adminManageable: true, priority: 259,
+          manualRunEnabled: true, adminManageable: true, priority: 259,
           pushEnabled: false, emailEnabled: false, timingMode: 'interval', intervalMinutes: 1440, startTime: '00:00'
         }),
         this.defaultNotificationRule({
@@ -251,7 +227,7 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.account.deletion.warning.description',
           actionKey: 'users.account-deletion-warning',
           triggerKind: 'scheduled_process',
-          enabled: true, manualRunEnabled: false, adminManageable: true, priority: 258,
+          manualRunEnabled: false, adminManageable: true, priority: 258,
           pushEnabled: false, emailEnabled: true, timingMode: 'interval', intervalMinutes: 60, startTime: '00:00'
         }),
         this.defaultNotificationRule({
@@ -261,7 +237,6 @@ export class AdminNotificationsSeedBuilder {
           description: 'admin.jobs.rule.account.purge.description',
           actionKey: 'users.deleted-account-purge',
           triggerKind: 'scheduled_process',
-          enabled: true,
           manualRunEnabled: false,
           adminManageable: true,
           priority: 260,
@@ -294,30 +269,12 @@ export class AdminNotificationsSeedBuilder {
     if (kind === 'met') parameters.push(flag('excludeAfterSecondMeeting', 'Exclude after two meetings', false));
     return this.defaultNotificationRule({
       ruleKey, label, category: 'admin.jobs.category.scheduled', description: `${label}.description`,
-      actionKey, triggerKind: 'scheduled_process', enabled: true, manualRunEnabled: true,
+      actionKey, triggerKind: 'scheduled_process', manualRunEnabled: true,
       adminManageable: true, priority, pushEnabled: false, emailEnabled: false,
       timingMode: 'interval', intervalMinutes: 10080, startTime: '03:00', parameters,
       scheduleSlots: [{ id: 'run-window-1', frequency: 'weekly', date: '', dayOfWeek: 3,
         time: '03:00', timezone: 'UTC', cronExpression: '0 0 3 ? * 4', actionKey, enabled: true }]
     });
-  }
-
-  private static notificationRuleParameters(ruleKey: string): AdminNotificationRuleParameter[] {
-    switch (`${ruleKey ?? ''}`.trim()) {
-      case 'event-auto-inviter':
-        return [
-          this.jobNumberParam('jobs.process.autoInviter.batchSize', 'Invite batch size', 'Auto inviter', 4, ''),
-          this.jobNumberParam('jobs.process.autoInviter.responseWindowHours', 'Response window', 'Auto inviter', 2, 'h'),
-          this.jobNumberParam('jobs.process.autoInviter.candidateLookahead', 'Candidate lookahead', 'Auto inviter', 24, 'h')
-        ];
-      case 'event-tournament-review':
-        return [
-          this.jobNumberParam('jobs.process.tournament.adminReminderHours', 'Admin reminder', 'Tournament', 2, 'h'),
-          this.jobNumberParam('jobs.process.tournament.scoreReviewHours', 'Score review window', 'Tournament', 2, 'h')
-        ];
-      default:
-        return [];
-    }
   }
 
   private static jobNumberParam(
@@ -332,16 +289,16 @@ export class AdminNotificationsSeedBuilder {
     return {
       key,
       label,
-      labelKey: this.paramFieldLabelKey(key),
+      labelKey: AdminConfigurationBuilder.paramFieldLabelKey(key),
       group,
-      groupKey: this.paramGroupLabelKey(group),
+      groupKey: AdminConfigurationBuilder.paramGroupLabelKey(group),
       valueType: 'number',
       numberValue,
       textValue: null,
       unit,
       options: [],
       strategy,
-      strategyKey: this.paramStrategyLabelKey(strategy),
+      strategyKey: AdminConfigurationBuilder.paramStrategyLabelKey(strategy),
       readOnly
     };
   }
@@ -353,15 +310,12 @@ export class AdminNotificationsSeedBuilder {
     description: string;
     actionKey: string;
     triggerKind: AdminNotificationTriggerKind;
-    enabled: boolean;
     manualRunEnabled: boolean;
     adminManageable?: boolean;
     priority: number;
     pushEnabled: boolean;
     emailEnabled: boolean;
     timingMode: AdminNotificationTimingMode;
-    intervalMinutes?: number;
-    intervalSeconds?: number;
     startTime?: string;
     month?: number;
     dayOfMonth?: number;
@@ -369,11 +323,11 @@ export class AdminNotificationsSeedBuilder {
     emailBody?: string;
     parameters?: AdminNotificationRuleParameter[];
     scheduleSlots?: AdminNotificationScheduleSlot[];
-  }): AdminNotificationRule {
-    const interval = options.intervalSeconds != null
+  } & ({ intervalMinutes: number } | { intervalSeconds: number })): AdminNotificationRule {
+    const interval = 'intervalSeconds' in options
       ? { seconds: options.intervalSeconds, amount: options.intervalSeconds, unit: 'seconds' as const, minutes: options.intervalSeconds / 60 }
-      : this.notificationInterval(options.intervalMinutes ?? 60);
-    const startTime = this.normalizeNotificationTime(options.startTime);
+      : this.notificationInterval(options.intervalMinutes);
+    const startTime = AdminConfigurationBuilder.notificationTime(options.startTime);
     return {
       ruleKey: options.ruleKey,
       label: options.label,
@@ -381,7 +335,7 @@ export class AdminNotificationsSeedBuilder {
       description: options.description,
       actionKey: options.actionKey,
       triggerKind: options.triggerKind,
-      enabled: options.enabled,
+      enabled: true,
       manualRunEnabled: options.manualRunEnabled,
       adminManageable: options.adminManageable !== false,
       priority: options.priority,
@@ -402,7 +356,7 @@ export class AdminNotificationsSeedBuilder {
         dayOfMonth: options.dayOfMonth ?? 1,
         time: startTime,
         timezone: 'UTC',
-        cronExpression: this.intervalExpression(interval.amount, interval.unit, startTime)
+        cronExpression: AdminConfigurationBuilder.intervalExpression(interval.amount, interval.unit, startTime)
       },
       scheduleSlots: options.scheduleSlots ?? [],
       parameters: options.parameters ?? [],
@@ -415,7 +369,7 @@ export class AdminNotificationsSeedBuilder {
         ctaPath: '/game'
       },
       runState: {
-        currentStatus: options.enabled ? 'idle' : 'suspended',
+        currentStatus: 'idle',
         progressPercent: 0,
         progressDetail: '',
         startedAtIso: '',
@@ -466,62 +420,13 @@ export class AdminNotificationsSeedBuilder {
     seconds: number;
     minutes: number;
   } {
-    const seconds = Math.max(1, Math.trunc(Number(minutesValue) || 60) * 60);
-    const unit = this.fixedNotificationIntervalUnit(seconds);
+    const seconds = minutesValue * 60;
+    const unit = AdminConfigurationBuilder.fixedNotificationIntervalUnit(seconds);
     return {
-      amount: Math.max(1, Math.trunc(seconds / ADMIN_NOTIFICATION_INTERVAL_SECONDS[unit])),
+      amount: Math.max(1, Math.trunc(seconds / INTERVAL_UNIT_SECONDS[unit])),
       unit,
       seconds,
       minutes: Math.max(1, Math.ceil(seconds / 60))
     };
-  }
-
-  private static fixedNotificationIntervalUnit(seconds: number): AdminNotificationIntervalUnit {
-    return AdminConfigurationBuilder.fixedNotificationIntervalUnit(seconds, ADMIN_NOTIFICATION_INTERVAL_SECONDS);
-  }
-
-  private static intervalExpression(amountValue: number, unit: AdminNotificationIntervalUnit, time: string): string {
-    const amount = Math.max(1, Math.trunc(Number(amountValue) || 1));
-    const [hour, minute] = this.normalizeNotificationTime(time)
-      .split(':')
-      .map(value => Math.max(0, Math.trunc(Number(value) || 0)));
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.seconds) {
-      return `0/${amount} * * * * ?`;
-    }
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.minutes) {
-      return `0 0/${amount} * * * ?`;
-    }
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.hours) {
-      return `0 ${minute} 0/${amount} * * ?`;
-    }
-    if (unit === ADMIN_NOTIFICATION_INTERVAL_UNIT.days) {
-      return `0 ${minute} ${hour} 1/${amount} * ?`;
-    }
-    return `@every ${amount} ${unit} @ ${this.normalizeNotificationTime(time)}`;
-  }
-
-  private static normalizeNotificationTime(value: string | undefined): string {
-    const normalized = `${value ?? ''}`.trim();
-    return /^\d{2}:\d{2}$/.test(normalized) ? normalized : '09:00';
-  }
-
-  private static paramFieldLabelKey(fieldKey: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramFieldLabelKey(fieldKey);
-  }
-
-  private static paramGroupLabelKey(group: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramGroupLabelKey(group);
-  }
-
-  private static paramStrategyLabelKey(strategy: string | null | undefined): string {
-    return AdminConfigurationBuilder.paramStrategyLabelKey(strategy);
-  }
-
-  private static paramsI18nSegment(value: string | null | undefined): string {
-    return AppUtils.trimCharacters(`${value ?? ''}`
-      .trim()
-      .replace(/([a-z0-9])([A-Z])/g, '$1.$2')
-      .replace(/[^a-zA-Z0-9]+/g, '.'), ".")
-      .toLocaleLowerCase('en-US');
   }
 }

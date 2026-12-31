@@ -6,7 +6,7 @@ import { SeedCommunityAnnouncementsBuilder } from '../../builders/community/comm
 export class SeedCommunityAnnouncementsRepository {
   private readonly db=inject(WorkspaceLocalMemoryDb);
   seedDefaults():boolean {
-    const state=this.db.read(), seed=SeedCommunityAnnouncementsBuilder.build(state.users.ids.map(id=>state.users.byId[id]));
+    const state=this.db.read(), seed=SeedCommunityAnnouncementsBuilder.build(state.users.byId);
     const rows=seed.filter(a=>!state.communityAnnouncements.byId[a.id]);
     const retained=state.communityAnnouncements.ids.map(id=>state.communityAnnouncements.byId[id]).filter(a=>!a.voteCounterOwners || !a.announcementCounterOwners);
     if(!rows.length&&!retained.length)return false;

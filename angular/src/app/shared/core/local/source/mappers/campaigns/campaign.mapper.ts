@@ -4,9 +4,12 @@ import type { WorkspaceUserRecord } from '../../entity/accounts/workspace-user.e
 import type { UserRateRecord } from '../../entity/affinity/rate.entity';
 
 export class LocalCampaignMapper {
-  static toDto(record: CampaignRecord, owner: WorkspaceUserRecord, viewer: WorkspaceUserRecord, rating?: UserRateRecord): Campaign {
-    return { ...structuredClone(record), attachments:structuredClone(record.attachments??[]), ownerName: owner.name, ownerAvatarUrl: owner.images?.[0] ?? null,
-      ownerCity: owner.city, distanceKm: this.distance(owner, viewer), viewerRating: rating?.scoreGiven ?? rating?.rate ?? 0,
+  static toDto(record: CampaignRecord, owner: WorkspaceUserRecord, viewer: WorkspaceUserRecord, rating?: UserRateRecord,
+    distanceKm = this.distance(owner, viewer)): Campaign {
+    const copy = structuredClone(record);
+    copy.attachments ??= [];
+    return { ...copy, ownerName: owner.name, ownerAvatarUrl: owner.images?.[0] ?? null,
+      ownerCity: owner.city, distanceKm, viewerRating: rating?.scoreGiven ?? rating?.rate ?? 0,
       viewerRatingSnapshot: rating?.ratingSnapshots?.[viewer.id] ?? rating?.ratingSnapshot };
   }
   static distance(owner: WorkspaceUserRecord, viewer: WorkspaceUserRecord): number | null {

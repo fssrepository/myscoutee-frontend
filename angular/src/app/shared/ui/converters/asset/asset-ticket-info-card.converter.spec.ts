@@ -3,6 +3,20 @@ import { AssetTicketInfoCardConverter } from './asset-ticket-info-card.converter
 import type * as AssetContracts from '../../../core/contracts/assets/asset.interface';
 
 describe('AssetTicketInfoCardConverter', () => {
+  it('keeps privacy icons, distance, group and avatar fallbacks in list cards', () => {
+    const groupLabel = AssetTicketInfoCardConverter.groupLabel('invalid');
+    const [friends, invite] = AssetTicketInfoCardConverter.convertList([
+      ticketRow({type: 'hosting', workspaceGroupName: ' Group ', visibility: 'Friends only', distanceMetersExact: 1234,
+        avatarInitials: ' abc ', imageUrl: ' image ', dateIso: 'invalid'}),
+      ticketRow({visibility: 'Invitation only', creatorInitials: 'ab'})
+    ], {groupLabel});
+    expect(friends).toMatchObject({id: 'hosting:event-1', imageUrl: 'image', groupLabel: 'Date unavailable',
+      leadingIcon: {icon: 'groups', tone: 'friends'}, mediaStart: {leadingAccessory: {label: 'AB'}},
+      metaRows: ['Hosting · Group · Tonight · 1.2 km']});
+    expect(invite.leadingIcon).toEqual({icon: 'mail_lock', tone: 'invitation'});
+    expect(AssetTicketInfoCardConverter.convertList([])).toEqual([]);
+  });
+
   it('renders the light organizer monogram even when an image exists', () => {
     const card = AssetTicketInfoCardConverter.convert(ticketRow({
       creatorName: 'Casey Bridge',

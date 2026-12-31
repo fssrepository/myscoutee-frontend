@@ -1,8 +1,4 @@
-export {
-  ActivityMembersBuilder,
-  type ActivityMemberSourceModel,
-  type ActivityMemberSourceType
-} from './events/activity-members.builder';
+export { ActivityMembersBuilder } from './events/activity-members.builder';
 export { ActivityResourceBuilder } from './events/activity-resource.builder';
 export { AssetCardBuilder, type AssetCardFormValue } from './assets/asset-card.builder';
 export { AssetDefaultsBuilder } from './assets/asset-defaults.builder';

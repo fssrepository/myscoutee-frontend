@@ -5,3 +5,11 @@ export type CommunityGroupRecord = Pick<CommunityGroup, 'id' | 'ownerUserId' | '
 export interface CommunityGroupsMemorySchema {
   [COMMUNITY_GROUPS_TABLE_NAME]: { byId: Record<string, CommunityGroupRecord>; ids: string[] };
 }
+
+export function groupProfileId(groupId: string, userId: string): string {
+  return `group:${groupId}:${userId}`;
+}
+
+export function communityMemberId(groupId: string, userId: string): string {
+  return `community:${groupId}:${userId}`;
+}

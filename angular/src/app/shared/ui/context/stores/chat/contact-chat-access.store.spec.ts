@@ -29,6 +29,31 @@ describe('Contact chat live store', () => {
     TestBed.tick();
   });
   afterEach(() => TestBed.resetTestingModule());
+  it('exposes an automatic read failure and retries when the popup reopens', async () => {
+    service.loadChatAccess.mockRejectedValueOnce(new Error('offline'));
+    open.set(true);
+    TestBed.tick();
+    await expect(store.ensureLoaded()).rejects.toThrow('offline');
+    expect(store.error()).toBe(true);
+    open.set(false);
+    TestBed.tick();
+    service.loadChatAccess.mockResolvedValueOnce({ records: [], pendingCount: 0, contacts: [] });
+    open.set(true);
+    TestBed.tick();
+    await store.ensureLoaded();
+    expect(store.error()).toBe(false);
+    expect(service.loadChatAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the profile before counters arrive and applies an explicit blocked count', async () => {
+    counters.set({});
+    expect([store.contactCount(), store.pendingCount(), store.blockedCount()]).toEqual([0, 0, 0]);
+    service.loadChatAccess.mockResolvedValue({ records: [], pendingCount: 1, blockedCount: 5, contacts: [] });
+    await store.load();
+    expect(store.blockedCount()).toBe(5);
+    expect(store.pendingCount()).toBe(1);
+  });
+
   it('shows the canonical pending count, independent of saved contacts or loaded request rows', () => {
     expect(store.pendingCount()).toBe(2);
     expect(store.contactCount()).toBe(14);

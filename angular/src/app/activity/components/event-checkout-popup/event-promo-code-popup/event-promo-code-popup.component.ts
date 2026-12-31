@@ -34,11 +34,7 @@ import {
   type PopupModel,
   type SingleRowData
 } from '@fssrepository/myscoutee-components';
-import {
-  EventPromoCodePopupStore,
-  type EventPromoCodeAddPopupActionRequest,
-  type EventPromoCodeAddPopupState
-} from './event-promo-code-popup.store';
+import { EventPromoCodePopupStore } from './event-promo-code-popup.store';
 
 type PromoCodePopupMenuContext = {
   menu: 'promo-code-setup';
@@ -71,7 +67,7 @@ export class EventPromoCodePopupComponent implements OnChanges, OnDestroy {
   private static ownerSequence = 0;
 
   @Input() open = false;
-  readonly availablePromoCodes = input<readonly ContractTypes.PricingPromoCode[]>([]);
+  readonly availablePromoCodes = input.required<ReadonlyMap<string, ContractTypes.PricingPromoCode>>();
   readonly appliedPromoCodes = input<readonly string[]>([]);
   @Input() validatePromoCode: ((code: string) => Promise<ContractTypes.EventCheckoutPromoCodeValidationResult | null>) | null = null;
 
@@ -82,13 +78,8 @@ export class EventPromoCodePopupComponent implements OnChanges, OnDestroy {
   protected readonly rowMenus = inject(AppMenuDispatcher);
   private readonly i18n = inject(I18nService);
   private readonly popupStore = inject(EventPromoCodePopupStore);
-  private readonly ownerId = this.nextOwnerId();
-  private readonly destroyEffects: Array<{ destroy: () => void }> = [];
-  private lastAddPopupActionRequestId = 0;
-  private addPopupStateSignature = '';
-  private addPopupVerificationBusy = false;
-  private addPopupValidationErrorKey = '';
-  private addPopupValidationError = '';
+  private readonly ownerId = `event-promo-code-popup-${++EventPromoCodePopupComponent.ownerSequence}`;
+  private static readonly numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
   private addPopupVerificationSequence = 0;
 
   protected readonly addPopupOutletInputs = computed(() => {
@@ -99,51 +90,39 @@ export class EventPromoCodePopupComponent implements OnChanges, OnDestroy {
   });
 
   constructor() {
-    this.destroyEffects.push(
-      effect(() => {
-        if (this.addPopupIsOpen()) {
-          void this.popupStore.ensureAddPopupLoaded();
-        }
-      }),
-      effect(() => {
-        const request = this.popupStore.addPopupActionRequest();
-        if (!request || request.requestId <= this.lastAddPopupActionRequestId) {
-          return;
-        }
-        this.lastAddPopupActionRequestId = request.requestId;
-        untracked(() => this.handleAddPopupActionRequest(request));
-      })
-    );
+    effect(() => {
+      const request = this.popupStore.addPopupActionRequest();
+      if (request?.ownerId !== this.ownerId) return;
+      untracked(() => {
+        const popup = this.addPopupOutletInputs().popup;
+        if (!popup || popup.busy) return;
+        if (request.kind === 'close') this.closeAddPopup(request.event);
+        else void this.verifyAddPopupCode(request.code);
+      });
+    });
   }
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['open'] && !this.open) {
       this.closeAddPopup(undefined, true);
-      return;
-    }
-    if (!this.addPopupIsOpen()) {
-      return;
-    }
-    if (changes['availablePromoCodes'] || changes['appliedPromoCodes']) {
-      this.syncAddPopupState();
+    } else if (changes['appliedPromoCodes']) {
+      const popup = this.addPopupOutletInputs().popup;
+      if (popup) this.popupStore.updateAddPopup({ ...popup, appliedPromoCodes: this.appliedPromoCodes() });
     }
   }
 
   ngOnDestroy(): void {
-    this.destroyEffects.forEach(item => item.destroy());
-    if (this.addPopupIsOpen()) {
-      this.closeAddPopup(undefined, true);
-    }
+    this.closeAddPopup(undefined, true);
   }
 
   @HostListener('document:keydown.escape', ['$event'])
   protected handleEscape(event: Event): void {
-    if (!this.open || this.addPopupVerificationBusy) {
+    if (!this.open || this.addPopupOutletInputs().popup?.busy) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    if (this.addPopupIsOpen()) {
+    if (this.addPopupOutletInputs().popup) {
       this.closeAddPopup(event);
       return;
     }
@@ -183,25 +162,27 @@ export class EventPromoCodePopupComponent implements OnChanges, OnDestroy {
   protected readonly addPopupZIndex: number = 12900;
 
   protected readonly addPopupLoading = computed<boolean>(() => {
-    return this.addPopupIsOpen()
+    return !!this.addPopupOutletInputs().popup
       && this.popupStore.addPopupLoading()
       && !this.popupStore.addPopupComponent();
   });
 
   protected readonly addPopupComponent = computed<Type<unknown> | null>(() => {
-    return this.addPopupIsOpen()
+    return this.addPopupOutletInputs().popup
       ? this.popupStore.addPopupComponent()
       : null;
   });
 
   protected readonly promoCodeRows = computed<SingleRowData<ContractTypes.PricingPromoCode | null>[]>(() => {
     this.i18n.revision();
-    return this.normalizedAppliedCodes().map(code => {
-      const definition = this.promoDefinition(code);
+    const definitions = this.availablePromoCodes();
+    const detail = this.i18n.translate('event.checkout.promo.applied.description');
+    return this.appliedPromoCodes().map(code => {
+      const definition = definitions.get(code) ?? null;
       return {
         id: code,
         title: code,
-        detail: this.i18n.translate('event.checkout.promo.applied.description'),
+        detail,
         icon: 'redeem',
         avatarShape: 'circle',
         surfaceTone: 'success',
@@ -260,150 +241,69 @@ export class EventPromoCodePopupComponent implements OnChanges, OnDestroy {
   }
 
   private openAddPopup(): void {
-    if (!this.open || this.addPopupIsOpen()) {
+    if (!this.open || this.addPopupOutletInputs().popup) {
       return;
     }
-    this.addPopupValidationErrorKey = '';
-    this.addPopupValidationError = '';
-    const popup = this.buildAddPopupState();
-    this.addPopupStateSignature = this.buildAddPopupStateSignature(popup);
-    this.popupStore.openAddPopup(popup);
+    this.addPopupVerificationSequence++;
+    this.popupStore.openAddPopup({
+      ownerId: this.ownerId,
+      title: 'event.checkout.promo.add.title',
+      subtitle: 'event.checkout.promo.add.subtitle',
+      zIndex: this.addPopupZIndex,
+      appliedPromoCodes: this.appliedPromoCodes(),
+      busy: false,
+      validationErrorKey: '',
+      validationError: ''
+    });
+    void this.popupStore.ensureAddPopupLoaded();
   }
 
   private closeAddPopup(event?: Event, force = false): void {
     event?.preventDefault();
     event?.stopPropagation();
-    if (!force && this.addPopupVerificationBusy && this.addPopupIsOpen()) {
-      return;
-    }
-    this.addPopupVerificationSequence += 1;
-    this.addPopupVerificationBusy = false;
-    this.addPopupValidationErrorKey = '';
-    this.addPopupValidationError = '';
-    this.addPopupStateSignature = '';
+    if (!force && this.addPopupOutletInputs().popup?.busy) return;
+    this.addPopupVerificationSequence++;
     this.popupStore.closeAddPopup(this.ownerId);
   }
 
   private close(event?: Event): void {
-    if (this.addPopupVerificationBusy) {
-      return;
-    }
-    event?.preventDefault();
-    event?.stopPropagation();
-    this.closeAddPopup();
+    if (this.addPopupOutletInputs().popup?.busy) return;
+    this.closeAddPopup(event);
     this.closeSelect.emit();
   }
 
-  private addPopupIsOpen(): boolean {
-    return this.popupStore.addPopup()?.ownerId === this.ownerId;
-  }
-
-  private syncAddPopupState(): void {
-    if (!this.addPopupIsOpen()) {
-      return;
-    }
-    const popup = this.buildAddPopupState();
-    const signature = this.buildAddPopupStateSignature(popup);
-    if (signature === this.addPopupStateSignature) {
-      return;
-    }
-    this.addPopupStateSignature = signature;
-    this.popupStore.updateAddPopup(popup);
-  }
-
-  private buildAddPopupState(): EventPromoCodeAddPopupState {
-    return {
-      ownerId: this.ownerId,
-      title: 'event.checkout.promo.add.title',
-      subtitle: 'event.checkout.promo.add.subtitle',
-      zIndex: this.addPopupZIndex,
-      appliedPromoCodes: this.appliedPromoCodes() ?? [],
-      busy: this.addPopupVerificationBusy,
-      validationErrorKey: this.addPopupValidationErrorKey,
-      validationError: this.addPopupValidationError
-    };
-  }
-
-  private buildAddPopupStateSignature(popup: EventPromoCodeAddPopupState): string {
-    return JSON.stringify({
-      busy: popup.busy,
-      validationErrorKey: popup.validationErrorKey,
-      validationError: popup.validationError,
-      applied: this.normalizedAppliedCodes()
-    });
-  }
-
-  private handleAddPopupActionRequest(request: EventPromoCodeAddPopupActionRequest): void {
-    if (request.ownerId !== this.ownerId) {
-      return;
-    }
-    switch (request.kind) {
-      case 'close':
-        this.closeAddPopup(request.event);
-        return;
-      case 'verify':
-        if (this.addPopupVerificationBusy) {
-          return;
-        }
-        void this.verifyAddPopupCode(request.code);
-        return;
-    }
-  }
-
   private async verifyAddPopupCode(code: string): Promise<void> {
-    const normalizedInput = this.normalizeCode(code);
-    if (!normalizedInput || !this.validatePromoCode || !this.addPopupIsOpen()) {
-      this.addPopupValidationErrorKey = 'event.checkout.promo.verify.failed';
-      this.addPopupValidationError = '';
-      this.syncAddPopupState();
+    const popup = this.addPopupOutletInputs().popup!;
+    const input = this.normalizeCode(code);
+    if (!input || !this.validatePromoCode) {
+      this.popupStore.updateAddPopup({ ...popup, validationErrorKey: 'event.checkout.promo.verify.failed', validationError: '' });
       return;
     }
-
-    const verificationSequence = ++this.addPopupVerificationSequence;
-    this.addPopupVerificationBusy = true;
-    this.addPopupValidationErrorKey = '';
-    this.addPopupValidationError = '';
-    this.syncAddPopupState();
+    const sequence = ++this.addPopupVerificationSequence;
+    this.popupStore.updateAddPopup({ ...popup, busy: true, validationErrorKey: '', validationError: '' });
 
     let result: ContractTypes.EventCheckoutPromoCodeValidationResult | null = null;
+    let failure: PromoCodeValidationError | undefined;
     try {
-      result = await this.validatePromoCode(normalizedInput);
+      result = await this.validatePromoCode(input);
     } catch (error) {
-      if (verificationSequence === this.addPopupVerificationSequence && this.addPopupIsOpen()) {
-        const validationError = this.validationFailure(error);
-        this.addPopupValidationErrorKey = validationError.key;
-        this.addPopupValidationError = validationError.message;
-      }
+      failure = this.validationFailure(error);
     }
 
-    if (verificationSequence !== this.addPopupVerificationSequence || !this.addPopupIsOpen()) {
-      return;
-    }
-
-    this.addPopupVerificationBusy = false;
-    if (!result && (this.addPopupValidationErrorKey || this.addPopupValidationError)) {
-      this.syncAddPopupState();
-      return;
-    }
+    const current = this.addPopupOutletInputs().popup;
+    if (sequence !== this.addPopupVerificationSequence || !current) return;
     const canonicalCode = this.normalizeCode(result?.code);
     if (!result?.valid || !canonicalCode || !result.promoCode?.action) {
-      const validationError = this.normalizedValidationError(
-        result?.messageKey,
-        result?.message
-      );
-      this.addPopupValidationErrorKey = validationError.key
-        || EVENT_CHECKOUT_PROMO_CODE_INVALID_MESSAGE_KEY;
-      this.addPopupValidationError = validationError.message;
-      this.syncAddPopupState();
+      const error = failure ?? this.normalizedValidationError(result?.messageKey, result?.message);
+      this.popupStore.updateAddPopup({
+        ...current, busy: false, validationError: error.message,
+        validationErrorKey: failure ? error.key : error.key || EVENT_CHECKOUT_PROMO_CODE_INVALID_MESSAGE_KEY
+      });
       return;
     }
 
-    const validatedResult: ContractTypes.EventCheckoutPromoCodeValidationResult = {
-      ...result,
-      code: canonicalCode
-    };
     this.closeAddPopup(undefined, true);
-    this.addSelect.emit(validatedResult);
+    this.addSelect.emit({ ...result, code: canonicalCode });
   }
 
   private validationFailure(error: unknown): PromoCodeValidationError {
@@ -439,23 +339,9 @@ export class EventPromoCodePopupComponent implements OnChanges, OnDestroy {
     };
   }
 
-  private normalizedAppliedCodes(): string[] {
-    return [...new Set((this.appliedPromoCodes() ?? [])
-      .map(code => this.normalizeCode(code))
-      .filter(Boolean))];
-  }
-
-  private promoDefinition(code: string): ContractTypes.PricingPromoCode | null {
-    const normalizedCode = this.normalizeCode(code);
-    return (this.availablePromoCodes() ?? [])
-      .find(item => this.normalizeCode(item.code) === normalizedCode) ?? null;
-  }
-
   private promoEffectLabel(action: ContractTypes.PricingAction): string {
     const value = Math.max(0, Number(action?.value) || 0);
-    const formattedValue = new Intl.NumberFormat('en-US', {
-      maximumFractionDigits: 2
-    }).format(value);
+    const formattedValue = EventPromoCodePopupComponent.numberFormat.format(value);
     switch (action?.kind) {
       case 'decrease_percent':
         return `-${formattedValue}%`;
@@ -472,10 +358,5 @@ export class EventPromoCodePopupComponent implements OnChanges, OnDestroy {
 
   private normalizeCode(value: string | null | undefined): string {
     return `${value ?? ''}`.trim().toUpperCase();
-  }
-
-  private nextOwnerId(): string {
-    EventPromoCodePopupComponent.ownerSequence += 1;
-    return `event-promo-code-popup-${Date.now()}-${EventPromoCodePopupComponent.ownerSequence}`;
   }
 }

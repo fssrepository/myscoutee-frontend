@@ -97,6 +97,155 @@ describe('Content moderation canonical writes', () => {
     expect(repository.state().pendingMessages).toEqual([]);
     expect(repository.snapshot().counts['feed']['rejected']).toBe(1);
   });
+  it('does not drop uppercase IDs when following a cursor and reuses unaffected rows', async () => {
+    const row = await post();
+    await feed.insert({ ...row, id: 'A' });
+    await feed.insert({ ...row, id: 'a' });
+    const first = repository.page('feed', 'under-review', { page: 0, pageSize: 1 });
+    const rest = repository.page('feed', 'under-review', { page: 1, pageSize: 2, cursor: first.nextCursor });
+    expect([...first.items, ...rest.items].map(item => item.id)).toEqual(['feed:A', 'feed:a', 'feed:post']);
+    const untouched = feed.find('post');
+    await repository.decide('feed:A', { adminUserId: 'admin', commandId: 'approve', status: 'accepted', expectedVersion: 1, message: '' });
+    expect(feed.find('post')).toBe(untouched);
+    expect(repository.page('all', 'under-review', { page: 0, pageSize: 20 }).items.map(item => item.id))
+      .toEqual(['feed:a', 'feed:post']);
+    expect(feed.counters('alice').counts).toMatchObject({ accepted: 1, 'under-review': 2 });
+  });
+
+  it('leaves content rows alone on settings and message-only writes', async () => {
+    await post();
+    const before = feed.find('post');
+    await repository.saveSettings(repository.snapshot().settings, repository.snapshot().revision);
+    expect(feed.find('post')).toBe(before);
+    await repository.acknowledgeMessage('other');
+    expect(feed.find('post')).toBe(before);
+  });
+
+  it('keeps duplicate event projections in sync while excluding draft and generated records', async () => {
+    const db = TestBed.inject(WorkspaceLocalMemoryDb);
+    const event = { id: 'party', title: 'Party', status: 'A', creatorUserId: 'alice' };
+    const byId = {
+      host: event, guest: { ...event, status: 'P' }, draft: { ...event, status: 'DR' },
+      sub: { ...event, parentEventId: 'p' }, slot: { ...event, generated: true },
+      trashed: { id: 'trashed', status: 'T' }, untouched: { id: 'other', userId: 'bob' }
+    };
+    db.write(state => ({ ...state, events: { byId, ids: Object.keys(byId) } as unknown as typeof state.events }));
+    const rows = () => db.read().events.byId;
+    expect(rows()['host']).toMatchObject({ status: 'B', moderationPreviousStatus: 'A' });
+    expect(rows()['guest']).toMatchObject({ status: 'B', moderationPreviousStatus: 'P' });
+    expect(repository.item('event:trashed')).toBeUndefined();
+    const untouched = rows()['untouched'];
+    await repository.decide('event:party', { adminUserId: 'admin', commandId: 'publish', status: 'accepted', expectedVersion: 1, message: '' });
+    expect(rows()['host'].status).toBe('A');
+    expect(rows()['guest'].status).toBe('P');
+    expect(rows()['untouched']).toBe(untouched);
+    expect(rows()['draft']).toBe(byId.draft);
+    expect(rows()['sub']).toBe(byId.sub);
+    expect(rows()['slot']).toBe(byId.slot);
+    expect(repository.state()).not.toHaveProperty('decisions');
+    expect(repository.snapshot().pendingCount).toBe(1);
+  });
+
+  it('moves group counters and versions only for a newer scope revision', async () => {
+    const db = TestBed.inject(WorkspaceLocalMemoryDb);
+    const byId = { g: { id: 'g', name: 'Group' }, h: { id: 'h', name: 'H', version: 3, moderationQueueRevision: 10 } };
+    db.write(state => ({ ...state, communityGroups: { byId, ids: ['g', 'h'] } as unknown as typeof state.communityGroups }));
+    expect(db.read().communityGroups.byId['g'].version).toBe(1);
+    const settings = repository.snapshot().settings;
+    await repository.saveSettings(settings, 0, 'g');
+    await repository.saveSettings(settings, 0, 'h');
+    await repository.saveSettings(settings, 0, 'missing');
+    const groups = db.read().communityGroups.byId;
+    expect(groups['g']).toMatchObject({ version: 2, moderationQueueRevision: 1, moderationPending: 0 });
+    expect(groups['h']).toMatchObject({ version: 4, moderationQueueRevision: 10 });
+    await expect(repository.saveSettings(settings, 0, 'g')).rejects.toThrow('moderation.changed');
+    await repository.decide('group:g', { adminUserId: 'admin', commandId: 'publish', status: 'accepted', expectedVersion: 1, message: '' });
+    expect(db.read().communityGroups.byId['g']).toMatchObject({ moderationStatus: 'accepted', version: 3 });
+  });
+
+  it('rejects invalid moderation actions, absent items and messages without a moderator', async () => {
+    await repository.whenReady();
+    const command = { commandId: 'test', adminUserId: 'admin', status: 'blocked' as const, expectedVersion: 1, message: '' };
+    await expect(repository.decide('feed:unknown', command)).rejects.toThrow('moderation.changed');
+    await post();
+    await expect(repository.decide('feed:post', command)).rejects.toThrow('moderation.failed');
+    await expect(repository.decide('feed:post', { ...command, status: 'rejected', message: 'Hello' })).rejects.toThrow('moderation.failed');
+    await feed.remove('alice', 'post');
+    await expect(repository.decide('feed:post', command)).rejects.toThrow('moderation.changed');
+    expect(repository.page('all', 'under-review', { page: 0, pageSize: 0 }).items).toEqual([]);
+  });
+
+  it('approves at most 100 due items, updates both owners and keeps newer submissions pending', async () => {
+    const db = TestBed.inject(WorkspaceLocalMemoryDb);
+    const first = await post();
+    const ids = Array.from({ length: 101 }, (_, i) => String(i));
+    const byId = Object.fromEntries(ids.map((id, i) => [id, { ...first, id, creatorUserId: i % 2 ? 'alice' : 'bob' }]));
+    db.write(state => ({ ...state, photoFeedPosts: { byId: { ...byId, post: first }, ids: [...ids, first.id] } }));
+    expect(repository.snapshot().pendingCount).toBe(102);
+    await repository.saveSettings({ enabled: true, autoApprove: true, delayMinutes: 1, categories: ['feed'] }, repository.snapshot().revision);
+    expect(await repository.approveDue()).toBe(0);
+    expect(await repository.approveDue(Date.now() + 120000)).toBe(100);
+    expect(repository.state()).not.toHaveProperty('decisions');
+    expect(repository.snapshot().pendingCount).toBe(2);
+    expect(await repository.approveDue(Date.now() + 120000)).toBe(2);
+    expect(feed.counters('alice').counts.accepted).toBe(51);
+    expect(feed.counters('bob').counts.accepted).toBe(51);
+  });
+
+  it('keeps retired event states and accepts legacy assets before any review', async () => {
+    const db = TestBed.inject(WorkspaceLocalMemoryDb);
+    db.write(state => ({ ...state, events: { ids: ['one', 'two'], byId: {
+      one: { id: 'one', status: 'A' }, two: { id: 'two', status: 'A' }
+    } } as unknown as typeof state.events }));
+    db.write(state => ({ ...state, events: { ...state.events, byId: {
+      one: { ...state.events.byId['one'], status: 'T' },
+      two: { ...state.events.byId['two'], status: 'D' }
+    } } }));
+    const accept = { adminUserId: 'admin', commandId: 'accept', status: 'accepted' as const, expectedVersion: 1, message: '' };
+    await repository.decide('event:one', accept);
+    expect(db.read().events.byId['one'].status).toBe('T');
+    db.write(state => ({ ...state, events: { byId: {}, ids: [] } }));
+    await repository.decide('event:two', accept);
+    expect(db.read().events.ids).toEqual([]);
+    await repository.saveSettings(emptyContentModeration().settings, repository.snapshot().revision);
+    db.write(state => ({ ...state, assets: { ...state.assets, ids: ['legacy'], byId: {
+      legacy: { ownerUserId: 'alice', name: 'Ball' }
+    } } as unknown as typeof state.assets }));
+    expect(repository.item('asset:legacy')).toMatchObject({ title: 'Ball', status: 'accepted' });
+  });
+
+  it('repairs a missing owner counter without counting a different owner or deleting their rows', async () => {
+    const db = TestBed.inject(WorkspaceLocalMemoryDb);
+    const original = await post();
+    await feed.insert({ ...original, id: 'other', creatorUserId: 'bob' });
+    db.write(state => ({ ...state, users: { ...state.users, byId: {
+      ...state.users.byId, alice: { ...state.users.byId['alice'], feedCounters: undefined }
+    } } }));
+    await repository.decide('feed:post', { commandId: 'accept', adminUserId: 'admin', status: 'accepted', expectedVersion: 1, message: '' });
+    expect(feed.counters('alice').counts.accepted).toBe(1);
+    expect(feed.counters('bob').counts['under-review']).toBe(1);
+  });
+
+  it('handles legacy snapshots with no message queue or category counters', async () => {
+    const db = TestBed.inject(WorkspaceLocalMemoryDb);
+    await post();
+    const settings = { ...repository.snapshot().settings, autoApprove: true, categories: [] };
+    await repository.saveSettings(settings, repository.snapshot().revision);
+    expect(await repository.approveDue()).toBe(0);
+    const dropQueue = () => db.write(state => {
+      const legacy = { ...state[CONTENT_MODERATION_TABLE_NAME] };
+      Reflect.deleteProperty(legacy, 'pendingMessages');
+      return { ...state, [CONTENT_MODERATION_TABLE_NAME]: { ...legacy, counts: {} } };
+    });
+    dropQueue();
+    await repository.acknowledgeMessage('legacy');
+    dropQueue();
+    await repository.decide('feed:post', { commandId: 'legacy', adminUserId: 'admin', status: 'rejected', expectedVersion: 1, message: 'New' },
+      { id: 'admin', name: 'Admin', initials: 'A', email: '' });
+    expect(repository.state().pendingMessages).toHaveLength(1);
+    expect(repository.snapshot().counts['feed']).toEqual({ 'under-review': 0, rejected: 1 });
+  });
+
   it('combines category and state filters while bucket moves preserve category totals', async () => {
     await post();
     const feedItem = repository.item('feed:post');

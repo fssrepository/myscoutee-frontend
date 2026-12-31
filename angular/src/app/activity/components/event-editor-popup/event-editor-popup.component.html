@@ -1,4 +1,4 @@
-@if (eventEditorStore.isOpenBoolean()) {
+@if (eventEditorStore.isOpen()) {
   @let eventDetailDTO = draft();
   @let structureReadOnly = eventStructureReadOnly();
 <app-popup [model]="eventEditorPopupModel()" [zIndex]="eventEditorPopupZIndex()">
@@ -11,6 +11,18 @@
         ></app-indicator>
       </div>
       } @else {
+      @if (eventVisibilityReady()) {
+        <div class="event-visibility-field">
+          <span>{{ 'visibility' | i18n }}</span>
+          <app-menu
+            data-guide-control="event-editor-visibility"
+            kind="select"
+            [trigger]="eventVisibilityMenuTrigger()"
+            [items]="eventVisibilityMenuItems()"
+            (itemSelect)="onEventEditorMenuSelect($event)"
+          ></app-menu>
+        </div>
+      }
       @if (checkoutPaymentPhase()) {
       <section class="editor-list-card editor-list-card--payment" data-guide-field="checkout-payment">
         <div class="event-checkout-payment-stack">
@@ -108,7 +120,6 @@
             <div class="event-intel-row" data-guide-field="event-options">
               <app-menu
                 class="event-intel-menu"
-                [style.--app-menu-mobile-big-columns]="2"
                 kind="inline"
                 [items]="eventIntelMenuItems()"
                 (itemSelect)="onEventEditorMenuSelect($event)"
@@ -138,7 +149,6 @@
                 (mingleConfigurationChange)="onMingleConfigurationChange($event)"
                 [enabled]="eventDetailDTO.subEventsEnabled"
                 (enabledChange)="onSubEventsEnabledChange($event)"
-                [bounds]="eventDetailDTO.dateRange"
                 [readOnly]="structureReadOnly"
                 [disabled]="structureReadOnly"
                 [allowMingleRoundIncrease]="isPublishedManageMode()"
@@ -239,7 +249,6 @@
           modeControl="badge"
           [showEnableToggle]="false"
           [enabled]="true"
-          [bounds]="eventDetailDTO.dateRange"
           [readOnly]="structureReadOnly"
           [disabled]="eventEditorStore.readOnly()"
           [allowMingleRoundIncrease]="isPublishedManageMode()"

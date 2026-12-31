@@ -18,8 +18,8 @@ import { ActivityStore } from '../activity/activity.store';
 import { profileMenuBadgeCount } from '../app/workspace-profile.utils';
 import type { UserDto } from '../../../../core/contracts/accounts/workspace-user.interface';
 
-import type { GroupCategory, GroupBucket, GroupWorkspace } from '../../../../core/contracts/groups/community-group.interface';
-import { groupMembershipBucket } from '../../../../core/contracts/groups/community-group.interface';
+import type { GroupWorkspace } from '../../../../core/contracts/groups/community-group.interface';
+import { emptyWorkspaceSnapshot, groupMembershipBucket, type GroupWorkspaceSnapshot } from '../../../../core/contracts/groups/community-group.interface';
 
 @Injectable({ providedIn: 'root' })
 export class GroupWorkspaceStore {
@@ -38,10 +38,11 @@ export class GroupWorkspaceStore {
   private generation = 0;
   private refreshSequence = 0;
   private readonly workspaceSnapshots = signal<readonly GroupWorkspace[]>([]);
+  readonly membershipTotals = this.context.membershipTotals;
   private readonly attentionRows = computed(() => {
     const active = this.context.active();
     const profile = this.profile.activeUserProfile();
-    return this.workspaceSnapshots().filter(w => this.context.enabledTypes().includes(groupType(w.groupType))).map(workspace => {
+    return this.workspaceSnapshots().filter(w => groupType(w.groupType) === this.context.groupType()).map(workspace => {
       const previousPending = workspace.moderationPending ?? 0;
       const attention = workspace.role === 'Admin' && workspace.membershipStatus === 'accepted'
         ? this.moderation.attention(workspace.groupId, previousPending, workspace.moderationQueueRevision)
@@ -63,6 +64,7 @@ export class GroupWorkspaceStore {
   });
   readonly workspaces = computed(() => this.attentionRows().filter(workspace => workspace.membershipStatus === 'accepted' && workspace.policy.workspace && !!workspace.profileId));
   private readonly accountAttention = computed(() => {
+    if (this.context.groupType() !== 'dating') return 0;
     const account = this.profile.getUserProfile(this.context.accountUserId());
     if (this.profile.activeUserProfile()?.admin) {
       const reviews = this.admin.reviewCountsForScope(null);
@@ -71,7 +73,11 @@ export class GroupWorkspaceStore {
       return count + (this.moderation.forScope(null)?.pendingCount ?? 0);
     }
     if (!account) return 0;
-    return profileMenuBadgeCount(account, { ...this.activities.getUserCounterOverrides(account.id),
+    const overrides = this.activities.getUserCounterOverrides(account.id);
+    const totals = this.membershipTotals();
+    return profileMenuBadgeCount(account, { ...overrides,
+      menuCounters: { ...account.activities?.menuCounters, ...overrides.menuCounters,
+        groups_hosting: totals.hosting, groups_participation: totals.participation },
       ...(account.id === this.feedback.userId() ? { feedback: this.feedback.counters().attention } : {}) })
       + (account.admin ? this.moderation.forScope(null)?.pendingCount ?? 0 : 0);
   });
@@ -109,8 +115,17 @@ export class GroupWorkspaceStore {
       const change = this.changes.change();
       if (!change || change.accountId !== this.context.accountUserId()) return;
       untracked(() => {
+        if (groupType(change.group.groupType) !== this.context.groupType()) return;
         this.workspaceSnapshots.update(workspaces => {
           const previous = workspaces.find(workspace => workspace.groupId === change.group.id);
+          const from = previous ? groupMembershipBucket(previous) : 'explore';
+          const to = groupMembershipBucket(change.group);
+          if (from !== to) this.membershipTotals.update(counts => {
+            const next = { ...counts };
+            if (from !== 'explore') next[from] = Math.max(0, next[from] - 1);
+            if (to !== 'explore') next[to]++;
+            return next;
+          });
           const remaining = workspaces.filter(workspace => workspace.groupId !== change.group.id);
           if (!change.group.membershipStatus || change.group.membershipStatus === 'deleted' || change.group.membershipStatus === 'blocked') return remaining;
           return [...remaining, {
@@ -135,8 +150,9 @@ export class GroupWorkspaceStore {
           this.sessionKey = key;
           this.generation++;
           this.moderation.clear();
+          if (!accountId || this.context.accountUserId() !== accountId) this.context.active.set(null);
           this.context.accountUserId.set(accountId);
-          this.context.active.set(null);
+          this.membershipTotals.set(emptyWorkspaceSnapshot());
           this.context.switching.set(false);
           this.workspaceSnapshots.set([]);
           this.error.set('');
@@ -152,31 +168,27 @@ export class GroupWorkspaceStore {
       });
     });
   }
-  categoryCount(bucket: GroupBucket, category: GroupCategory | null | undefined): number {
-    if (bucket === 'explore') return 0;
-    return this.attentionRows().filter(workspace => (!category || workspace.category === category)
-      && groupMembershipBucket(workspace) === bucket)
-      .reduce((sum, workspace) => sum + workspace.activity, 0);
-  }
-  palette(id: string): AppMenuPalette {
+  readonly workspaceIndex = computed(() => {
     const palettes: AppMenuPalette[] = ['violet', 'orange', 'blue', 'rose', 'cyan', 'gold'];
-    const ids = this.workspaces().map(w => w.groupId).sort(AppUtils.compareCodeUnits);
-    return palettes[Math.max(0, ids.indexOf(id)) % palettes.length];
-  }
+    const index = new Map<string, { profileId: string | null; palette: AppMenuPalette }>();
+    this.workspaces().slice().sort((a, b) => AppUtils.compareCodeUnits(a.groupId, b.groupId))
+      .forEach((row, i) => index.set(row.groupId, { profileId: row.profileId, palette: palettes[i % palettes.length] }));
+    return index;
+  });
   trigger(workspace: GroupWorkspace | null): Pick<AppMenuItem, 'label' | 'icon' | 'palette' | 'imageFallback' | 'imageShape'> {
-    const type = baseGroupType(workspace?.groupId);
+    const type = workspace && baseGroupType(workspace.groupId);
     if (!workspace || type) {
       const { label, icon, palette } = groupTypeTrigger(type ?? 'dating');
       return { label, icon, palette };
     }
     return { label: workspace.name, icon: '', imageFallback: AppUtils.initialsFromText(workspace.name),
-      imageShape: 'circle', palette: this.palette(workspace.groupId) };
+      imageShape: 'circle', palette: this.workspaceIndex().get(workspace.groupId)?.palette ?? 'violet' };
   }
   menuItems(selected: string, includeAll = false): AppMenuItem[] {
     const accountCount = this.accountAttention();
     const items: AppMenuItem[] = [
       ...(includeAll ? [{ id: 'all', label: 'all', icon: 'apps', palette: 'slate' as const }] : []),
-      ...(this.context.enabledTypes().includes('dating') ? [{ id: 'main', ...this.trigger(null),
+      ...(this.context.groupType() === 'dating' ? [{ id: 'main', ...this.trigger(null),
         counter: includeAll ? null : accountCount || null, counterTone: 'alert' as const }] : []),
       ...this.workspaces().filter(workspace => !this.profile.activeUserProfile()?.admin || isBaseGroupId(workspace.groupId))
         .sort((left, right) => Number(isBaseGroupId(right.groupId)) - Number(isBaseGroupId(left.groupId)))
@@ -190,26 +202,32 @@ export class GroupWorkspaceStore {
   }
   async refresh(accountId = this.context.accountUserId()): Promise<void> {
     if (!accountId) return;
+    const apply = this.beginRefresh(accountId);
+    await apply(await this.service.workspaces(accountId));
+  }
+  beginRefresh(accountId: string) {
     const generation = this.generation;
     const sequence = ++this.refreshSequence;
     const revision = this.context.revision();
     const mutation = this.changes.revision();
-    const workspaces = await this.service.workspaces(accountId);
-    if (revision === this.context.revision() && generation === this.generation && sequence === this.refreshSequence && mutation === this.changes.revision()
-        && accountId === this.context.accountUserId()) {
+    const product = this.context.groupType();
+    return async ({ workspaces, ...counts }: GroupWorkspaceSnapshot) => {
+      if (revision !== this.context.revision() || generation !== this.generation || sequence !== this.refreshSequence
+          || mutation !== this.changes.revision() || accountId !== this.context.accountUserId() || product !== this.context.groupType()) return;
+      this.membershipTotals.set(counts);
       this.workspaceSnapshots.set(workspaces);
       const active = this.context.active();
       if (active) {
         const updated = workspaces.find(w => w.groupId === active.groupId && w.membershipStatus === 'accepted' && w.policy.workspace && w.profileId);
         if (updated) this.context.active.set(updated);
-        else await this.select(baseGroupId(this.context.resolveType('dating')));
+        else await this.select(baseGroupId(product));
       } else if (this.profile.activeUserProfile()?.admin) {
         // Admin sessions can restore a scoped dashboard before the selector.
         const restored = workspaces.find(workspace => workspace.profileId === this.profile.activeUserId()
           && workspace.membershipStatus === 'accepted' && workspace.policy.workspace);
         if (restored) this.context.active.set(restored);
       }
-    }
+    };
   }
   async select(groupId: string | null): Promise<boolean> {
     if (this.context.switching()) return false;
