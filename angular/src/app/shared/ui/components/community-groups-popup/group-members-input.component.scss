@@ -12,6 +12,13 @@
     color: colors.$green-foreground;
   }
 
+  &:has(input:disabled) {
+    opacity: 0.66;
+    filter: saturate(0.66);
+
+    .followed__switch { cursor: default; }
+  }
+
   .followed__switch, mat-icon { color: inherit; }
   input { background: colors.$danger-foreground; }
   input:checked { background: colors.$green-icon; }

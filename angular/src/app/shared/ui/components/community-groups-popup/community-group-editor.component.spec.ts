@@ -95,6 +95,38 @@ describe('Community group editor', () => {
     expect(store.closeEditor).toHaveBeenCalledOnce();
   });
 
+  it('shows disabled settings and required profile fields only while the group is read-only', async () => {
+    const { fixture, toggle } = editor();
+    fixture.componentRef.setInput('group', {
+      id: 'existing', name: 'Friends', visibility: 'public', hideMembers: false,
+      policy: { enabled: true, requiredFields: [] }
+    });
+    const host: HTMLElement = fixture.nativeElement;
+    for (const readOnly of [true, false]) {
+      fixture.componentRef.setInput('readOnly', readOnly);
+      const members = await toggle();
+      expect(members.checked).toBe(true);
+      expect(members.disabled).toBe(readOnly);
+      const panel = getComputedStyle(members.closest('section')!);
+      expect(Number(panel.opacity || 1)).toBe(readOnly ? 0.66 : 1);
+      expect(panel.filter || 'none').toBe(readOnly ? 'saturate(0.66)' : 'none');
+      expect(getComputedStyle(members.closest('label')!).cursor).toBe(readOnly ? 'default' : 'pointer');
+      for (const selector of [
+        '[data-control-id="visibility"] button',
+        '[data-control-id="category"] button',
+        '[data-step-id="policy"] .form-flow__group-header button'
+      ]) {
+        expect(host.querySelector<HTMLButtonElement>(selector)?.disabled, selector).toBe(readOnly);
+      }
+      expect(host.querySelector<HTMLButtonElement>('[data-control-id="rules-open"] button')?.disabled).toBe(false);
+      const styles = getComputedStyle(host);
+      for (const prefix of ['--app-menu-disabled', '--app-menu-on-off-disabled']) {
+        expect(styles.getPropertyValue(prefix + '-opacity')).toBe('');
+        expect(styles.getPropertyValue(prefix + '-filter')).toBe('');
+      }
+    }
+  });
+
   it('preserves the group in read-only mode and hides actions while loading', async () => {
     const { fixture, view, toggle, select, store } = editor();
     fixture.componentRef.setInput('group', { id: 'existing', name: 'Private', imageUrl: 'existing.png', hideMembers: true });
